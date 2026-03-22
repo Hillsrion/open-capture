@@ -3,16 +3,27 @@ import Foundation
 /// Reconstructed logic for scanning import sources.
 public class ImportSourceScanner {
     
-    public static let supportedExtensions: Set<String> = [
-        "arw", "cr2", "cr3", "nef", "nrw", "orf", "raf", "rw2", "pef", "dng", // RAW
-        "jpg", "jpeg", "tif", "tiff", "png" // Standard
+    public static let rawExtensions: Set<String> = [
+        "arw", "cr2", "cr3", "nef", "nrw", "orf", "raf", "rw2", "pef", "dng" // RAW
+    ]
+
+    public static let jpegExtensions: Set<String> = [
+        "jpg", "jpeg", "png", "heif", "heic"
+    ]
+
+    public static let tiffExtensions: Set<String> = [
+        "tif", "tiff"
+    ]
+
+    public static let videoExtensions: Set<String> = [
+        "mov", "mp4", "m4v", "avi", "mpg", "mpeg"
     ]
     
     public init() {}
     
     /// Scans a directory for supportable image files.
     /// Based on disassembly of _ICP_ScanFolderForImages.
-    public func scan(url: URL, includeSubfolders: Bool) -> [URL] {
+    public func scan(url: URL, includeSubfolders: Bool, settings: ImportSettings) -> [URL] {
         let fileManager = FileManager.default
         var results: [URL] = []
         
@@ -26,11 +37,27 @@ public class ImportSourceScanner {
         
         for case let fileURL as URL in enumerator {
             let pathExtension = fileURL.pathExtension.lowercased()
-            if ImportSourceScanner.supportedExtensions.contains(pathExtension) {
+            if isExtensionAllowed(pathExtension, settings: settings) {
                 results.append(fileURL)
             }
         }
         
         return results
+    }
+
+    private func isExtensionAllowed(_ ext: String, settings: ImportSettings) -> Bool {
+        if settings.includeRAW && ImportSourceScanner.rawExtensions.contains(ext) {
+            return true
+        }
+        if settings.includeJPEG && ImportSourceScanner.jpegExtensions.contains(ext) {
+            return true
+        }
+        if settings.includeTIFF && ImportSourceScanner.tiffExtensions.contains(ext) {
+            return true
+        }
+        if settings.includeVideo && ImportSourceScanner.videoExtensions.contains(ext) {
+            return true
+        }
+        return false
     }
 }

@@ -19,7 +19,7 @@ public class POImporter: ObservableObject {
     @Published public private(set) var sourceURL: URL?
     
     private let scanner = ImportSourceScanner()
-    public var settings = ImportSettings()
+    @Published public var settings = ImportSettings()
     public let pickedState = ImporterPickedState()
     
     public init() {}
@@ -31,7 +31,7 @@ public class POImporter: ObservableObject {
         
         // In original, this is done on a background queue.
         DispatchQueue.global(qos: .userInitiated).async {
-            let urls = self.scanner.scan(url: url, includeSubfolders: self.settings.includeSubfolders)
+            let urls = self.scanner.scan(url: url, includeSubfolders: self.settings.includeSubfolders, settings: self.settings)
             
             DispatchQueue.main.async {
                 self.discoveredURLs = urls
@@ -39,6 +39,11 @@ public class POImporter: ObservableObject {
                 self.status = .idle
             }
         }
+    }
+
+    public func rescanSource() {
+        guard let url = sourceURL else { return }
+        scanSource(url: url)
     }
     
     /// Starts the import process for picked items.
@@ -50,6 +55,7 @@ public class POImporter: ObservableObject {
         
         DispatchQueue.global(qos: .utility).async {
             var importedCount = 0
+            var processedCount = 0
             let total = Float(itemsToImport.count)
             
             let evaluator = TokenEvaluator()
@@ -94,6 +100,24 @@ public class POImporter: ObservableObject {
                 destinationURL = destinationURL.appendingPathComponent(fullFileName)
                 
                 do {
+                    if FileManager.default.fileExists(atPath: destinationURL.path) {
+                        switch self.settings.duplicateHandling {
+                        case .skip:
+                            print("[POImporter] Skipping duplicate \(destinationURL.lastPathComponent)")
+                            sequence += 1
+                            processedCount += 1
+                            let progress = Float(processedCount) / total
+                            DispatchQueue.main.async {
+                                self.status = .importing(progress: progress)
+                            }
+                            continue
+                        case .rename:
+                            destinationURL = self.uniqueURL(for: destinationURL)
+                        case .`import`:
+                            break
+                        }
+                    }
+
                     if destinationURL != url {
                         let directory = destinationURL.deletingLastPathComponent()
                         if !FileManager.default.fileExists(atPath: directory.path) {
@@ -126,7 +150,8 @@ public class POImporter: ObservableObject {
                 
                 sequence += 1
                 importedCount += 1
-                let progress = Float(importedCount) / total
+                processedCount += 1
+                let progress = Float(processedCount) / total
                 
                 DispatchQueue.main.async {
                     self.status = .importing(progress: progress)
@@ -152,5 +177,22 @@ public class POImporter: ObservableObject {
         }
         
         return "Unknown Camera"
+    }
+
+    private func uniqueURL(for destinationURL: URL) -> URL {
+        let directory = destinationURL.deletingLastPathComponent()
+        let baseName = destinationURL.deletingPathExtension().lastPathComponent
+        let ext = destinationURL.pathExtension
+        var counter = 1
+        var candidate = destinationURL
+
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            let suffix = " \(counter)"
+            let fileName = ext.isEmpty ? "\(baseName)\(suffix)" : "\(baseName)\(suffix).\(ext)"
+            candidate = directory.appendingPathComponent(fileName)
+            counter += 1
+        }
+
+        return candidate
     }
 }

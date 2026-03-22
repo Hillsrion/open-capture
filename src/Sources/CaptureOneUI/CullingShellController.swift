@@ -104,6 +104,7 @@ fileprivate struct CullViewRootView: View {
             // Sync with AppCommandCenter initially if needed or use standalone
             cullController.isGroupingEnabled = commands.isGroupingEnabled
             cullController.similarityThreshold = commands.groupSimilarity
+            cullController.showFaceFocus = commands.showCullingFaceFocus
             
             // Mock loading variants
             if let variant = controller.currentVariant {
@@ -115,6 +116,24 @@ fileprivate struct CullViewRootView: View {
         }
         .onChange(of: cullController.similarityThreshold) { newValue in
             commands.groupSimilarity = newValue
+        }
+        .onChange(of: cullController.showFaceFocus) { newValue in
+            commands.showCullingFaceFocus = newValue
+        }
+        .onChange(of: commands.isGroupingEnabled) { newValue in
+            if cullController.isGroupingEnabled != newValue {
+                cullController.isGroupingEnabled = newValue
+            }
+        }
+        .onChange(of: commands.groupSimilarity) { newValue in
+            if cullController.similarityThreshold != newValue {
+                cullController.similarityThreshold = newValue
+            }
+        }
+        .onChange(of: commands.showCullingFaceFocus) { newValue in
+            if cullController.showFaceFocus != newValue {
+                cullController.showFaceFocus = newValue
+            }
         }
     }
     

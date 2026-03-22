@@ -1,18 +1,24 @@
 import SwiftUI
 import AppCoreShared
+import ImageIO
 
 // MARK: - ImporterFilters (TOOL-306)
 
-/// Reconstructed stub for ImporterFiltersInspectorTool.
+/// Reconstructed ImporterFiltersInspectorTool.
 /// Decompiled: _TtC10CaptureOne28ImporterFiltersInspectorTool
 struct ImporterFiltersToolView: View {
     let config: ToolConfiguration
+    @ObservedObject private var importer = AppCommandCenter.shared.importer
+    @ObservedObject private var workspaceManager = COWorkspaceManager.shared
 
     @State private var includeRAW = true
     @State private var includeJPEG = true
-    @State private var includeTIFF = false
+    @State private var includeTIFF = true
     @State private var includeVideo = false
-    @State private var duplicateHandling = "Skip"
+    @State private var duplicateHandling: ImportSettings.DuplicateHandling = .skip
+    @State private var isRestoring = true
+
+    private let toolID = "ImporterFilters"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -35,24 +41,90 @@ struct ImporterFiltersToolView: View {
                 Text("Duplicates").font(.system(size: 11)).foregroundColor(.gray)
                 Spacer()
                 Picker("", selection: $duplicateHandling) {
-                    Text("Skip").tag("Skip")
-                    Text("Import").tag("Import")
-                    Text("Rename").tag("Rename")
+                    ForEach(ImportSettings.DuplicateHandling.allCases) { option in
+                        Text(option.displayName).tag(option)
+                    }
                 }
                 .pickerStyle(.menu)
                 .frame(width: 100)
             }
         }
         .padding(10)
+        .onAppear(perform: restoreState)
+        .onChange(of: includeRAW) { _ in applyFilterChanges() }
+        .onChange(of: includeJPEG) { _ in applyFilterChanges() }
+        .onChange(of: includeTIFF) { _ in applyFilterChanges() }
+        .onChange(of: includeVideo) { _ in applyFilterChanges() }
+        .onChange(of: duplicateHandling) { _ in applyDuplicateHandling() }
+    }
+
+    private func restoreState() {
+        includeRAW = workspaceManager.toolStateValue(toolID: toolID, key: "includeRAW")
+            .map { $0 == "true" } ?? importer.settings.includeRAW
+        includeJPEG = workspaceManager.toolStateValue(toolID: toolID, key: "includeJPEG")
+            .map { $0 == "true" } ?? importer.settings.includeJPEG
+        includeTIFF = workspaceManager.toolStateValue(toolID: toolID, key: "includeTIFF")
+            .map { $0 == "true" } ?? importer.settings.includeTIFF
+        includeVideo = workspaceManager.toolStateValue(toolID: toolID, key: "includeVideo")
+            .map { $0 == "true" } ?? importer.settings.includeVideo
+        if let raw = workspaceManager.toolStateValue(toolID: toolID, key: "duplicateHandling"),
+           let value = Int(raw),
+           let option = ImportSettings.DuplicateHandling(rawValue: value) {
+            duplicateHandling = option
+        } else {
+            duplicateHandling = importer.settings.duplicateHandling
+        }
+        syncSettings(rescan: false)
+        isRestoring = false
+    }
+
+    private func applyFilterChanges() {
+        guard !isRestoring else { return }
+        syncSettings(rescan: true)
+    }
+
+    private func applyDuplicateHandling() {
+        guard !isRestoring else { return }
+        importer.settings.duplicateHandling = duplicateHandling
+        workspaceManager.setToolStateValue(String(duplicateHandling.rawValue), toolID: toolID, key: "duplicateHandling")
+    }
+
+    private func syncSettings(rescan: Bool) {
+        importer.settings.includeRAW = includeRAW
+        importer.settings.includeJPEG = includeJPEG
+        importer.settings.includeTIFF = includeTIFF
+        importer.settings.includeVideo = includeVideo
+
+        workspaceManager.setToolStateValue(String(includeRAW), toolID: toolID, key: "includeRAW")
+        workspaceManager.setToolStateValue(String(includeJPEG), toolID: toolID, key: "includeJPEG")
+        workspaceManager.setToolStateValue(String(includeTIFF), toolID: toolID, key: "includeTIFF")
+        workspaceManager.setToolStateValue(String(includeVideo), toolID: toolID, key: "includeVideo")
+
+        if rescan {
+            importer.rescanSource()
+        }
     }
 }
 
 // MARK: - ImportFileInfo (TOOL-306)
 
-/// Reconstructed stub for ImportFileInfoInspectorTool.
+/// Reconstructed ImportFileInfoInspectorTool.
 /// Decompiled: ImportFileInfoInspectorTool (ObjC class)
 struct ImportFileInfoToolView: View {
     let config: ToolConfiguration
+    @ObservedObject private var importer = AppCommandCenter.shared.importer
+    @State private var info = FileInfo()
+
+    private var selectedURL: URL? {
+        if let picked = importer.discoveredURLs.first(where: { importer.pickedState.isPicked($0) }) {
+            return picked
+        }
+        return importer.discoveredURLs.first
+    }
+
+    private var selectionKey: String {
+        selectedURL?.path ?? "none"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -60,14 +132,16 @@ struct ImportFileInfoToolView: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundColor(.white)
 
-            infoRow("File Name", "—")
-            infoRow("File Size", "—")
-            infoRow("Dimensions", "—")
-            infoRow("Camera", "—")
-            infoRow("Date Taken", "—")
-            infoRow("Format", "—")
+            infoRow("File Name", info.fileName)
+            infoRow("File Size", info.fileSize)
+            infoRow("Dimensions", info.dimensions)
+            infoRow("Camera", info.camera)
+            infoRow("Date Taken", info.dateTaken)
+            infoRow("Format", info.format)
         }
         .padding(10)
+        .onAppear(perform: updateInfo)
+        .onChange(of: selectionKey) { _ in updateInfo() }
     }
 
     private func infoRow(_ label: String, _ value: String) -> some View {
@@ -82,14 +156,76 @@ struct ImportFileInfoToolView: View {
             Spacer()
         }
     }
+
+    private func updateInfo() {
+        guard let url = selectedURL else {
+            info = FileInfo()
+            return
+        }
+
+        var updated = FileInfo()
+        updated.fileName = url.lastPathComponent
+        updated.format = url.pathExtension.uppercased().isEmpty ? "—" : url.pathExtension.uppercased()
+
+        if let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let fileSize = attributes[.size] as? NSNumber {
+            let formatter = ByteCountFormatter()
+            formatter.allowedUnits = [.useKB, .useMB, .useGB]
+            formatter.countStyle = .file
+            updated.fileSize = formatter.string(fromByteCount: fileSize.int64Value)
+        }
+
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] {
+            if let width = properties[kCGImagePropertyPixelWidth as String] as? NSNumber,
+               let height = properties[kCGImagePropertyPixelHeight as String] as? NSNumber {
+                updated.dimensions = "\(width.intValue) x \(height.intValue)"
+            }
+            if let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any],
+               let model = tiff[kCGImagePropertyTIFFModel as String] as? String {
+                updated.camera = model
+            }
+            if let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any],
+               let dateString = exif[kCGImagePropertyExifDateTimeOriginal as String] as? String {
+                updated.dateTaken = formattedExifDate(dateString)
+            }
+        }
+
+        info = updated
+    }
+
+    private func formattedExifDate(_ dateString: String) -> String {
+        let input = DateFormatter()
+        input.dateFormat = "yyyy:MM:dd HH:mm:ss"
+        let output = DateFormatter()
+        output.dateStyle = .medium
+        output.timeStyle = .short
+
+        if let date = input.date(from: dateString) {
+            return output.string(from: date)
+        }
+        return dateString
+    }
+}
+
+private struct FileInfo {
+    var fileName: String = "—"
+    var fileSize: String = "—"
+    var dimensions: String = "—"
+    var camera: String = "—"
+    var dateTaken: String = "—"
+    var format: String = "—"
 }
 
 // MARK: - FaceFocus (TOOL-306)
 
-/// Reconstructed stub for FaceFocusStatistics display.
+/// Reconstructed FaceFocusStatistics display.
 /// Decompiled: _TtC10CaptureOne19FaceFocusStatistics
 struct FaceFocusToolView: View {
     let config: ToolConfiguration
+    @ObservedObject private var commands = AppCommandCenter.shared
+    @State private var detectedFaces = 0
+    @State private var totalImages = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -107,31 +243,53 @@ struct FaceFocusToolView: View {
                 .foregroundColor(.gray)
                 .fixedSize(horizontal: false, vertical: true)
 
+            Toggle("Show Face Focus", isOn: $commands.showCullingFaceFocus)
+                .font(.system(size: 11))
+
             HStack {
                 Text("Faces Detected")
                     .font(.system(size: 10))
                     .foregroundColor(.gray)
                 Spacer()
-                Text("0")
+                Text("\(detectedFaces) / \(totalImages)")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundColor(.white)
             }
         }
         .padding(10)
+        .onAppear(perform: refreshStats)
+        .onChange(of: commands.browser.dataSource.count) { _ in refreshStats() }
+    }
+
+    private func refreshStats() {
+        let images = commands.browser.dataSource
+        totalImages = images.count
+        detectedFaces = images.filter { image in
+            guard let nsImage = image.previewImage,
+                  let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+                return false
+            }
+            return COFaceDetectionService.shared.detectFace(in: cgImage) != nil
+        }.count
     }
 }
 
 // MARK: - TimeBasedGrouping (TOOL-306)
 
-/// Reconstructed stub for TimeBasedGroupingInspectorTool.
+/// Reconstructed TimeBasedGroupingInspectorTool.
 /// Decompiled: _TtC10CaptureOne30TimeBasedGroupingInspectorTool
 /// Related: TimeBasedGroupingModel, TimeBasedGroupingAlgorithm,
 ///          TimeBasedGroupingInteractor, TimeBasedGroupingSimilarityComparison
 struct TimeBasedGroupingToolView: View {
     let config: ToolConfiguration
+    @ObservedObject private var commands = AppCommandCenter.shared
+    @ObservedObject private var workspaceManager = COWorkspaceManager.shared
 
     @State private var groupingInterval = "Auto"
     @State private var showTimeline = true
+    @State private var isRestoring = true
+
+    private let toolID = "TimeBasedGrouping"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -143,6 +301,9 @@ struct TimeBasedGroupingToolView: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.white)
             }
+
+            Toggle("Enable Grouping", isOn: $commands.isGroupingEnabled)
+                .font(.system(size: 11))
 
             HStack {
                 Text("Interval")
@@ -157,6 +318,14 @@ struct TimeBasedGroupingToolView: View {
                 }
                 .pickerStyle(.menu)
                 .frame(width: 100)
+            }
+
+            HStack {
+                Text("Similarity")
+                    .font(.system(size: 11))
+                    .foregroundColor(.gray)
+                Slider(value: $commands.groupSimilarity, in: 0...1)
+                    .accentColor(CaptureOneTheme.Colors.activeHighlight)
             }
 
             Toggle("Show Timeline", isOn: $showTimeline)
@@ -175,5 +344,20 @@ struct TimeBasedGroupingToolView: View {
             }
         }
         .padding(10)
+        .onAppear(perform: restoreState)
+        .onChange(of: groupingInterval) { _ in persistState() }
+        .onChange(of: showTimeline) { _ in persistState() }
+    }
+
+    private func restoreState() {
+        groupingInterval = workspaceManager.toolStateValue(toolID: toolID, key: "groupingInterval") ?? "Auto"
+        showTimeline = workspaceManager.toolStateValue(toolID: toolID, key: "showTimeline").map { $0 == "true" } ?? true
+        isRestoring = false
+    }
+
+    private func persistState() {
+        guard !isRestoring else { return }
+        workspaceManager.setToolStateValue(groupingInterval, toolID: toolID, key: "groupingInterval")
+        workspaceManager.setToolStateValue(String(showTimeline), toolID: toolID, key: "showTimeline")
     }
 }

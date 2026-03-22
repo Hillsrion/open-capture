@@ -17,6 +17,22 @@ public struct ImportSettings {
         case insideCatalog = 1
         case customFolder = 2
     }
+
+    public enum DuplicateHandling: Int, CaseIterable, Identifiable {
+        case skip = 0
+        case `import` = 1
+        case rename = 2
+
+        public var id: Int { rawValue }
+
+        public var displayName: String {
+            switch self {
+            case .skip: return "Skip"
+            case .import: return "Import"
+            case .rename: return "Rename"
+            }
+        }
+    }
     
     public enum BackupType: Int {
         case none = 0
@@ -32,7 +48,12 @@ public struct ImportSettings {
     
     public var namingFormat: String = "[Image Name]"
     public var includeSubfolders: Bool = true
-    public var excludeDuplicates: Bool = true
+    public var duplicateHandling: DuplicateHandling = .skip
+
+    public var includeRAW: Bool = true
+    public var includeJPEG: Bool = true
+    public var includeTIFF: Bool = true
+    public var includeVideo: Bool = false
     
     public var styleUUIDs: [String] = []
     
@@ -47,6 +68,11 @@ public struct ImportSettings {
     public var metadata: ImportMetadata = ImportMetadata()
     
     public init() {}
+
+    public var excludeDuplicates: Bool {
+        get { duplicateHandling == .skip }
+        set { duplicateHandling = newValue ? .skip : .`import` }
+    }
 }
 
 /// Reconstructed state tracker for items selected for import.
