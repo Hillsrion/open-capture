@@ -42,6 +42,8 @@ public class ExporterWindowController: NSWindowController {
     }
     
     required init?(coder: NSCoder) {
+        // Nib/storyboard initialization is unsupported because export context is injected at runtime.
+        // TODO: If we add nib loading, provide the recipe/batch queue context here.
         fatalError("init(coder:) has not been implemented")
     }
 }

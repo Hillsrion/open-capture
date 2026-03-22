@@ -32,6 +32,8 @@ public class CullingShellController: NSWindowController {
     }
     
     required init?(coder: NSCoder) {
+        // Nib/storyboard initialization is unsupported because the culling window requires a SessionBase.
+        // TODO: If we ever instantiate from a nib, inject the session dependency here.
         fatalError("init(coder:) has not been implemented")
     }
 }

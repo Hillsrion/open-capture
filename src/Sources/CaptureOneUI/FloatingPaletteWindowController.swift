@@ -31,6 +31,8 @@ public class FloatingPaletteWindowController: NSWindowController {
     }
     
     required init?(coder: NSCoder) {
+        // Nib/storyboard initialization is unsupported because palette metadata is injected at runtime.
+        // TODO: If we ever load from a nib, inject paletteID/session here.
         fatalError("init(coder:) has not been implemented")
     }
 }

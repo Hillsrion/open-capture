@@ -30,6 +30,8 @@ public class COiPadImportViewController: NSViewController {
     }
     
     public required init?(coder: NSCoder) {
+        // iPad mock views are programmatic only in this reconstruction.
+        // TODO: If we ever load from a storyboard, inject the importer/session context here.
         fatalError("init(coder:) has not been implemented for iPad mock views.")
     }
     

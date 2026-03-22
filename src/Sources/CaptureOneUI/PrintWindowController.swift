@@ -30,6 +30,8 @@ public class PrintWindowController: NSWindowController {
     }
     
     required init?(coder: NSCoder) {
+        // Nib/storyboard initialization is unsupported because print settings are injected at runtime.
+        // TODO: If we add nib-based loading, feed the print session context here.
         fatalError("init(coder:) has not been implemented")
     }
 }

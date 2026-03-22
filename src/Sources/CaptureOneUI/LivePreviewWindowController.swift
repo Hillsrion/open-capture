@@ -35,6 +35,8 @@ public class LivePreviewWindowController: NSWindowController {
     }
     
     required init?(coder: NSCoder) {
+        // Nib/storyboard initialization is unsupported because this window is configured programmatically.
+        // TODO: If we ever support nib loading, inject the live preview dependencies here.
         fatalError("init(coder:) has not been implemented")
     }
 }

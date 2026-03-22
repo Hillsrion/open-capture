@@ -35,6 +35,8 @@ public class ViewerWindowController: NSWindowController {
     }
     
     required init?(coder: NSCoder) {
+        // Nib/storyboard initialization is unsupported because the viewer requires runtime session context.
+        // TODO: If we add nib loading, inject the session/recipe/batch dependencies here.
         fatalError("init(coder:) has not been implemented")
     }
 }

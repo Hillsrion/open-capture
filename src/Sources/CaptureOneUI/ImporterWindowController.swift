@@ -32,6 +32,8 @@ public class ImporterWindowController: NSWindowController {
     }
     
     required init?(coder: NSCoder) {
+        // Nib/storyboard initialization is unsupported because the importer requires runtime dependencies.
+        // TODO: If we ever load this from a nib, inject POImporter + workspace here.
         fatalError("init(coder:) has not been implemented")
     }
 }

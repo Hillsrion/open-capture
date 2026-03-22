@@ -36,6 +36,8 @@ public class FloatingToolWindowController: NSWindowController {
     }
     
     required init?(coder: NSCoder) {
+        // Nib/storyboard initialization is unsupported because tool metadata is injected at runtime.
+        // TODO: If we add nib loading, supply toolID/toolName/session before use.
         fatalError("init(coder:) has not been implemented")
     }
 }
