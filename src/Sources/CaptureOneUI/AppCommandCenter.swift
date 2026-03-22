@@ -395,7 +395,7 @@ public final class AppCommandCenter: ObservableObject {
         
         configure(session: session, recipeManager: recipeManager, batchQueue: BatchQueue())
         print("[CommandCenter] Catalog configured, opening window...")
-        COWindowManager.shared.openDocumentWindow(for: session)
+        COWindowManager.shared.openDocumentWindow(for: session, path: catalogPath)
         presentedSheet = nil
     }
 
@@ -460,7 +460,7 @@ public final class AppCommandCenter: ObservableObject {
         selectSessionFolder(type: .capture) // Auto-load Capture folder
 
         print("[CommandCenter] Session configured, opening window...")
-        COWindowManager.shared.openDocumentWindow(for: session)
+        COWindowManager.shared.openDocumentWindow(for: session, path: sessionPath)
         presentedSheet = nil
     }
 
@@ -507,7 +507,7 @@ public final class AppCommandCenter: ObservableObject {
             if !isCatalog {
                 self.selectSessionFolder(type: .capture)
             }
-            COWindowManager.shared.openDocumentWindow(for: session)
+            COWindowManager.shared.openDocumentWindow(for: session, path: url.path)
         }
     }
 
@@ -561,7 +561,7 @@ public final class AppCommandCenter: ObservableObject {
                     }
                     
                     self.configure(session: session, recipeManager: OutputRecipeManager.shared, batchQueue: BatchQueue())
-                    COWindowManager.shared.openDocumentWindow(for: session)
+                    COWindowManager.shared.openDocumentWindow(for: session, path: url.path)
                 }
             }
         }

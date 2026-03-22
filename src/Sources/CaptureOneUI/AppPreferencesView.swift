@@ -81,12 +81,14 @@ private enum PreferencesSection: CaseIterable {
 private struct GeneralPreferencesPane: View {
     @ObservedObject private var commands = AppCommandCenter.shared
     @ObservedObject private var beforeAfterController = COBeforeAfterToolController.shared
+    @AppStorage("COOpenMostRecentAtStartup") private var openMostRecent: Bool = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("General")
                 .font(.title3.weight(.semibold))
 
+            Toggle("Open most recent session/catalog at startup", isOn: $openMostRecent)
             Toggle("Enable Before/After in Viewer", isOn: $beforeAfterController.isEnabled)
             Toggle("Show Grid Overlay", isOn: $commands.showGridOverlay)
             Toggle("Show Exposure Warning", isOn: $commands.showExposureWarning)

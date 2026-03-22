@@ -10,7 +10,9 @@ import ImageCore
 public final class COWindowManager {
     public static let shared = COWindowManager()
     
+    public var isQuitting: Bool = false
     private var documentWindows: [String: NSWindow] = [:]
+    private var documentPaths: [String: String] = [:]
     private var windowDelegates: [String: DocumentWindowDelegate] = [:]
     private var livePreviewWindowDelegate: LivePreviewWindowDelegate?
     private var viewerWindowDelegate: AuxiliaryWindowDelegate?
@@ -61,7 +63,7 @@ public final class COWindowManager {
         window.makeKeyAndOrderFront(nil)
     }
     
-    public func openDocumentWindow(for session: SessionBase) {
+    public func openDocumentWindow(for session: SessionBase, path: String? = nil) {
         if let existing = documentWindows[session.documentUUID] {
             existing.makeKeyAndOrderFront(nil)
             return
@@ -119,13 +121,25 @@ public final class COWindowManager {
         window.delegate = delegate
         
         documentWindows[session.documentUUID] = window
+        if let path = path {
+            documentPaths[session.documentUUID] = path
+        } else if let root = session.rootFolder {
+            documentPaths[session.documentUUID] = root // Session root
+        }
+        
         window.makeKeyAndOrderFront(nil)
     }
     
     public func removeDocumentWindow(id: String) {
+        if let path = documentPaths[id] {
+            if !isQuitting {
+                CORecentDocumentManager.shared.documentClosed(path: path)
+            }
+            documentPaths.removeValue(forKey: id)
+        }
         documentWindows.removeValue(forKey: id)
         windowDelegates.removeValue(forKey: id)
-        if documentWindows.isEmpty {
+        if documentWindows.isEmpty && !isQuitting {
             showStartWindow()
         }
     }

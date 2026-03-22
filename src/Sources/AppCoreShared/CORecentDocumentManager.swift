@@ -9,9 +9,11 @@ public final class CORecentDocumentManager: ObservableObject {
     private let maxItems = 20
     
     @Published public private(set) var recentDocuments: [RecentDocumentRecord] = []
+    @Published public private(set) var openDocumentPaths: [String] = []
     
     private init() {
         load()
+        loadOpenDocuments()
     }
     
     public struct RecentDocumentRecord: Identifiable, Codable, Equatable {
@@ -43,9 +45,20 @@ public final class CORecentDocumentManager: ObservableObject {
         self.recentDocuments = current
         save()
         
+        // Track as open
+        if !openDocumentPaths.contains(path) {
+            openDocumentPaths.append(path)
+            saveOpenDocuments()
+        }
+        
         // Also notify macOS standard recent documents
         let url = URL(fileURLWithPath: path)
         NSDocumentController.shared.noteNewRecentDocumentURL(url)
+    }
+
+    public func documentClosed(path: String) {
+        openDocumentPaths.removeAll { $0 == path }
+        saveOpenDocuments()
     }
     
     private func load() {
@@ -61,10 +74,20 @@ public final class CORecentDocumentManager: ObservableObject {
             UserDefaults.standard.set(encoded, forKey: storageKey)
         }
     }
+
+    private func loadOpenDocuments() {
+        self.openDocumentPaths = UserDefaults.standard.stringArray(forKey: "com.captureone.reconstructed.openDocuments") ?? []
+    }
+
+    private func saveOpenDocuments() {
+        UserDefaults.standard.set(openDocumentPaths, forKey: "com.captureone.reconstructed.openDocuments")
+    }
     
     public func clearAll() {
         recentDocuments = []
+        openDocumentPaths = []
         save()
+        saveOpenDocuments()
         NSDocumentController.shared.clearRecentDocuments(nil)
     }
 }

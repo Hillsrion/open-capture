@@ -12,6 +12,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationDidFinishLaunching(_ notification: Notification) {
         print("[System] App launched. Initializing...")
         
+        // Register defaults
+        UserDefaults.standard.register(defaults: [
+            "COOpenMostRecentAtStartup": true
+        ])
+        
         // 1. Initialize Reconstructed Core (with safety)
         let _ = B2CIdentityManager.shared
         let _ = LicenseInfo()
@@ -33,10 +38,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         NSApp.mainMenu = buildMainMenu()
 
         // 3. Document Lifecycle parity (UI-211)
+        let openMostRecent = UserDefaults.standard.bool(forKey: "COOpenMostRecentAtStartup")
+        let recentPaths = CORecentDocumentManager.shared.openDocumentPaths
+
         if ProcessInfo.processInfo.environment["CAPTUREONE_BYPASS_START"] == "1" {
             print("[System] Bypassing Start Window, creating New Catalog...")
             Task { @MainActor in
                 AppCommandCenter.shared.newCatalog()
+            }
+        } else if openMostRecent && !recentPaths.isEmpty {
+            print("[System] Reopening \(recentPaths.count) documents...")
+            for path in recentPaths {
+                let url = URL(fileURLWithPath: path)
+                AppCommandCenter.shared.openDocument(at: url)
             }
         } else {
             print("[System] Showing Start Window...")
@@ -47,6 +61,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         NSApp.activate(ignoringOtherApps: true)
         
         print("[System] Initialization complete. Window should be visible.")
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        print("[System] App will terminate. Saving state...")
+        COWindowManager.shared.isQuitting = true
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
