@@ -46,9 +46,8 @@ public class COAspectConstraintManager {
     }
     
     public func swapOrientation(for index: Int) -> Int {
-        // Swap orientations logic (stub, usually involves UI swapping, but here we can define aspect rules)
-        // If we want to physically swap width and height, we can add a boolean state for `isLandscape`.
-        // Let's rely on the controller to invert the crop rect directly.
+        // Capture One keeps the same ratio index and flips the orientation flag elsewhere.
+        // The controller is responsible for swapping width/height and toggling state.
         return index
     }
 }

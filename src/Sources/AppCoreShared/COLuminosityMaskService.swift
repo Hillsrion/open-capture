@@ -61,12 +61,94 @@ public class COLuminosityMaskService {
             }
         }
         
-        // In a full implementation, we would apply radius/sensitivity refinement here.
-        // For now, we apply a simple box blur or stub it as per instruction.
+        // Apply a simple blur to soften transitions, blended by sensitivity.
         if settings.radius > 0 {
-            // ApplyRadiusSmoothing(&mask, radius: settings.radius)
+            let original = mask
+            let radius = max(1, Int(settings.radius.rounded()))
+            let blurred = boxBlur(mask: mask, radius: radius)
+
+            let sensitivity = Float(max(0.0, min(100.0, settings.sensitivity))) / 100.0
+            for i in 0..<count {
+                let blended = blurred[i] * (1.0 - sensitivity) + original[i] * sensitivity
+                mask[i] = min(1.0, max(0.0, blended))
+            }
         }
         
         return mask
+    }
+
+    private static func boxBlur(mask: [Float], radius: Int) -> [Float] {
+        guard radius > 0, !mask.isEmpty else { return mask }
+
+        if let dimension = inferredSquareDimension(for: mask.count) {
+            return boxBlur2D(mask: mask, width: dimension, height: dimension, radius: radius)
+        }
+
+        return boxBlur1D(mask: mask, radius: radius)
+    }
+
+    private static func inferredSquareDimension(for count: Int) -> Int? {
+        let root = Int(Double(count).squareRoot().rounded())
+        return root * root == count ? root : nil
+    }
+
+    private static func boxBlur1D(mask: [Float], radius: Int) -> [Float] {
+        let count = mask.count
+        var output = [Float](repeating: 0, count: count)
+        let kernelSize = Float(radius * 2 + 1)
+
+        var sum: Float = 0
+        for i in -radius...radius {
+            let idx = max(0, min(count - 1, i))
+            sum += mask[idx]
+        }
+        for i in 0..<count {
+            output[i] = sum / kernelSize
+            let removeIndex = max(0, min(count - 1, i - radius))
+            let addIndex = max(0, min(count - 1, i + radius + 1))
+            sum += mask[addIndex] - mask[removeIndex]
+        }
+
+        return output
+    }
+
+    private static func boxBlur2D(mask: [Float], width: Int, height: Int, radius: Int) -> [Float] {
+        let count = mask.count
+        var temp = [Float](repeating: 0, count: count)
+        var output = [Float](repeating: 0, count: count)
+        let kernelSize = Float(radius * 2 + 1)
+
+        // Horizontal pass
+        for y in 0..<height {
+            var sum: Float = 0
+            let rowStart = y * width
+            for x in -radius...radius {
+                let clamped = max(0, min(width - 1, x))
+                sum += mask[rowStart + clamped]
+            }
+            for x in 0..<width {
+                temp[rowStart + x] = sum / kernelSize
+                let removeIndex = max(0, min(width - 1, x - radius))
+                let addIndex = max(0, min(width - 1, x + radius + 1))
+                sum += mask[rowStart + addIndex] - mask[rowStart + removeIndex]
+            }
+        }
+
+        // Vertical pass
+        for x in 0..<width {
+            var sum: Float = 0
+            for y in -radius...radius {
+                let clamped = max(0, min(height - 1, y))
+                sum += temp[clamped * width + x]
+            }
+            for y in 0..<height {
+                output[y * width + x] = sum / kernelSize
+                let removeIndex = max(0, min(height - 1, y - radius))
+                let addIndex = max(0, min(height - 1, y + radius + 1))
+                sum += temp[addIndex * width + x] - temp[removeIndex * width + x]
+            }
+        }
+
+        return output
     }
 }
