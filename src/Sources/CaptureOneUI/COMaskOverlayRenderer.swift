@@ -4,6 +4,7 @@ import SwiftUI
 public struct COMaskOverlayRenderer: View {
     let maskImage: NSImage?
     let zoomLevel: Double
+    let color: Color
     
     public var body: some View {
         if let mask = maskImage {
@@ -12,7 +13,7 @@ public struct COMaskOverlayRenderer: View {
                 .scaleEffect(zoomLevel)
                 .aspectRatio(contentMode: .fit)
                 .opacity(0.5)
-                .colorMultiply(.red)
+                .colorMultiply(color)
                 .allowsHitTesting(false)
         }
     }

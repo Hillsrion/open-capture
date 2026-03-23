@@ -38,7 +38,13 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     public static let shared = AdjustmentToolController()
     
     @Published public var currentVariant: VariantBase? {
-        didSet { refreshToolValues() }
+        didSet {
+            BrushSettingsManager.shared.activeVariant = currentVariant
+            refreshToolValues()
+            if let toolType = BrushSettingsManager.cursorToolType(for: AppCommandCenter.shared.selectedCursorToolID) {
+                _ = BrushSettingsManager.shared.appropriateLayerForCursorTool(toolType)
+            }
+        }
     }
     private var cancellables = Set<AnyCancellable>()
     private var isUpdatingFromModel = false
@@ -268,6 +274,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     
     // Masking State (UI-204)
     @Published public var showMaskOverlay: Bool = false
+    @Published public var maskOverlayVersion: Int = 0
     @Published public var currentLinearGradient: LinearGradientMask? = nil
     @Published public var currentRadialGradient: RadialGradientMask? = nil
     
@@ -283,7 +290,9 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     @Published public var showGamutWarning: Bool = false
     
     // Masking Preferences (GAP-404)
-    @Published public var maskVisibilityMode: Int = 2 // 0: Never, 1: Always, 2: Only When Brushing, 3: Grayscale
+    @Published public var maskVisibilityMode: Int = 2 { // 0: Never, 1: Always, 2: Only When Brushing, 3: Grayscale
+        didSet { applyMaskVisibilityMode() }
+    }
     @Published public var maskColorIndex: Int = 0 // 0: Red, 1: Green, 2: Blue
     @Published public var maskRefineEdge: Double = 0.0
     @Published public var maskFeather: Double = 0.0
@@ -817,6 +826,8 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             
             // 1. Store the mask in the layer
             activeLayer.mask = mask
+            activeLayer.objectWillChange.send()
+            self.notifyMaskUpdated()
             
             // 2. Trigger UI Refresh
             DispatchQueue.main.async {
@@ -825,6 +836,22 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
                 print("[AI] Subject Mask applied to layer: \(activeLayer.name)")
             }
         }
+    }
+    
+    public func notifyMaskUpdated() {
+        maskOverlayVersion &+= 1
+    }
+    
+    private func applyMaskVisibilityMode() {
+        switch maskVisibilityMode {
+        case 0:
+            showMaskOverlay = false
+        case 1, 3:
+            showMaskOverlay = true
+        default:
+            break
+        }
+        notifyMaskUpdated()
     }
     
     // MARK: - RAW Engine Bridge (IMG-003)

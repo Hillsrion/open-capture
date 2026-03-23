@@ -21,6 +21,13 @@ public struct BrushSettingsToolView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+                .onChange(of: manager.activeBrushTool) { tool in
+                    guard let toolID = BrushSettingsManager.cursorToolID(for: tool) else { return }
+                    let commands = AppCommandCenter.shared
+                    if commands.selectedCursorToolID != toolID {
+                        commands.selectedCursorToolID = toolID
+                    }
+                }
                 
                 VStack(spacing: 8) {
                     brushSlider(label: "Size", value: binding(for: \.size), range: 1...5000, unit: "px")

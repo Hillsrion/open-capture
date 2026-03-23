@@ -130,11 +130,24 @@ public class ShortcutInputHandler {
             
             Task { @MainActor in
                 let manager = BrushSettingsManager.shared
+                let tool = manager.activeBrushTool
                 if increment != 0 {
-                    manager.drawBrushSettings.size = max(1, min(500, manager.drawBrushSettings.size + increment))
+                    switch tool {
+                    case .drawMask: manager.drawBrushSettings.size = max(1, min(500, manager.drawBrushSettings.size + increment))
+                    case .eraseMask: manager.eraseBrushSettings.size = max(1, min(500, manager.eraseBrushSettings.size + increment))
+                    case .heal: manager.healBrushSettings.size = max(1, min(500, manager.healBrushSettings.size + increment))
+                    case .clone: manager.cloneBrushSettings.size = max(1, min(500, manager.cloneBrushSettings.size + increment))
+                    default: break
+                    }
                 }
                 if hardnessIncrement != 0 {
-                    manager.drawBrushSettings.hardness = max(0, min(100, manager.drawBrushSettings.hardness + hardnessIncrement))
+                    switch tool {
+                    case .drawMask: manager.drawBrushSettings.hardness = max(0, min(100, manager.drawBrushSettings.hardness + hardnessIncrement))
+                    case .eraseMask: manager.eraseBrushSettings.hardness = max(0, min(100, manager.eraseBrushSettings.hardness + hardnessIncrement))
+                    case .heal: manager.healBrushSettings.hardness = max(0, min(100, manager.healBrushSettings.hardness + hardnessIncrement))
+                    case .clone: manager.cloneBrushSettings.hardness = max(0, min(100, manager.cloneBrushSettings.hardness + hardnessIncrement))
+                    default: break
+                    }
                 }
             }
             return nil

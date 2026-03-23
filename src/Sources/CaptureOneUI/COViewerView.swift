@@ -44,6 +44,14 @@ public struct COViewerView: View {
         return CIContext(options: options)
     }()
     
+    private var maskOverlayColor: Color {
+        switch adjustmentController.maskColorIndex {
+        case 1: return .green
+        case 2: return .blue
+        default: return .red
+        }
+    }
+    
     public var body: some View {
         GeometryReader { geo in
             VStack(spacing: 0) {
@@ -60,9 +68,13 @@ public struct COViewerView: View {
         }
         .onAppear { 
             isFocused = true
+            updateMaskPreview()
             requestCoalescedRender(forceQuality: .render) 
         }
         .onChange(of: image?.id) { _ in requestCoalescedRender(forceQuality: .render) }
+        .onReceive(adjustmentController.$showMaskOverlay) { _ in updateMaskPreview() }
+        .onReceive(adjustmentController.$currentVariant) { _ in updateMaskPreview() }
+        .onReceive(adjustmentController.$maskOverlayVersion) { _ in updateMaskPreview() }
         .onReceive(adjustmentController.objectWillChange) { _ in
             DispatchQueue.main.async {
                 requestCoalescedRender(forceQuality: nil)
@@ -147,7 +159,7 @@ public struct COViewerView: View {
             }
             
             if adjustmentController.showMaskOverlay {
-                COMaskOverlayRenderer(maskImage: maskImage, zoomLevel: adjustmentController.zoomLevel)
+                COMaskOverlayRenderer(maskImage: maskImage, zoomLevel: adjustmentController.zoomLevel, color: maskOverlayColor)
             }
             
             if let active = adjustmentController.currentVariant?.activeLayer {
@@ -261,9 +273,9 @@ public struct COViewerView: View {
                     if let img = image {
                         if dragStartOrigin == nil {
                             dragStartOrigin = gesture.startLocation
-                            COStandardBrushController.shared.handleMouseDown(at: gesture.startLocation, in: img, mode: tool == "DrawMask" ? .draw : .erase)
+                            COStandardBrushController.shared.handleMouseDown(at: gesture.startLocation, in: img, canvasSize: size, mode: tool == "DrawMask" ? .draw : .erase)
                         } else {
-                            COStandardBrushController.shared.handleMouseDrag(at: gesture.location, in: img, mode: tool == "DrawMask" ? .draw : .erase)
+                            COStandardBrushController.shared.handleMouseDrag(at: gesture.location, in: img, canvasSize: size, mode: tool == "DrawMask" ? .draw : .erase)
                         }
                     }
                 } else if tool == "Heal" || tool == "Clone" {
@@ -467,6 +479,59 @@ public struct COViewerView: View {
         controller.currentRadialGradient = RadialGradientMask(center: center, radius: CGSize(width: width, height: height), rotation: 0, feather: 0.2)
     }
 
+    private func updateMaskPreview() {
+        guard adjustmentController.showMaskOverlay else {
+            maskImage = nil
+            return
+        }
+        guard let mask = adjustmentController.currentVariant?.activeLayer?.mask else {
+            maskImage = nil
+            return
+        }
+        maskImage = maskImageFromMask(mask)
+    }
+    
+    private func maskImageFromMask(_ mask: [Float]) -> NSImage? {
+        let count = mask.count
+        guard count > 0 else { return nil }
+        let side = Int(Double(count).squareRoot())
+        guard side > 0 else { return nil }
+        let height = max(1, count / side)
+        guard side * height == count else {
+            // TODO: Handle non-square masks by tracking explicit mask dimensions.
+            return nil
+        }
+        
+        var pixels = [UInt8](repeating: 0, count: count * 4)
+        for i in 0..<count {
+            let alpha = UInt8(max(0.0, min(1.0, mask[i])) * 255.0)
+            let base = i * 4
+            pixels[base] = 255
+            pixels[base + 1] = 255
+            pixels[base + 2] = 255
+            pixels[base + 3] = alpha
+        }
+        
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let data = Data(pixels)
+        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+        guard let cgImage = CGImage(
+            width: side,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: side * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo,
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        ) else { return nil }
+        return NSImage(cgImage: cgImage, size: NSSize(width: side, height: height))
+    }
+    
     @State private var renderedCIImage: CIImage? = nil
 
     private func requestCoalescedRender(forceQuality: IC_ProcessQuality?) {

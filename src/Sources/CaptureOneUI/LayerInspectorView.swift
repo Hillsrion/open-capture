@@ -68,6 +68,9 @@ public struct LayerInspectorView: View {
                         )
                         .onTapGesture {
                             variant.activeLayerIndex = index
+                            variant.objectWillChange.send()
+                            controller.refreshToolValues()
+                            controller.notifyMaskUpdated()
                         }
                         .contextMenu {
                             if layer.type == .heal || layer.type == .clone {
@@ -76,18 +79,18 @@ public struct LayerInspectorView: View {
                             }
                             
                             if layer.type != .background {
-                                Button("Invert Mask") { /* logic */ }
-                                Button("Fill Mask") { /* logic */ }
-                                Button("Clear Mask") { /* logic */ }
+                                Button("Invert Mask") { invertMask(layer) }
+                                Button("Fill Mask") { fillMask(layer) }
+                                Button("Clear Mask") { clearMask(layer) }
                                 Divider()
-                                Button("Refine Mask...") { /* logic */ }
-                                Button("Feather Mask...") { /* logic */ }
+                                Button("Refine Mask...") { /* TODO: hook refine mask dialog */ }
+                                Button("Feather Mask...") { /* TODO: hook feather mask dialog */ }
                                 Divider()
                                 Button("Delete Layer", role: .destructive) {
                                     removeLayer()
                                 }
                             } else {
-                                Button("Clear Mask") { /* logic */ }
+                                Button("Clear Mask") { clearMask(layer) }
                             }
                         }
                     }
@@ -165,6 +168,7 @@ public struct LayerInspectorView: View {
     
     private func addLayer() {
         _ = COLayerManager.shared.createLayer(for: variant, name: "New Layer \(variant.layers.count)", type: .adjustment)
+        controller.refreshToolValues()
     }
     
     private func removeLayer() {
@@ -172,6 +176,38 @@ public struct LayerInspectorView: View {
         variant.layers.remove(at: variant.activeLayerIndex)
         variant.activeLayerIndex = max(0, variant.activeLayerIndex - 1)
         variant.isModified = true
+        controller.refreshToolValues()
+        controller.notifyMaskUpdated()
+    }
+    
+    private func clearMask(_ layer: LayerBase) {
+        layer.mask = nil
+        layer.objectWillChange.send()
+        variant.isModified = true
+        controller.notifyMaskUpdated()
+    }
+    
+    private func fillMask(_ layer: LayerBase) {
+        let count = maskSampleCount(for: layer)
+        guard count > 0 else { return }
+        layer.mask = [Float](repeating: 1.0, count: count)
+        layer.objectWillChange.send()
+        variant.isModified = true
+        controller.notifyMaskUpdated()
+    }
+    
+    private func invertMask(_ layer: LayerBase) {
+        guard let mask = layer.mask else { return }
+        layer.mask = mask.map { 1.0 - $0 }
+        layer.objectWillChange.send()
+        variant.isModified = true
+        controller.notifyMaskUpdated()
+    }
+    
+    private func maskSampleCount(for layer: LayerBase) -> Int {
+        if let mask = layer.mask, !mask.isEmpty { return mask.count }
+        if let luminance = variant.luminanceData, !luminance.isEmpty { return luminance.count }
+        return 0
     }
 }
 

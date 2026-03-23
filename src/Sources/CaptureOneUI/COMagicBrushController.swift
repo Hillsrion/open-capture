@@ -28,6 +28,8 @@ public class COMagicBrushController: ObservableObject {
     
     /// Handle the initial mouse click.
     public func handleMouseDown(at point: CGPoint, in image: ImageBase) {
+        ensureMagicBrushLayer()
+        beginMaskOverlayIfNeeded()
         self.isInteracting = true
         self.updateSelection(at: point, in: image)
     }
@@ -47,12 +49,20 @@ public class COMagicBrushController: ObservableObject {
         
         // Finalize the mask and apply to the variant's active layer
         if let activeLayer = variant.activeLayer as? VariantMagicBrushLayer {
-            // Apply the mask buffer to the layer (simulated)
+            let isErasing = AppCommandCenter.shared.selectedCursorToolID == "EraseMagicBrush"
+            if isErasing, let existing = activeLayer.mask {
+                activeLayer.mask = COMaskCompositionEngine.combine(mask1: existing, mask2: preview, operation: .subtract)
+            } else {
+                activeLayer.mask = preview
+            }
+            activeLayer.objectWillChange.send()
+            AdjustmentToolController.shared.notifyMaskUpdated()
             print("[MagicBrush] Applying mask buffer to layer \(activeLayer.name)")
         }
         
         self.isInteracting = false
         self.currentSelectionPreview = nil
+        endMaskOverlayIfNeeded()
     }
     
     private func updateSelection(at point: CGPoint, in image: ImageBase) {
@@ -70,5 +80,34 @@ public class COMagicBrushController: ObservableObject {
     private func updatePreview() {
         // Triggered when tolerance changes during an interaction
         print("[MagicBrush] Updating preview for tolerance change.")
+    }
+    
+    private func ensureMagicBrushLayer() {
+        guard let variant = AdjustmentToolController.shared.currentVariant else { return }
+        if variant.activeLayer is VariantMagicBrushLayer { return }
+        if let index = variant.layers.firstIndex(where: { $0 is VariantMagicBrushLayer }) {
+            variant.activeLayerIndex = index
+            return
+        }
+        let layer = VariantMagicBrushLayer(uuid: UUID().uuidString,
+                                           name: "Magic Brush",
+                                           type: .adjustment,
+                                           context: variant.managedObjectContext)
+        variant.layers.append(layer)
+        variant.activeLayerIndex = variant.layers.count - 1
+    }
+    
+    private func beginMaskOverlayIfNeeded() {
+        let controller = AdjustmentToolController.shared
+        if controller.maskVisibilityMode == 2 {
+            controller.showMaskOverlay = true
+        }
+    }
+    
+    private func endMaskOverlayIfNeeded() {
+        let controller = AdjustmentToolController.shared
+        if controller.maskVisibilityMode == 2 {
+            controller.showMaskOverlay = false
+        }
     }
 }

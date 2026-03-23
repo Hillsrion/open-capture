@@ -36,6 +36,7 @@ public final class AppCommandCenter: ObservableObject {
             if oldValue != "Annotate" && oldValue != "EraseAnnotation" {
                 lastCursorToolID = oldValue
             }
+            syncBrushToolSelection(for: selectedCursorToolID)
         }
     }
     @Published public var lastCursorToolID: String = "Select"
@@ -78,6 +79,17 @@ public final class AppCommandCenter: ObservableObject {
     private let workspaceManager = COWorkspaceManager.shared
 
     private init() {}
+
+    private func syncBrushToolSelection(for toolID: String) {
+        guard let toolType = BrushSettingsManager.cursorToolType(for: toolID) else { return }
+        let manager = BrushSettingsManager.shared
+        if manager.activeBrushTool != toolType {
+            manager.activeBrushTool = toolType
+        }
+        manager.activeVariant = adjustmentController.currentVariant
+        _ = manager.appropriateLayerForCursorTool(toolType)
+        adjustmentController.refreshToolValues()
+    }
 
     public func configure(
         session: SessionBase,

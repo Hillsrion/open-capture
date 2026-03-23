@@ -81,6 +81,10 @@ public struct COImageBrowserView: View {
         let images: [ImageBase]
     }
 
+    // TODO: Match Capture One browser grouping parity:
+    // - Use full bucket taxonomy (Today/Yesterday/This Week/This Month/Older) and locale-aware labels.
+    // - Support section collapsing + list-view grouping headers.
+    // - Similarity grouping should honor the original AI thresholds and group naming rules.
     private var groupedSections: [BrowserSection] {
         switch groupingMode {
         case "date":

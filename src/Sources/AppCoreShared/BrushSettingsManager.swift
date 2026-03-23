@@ -38,6 +38,10 @@ public class BrushSettingsManager: ObservableObject {
     // Style Brushes State
     @Published public var linkBrushSettings: Bool = false
     @Published public var activeStyleBrush: String? = nil
+
+    /// Active variant to operate on when coordinating brush + layer interactions.
+    /// Set by the UI layer (AdjustmentToolController) when selection changes.
+    public weak var activeVariant: VariantBase?
     
     private init() {}
     
@@ -52,7 +56,58 @@ public class BrushSettingsManager: ObservableObject {
     }
     
     public func appropriateLayerForCursorTool(_ tool: CursorToolType) -> LayerBase? {
-        // Implementation logic for finding/creating correct layer
-        return nil
+        guard let variant = activeVariant else { return nil }
+        
+        switch tool {
+        case .drawMask, .eraseMask:
+            if let active = variant.activeLayer, active.type == .adjustment {
+                return active
+            }
+            if let index = variant.layers.firstIndex(where: { $0.type == .adjustment }) {
+                variant.objectWillChange.send()
+                variant.activeLayerIndex = index
+                return variant.layers[index]
+            }
+            let newLayer = COLayerManager.shared.createLayer(for: variant, name: "Adjustment Layer", type: .adjustment)
+            variant.objectWillChange.send()
+            return newLayer
+        case .heal:
+            return ensureRetouchLayer(for: variant, type: .heal, name: "Heal Layer")
+        case .clone:
+            return ensureRetouchLayer(for: variant, type: .clone, name: "Clone Layer")
+        default:
+            return nil
+        }
+    }
+    
+    public static func cursorToolType(for toolID: String) -> CursorToolType? {
+        switch toolID {
+        case "DrawMask": return .drawMask
+        case "EraseMask": return .eraseMask
+        case "Heal": return .heal
+        case "Clone": return .clone
+        default: return nil
+        }
+    }
+    
+    public static func cursorToolID(for tool: CursorToolType) -> String? {
+        switch tool {
+        case .drawMask: return "DrawMask"
+        case .eraseMask: return "EraseMask"
+        case .heal: return "Heal"
+        case .clone: return "Clone"
+        default: return nil
+        }
+    }
+    
+    private func ensureRetouchLayer(for variant: VariantBase, type: LayerBase.LayerType, name: String) -> LayerBase? {
+        if let index = variant.layers.firstIndex(where: { $0.type == type }) {
+            variant.objectWillChange.send()
+            variant.activeLayerIndex = index
+            return variant.layers[index]
+        }
+        let newLayer = COLayerManager.shared.createLayer(for: variant, name: name, type: type)
+        variant.objectWillChange.send()
+        return newLayer
     }
 }
