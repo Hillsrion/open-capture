@@ -692,32 +692,39 @@ public final class AppCommandCenter: ObservableObject {
     }
 
     public func autoAdjustTool(_ toolID: String) {
-        guard adjustmentController.currentVariant != nil else {
+        guard let variant = adjustmentController.currentVariant else {
             notice = AppNotice(
                 title: "No Selection",
                 message: "Select an image before running Auto Adjust."
             )
             return
         }
-        
+        let actionName = "Auto Adjust \(toolID)"
         switch toolID {
-        case "Exposure":
-            COAutoAdjustManager.shared.autoAdjustExposure(controller: adjustmentController)
-        case "White Balance":
-            COAutoAdjustManager.shared.autoAdjustWhiteBalance(controller: adjustmentController)
-        case "High Dynamic Range", "HDR":
-            COAutoAdjustManager.shared.autoAdjustHDR(controller: adjustmentController)
-        case "Levels":
-            adjustmentController.autoLevels()
-        case "Rotation":
-            COAutoAdjustManager.shared.autoAdjustRotation(controller: adjustmentController)
-        case "Keystone":
-            adjustmentController.autoKeystone()
+        case "Exposure", "White Balance", "High Dynamic Range", "HDR", "Levels", "Rotation", "Keystone":
+            COUndoRedoManager.shared.performGrouped(for: variant, actionName: actionName) {
+                switch toolID {
+                case "Exposure":
+                    COAutoAdjustManager.shared.autoAdjustExposure(controller: adjustmentController)
+                case "White Balance":
+                    COAutoAdjustManager.shared.autoAdjustWhiteBalance(controller: adjustmentController)
+                case "High Dynamic Range", "HDR":
+                    COAutoAdjustManager.shared.autoAdjustHDR(controller: adjustmentController)
+                case "Levels":
+                    adjustmentController.autoLevels()
+                case "Rotation":
+                    COAutoAdjustManager.shared.autoAdjustRotation(controller: adjustmentController)
+                case "Keystone":
+                    adjustmentController.autoKeystone()
+                default:
+                    break
+                }
+                
+                adjustmentController.commitChanges(to: adjustmentController.currentVariant)
+            }
         default:
             autoAdjust()
         }
-        
-        adjustmentController.commitChanges(to: adjustmentController.currentVariant)
     }
 
     public func copyAdjustments() {
