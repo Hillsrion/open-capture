@@ -95,19 +95,61 @@ fileprivate struct ViewerRootView: View {
         HStack(spacing: 12) {
             // Cursor tools
             HStack(spacing: 4) {
-                viewerToolbarIcon("hand.draw", label: "Pan")
-                viewerToolbarIcon("magnifyingglass", label: "Loupe")
+                viewerToolbarIcon(
+                    "hand.draw",
+                    label: "Pan",
+                    isActive: commands.selectedCursorToolID == "Pan"
+                ) {
+                    commands.handleToolbarAction("Pan")
+                }
+                viewerToolbarIcon(
+                    "magnifyingglass",
+                    label: "Loupe",
+                    isActive: commands.selectedCursorToolID == "Loupe"
+                ) {
+                    commands.handleToolbarAction("Loupe")
+                }
             }
             
             Divider().frame(height: 20)
             
             // View toggles
             HStack(spacing: 4) {
-                viewerToolbarIcon("rectangle.on.rectangle.square", label: "Before/After")
-                viewerToolbarIcon("eyeglasses", label: "Recipe Proofing")
-                viewerToolbarIcon("exclamationmark.triangle", label: "Exposure Warning")
-                viewerToolbarIcon("triangle.fill", label: "Gamut Warning") // Inverted triangle often used for gamut
-                viewerToolbarIcon("camera.metering.spot", label: "Focus Mask")
+                viewerToolbarIcon(
+                    "rectangle.on.rectangle.square",
+                    label: "Before/After",
+                    isActive: COBeforeAfterToolController.shared.isEnabled
+                ) {
+                    commands.handleToolbarAction("BeforeAfter")
+                }
+                viewerToolbarIcon(
+                    "eyeglasses",
+                    label: "Recipe Proofing",
+                    isActive: adjustmentController.isSoftProofingEnabled
+                ) {
+                    commands.handleToolbarAction("Proofing")
+                }
+                viewerToolbarIcon(
+                    "exclamationmark.triangle",
+                    label: "Exposure Warning",
+                    isActive: commands.showExposureWarning
+                ) {
+                    commands.handleToolbarAction("ExposureWarning")
+                }
+                viewerToolbarIcon(
+                    "triangle.fill",
+                    label: "Gamut Warning",
+                    isActive: adjustmentController.showGamutWarning
+                ) {
+                    commands.handleToolbarAction("GamutWarning")
+                }
+                viewerToolbarIcon(
+                    "camera.metering.spot",
+                    label: "Focus Mask",
+                    isActive: commands.showFocusMask
+                ) {
+                    commands.handleToolbarAction("FocusMask")
+                }
             }
             
             Spacer()
@@ -128,11 +170,11 @@ fileprivate struct ViewerRootView: View {
         .background(CaptureOneTheme.Colors.panelBackground)
     }
     
-    private func viewerToolbarIcon(_ systemName: String, label: String) -> some View {
-        Button(action: {}) {
+    private func viewerToolbarIcon(_ systemName: String, label: String, isActive: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 13))
-                .foregroundColor(.white)
+                .foregroundColor(isActive ? CaptureOneTheme.Colors.activeHighlight : .white)
                 .frame(width: 24, height: 24)
         }
         .buttonStyle(.plain)

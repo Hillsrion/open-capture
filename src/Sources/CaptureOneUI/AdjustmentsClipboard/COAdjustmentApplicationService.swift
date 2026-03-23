@@ -12,6 +12,8 @@ public class COAdjustmentApplicationService {
         for target in targetVariants {
             guard let targetMc = target.mcVariant else { continue }
             
+            // TODO: Capture One groups multi-tool apply per target in history, and also respects
+            // layer/metadata checkboxes. Extend this to include layers + metadata scopes.
             COUndoRedoManager.shared.performGrouped(for: target, actionName: "Apply Adjustments") {
                 COUndoRedoManager.shared.pushState(for: target, actionName: "Apply Adjustments")
             
