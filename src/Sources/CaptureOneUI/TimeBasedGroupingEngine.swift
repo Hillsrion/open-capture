@@ -45,26 +45,29 @@ public final class TimeBasedGroupingEngine {
         }
 
         let sorted = datedVariants.sorted { $0.1 < $1.1 }
-        let effectiveInterval = resolveInterval(for: sorted.map { $0.1 }, interval: interval)
+        let resolvedInterval = resolveInterval(for: sorted.map { $0.1 }, interval: interval)
+        let effectiveInterval = resolvedInterval.seconds ?? 3600
 
         var groups: [CullGroup] = []
+        var currentBucket: Date?
         var currentVariants: [VariantBase] = []
-        var currentStart = sorted[0].1
-        var lastDate = sorted[0].1
 
         for (variant, date) in sorted {
-            if date.timeIntervalSince(lastDate) > effectiveInterval {
-                groups.append(CullGroup(name: groupName(for: currentStart, interval: interval, effectiveInterval: effectiveInterval), variants: currentVariants))
+            let bucketStart = bucketStartDate(for: date, interval: resolvedInterval, fallbackSeconds: effectiveInterval)
+            if let currentBucket, currentBucket != bucketStart {
+                groups.append(CullGroup(name: groupName(for: currentBucket, interval: resolvedInterval), variants: currentVariants))
                 currentVariants = [variant]
-                currentStart = date
+                currentBucket = bucketStart
             } else {
+                if currentBucket == nil {
+                    currentBucket = bucketStart
+                }
                 currentVariants.append(variant)
             }
-            lastDate = date
         }
 
-        if !currentVariants.isEmpty {
-            groups.append(CullGroup(name: groupName(for: currentStart, interval: interval, effectiveInterval: effectiveInterval), variants: currentVariants))
+        if let currentBucket, !currentVariants.isEmpty {
+            groups.append(CullGroup(name: groupName(for: currentBucket, interval: resolvedInterval), variants: currentVariants))
         }
 
         if !undatedVariants.isEmpty {
@@ -74,13 +77,13 @@ public final class TimeBasedGroupingEngine {
         return groups
     }
 
-    private func resolveInterval(for dates: [Date], interval: TimeBasedGroupingInterval) -> TimeInterval {
-        if let fixed = interval.seconds {
-            return fixed
+    private func resolveInterval(for dates: [Date], interval: TimeBasedGroupingInterval) -> TimeBasedGroupingInterval {
+        if interval != .auto {
+            return interval
         }
 
         guard dates.count > 1 else {
-            return TimeBasedGroupingInterval.oneHour.seconds ?? 3600
+            return .oneHour
         }
 
         let sortedDates = dates.sorted()
@@ -92,32 +95,64 @@ public final class TimeBasedGroupingEngine {
 
         let medianGap = gaps.sorted()[gaps.count / 2]
         if medianGap >= 60 * 60 * 24 * 2 {
-            return TimeBasedGroupingInterval.oneWeek.seconds ?? 60 * 60 * 24 * 7
+            return .oneWeek
         }
         if medianGap >= 60 * 60 * 6 {
-            return TimeBasedGroupingInterval.oneDay.seconds ?? 60 * 60 * 24
+            return .oneDay
         }
-        return TimeBasedGroupingInterval.oneHour.seconds ?? 3600
+        return .oneHour
     }
 
-    private func groupName(for date: Date, interval: TimeBasedGroupingInterval, effectiveInterval: TimeInterval) -> String {
+    private func bucketStartDate(for date: Date, interval: TimeBasedGroupingInterval, fallbackSeconds: TimeInterval) -> Date {
+        let calendar = Calendar.current
+        switch interval {
+        case .oneHour:
+            let components = calendar.dateComponents([.year, .month, .day, .hour], from: date)
+            return calendar.date(from: components) ?? date
+        case .oneDay:
+            return calendar.startOfDay(for: date)
+        case .oneWeek:
+            let components = calendar.dateComponents([.yearForWeekOfYear, .weekOfYear], from: date)
+            return calendar.date(from: components) ?? calendar.startOfDay(for: date)
+        case .auto:
+            // Fallback to fixed-interval bucketing when auto cannot resolve (should be rare).
+            let bucketIndex = floor(date.timeIntervalSinceReferenceDate / fallbackSeconds)
+            return Date(timeIntervalSinceReferenceDate: bucketIndex * fallbackSeconds)
+        }
+    }
+
+    private func groupName(for date: Date, interval: TimeBasedGroupingInterval) -> String {
+        let calendar = Calendar.current
         let formatter = DateFormatter()
         formatter.locale = Locale.current
+        // TODO: Align labels with Capture One localized strings once verified (Today/Yesterday/This Week, etc.).
 
-        if interval == .oneWeek || effectiveInterval >= 60 * 60 * 24 * 6 {
+        switch interval {
+        case .oneWeek:
+            if calendar.isDate(date, equalTo: Date(), toGranularity: .weekOfYear) {
+                return "This Week"
+            }
+            if let lastWeek = calendar.date(byAdding: .weekOfYear, value: -1, to: Date()),
+               calendar.isDate(date, equalTo: lastWeek, toGranularity: .weekOfYear) {
+                return "Last Week"
+            }
             formatter.dateStyle = .medium
             formatter.timeStyle = .none
             return "Week of \(formatter.string(from: date))"
-        }
-
-        if interval == .oneDay || effectiveInterval >= 60 * 60 * 12 {
+        case .oneDay:
+            if calendar.isDateInToday(date) { return "Today" }
+            if calendar.isDateInYesterday(date) { return "Yesterday" }
             formatter.dateStyle = .medium
             formatter.timeStyle = .none
             return formatter.string(from: date)
+        case .oneHour:
+            formatter.dateStyle = .medium
+            formatter.timeStyle = .short
+            return formatter.string(from: date)
+        case .auto:
+            formatter.dateStyle = .medium
+            formatter.timeStyle = .short
+            return formatter.string(from: date)
         }
-
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter.string(from: date)
     }
 }
