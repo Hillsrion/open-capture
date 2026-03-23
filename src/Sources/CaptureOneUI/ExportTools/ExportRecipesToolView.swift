@@ -29,15 +29,15 @@ public struct ExportRecipesToolView: View {
                 
                 HStack(spacing: 0) {
                     Button(action: { 
-                        // In real app, this would use the current document's context
-                        let newRecipe = OutputRecipe(name: "New Recipe", recipe: MCRecipe(dictionary: [:]), context: ObjectContext())
+                        let ctx = recipeManager.primaryRecipe?.managedObjectContext ?? ObjectContext()
+                        let newRecipe = OutputRecipe(name: "New Recipe", recipe: MCRecipe(dictionary: [:]), context: ctx)
                         newRecipe.format = .jpeg
-                        recipeManager.recipes.append(newRecipe)
+                        recipeManager.addRecipe(newRecipe)
                     }) { Image(systemName: "plus").font(.system(size: 10, weight: .bold)).frame(width: 24, height: 20) }
                     Divider().frame(height: 20)
                     Button(action: {
-                        if let last = recipeManager.recipes.last {
-                            recipeManager.recipes.removeAll { $0.id == last.id }
+                        if let primary = recipeManager.primaryRecipe {
+                            recipeManager.removeRecipe(primary)
                         }
                     }) { Image(systemName: "minus").font(.system(size: 10, weight: .bold)).frame(width: 24, height: 20) }
                     Spacer()

@@ -4,14 +4,20 @@ import AppCoreShared
 /// Reconstructed high-fidelity Export Naming tool (LOGIC-204).
 /// Supports dynamic token-based naming (pill UI).
 public struct ExportNamingToolView: View {
+    @ObservedObject var recipeManager: OutputRecipeManager
+    var selectedVariant: VariantBase?
     @State private var format: String = "[Image Name]"
+    @State private var isRestoring = true
     
     // Parsed representation for Token Pills
     private var parsedTokens: [CaptureNamingToken] {
         CaptureNamingFormatter.parse(formatString: format)
     }
     
-    public init() {}
+    public init(recipeManager: OutputRecipeManager, selectedVariant: VariantBase?) {
+        self.recipeManager = recipeManager
+        self.selectedVariant = selectedVariant
+    }
     
     public var body: some View {
         COToolSection("Export Naming", toolID: "ExportNaming") {
@@ -59,10 +65,14 @@ public struct ExportNamingToolView: View {
                         .controlSize(.small)
                     }
                 }
+
+                TextField("Format", text: $format)
+                    .textFieldStyle(RoundedBorderTextFieldStyle())
+                    .font(.system(size: 11, design: .monospaced))
                 
                 HStack {
                     Text("Sample:").font(.system(size: 10)).foregroundColor(.gray)
-                    Text(CaptureNamingFormatter.format(tokens: parsedTokens, cameraName: "A7RIV", counter: 1234))
+                    Text(sampleName)
                         .font(.system(size: 10, weight: .bold))
                         .foregroundColor(.white)
                         .lineLimit(1)
@@ -71,5 +81,26 @@ public struct ExportNamingToolView: View {
             }
             .padding(.vertical, 4)
         }
+        .onAppear(perform: restoreState)
+        .onChange(of: format) { _ in persistState() }
+        .onChange(of: recipeManager.primaryRecipe?.fileNameTokens ?? "") { _ in restoreState() }
+    }
+
+    private var sampleName: String {
+        let recipe = recipeManager.primaryRecipe
+        if let variant = selectedVariant {
+            return ExportNaming().evaluate(format: format, for: variant, recipe: recipe)
+        }
+        return CaptureNamingFormatter.format(tokens: parsedTokens, cameraName: "Camera", counter: 1, recipeName: recipe?.name ?? "Recipe")
+    }
+
+    private func restoreState() {
+        format = recipeManager.primaryRecipe?.fileNameTokens ?? "[Image Name]"
+        isRestoring = false
+    }
+
+    private func persistState() {
+        guard !isRestoring else { return }
+        recipeManager.primaryRecipe?.fileNameTokens = format
     }
 }

@@ -65,6 +65,7 @@ public final class AppCommandCenter: ObservableObject {
     @Published public private(set) var copiedAdjustments: COStyle?
     @Published public var browser = CImageBrowser()
     @Published public var selectedVariantsForBatchRename: [VariantBase] = []
+    @Published public var selectedVariantsForExport: [VariantBase] = []
 
     public let batchRenameController = COBatchRenameController()
     public var recipeManager: OutputRecipeManager = OutputRecipeManager.shared
@@ -597,6 +598,11 @@ public final class AppCommandCenter: ObservableObject {
     
     public func updateSelectedVariantsForBatchRename(_ variants: [VariantBase]) {
         self.selectedVariantsForBatchRename = variants
+    }
+
+    public func updateSelectedVariantsForExport(from variantIDs: Set<String>) {
+        let allVariants = browser.dataSource.flatMap { $0.variants }
+        selectedVariantsForExport = allVariants.filter { variantIDs.contains($0.variantUUID) }
     }
     
     public func openCullingWindow() {

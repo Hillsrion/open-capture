@@ -8,6 +8,7 @@ public struct ExportView: View {
     @ObservedObject var recipeManager: OutputRecipeManager
     @ObservedObject var batchQueue: BatchQueue
     var selectedVariant: VariantBase?
+    @ObservedObject private var commands = AppCommandCenter.shared
     
     public init(recipeManager: OutputRecipeManager, batchQueue: BatchQueue, selectedVariant: VariantBase?) {
         self.recipeManager = recipeManager
@@ -20,7 +21,7 @@ public struct ExportView: View {
             VStack(spacing: 1) {
                 ExportRecipesToolView(recipeManager: recipeManager)
                 ExportLocationToolView(recipeManager: recipeManager)
-                ExportNamingToolView()
+                ExportNamingToolView(recipeManager: recipeManager, selectedVariant: sampleVariant)
                 ExportFormatToolView(recipeManager: recipeManager)
                 ExportMetadataToolView()
                 ExportWatermarkToolView()
@@ -33,7 +34,7 @@ public struct ExportView: View {
                 
                 HStack(spacing: 8) {
                     Button(action: {
-                        let path = recipeManager.activeRecipes.first?.outputFolder ?? "/Users/Shared/Capture One/Output"
+                        let path = recipeManager.primaryRecipe?.outputFolder ?? "/Users/Shared/Capture One/Output"
                         NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: path)
                     }) {
                         Image(systemName: "folder")
@@ -44,24 +45,41 @@ public struct ExportView: View {
                     .help("Instant Preview")
 
                     Button(action: {
-                        guard let variant = selectedVariant else { return }
-                        for recipe in recipeManager.activeRecipes {
-                            let folder = URL(fileURLWithPath: recipe.outputFolder ?? "/Users/Shared/Capture One/Output")
-                            batchQueue.addJob(variant: variant, recipe: recipe, outputFolder: folder)
+                        let variants = exportVariants
+                        guard !variants.isEmpty else { return }
+                        for variant in variants {
+                            for recipe in recipeManager.activeRecipes {
+                                let folder = URL(fileURLWithPath: recipe.outputFolder ?? "/Users/Shared/Capture One/Output")
+                                batchQueue.addJob(variant: variant, recipe: recipe, outputFolder: folder)
+                            }
                         }
                     }) {
-                        Text("Export \(recipeManager.activeRecipes.count) Variants")
+                        Text("Export \(exportVariants.count) Variants")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(CaptureOneTheme.Colors.activeHighlight)
-                    .disabled(recipeManager.activeRecipes.isEmpty)
+                    .disabled(recipeManager.activeRecipes.isEmpty || exportVariants.isEmpty)
                 }
                 .padding(16)
             }
         }
         .background(CaptureOneTheme.Colors.panelBackground)
+    }
+
+    private var exportVariants: [VariantBase] {
+        if !commands.selectedVariantsForExport.isEmpty {
+            return commands.selectedVariantsForExport
+        }
+        if let selectedVariant {
+            return [selectedVariant]
+        }
+        return []
+    }
+
+    private var sampleVariant: VariantBase? {
+        exportVariants.first ?? selectedVariant
     }
 }

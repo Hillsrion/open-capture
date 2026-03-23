@@ -19,6 +19,7 @@ public struct COImageBrowserView: View {
     @ObservedObject var searchManager = SearchManager.shared
     @ObservedObject var workspaceManager = COWorkspaceManager.shared
     @ObservedObject var zoomStore = ImageBrowserZoomLevelStore.shared
+    @ObservedObject var commands = AppCommandCenter.shared
     @StateObject private var interactor = ImageBrowserInteractor()
     @State private var sortOrder: String = "filename"
     @State private var groupingMode: String = "none"
@@ -81,6 +82,9 @@ public struct COImageBrowserView: View {
         .background(CaptureOneTheme.Colors.browserBackground)
         .onAppear { interactor.updateDataSource(with: browser.dataSource) }
         .onChange(of: browser.dataSource) { newImages in interactor.updateDataSource(with: newImages) }
+        .onChange(of: interactor.selectedVariants) { newSelection in
+            commands.updateSelectedVariantsForExport(from: newSelection)
+        }
     }
     
     // MARK: - Toolbar

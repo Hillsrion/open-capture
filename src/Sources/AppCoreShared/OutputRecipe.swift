@@ -89,6 +89,14 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
             notifyChange()
         }
     }
+
+    public var outputSubfolder: String {
+        get { return mcRecipe.objectForKey("MCRecipeKeyDestinationSubFolder") as? String ?? "" }
+        set {
+            mcRecipe.setObject(newValue, forKey: "MCRecipeKeyDestinationSubFolder")
+            notifyChange()
+        }
+    }
     
     public var fileNameTokens: String {
         get { return mcRecipe.objectForKey("MCRecipeKeyNamingFormat") as? String ?? "[Image Name]" }

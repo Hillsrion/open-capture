@@ -41,9 +41,15 @@ public class BatchQueue: ObservableObject {
     
     public func addJob(variant: VariantBase, recipe: OutputRecipe, outputFolder: URL) {
         // Evaluate naming
-        let fileName = namingService.evaluate(format: recipe.fileNameTokens, for: variant)
+        let fileName = namingService.evaluate(format: recipe.fileNameTokens, for: variant, recipe: recipe)
         let formatExt = recipe.format.rawValue.lowercased()
-        let fullPath = outputFolder.appendingPathComponent("\(fileName).\(formatExt)").path
+        let subfolder = resolveSubfolderTokens(recipe.outputSubfolder, variant: variant, recipe: recipe)
+        let folderURL = subfolder.isEmpty ? outputFolder : outputFolder.appendingPathComponent(subfolder)
+        let fullPath = folderURL.appendingPathComponent("\(fileName).\(formatExt)").path
+
+        if !FileManager.default.fileExists(atPath: folderURL.path) {
+            try? FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        }
         
         let ctx = variant.managedObjectContext ?? ObjectContext()
         let job = BatchJob(variant: variant, recipe: recipe, destinationPath: fullPath, context: ctx)
@@ -107,5 +113,42 @@ public class BatchQueue: ObservableObject {
         } catch {
             print("[Batch] EIP Packing failed: \(error)")
         }
+    }
+
+    private func resolveSubfolderTokens(_ format: String, variant: VariantBase, recipe: OutputRecipe) -> String {
+        guard !format.isEmpty else { return "" }
+
+        let tokens = CaptureNamingFormatter.parse(formatString: format)
+        var result = ""
+        for token in tokens {
+            switch token.type {
+            case .camera:
+                result += variant.cameraName ?? "Camera"
+            case .date:
+                let formatter = DateFormatter()
+                formatter.dateFormat = "yyyyMMdd"
+                result += formatter.string(from: Date())
+            case .counter:
+                result += String(format: "%04d", 1)
+            case .sessionName:
+                result += "CaptureSession"
+            case .imageName:
+                result += variant.renameName ?? variant.image?.displayName ?? "Untitled"
+            case .jobName:
+                result += "Job"
+            case .recipeName:
+                result += recipe.name
+            case .subfolder:
+                result += "Selects"
+            case .delimiter:
+                result += "/"
+            case .customText:
+                result += token.name
+            }
+        }
+
+        return result
+            .replacingOccurrences(of: "//", with: "/")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 }

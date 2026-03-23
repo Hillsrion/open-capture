@@ -15,7 +15,7 @@ public class ExportNaming {
     public init() {}
     
     /// Evaluates a format string with tokens for a specific variant.
-    public func evaluate(format: String, for variant: VariantBase, jobName: String = "Export", sequenceIndex: Int = 1) -> String {
+    public func evaluate(format: String, for variant: VariantBase, jobName: String = "Export", sequenceIndex: Int = 1, recipe: OutputRecipe? = nil) -> String {
         var result = format
         
         // [Image Name] -> Filename without extension
@@ -33,6 +33,11 @@ public class ExportNaming {
         // [Sequence ID]
         let seqString = String(format: "%03d", sequenceIndex)
         result = result.replacingOccurrences(of: Token.sequenceID.rawValue, with: seqString)
+
+        // [Format]
+        if let recipe {
+            result = result.replacingOccurrences(of: Token.fileFormat.rawValue, with: recipe.format.rawValue)
+        }
         
         return result
     }
