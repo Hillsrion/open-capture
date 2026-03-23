@@ -21,37 +21,36 @@ public final class COAutoAdjustManager: ObservableObject {
     
     /// Performs the global auto-adjustment on the current selection.
     public func performAutoAdjust(controller: AdjustmentToolController) {
-        guard controller.currentVariant != nil else { return }
+        guard let variant = controller.currentVariant else { return }
         
         print("[COAutoAdjustManager] Triggering Global Auto-Adjust")
-        
-        // Use a single undo grouping if possible (not implemented here)
-        
-        if includeWhiteBalance {
-            autoAdjustWhiteBalance(controller: controller)
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Auto Adjust") {
+            if includeWhiteBalance {
+                autoAdjustWhiteBalance(controller: controller)
+            }
+            
+            if includeExposure {
+                autoAdjustExposure(controller: controller)
+            }
+            
+            if includeHDR {
+                autoAdjustHDR(controller: controller)
+            }
+            
+            if includeLevels {
+                controller.autoLevels()
+            }
+            
+            if includeRotation {
+                autoAdjustRotation(controller: controller)
+            }
+            
+            if includeKeystone {
+                controller.autoKeystone()
+            }
+            
+            controller.commitChanges(to: controller.currentVariant)
         }
-        
-        if includeExposure {
-            autoAdjustExposure(controller: controller)
-        }
-        
-        if includeHDR {
-            autoAdjustHDR(controller: controller)
-        }
-        
-        if includeLevels {
-            controller.autoLevels()
-        }
-        
-        if includeRotation {
-            autoAdjustRotation(controller: controller)
-        }
-        
-        if includeKeystone {
-            controller.autoKeystone()
-        }
-        
-        controller.commitChanges(to: controller.currentVariant)
     }
     
     // MARK: - Individual Tool Logic (Coordinated)
