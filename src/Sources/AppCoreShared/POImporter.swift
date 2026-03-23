@@ -165,9 +165,19 @@ public class POImporter: ObservableObject {
                     let uuid = UUID().uuidString
                     try writer.registerImportedImage(uuid: uuid, path: destinationURL.path, fileName: destinationURL.lastPathComponent)
                     
+                    if !self.settings.styleUUIDs.isEmpty {
+                        // TODO: Apply import-time styles once variant creation + style merge are wired.
+                        print("[POImporter] Queued styles (\(self.settings.styleUUIDs.count)) for \(uuid)")
+                    }
+                    
                     // Task 5: Apply Smart Adjustments if enabled (AI-002)
-                    if let _ = self.settings.smartStyleUUID {
-                        print("[POImporter] Applying Smart Adjustments to \(uuid)")
+                    if self.settings.smartAdjustmentsEnabled {
+                        if let referenceID = self.settings.smartReferenceVariantUUID {
+                            // TODO: Apply smart adjustments after variant creation using referenceID.
+                            print("[POImporter] Queued Smart Adjustments (ref \(referenceID)) for \(uuid)")
+                        } else {
+                            print("[POImporter] Smart Adjustments enabled but no reference set.")
+                        }
                     }
                     
                     // Reconstructed: Unpack EIP if requested (CORE-006)

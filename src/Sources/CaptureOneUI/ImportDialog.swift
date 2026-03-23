@@ -55,6 +55,7 @@ public struct ImportDialog: View {
 /// Sidebar for Import settings.
 struct ImportSettingsSidebar: View {
     @ObservedObject var importer: POImporter
+    @ObservedObject private var styleManager = COStyleManager.shared
     
     var body: some View {
         ScrollView {
@@ -152,6 +153,93 @@ struct ImportSettingsSidebar: View {
                     }
                 }
                 
+                COToolSection("Styles", toolID: "ImportStyles") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if availableStyles.isEmpty {
+                            Text("No styles available.")
+                                .font(.system(size: 10))
+                                .foregroundColor(.gray)
+                        } else {
+                            ForEach(styleSections, id: \.name) { section in
+                                Text(section.name)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(.gray)
+                                ForEach(section.styles, id: \.id) { style in
+                                    Toggle(style.name, isOn: Binding(
+                                        get: { importer.settings.styleUUIDs.contains(style.id) },
+                                        set: { enabled in
+                                            if enabled {
+                                                importer.settings.styleUUIDs.append(style.id)
+                                            } else {
+                                                importer.settings.styleUUIDs.removeAll { $0 == style.id }
+                                            }
+                                        }
+                                    ))
+                                    .font(.system(size: 11))
+                                    .toggleStyle(CheckboxToggleStyle())
+                                }
+                            }
+                            
+                            Button("Clear Styles") {
+                                importer.settings.styleUUIDs.removeAll()
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                            .font(.system(size: 10))
+                            .foregroundColor(.gray)
+                        }
+                    }
+                }
+                
+                COToolSection("Smart Adjustments", toolID: "ImportSmartAdjustments") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("Apply Smart Adjustments", isOn: $importer.settings.smartAdjustmentsEnabled)
+                            .font(.system(size: 11))
+                            .toggleStyle(CheckboxToggleStyle())
+                            .onChange(of: importer.settings.smartAdjustmentsEnabled) { enabled in
+                                if enabled {
+                                    importer.settings.smartReferenceVariantUUID = COSmartAdjustmentManager.shared.referenceVariantID
+                                } else {
+                                    importer.settings.smartReferenceVariantUUID = nil
+                                }
+                            }
+                        
+                        HStack(spacing: 6) {
+                            let refID = COSmartAdjustmentManager.shared.referenceVariantID
+                            if let refID {
+                                Text("Reference: \(refID)")
+                                    .font(.system(size: 9))
+                                    .foregroundColor(.gray)
+                            } else {
+                                Text("No smart reference set.")
+                                    .font(.system(size: 9))
+                                    .foregroundColor(.gray)
+                            }
+                            Spacer()
+                            Button("Use Current Reference") {
+                                importer.settings.smartReferenceVariantUUID = COSmartAdjustmentManager.shared.referenceVariantID
+                                importer.settings.smartAdjustmentsEnabled = importer.settings.smartReferenceVariantUUID != nil
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                            .font(.system(size: 9))
+                            Button("Clear") {
+                                importer.settings.smartReferenceVariantUUID = nil
+                                importer.settings.smartAdjustmentsEnabled = false
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                            .font(.system(size: 9))
+                        }
+                        
+                        Toggle("Exposure", isOn: $importer.settings.smartExposureEnabled)
+                            .font(.system(size: 11))
+                            .toggleStyle(CheckboxToggleStyle())
+                            .disabled(!importer.settings.smartAdjustmentsEnabled)
+                        Toggle("White Balance", isOn: $importer.settings.smartWhiteBalanceEnabled)
+                            .font(.system(size: 11))
+                            .toggleStyle(CheckboxToggleStyle())
+                            .disabled(!importer.settings.smartAdjustmentsEnabled)
+                    }
+                }
+                
                 // Metadata
                 COToolSection("Metadata", toolID: "ImportMetadata") {
                     VStack(alignment: .leading, spacing: 8) {
@@ -231,12 +319,32 @@ struct ImportSettingsSidebar: View {
                     }
                 }
                 
-                // TODO: Add Style / Smart Adjustments pickers once style + AI preset catalogs are wired.
+                // TODO: Match Capture One import "Adjustments" panel for stacking order, opacity, and metadata scopes.
                 
                 Spacer()
             }
             .padding(10)
         }
+    }
+    
+    private struct StyleSection: Identifiable {
+        let id = UUID()
+        let name: String
+        let styles: [COStyle]
+    }
+    
+    private var availableStyles: [COStyle] {
+        styleSections.flatMap { $0.styles }
+    }
+    
+    private var styleSections: [StyleSection] {
+        var sections: [StyleSection] = styleManager.stylePacks.map {
+            StyleSection(name: $0.name, styles: $0.styles)
+        }
+        if !styleManager.userCOStyles.styles.isEmpty {
+            sections.append(StyleSection(name: styleManager.userCOStyles.name, styles: styleManager.userCOStyles.styles))
+        }
+        return sections
     }
 }
 

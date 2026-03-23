@@ -58,6 +58,9 @@ public struct ImportSettings {
     public var styleUUIDs: [String] = []
     
     // Smart Adjustments (AI-002)
+    public var smartAdjustmentsEnabled: Bool = false
+    public var smartExposureEnabled: Bool = true
+    public var smartWhiteBalanceEnabled: Bool = true
     public var smartStyleUUID: String? = nil
     public var smartReferenceVariantUUID: String? = nil
     
