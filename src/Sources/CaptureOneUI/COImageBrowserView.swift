@@ -21,6 +21,7 @@ public struct COImageBrowserView: View {
     @ObservedObject var zoomStore = ImageBrowserZoomLevelStore.shared
     @ObservedObject var commands = AppCommandCenter.shared
     @StateObject private var interactor = ImageBrowserInteractor()
+    @StateObject private var groupingAI = COImageGroupingAI()
     @State private var sortOrder: String = "filename"
     @State private var groupingMode: String = "none"
 
@@ -44,6 +45,52 @@ public struct COImageBrowserView: View {
             return filteredVariantIDs.contains(primary.variantUUID)
         }
     }
+
+    private var orderedImages: [ImageBase] {
+        let images = filteredImages
+        switch sortOrder {
+        case "rating":
+            return images.sorted {
+                let lhsRating = $0.primaryVariant?.rating ?? 0
+                let rhsRating = $1.primaryVariant?.rating ?? 0
+                if lhsRating != rhsRating { return lhsRating > rhsRating }
+                return $0.displayName.lowercased() < $1.displayName.lowercased()
+            }
+        case "colorTag":
+            return images.sorted {
+                let lhsTag = $0.primaryVariant?.colorTag.rawValue ?? 0
+                let rhsTag = $1.primaryVariant?.colorTag.rawValue ?? 0
+                if lhsTag != rhsTag { return lhsTag > rhsTag }
+                return $0.displayName.lowercased() < $1.displayName.lowercased()
+            }
+        case "date":
+            return images.sorted {
+                let lhsDate = $0.captureDate ?? .distantPast
+                let rhsDate = $1.captureDate ?? .distantPast
+                if lhsDate != rhsDate { return lhsDate > rhsDate }
+                return $0.displayName.lowercased() < $1.displayName.lowercased()
+            }
+        default:
+            return images.sorted { $0.displayName.lowercased() < $1.displayName.lowercased() }
+        }
+    }
+
+    private struct BrowserSection: Identifiable {
+        let id = UUID()
+        let title: String
+        let images: [ImageBase]
+    }
+
+    private var groupedSections: [BrowserSection] {
+        switch groupingMode {
+        case "date":
+            return groupByDate(images: orderedImages)
+        case "similarity":
+            return groupBySimilarity(images: orderedImages)
+        default:
+            return [BrowserSection(title: "", images: orderedImages)]
+        }
+    }
     public var body: some View {
         VStack(spacing: 0) {
             browserToolbar
@@ -54,25 +101,33 @@ public struct COImageBrowserView: View {
             Group {
                 switch workspaceManager.activeWorkspace.chromeState.browserMode {
                 case 1: // Filmstrip
-                    COBrowserFilmstripView(
-                        images: filteredImages,
-                        selectedVariant: $selectedVariant,
-                        interactor: interactor,
-                        zoomStore: zoomStore
-                    )
+                    if groupingMode == "none" {
+                        COBrowserFilmstripView(
+                            images: orderedImages,
+                            selectedVariant: $selectedVariant,
+                            interactor: interactor,
+                            zoomStore: zoomStore
+                        )
+                    } else {
+                        groupedFilmstripView(sections: groupedSections)
+                    }
                 case 2: // List
                     COBrowserListView(
-                        images: filteredImages,
+                        images: orderedImages,
                         selectedVariant: $selectedVariant,
                         interactor: interactor
                     )
                 default: // Grid
-                    COBrowserGridView(
-                        images: filteredImages,
-                        selectedVariant: $selectedVariant,
-                        interactor: interactor,
-                        zoomStore: zoomStore
-                    )
+                    if groupingMode == "none" {
+                        COBrowserGridView(
+                            images: orderedImages,
+                            selectedVariant: $selectedVariant,
+                            interactor: interactor,
+                            zoomStore: zoomStore
+                        )
+                    } else {
+                        groupedGridView(sections: groupedSections)
+                    }
                 }
             }
             
@@ -80,8 +135,11 @@ public struct COImageBrowserView: View {
             browserFooter
         }
         .background(CaptureOneTheme.Colors.browserBackground)
-        .onAppear { interactor.updateDataSource(with: browser.dataSource) }
-        .onChange(of: browser.dataSource) { newImages in interactor.updateDataSource(with: newImages) }
+        .onAppear { refreshBrowserState() }
+        .onChange(of: browser.dataSource) { _ in refreshBrowserState() }
+        .onChange(of: sortOrder) { _ in refreshBrowserState() }
+        .onChange(of: groupingMode) { _ in refreshBrowserState() }
+        .onReceive(searchManager.$criteria) { _ in refreshBrowserState() }
         .onChange(of: interactor.selectedVariants) { newSelection in
             commands.updateSelectedVariantsForExport(from: newSelection)
         }
@@ -167,16 +225,16 @@ public struct COImageBrowserView: View {
                 .help("Live Favorites (5-star or Consensus 4+)")
                 
                 // Sort Menu
-                Menu {
-                    Button("Filename") { sortOrder = "filename" }
-                    Button("Rating") { sortOrder = "rating" }
-                    Button("Color Tag") { sortOrder = "colorTag" }
-                    Button("Date") { sortOrder = "date" }
-                } label: {
-                    Image(systemName: "arrow.up.arrow.down")
-                        .font(.system(size: 11))
-                        .foregroundColor(.gray)
-                }
+                    Menu {
+                        Button("Filename") { sortOrder = "filename" }
+                        Button("Rating") { sortOrder = "rating" }
+                        Button("Color Tag") { sortOrder = "colorTag" }
+                        Button("Date") { sortOrder = "date" }
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.system(size: 11))
+                            .foregroundColor(.gray)
+                    }
                 .menuStyle(BorderlessButtonMenuStyle())
                 .frame(width: 24)
                 
@@ -225,9 +283,146 @@ public struct COImageBrowserView: View {
         .background(CaptureOneTheme.Colors.browserBackground)
     }
 
+    // MARK: - Helpers
+    private func refreshBrowserState() {
+        interactor.updateDataSource(with: orderedImages)
+        if groupingMode == "similarity" {
+            let urls = orderedImages.map { URL(fileURLWithPath: $0.path) }
+            groupingAI.performGrouping(urls: urls)
+        } else {
+            groupingAI.groups = []
+        }
+    }
+
+    private func groupByDate(images: [ImageBase]) -> [BrowserSection] {
+        let calendar = Calendar.current
+        var sections: [BrowserSection] = []
+        var buckets: [Date: [ImageBase]] = [:]
+        var order: [Date] = []
+        var undated: [ImageBase] = []
+
+        for image in images {
+            guard let date = image.captureDate else {
+                undated.append(image)
+                continue
+            }
+            let start = calendar.startOfDay(for: date)
+            if buckets[start] == nil {
+                buckets[start] = []
+                order.append(start)
+            }
+            buckets[start, default: []].append(image)
+        }
+
+        order.sort(by: >)
+        for day in order {
+            let title = dateGroupTitle(for: day, calendar: calendar)
+            sections.append(BrowserSection(title: title, images: buckets[day] ?? []))
+        }
+
+        if !undated.isEmpty {
+            sections.append(BrowserSection(title: "Unknown Date", images: undated))
+        }
+
+        return sections
+    }
+
+    private func dateGroupTitle(for day: Date, calendar: Calendar) -> String {
+        if calendar.isDateInToday(day) { return "Today" }
+        if calendar.isDateInYesterday(day) { return "Yesterday" }
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .none
+        return formatter.string(from: day)
+    }
+
+    private func groupBySimilarity(images: [ImageBase]) -> [BrowserSection] {
+        guard !groupingAI.groups.isEmpty else {
+            return [BrowserSection(title: "Grouping…", images: images)]
+        }
+
+        let lookup = Dictionary(uniqueKeysWithValues: images.map { ($0.path, $0) })
+        return groupingAI.groups.map { group in
+            let mapped = group.urls.compactMap { lookup[$0.path] }
+            return BrowserSection(title: group.name, images: mapped)
+        }
+    }
+
+    private func groupedGridView(sections: [BrowserSection]) -> some View {
+        GeometryReader { geometry in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    ForEach(sections) { section in
+                        if !section.title.isEmpty {
+                            Text(section.title)
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(.gray)
+                                .padding(.horizontal, geometry.size.width > 300 ? 20 : 10)
+                        }
+                        LazyVGrid(columns: columns(for: geometry.size.width), spacing: 25) {
+                            ForEach(section.images, id: \.imageUUID) { image in
+                                let isSelected = interactor.selectedVariants.contains(image.primaryVariant?.variantUUID ?? "")
+                                let isPrimary = selectedVariant?.variantUUID == image.primaryVariant?.variantUUID
+
+                                COImageBrowserCell(
+                                    image: image,
+                                    interactor: interactor,
+                                    isSelected: isSelected,
+                                    isPrimary: isPrimary,
+                                    size: CGFloat(zoomStore.thumbnailSize),
+                                    showLabel: workspaceManager.activeWorkspace.chromeState.browserLabelsShown,
+                                    useFullWidth: true,
+                                    onTap: { handleTap(on: image) }
+                                )
+                            }
+                        }
+                        .padding(geometry.size.width > 300 ? 20 : 10)
+                    }
+                }
+            }
+        }
+    }
+
+    private func groupedFilmstripView(sections: [BrowserSection]) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                ForEach(sections) { section in
+                    if !section.title.isEmpty {
+                        Text(section.title)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.gray)
+                            .padding(.horizontal, 12)
+                    }
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        HStack(spacing: 15) {
+                            ForEach(section.images, id: \.imageUUID) { image in
+                                let isSelected = interactor.selectedVariants.contains(image.primaryVariant?.variantUUID ?? "")
+                                let isPrimary = selectedVariant?.variantUUID == image.primaryVariant?.variantUUID
+
+                                COImageBrowserCell(
+                                    image: image,
+                                    interactor: interactor,
+                                    isSelected: isSelected,
+                                    isPrimary: isPrimary,
+                                    size: CGFloat(zoomStore.thumbnailSize),
+                                    showLabel: workspaceManager.activeWorkspace.chromeState.browserLabelsShown,
+                                    onTap: {
+                                        guard let variant = image.primaryVariant else { return }
+                                        interactor.select(variant: variant, isMultiSelect: false, isRangeSelect: false)
+                                        selectedVariant = variant
+                                    }
+                                )
+                            }
+                        }
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 10)
+                    }
+                }
+            }
+        }
+    }
 }
 
-// MARK: - Helpers
 @ViewBuilder
 func colorSquare(for tag: VariantBase.ColorTag, size: CGFloat = 8) -> some View {
     let color = colorForTag(tag)
@@ -664,54 +859,97 @@ struct COImageBrowserCellFooter: View {
     @Binding var editedName: String
     @Binding var showingColorPicker: Bool
     var onTap: (() -> Void)?
+    private static let metadataDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .short
+        formatter.timeStyle = .short
+        return formatter
+    }()
     
     var body: some View {
-        HStack(spacing: 4) {
-            if isEditingName {
-                TextField("", text: $editedName, onCommit: {
-                    image.renameFile(to: editedName)
-                    isEditingName = false
-                })
-                .textFieldStyle(.plain)
-                .font(.system(size: 10))
-                .multilineTextAlignment(.leading)
-                .foregroundColor(.white)
-                .background(Color.blue.opacity(0.3))
-                .frame(maxWidth: useFullWidth ? .infinity : size)
-            } else {
-                Text(image.displayName)
-                    .font(.system(size: 10, weight: isPrimary ? .bold : .regular))
-                    .foregroundColor(isPrimary ? .white : CaptureOneTheme.Colors.textSecondary)
-                    .lineLimit(1)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                if isEditingName {
+                    TextField("", text: $editedName, onCommit: {
+                        image.renameFile(to: editedName)
+                        isEditingName = false
+                    })
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 10))
+                    .multilineTextAlignment(.leading)
+                    .foregroundColor(.white)
+                    .background(Color.blue.opacity(0.3))
                     .frame(maxWidth: useFullWidth ? .infinity : size)
-                    .onTapGesture(count: 2) {
-                        editedName = image.displayName
-                        isEditingName = true
-                    }
-                    .onTapGesture(count: 1) { onTap?() }
-            }
-            
-            Spacer(minLength: 0)
-            
-            Button(action: { showingColorPicker = true }) {
-                colorSquare(for: variant.colorTag)
-                    .padding(4)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .popover(isPresented: $showingColorPicker) {
-                POColorTagPicker(selectedTag: Binding(
-                    get: { variant.colorTag },
-                    set: { newValue in
-                        withAnimation {
-                            variant.colorTag = newValue
+                } else {
+                    Text(image.displayName)
+                        .font(.system(size: 10, weight: isPrimary ? .bold : .regular))
+                        .foregroundColor(isPrimary ? .white : CaptureOneTheme.Colors.textSecondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: useFullWidth ? .infinity : size)
+                        .onTapGesture(count: 2) {
+                            editedName = image.displayName
+                            isEditingName = true
                         }
-                        showingColorPicker = false 
-                    }
-                ))
-                .padding(8)
+                        .onTapGesture(count: 1) { onTap?() }
+                }
+                
+                Spacer(minLength: 0)
+                
+                Button(action: { showingColorPicker = true }) {
+                    colorSquare(for: variant.colorTag)
+                        .padding(4)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $showingColorPicker) {
+                    POColorTagPicker(selectedTag: Binding(
+                        get: { variant.colorTag },
+                        set: { newValue in
+                            withAnimation {
+                                variant.colorTag = newValue
+                            }
+                            showingColorPicker = false 
+                        }
+                    ))
+                    .padding(8)
+                }
+            }
+            
+            if !isEditingName, let metadataLine {
+                Text(metadataLine)
+                    .font(.system(size: 9))
+                    .foregroundColor(CaptureOneTheme.Colors.textSecondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: useFullWidth ? .infinity : size, alignment: .leading)
             }
         }
-        .frame(maxWidth: useFullWidth ? .infinity : size)
+        .frame(maxWidth: useFullWidth ? .infinity : size, alignment: .leading)
+    }
+
+    private var metadataLine: String? {
+        var parts: [String] = []
+        if let date = image.captureDate {
+            parts.append(Self.metadataDateFormatter.string(from: date))
+        }
+        if image.iso > 0 {
+            parts.append("ISO \(image.iso)")
+        }
+        if image.aperture > 0 {
+            parts.append("f/\(String(format: "%.1f", image.aperture))")
+        }
+        if image.shutter > 0 {
+            parts.append(formatShutter(image.shutter))
+        }
+        guard !parts.isEmpty else { return nil }
+        return parts.joined(separator: " • ")
+    }
+    
+    private func formatShutter(_ val: Double) -> String {
+        if val >= 1.0 {
+            return "\(Int(val))s"
+        } else if val > 0 {
+            return "1/\(Int(1.0/val))s"
+        }
+        return "-"
     }
 }
