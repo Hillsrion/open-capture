@@ -109,6 +109,15 @@ public class POImporter: ObservableObject {
                 }
                 destinationURL = destinationURL.appendingPathComponent(fullFileName)
                 
+                var backupURL: URL?
+                if self.settings.backupType == .customPath, !self.settings.backupCustomPath.isEmpty {
+                    var backupRoot = URL(fileURLWithPath: self.settings.backupCustomPath)
+                    if !subfolderPath.isEmpty {
+                        backupRoot = backupRoot.appendingPathComponent(subfolderPath)
+                    }
+                    backupURL = backupRoot.appendingPathComponent(fullFileName)
+                }
+                
                 do {
                     if FileManager.default.fileExists(atPath: destinationURL.path) {
                         switch self.settings.duplicateHandling {
@@ -134,6 +143,21 @@ public class POImporter: ObservableObject {
                             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                         }
                         try FileManager.default.copyItem(at: url, to: destinationURL)
+                    }
+                    
+                    if let backupURL {
+                        let backupDirectory = backupURL.deletingLastPathComponent()
+                        if !FileManager.default.fileExists(atPath: backupDirectory.path) {
+                            try FileManager.default.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
+                        }
+                        if FileManager.default.fileExists(atPath: backupURL.path) {
+                            if self.settings.duplicateHandling == .rename {
+                                let uniqueBackup = self.uniqueURL(for: backupURL)
+                                try FileManager.default.copyItem(at: url, to: uniqueBackup)
+                            }
+                        } else {
+                            try FileManager.default.copyItem(at: url, to: backupURL)
+                        }
                     }
                     
                     // Task 4: Integrate DataCore registration

@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import AppCoreShared
 
 /// Reconstructed high-fidelity Import Dialog (CORE-007 / UI-008).
@@ -86,6 +87,9 @@ struct ImportSettingsSidebar: View {
                         
                         Toggle("Include Subfolders", isOn: $importer.settings.includeSubfolders)
                             .font(.system(size: 11))
+                            .onChange(of: importer.settings.includeSubfolders) { _ in
+                                importer.rescanSource()
+                            }
                     }
                 }
                 
@@ -99,6 +103,31 @@ struct ImportSettingsSidebar: View {
                         }
                         .pickerStyle(MenuPickerStyle())
                         .font(.system(size: 11))
+                        
+                        if importer.settings.destinationFolderType == .customFolder {
+                            HStack(spacing: 6) {
+                                TextField("Destination", text: $importer.settings.destinationCustomPath)
+                                    .textFieldStyle(PlainTextFieldStyle())
+                                    .padding(4)
+                                    .background(Color.black.opacity(0.2))
+                                Button("Choose") {
+                                    let panel = NSOpenPanel()
+                                    panel.canChooseDirectories = true
+                                    panel.canChooseFiles = false
+                                    panel.allowsMultipleSelection = false
+                                    panel.prompt = "Choose"
+                                    if panel.runModal() == .OK, let url = panel.url {
+                                        importer.settings.destinationCustomPath = url.path
+                                    }
+                                }
+                                .buttonStyle(PlainButtonStyle())
+                            }
+                        }
+                        
+                        TextField("Subfolder Tokens", text: $importer.settings.destinationSubfolderTokens)
+                            .textFieldStyle(PlainTextFieldStyle())
+                            .padding(4)
+                            .background(Color.black.opacity(0.2))
                     }
                 }
                 
@@ -112,6 +141,14 @@ struct ImportSettingsSidebar: View {
                         Text("Example: \(importer.settings.namingFormat)")
                             .font(.system(size: 10))
                             .foregroundColor(.gray)
+                        
+                        Picker("Duplicate Handling", selection: $importer.settings.duplicateHandling) {
+                            ForEach(ImportSettings.DuplicateHandling.allCases) { option in
+                                Text(option.displayName).tag(option)
+                            }
+                        }
+                        .pickerStyle(MenuPickerStyle())
+                        .font(.system(size: 11))
                     }
                 }
                 
@@ -138,12 +175,63 @@ struct ImportSettingsSidebar: View {
                             .font(.system(size: 11))
                         Toggle("Unpack EIP", isOn: $importer.settings.alwaysUnpackEIP)
                             .font(.system(size: 11))
+                        
+                        Divider().background(Color.white.opacity(0.05))
+                        
+                        Toggle("Include RAW", isOn: $importer.settings.includeRAW)
+                            .font(.system(size: 11))
+                        Toggle("Include JPEG", isOn: $importer.settings.includeJPEG)
+                            .font(.system(size: 11))
+                        Toggle("Include TIFF", isOn: $importer.settings.includeTIFF)
+                            .font(.system(size: 11))
+                        Toggle("Include Video", isOn: $importer.settings.includeVideo)
+                            .font(.system(size: 11))
+                        .onChange(of: importer.settings.includeRAW) { _ in importer.rescanSource() }
+                        .onChange(of: importer.settings.includeJPEG) { _ in importer.rescanSource() }
+                        .onChange(of: importer.settings.includeTIFF) { _ in importer.rescanSource() }
+                        .onChange(of: importer.settings.includeVideo) { _ in importer.rescanSource() }
+                        
+                        Divider().background(Color.white.opacity(0.05))
+                        
                         Toggle("Eject on Completion", isOn: .constant(false)) // Mock for UI
                             .font(.system(size: 11))
                         Toggle("Open Cull View on Completion", isOn: .constant(false)) // Mock for UI
                             .font(.system(size: 11))
                     }
                 }
+                
+                COToolSection("Backup", toolID: "ImportBackup") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Picker("", selection: $importer.settings.backupType) {
+                            Text("None").tag(ImportSettings.BackupType.none)
+                            Text("Choose Folder...").tag(ImportSettings.BackupType.customPath)
+                        }
+                        .pickerStyle(MenuPickerStyle())
+                        .font(.system(size: 11))
+                        
+                        if importer.settings.backupType == .customPath {
+                            HStack(spacing: 6) {
+                                TextField("Backup Location", text: $importer.settings.backupCustomPath)
+                                    .textFieldStyle(PlainTextFieldStyle())
+                                    .padding(4)
+                                    .background(Color.black.opacity(0.2))
+                                Button("Choose") {
+                                    let panel = NSOpenPanel()
+                                    panel.canChooseDirectories = true
+                                    panel.canChooseFiles = false
+                                    panel.allowsMultipleSelection = false
+                                    panel.prompt = "Choose"
+                                    if panel.runModal() == .OK, let url = panel.url {
+                                        importer.settings.backupCustomPath = url.path
+                                    }
+                                }
+                                .buttonStyle(PlainButtonStyle())
+                            }
+                        }
+                    }
+                }
+                
+                // TODO: Add Style / Smart Adjustments pickers once style + AI preset catalogs are wired.
                 
                 Spacer()
             }
@@ -160,58 +248,129 @@ struct ImportGridView: View {
         GridItem(.adaptive(minimum: 120, maximum: 120), spacing: 10)
     ]
     
+    @State private var lastPickedIndex: Int? = nil
+    @FocusState private var isGridFocused: Bool
+    
     var body: some View {
-        VStack(spacing: 0) {
-            // Action Bar (Pick All / Unpick All)
-            HStack {
-                Button("Pick All") {
-                    importer.pickedState.selectAll(importer.discoveredURLs)
-                }
-                .buttonStyle(PlainButtonStyle())
-                .font(.system(size: 11))
-                
-                Button("Unpick All") {
-                    importer.pickedState.clear()
-                }
-                .buttonStyle(PlainButtonStyle())
-                .font(.system(size: 11))
-                
-                Spacer()
-                
-                Text("\(importer.pickedState.count) selected")
+        GeometryReader { geometry in
+            VStack(spacing: 0) {
+                // Action Bar (Pick All / Unpick All)
+                HStack {
+                    Button("Pick All") {
+                        importer.pickedState.selectAll(importer.discoveredURLs)
+                    }
+                    .buttonStyle(PlainButtonStyle())
                     .font(.system(size: 11))
-                    .foregroundColor(.gray)
-            }
-            .padding(10)
-            .background(CaptureOneTheme.Colors.panelBackground)
-            
-            Divider().background(Color.black)
-            
-            ScrollView {
-                // TODO: Add keyboard navigation (arrows) and shift-range selection parity with the original NSCollectionView.
-                if importer.discoveredURLs.isEmpty {
-                    VStack {
-                        Spacer()
-                        Text("No images found in source.")
-                            .foregroundColor(.gray)
-                        Spacer()
+                    
+                    Button("Unpick All") {
+                        importer.pickedState.clear()
                     }
-                    .frame(maxWidth: .infinity, minHeight: 400)
-                } else {
-                    LazyVGrid(columns: columns, spacing: 10) {
-                        ForEach(importer.discoveredURLs, id: \.self) { url in
-                            ImportThumbnailCell(
-                                url: url,
-                                pickedState: importer.pickedState,
-                                selectedURL: importer.selectedURL,
-                                onSelect: { importer.select($0) }
-                            )
-                        }
-                    }
-                    .padding(15)
+                    .buttonStyle(PlainButtonStyle())
+                    .font(.system(size: 11))
+                    
+                    Spacer()
+                    
+                    Text("\(importer.pickedState.count) selected")
+                        .font(.system(size: 11))
+                        .foregroundColor(.gray)
                 }
+                .padding(10)
+                .background(CaptureOneTheme.Colors.panelBackground)
+                
+                Divider().background(Color.black)
+                
+                ScrollView {
+                    if importer.discoveredURLs.isEmpty {
+                        VStack {
+                            Spacer()
+                            Text("No images found in source.")
+                                .foregroundColor(.gray)
+                            Spacer()
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 400)
+                    } else {
+                        LazyVGrid(columns: columns, spacing: 10) {
+                            ForEach(importer.discoveredURLs, id: \.self) { url in
+                                ImportThumbnailCell(
+                                    url: url,
+                                    pickedState: importer.pickedState,
+                                    selectedURL: importer.selectedURL,
+                                    onSelect: { handleSelect(url: $0, modifiers: NSEvent.modifierFlags) }
+                                )
+                            }
+                        }
+                        .padding(15)
+                    }
+                }
+                .focusable(true)
+                .focused($isGridFocused)
+                .onMoveCommand { direction in
+                    handleMove(direction: direction, columns: columnsCount(for: geometry.size.width))
+                }
+                .onAppear { isGridFocused = true }
             }
         }
+    }
+    
+    private func columnsCount(for width: CGFloat) -> Int {
+        let itemWidth: CGFloat = 120
+        let spacing: CGFloat = 10
+        let padding: CGFloat = 30
+        let available = max(0, width - padding)
+        return max(1, Int(floor((available + spacing) / (itemWidth + spacing))))
+    }
+    
+    private func handleSelect(url: URL, modifiers: NSEvent.ModifierFlags) {
+        guard let index = importer.discoveredURLs.firstIndex(of: url) else {
+            importer.select(url)
+            return
+        }
+        
+        if modifiers.contains(.shift), let last = lastPickedIndex {
+            let range = min(last, index)...max(last, index)
+            let urls = importer.discoveredURLs[range]
+            for item in urls {
+                importer.pickedState.setPicked(true, for: item)
+            }
+        } else if modifiers.contains(.command) {
+            importer.pickedState.togglePicked(for: url)
+            lastPickedIndex = index
+        } else {
+            lastPickedIndex = index
+        }
+        
+        importer.select(url)
+    }
+    
+    private func handleMove(direction: MoveCommandDirection, columns: Int) {
+        guard !importer.discoveredURLs.isEmpty else { return }
+        let currentIndex = importer.selectedURL.flatMap { importer.discoveredURLs.firstIndex(of: $0) } ?? 0
+        var nextIndex = currentIndex
+        
+        switch direction {
+        case .left:
+            nextIndex = max(0, currentIndex - 1)
+        case .right:
+            nextIndex = min(importer.discoveredURLs.count - 1, currentIndex + 1)
+        case .up:
+            nextIndex = max(0, currentIndex - columns)
+        case .down:
+            nextIndex = min(importer.discoveredURLs.count - 1, currentIndex + columns)
+        default:
+            break
+        }
+        
+        let nextURL = importer.discoveredURLs[nextIndex]
+        let modifiers = NSEvent.modifierFlags
+        if modifiers.contains(.shift), let last = lastPickedIndex {
+            let range = min(last, nextIndex)...max(last, nextIndex)
+            let urls = importer.discoveredURLs[range]
+            for item in urls {
+                importer.pickedState.setPicked(true, for: item)
+            }
+        }
+        importer.select(nextURL)
+        lastPickedIndex = nextIndex
     }
 }
 
@@ -344,7 +503,8 @@ public struct ImportSourceBrowser: View {
                             name: sourceURL.lastPathComponent,
                             icon: "folder.fill",
                             level: 0,
-                            isSelected: true
+                            isSelected: true,
+                            onSelect: { importer.scanSource(url: sourceURL) }
                         )
 
                         // Show immediate subfolders if Include Subfolders is on
@@ -354,7 +514,8 @@ public struct ImportSourceBrowser: View {
                                     name: sub.lastPathComponent,
                                     icon: "folder",
                                     level: 1,
-                                    isSelected: false
+                                    isSelected: false,
+                                    onSelect: { importer.scanSource(url: sub) }
                                 )
                             }
                         }
@@ -388,6 +549,7 @@ private struct ImportFolderRow: View {
     let icon: String
     let level: Int
     let isSelected: Bool
+    let onSelect: () -> Void
 
     var body: some View {
         HStack(spacing: 4) {
@@ -403,6 +565,7 @@ private struct ImportFolderRow: View {
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(isSelected ? Color.white.opacity(0.08) : Color.clear)
+        .onTapGesture { onSelect() }
     }
 }
 
