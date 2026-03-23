@@ -17,6 +17,7 @@ public class POImporter: ObservableObject {
     @Published public private(set) var status: ImportStatus = .idle
     @Published public var discoveredURLs: [URL] = []
     @Published public private(set) var sourceURL: URL?
+    @Published public var selectedURL: URL?
     
     private let scanner = ImportSourceScanner()
     @Published public var settings = ImportSettings()
@@ -36,6 +37,7 @@ public class POImporter: ObservableObject {
             DispatchQueue.main.async {
                 self.discoveredURLs = urls
                 self.pickedState.selectAll(urls)
+                self.restoreSelection(from: urls)
                 self.status = .idle
             }
         }
@@ -44,6 +46,14 @@ public class POImporter: ObservableObject {
     public func rescanSource() {
         guard let url = sourceURL else { return }
         scanSource(url: url)
+    }
+
+    public func select(_ url: URL?) {
+        guard let url else {
+            selectedURL = nil
+            return
+        }
+        selectedURL = normalized(url)
     }
     
     /// Starts the import process for picked items.
@@ -194,5 +204,18 @@ public class POImporter: ObservableObject {
         }
 
         return candidate
+    }
+
+    private func restoreSelection(from urls: [URL]) {
+        if let selectedURL,
+           let match = urls.first(where: { normalized($0) == selectedURL }) {
+            self.selectedURL = normalized(match)
+            return
+        }
+        self.selectedURL = urls.first.map(normalized)
+    }
+
+    private func normalized(_ url: URL) -> URL {
+        url.resolvingSymlinksInPath().standardizedFileURL
     }
 }

@@ -116,10 +116,7 @@ struct ImportFileInfoToolView: View {
     @State private var info = FileInfo()
 
     private var selectedURL: URL? {
-        if let picked = importer.discoveredURLs.first(where: { importer.pickedState.isPicked($0) }) {
-            return picked
-        }
-        return importer.discoveredURLs.first
+        importer.selectedURL ?? importer.discoveredURLs.first
     }
 
     private var selectionKey: String {

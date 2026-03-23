@@ -188,6 +188,7 @@ struct ImportGridView: View {
             Divider().background(Color.black)
             
             ScrollView {
+                // TODO: Add keyboard navigation (arrows) and shift-range selection parity with the original NSCollectionView.
                 if importer.discoveredURLs.isEmpty {
                     VStack {
                         Spacer()
@@ -199,7 +200,12 @@ struct ImportGridView: View {
                 } else {
                     LazyVGrid(columns: columns, spacing: 10) {
                         ForEach(importer.discoveredURLs, id: \.self) { url in
-                            ImportThumbnailCell(url: url, pickedState: importer.pickedState)
+                            ImportThumbnailCell(
+                                url: url,
+                                pickedState: importer.pickedState,
+                                selectedURL: importer.selectedURL,
+                                onSelect: { importer.select($0) }
+                            )
                         }
                     }
                     .padding(15)
@@ -213,10 +219,14 @@ struct ImportGridView: View {
 public struct ImportThumbnailCell: View {
     public let url: URL
     @ObservedObject public var pickedState: ImporterPickedState
+    public let selectedURL: URL?
+    public let onSelect: (URL) -> Void
     
-    public init(url: URL, pickedState: ImporterPickedState) {
+    public init(url: URL, pickedState: ImporterPickedState, selectedURL: URL?, onSelect: @escaping (URL) -> Void) {
         self.url = url
         self.pickedState = pickedState
+        self.selectedURL = selectedURL
+        self.onSelect = onSelect
     }
     
     public var body: some View {
@@ -225,6 +235,10 @@ public struct ImportThumbnailCell: View {
                 Rectangle()
                     .fill(Color.gray.opacity(0.2))
                     .aspectRatio(1.0, contentMode: .fit)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(isSelected ? CaptureOneTheme.Colors.activeHighlight : Color.clear, lineWidth: 2)
+                    )
                 
                 // Pick checkbox
                 Image(systemName: pickedState.isPicked(url) ? "checkmark.square.fill" : "square")
@@ -232,7 +246,11 @@ public struct ImportThumbnailCell: View {
                     .padding(4)
                     .onTapGesture {
                         pickedState.togglePicked(for: url)
+                        onSelect(url)
                     }
+            }
+            .onTapGesture {
+                onSelect(url)
             }
             
             Text(url.lastPathComponent)
@@ -241,6 +259,12 @@ public struct ImportThumbnailCell: View {
                 .padding(.top, 2)
         }
         .frame(width: 120)
+    }
+
+    private var isSelected: Bool {
+        guard let selectedURL else { return false }
+        return selectedURL.resolvingSymlinksInPath().standardizedFileURL
+            == url.resolvingSymlinksInPath().standardizedFileURL
     }
 }
 
@@ -412,4 +436,3 @@ struct ImportFileInfoStrip: View {
         }
     }
 }
-
