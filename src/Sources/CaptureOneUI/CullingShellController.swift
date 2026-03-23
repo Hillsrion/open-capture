@@ -105,7 +105,7 @@ fileprivate struct CullViewRootView: View {
         .onAppear {
             // Sync with AppCommandCenter initially if needed or use standalone
             cullController.isGroupingEnabled = commands.isGroupingEnabled
-            cullController.similarityThreshold = commands.groupSimilarity
+            cullController.groupingInterval = commands.timeBasedGroupingInterval
             cullController.showFaceFocus = commands.showCullingFaceFocus
             
             // Mock loading variants
@@ -116,8 +116,8 @@ fileprivate struct CullViewRootView: View {
         .onChange(of: cullController.isGroupingEnabled) { newValue in
             commands.isGroupingEnabled = newValue
         }
-        .onChange(of: cullController.similarityThreshold) { newValue in
-            commands.groupSimilarity = newValue
+        .onChange(of: cullController.groupingInterval) { newValue in
+            commands.timeBasedGroupingInterval = newValue
         }
         .onChange(of: cullController.showFaceFocus) { newValue in
             commands.showCullingFaceFocus = newValue
@@ -127,9 +127,9 @@ fileprivate struct CullViewRootView: View {
                 cullController.isGroupingEnabled = newValue
             }
         }
-        .onChange(of: commands.groupSimilarity) { newValue in
-            if cullController.similarityThreshold != newValue {
-                cullController.similarityThreshold = newValue
+        .onChange(of: commands.timeBasedGroupingInterval) { newValue in
+            if cullController.groupingInterval != newValue {
+                cullController.groupingInterval = newValue
             }
         }
         .onChange(of: commands.showCullingFaceFocus) { newValue in
@@ -154,10 +154,14 @@ fileprivate struct CullViewRootView: View {
             
             if cullController.isGroupingEnabled {
                 HStack(spacing: 8) {
-                    Text("Similarity").font(.system(size: 11))
-                    Slider(value: $cullController.similarityThreshold, in: 0...1)
-                        .frame(width: 150)
-                        .accentColor(CaptureOneTheme.Colors.activeHighlight)
+                    Text("Interval").font(.system(size: 11))
+                    Picker("", selection: $cullController.groupingInterval) {
+                        ForEach(TimeBasedGroupingInterval.allCases) { interval in
+                            Text(interval.displayName).tag(interval)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(width: 120)
                 }
             }
             

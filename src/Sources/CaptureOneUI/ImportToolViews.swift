@@ -285,7 +285,7 @@ struct TimeBasedGroupingToolView: View {
     @ObservedObject private var commands = AppCommandCenter.shared
     @ObservedObject private var workspaceManager = COWorkspaceManager.shared
 
-    @State private var groupingInterval = "Auto"
+    @State private var groupingInterval: TimeBasedGroupingInterval = .auto
     @State private var showTimeline = true
     @State private var isRestoring = true
 
@@ -311,21 +311,12 @@ struct TimeBasedGroupingToolView: View {
                     .foregroundColor(.gray)
                 Spacer()
                 Picker("", selection: $groupingInterval) {
-                    Text("Auto").tag("Auto")
-                    Text("1 Hour").tag("1 Hour")
-                    Text("1 Day").tag("1 Day")
-                    Text("1 Week").tag("1 Week")
+                    ForEach(TimeBasedGroupingInterval.allCases) { interval in
+                        Text(interval.displayName).tag(interval)
+                    }
                 }
                 .pickerStyle(.menu)
                 .frame(width: 100)
-            }
-
-            HStack {
-                Text("Similarity")
-                    .font(.system(size: 11))
-                    .foregroundColor(.gray)
-                Slider(value: $commands.groupSimilarity, in: 0...1)
-                    .accentColor(CaptureOneTheme.Colors.activeHighlight)
             }
 
             Toggle("Show Timeline", isOn: $showTimeline)
@@ -347,17 +338,30 @@ struct TimeBasedGroupingToolView: View {
         .onAppear(perform: restoreState)
         .onChange(of: groupingInterval) { _ in persistState() }
         .onChange(of: showTimeline) { _ in persistState() }
+        .onChange(of: commands.timeBasedGroupingInterval) { newValue in
+            if groupingInterval != newValue {
+                groupingInterval = newValue
+            }
+        }
     }
 
     private func restoreState() {
-        groupingInterval = workspaceManager.toolStateValue(toolID: toolID, key: "groupingInterval") ?? "Auto"
+        if let raw = workspaceManager.toolStateValue(toolID: toolID, key: "groupingInterval"),
+           let rawValue = Int(raw),
+           let interval = TimeBasedGroupingInterval(rawValue: rawValue) {
+            groupingInterval = interval
+        } else {
+            groupingInterval = commands.timeBasedGroupingInterval
+        }
         showTimeline = workspaceManager.toolStateValue(toolID: toolID, key: "showTimeline").map { $0 == "true" } ?? true
+        commands.timeBasedGroupingInterval = groupingInterval
         isRestoring = false
     }
 
     private func persistState() {
         guard !isRestoring else { return }
-        workspaceManager.setToolStateValue(groupingInterval, toolID: toolID, key: "groupingInterval")
+        workspaceManager.setToolStateValue(String(groupingInterval.rawValue), toolID: toolID, key: "groupingInterval")
+        commands.timeBasedGroupingInterval = groupingInterval
         workspaceManager.setToolStateValue(String(showTimeline), toolID: toolID, key: "showTimeline")
     }
 }

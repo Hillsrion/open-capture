@@ -19,6 +19,7 @@ public struct CullGroup: Identifiable {
     public var variants: [VariantBase]
 }
 
+/// Legacy similarity grouping placeholder retained for future AI grouping parity.
 public class COSimilarityGroupingEngine {
     public static let shared = COSimilarityGroupingEngine()
     
@@ -43,7 +44,7 @@ public class COCullViewController: ObservableObject {
     @Published public var isGroupingEnabled: Bool = false {
         didSet { updateGroups() }
     }
-    @Published public var similarityThreshold: Double = 0.5 {
+    @Published public var groupingInterval: TimeBasedGroupingInterval = .auto {
         didSet { updateGroups() }
     }
     @Published public var showFaceFocus: Bool = true
@@ -51,7 +52,7 @@ public class COCullViewController: ObservableObject {
     @Published public var selectedGroup: CullGroup?
     @Published public var allVariants: [VariantBase] = []
     
-    public let groupingEngine = COSimilarityGroupingEngine.shared
+    public let groupingEngine = TimeBasedGroupingEngine.shared
     
     public init() {}
     
@@ -62,7 +63,7 @@ public class COCullViewController: ObservableObject {
     
     private func updateGroups() {
         if isGroupingEnabled {
-            groups = groupingEngine.group(variants: allVariants, similarity: similarityThreshold)
+            groups = groupingEngine.group(variants: allVariants, interval: groupingInterval)
             if !groups.contains(where: { $0.id == selectedGroup?.id }) {
                 selectedGroup = groups.first
             }

@@ -1,6 +1,7 @@
 import Foundation
 import ImageCore
 import AppKit
+import ImageIO
 
 /// Reconstructed Base class for Image entities in AppCoreShared.
 /// Based on version 16.5.9.7 metadata.
@@ -12,6 +13,14 @@ public class ImageBase: BaseObject, ICImageMetadataProvider, SmartSelectionImage
     @Published public var path: String
     @Published public var displayName: String
     @Published public var imageFileName: String
+    private var cachedCaptureDate: Date?
+
+    public var captureDate: Date? {
+        if let cached = cachedCaptureDate { return cached }
+        let date = Self.extractCaptureDate(from: path)
+        cachedCaptureDate = date
+        return date
+    }
 
     // MARK: - Images (UI-204)
     public var previewImage: NSImage? {
@@ -48,6 +57,7 @@ public class ImageBase: BaseObject, ICImageMetadataProvider, SmartSelectionImage
                 self.path = newURL.path
                 self.displayName = newName
                 self.imageFileName = newFileName
+                self.cachedCaptureDate = nil
                 
                 NotificationCenter.default.post(name: .DCImageNameDidChange, object: nil, userInfo: [
                     "uuid": self.imageUUID,
@@ -143,4 +153,44 @@ public class ImageBase: BaseObject, ICImageMetadataProvider, SmartSelectionImage
         if count <= 0 { return [] }
         return [Float](repeating: 0.5, count: count)
     }
+
+    private static func extractCaptureDate(from path: String) -> Date? {
+        let url = URL(fileURLWithPath: path)
+
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] {
+            if let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any],
+               let dateString = (exif[kCGImagePropertyExifDateTimeOriginal as String] as? String)
+                ?? (exif[kCGImagePropertyExifDateTimeDigitized as String] as? String) {
+                if let date = exifDateFormatter.date(from: dateString) {
+                    return date
+                }
+            }
+
+            if let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any],
+               let dateString = tiff[kCGImagePropertyTIFFDateTime as String] as? String,
+               let date = exifDateFormatter.date(from: dateString) {
+                return date
+            }
+        }
+
+        if let attributes = try? FileManager.default.attributesOfItem(atPath: path) {
+            if let created = attributes[.creationDate] as? Date {
+                return created
+            }
+            if let modified = attributes[.contentModificationDate] as? Date {
+                return modified
+            }
+        }
+
+        return nil
+    }
+
+    private static let exifDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone.current
+        return formatter
+    }()
 }

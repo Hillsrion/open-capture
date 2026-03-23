@@ -49,7 +49,9 @@ public final class AppCommandCenter: ObservableObject {
     
     // Cull View State (WS-103)
     @Published public var isGroupingEnabled: Bool = false
+    // Legacy similarity slider (kept for future AI-based grouping parity).
     @Published public var groupSimilarity: Double = 0.5
+    @Published public var timeBasedGroupingInterval: TimeBasedGroupingInterval = .auto
     @Published public var showCullingFaceFocus: Bool = true
     
     // Adjustments Clipboard State (Migrated to COAdjustmentsClipboardController)
