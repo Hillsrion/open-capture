@@ -211,6 +211,8 @@ struct OptionsPaneView: View {
             
             Toggle("Pack as EIP", isOn: $controller.importer.settings.alwaysPackAsEIP)
             Toggle("Unpack EIP", isOn: $controller.importer.settings.alwaysUnpackEIP)
+            Toggle("Eject on Completion", isOn: $controller.importer.settings.ejectSourceOnCompletion)
+            Toggle("Open Cull View on Completion", isOn: $controller.importer.settings.openCullViewOnCompletion)
             
             Divider().background(Color.gray.opacity(0.3))
             
@@ -267,14 +269,24 @@ struct GroupedImportGridView: View {
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 120, maximum: 120), spacing: 10)], spacing: 10) {
                                     ForEach(group.urls, id: \.self) { url in
                                         if #available(macOS 14.0, *) {
-                                            ImportThumbnailCell(url: url, pickedState: controller.importer.pickedState)
+                                            ImportThumbnailCell(
+                                                url: url,
+                                                pickedState: controller.importer.pickedState,
+                                                selectedURL: controller.importer.selectedURL,
+                                                onSelect: { controller.importer.select($0) }
+                                            )
                                                 .focusable()
                                                 .onKeyPress(.space) {
                                                     controller.togglePick(for: url)
                                                     return .handled
                                                 }
                                         } else {
-                                            ImportThumbnailCell(url: url, pickedState: controller.importer.pickedState)
+                                            ImportThumbnailCell(
+                                                url: url,
+                                                pickedState: controller.importer.pickedState,
+                                                selectedURL: controller.importer.selectedURL,
+                                                onSelect: { controller.importer.select($0) }
+                                            )
                                                 .onTapGesture {
                                                     controller.togglePick(for: url)
                                                 }

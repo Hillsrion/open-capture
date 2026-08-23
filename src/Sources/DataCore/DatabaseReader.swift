@@ -105,6 +105,78 @@ public class DatabaseReader {
         sqlite3_finalize(statement)
         return settings
     }
+
+    /// Reads the complete default-layer payload for a variant using the real database columns.
+    /// This keeps newly imported Browser objects in sync without maintaining a second key list.
+    public func fetchDefaultLayerSettings(uuid: String) throws -> [String: Any] {
+        let query = """
+            SELECT L.* FROM ZVARIANTLAYER L
+            JOIN ZVARIANT V ON V.ZDEFAULTLAYER = L.Z_PK
+            WHERE V.ZVARIANTUUID = ? LIMIT 1;
+        """
+        return try fetchDictionary(query: query, textParameter: uuid)
+    }
+
+    /// Reads the metadata linked to the default layer of a variant.
+    public func fetchVariantMetadata(uuid: String) throws -> [String: Any] {
+        let query = """
+            SELECT M.* FROM ZVARIANTMETADATA M
+            JOIN ZVARIANTLAYER L ON L.ZMETADATA = M.Z_PK
+            JOIN ZVARIANT V ON V.ZDEFAULTLAYER = L.Z_PK
+            WHERE V.ZVARIANTUUID = ? LIMIT 1;
+        """
+        return try fetchDictionary(query: query, textParameter: uuid)
+    }
+
+    private func fetchDictionary(query: String, textParameter: String) throws -> [String: Any] {
+        guard let db else {
+            throw NSError(domain: "DataCore", code: 3, userInfo: [NSLocalizedDescriptionKey: "No database is open."])
+        }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK, let statement else {
+            throw NSError(
+                domain: "DataCore",
+                code: 24,
+                userInfo: [NSLocalizedDescriptionKey: String(cString: sqlite3_errmsg(db))]
+            )
+        }
+        defer { sqlite3_finalize(statement) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        sqlite3_bind_text(statement, 1, (textParameter as NSString).utf8String, -1, transient)
+
+        let result = sqlite3_step(statement)
+        guard result == SQLITE_ROW else {
+            if result == SQLITE_DONE { return [:] }
+            throw NSError(
+                domain: "DataCore",
+                code: 24,
+                userInfo: [NSLocalizedDescriptionKey: String(cString: sqlite3_errmsg(db))]
+            )
+        }
+
+        var values: [String: Any] = [:]
+        for index in 0..<sqlite3_column_count(statement) {
+            guard let rawName = sqlite3_column_name(statement, index) else { continue }
+            let name = String(cString: rawName)
+            switch sqlite3_column_type(statement, index) {
+            case SQLITE_INTEGER:
+                values[name] = Int(sqlite3_column_int64(statement, index))
+            case SQLITE_FLOAT:
+                values[name] = sqlite3_column_double(statement, index)
+            case SQLITE_TEXT:
+                if let text = sqlite3_column_text(statement, index) {
+                    values[name] = String(cString: text)
+                }
+            case SQLITE_BLOB:
+                if let bytes = sqlite3_column_blob(statement, index) {
+                    values[name] = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, index)))
+                }
+            default:
+                break
+            }
+        }
+        return values
+    }
     
     /// Reconstructed logic for fetching session metadata from ZDOCUMENTCONTENT.
     public func fetchSessionInfo() throws -> [String: Any] {

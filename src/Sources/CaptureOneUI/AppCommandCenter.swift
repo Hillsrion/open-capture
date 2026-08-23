@@ -77,8 +77,56 @@ public final class AppCommandCenter: ObservableObject {
 
     private let adjustmentController = AdjustmentToolController.shared
     private let workspaceManager = COWorkspaceManager.shared
+    private var importObservers: [NSObjectProtocol] = []
 
-    private init() {}
+    private init() {
+        observeImporterResults()
+    }
+
+    private func observeImporterResults() {
+        let assetObserver = NotificationCenter.default.addObserver(
+            forName: .POImporterDidImportAsset,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let asset = notification.object as? ImportedAsset else { return }
+            MainActor.assumeIsolated {
+                self?.appendImportedAsset(asset)
+            }
+        }
+        let completionObserver = NotificationCenter.default.addObserver(
+            forName: .POImporterDidComplete,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard notification.userInfo?["openCullView"] as? Bool == true else { return }
+            MainActor.assumeIsolated {
+                self?.openCullingWindow()
+            }
+        }
+        importObservers = [assetObserver, completionObserver]
+    }
+
+    private func appendImportedAsset(_ asset: ImportedAsset) {
+        guard !browser.dataSource.contains(where: { $0.imageUUID == asset.imageUUID }) else { return }
+
+        let context = documentContext ?? session?.managedObjectContext ?? ObjectContext()
+        let image = ImageBase(imageUUID: asset.imageUUID, path: asset.fileURL.path, context: context)
+        image.isInsideCatalog = DataCoreManager.shared.documentType == 1
+        image.isPacked = asset.fileURL.pathExtension.lowercased() == "eip"
+
+        let variant = VariantBase(variantUUID: asset.variantUUID, image: image, context: context)
+        var properties = (try? DataCoreManager.shared.reader().fetchDefaultLayerSettings(uuid: asset.variantUUID)) ?? [:]
+        let metadata = (try? DataCoreManager.shared.reader().fetchVariantMetadata(uuid: asset.variantUUID)) ?? [:]
+        properties["ZRATING"] = metadata["ZBASIC_RATING"] ?? 0
+        properties["ZCOLOR_TAG"] = metadata["ZCOLOR_TAG_INDEX"] ?? 0
+        variant.mcVariant = MCVariant(dictionary: properties)
+        variant.isModified = (properties["ZSTYLEUUID"] != nil) || (properties["ZEXPOSURE"] != nil)
+        image.variants = [variant]
+
+        browser.dataSource.append(image)
+        adjustmentController.currentVariant = variant
+    }
 
     private func syncBrushToolSelection(for toolID: String) {
         guard let toolType = BrushSettingsManager.cursorToolType(for: toolID) else { return }

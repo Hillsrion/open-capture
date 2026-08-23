@@ -94,7 +94,7 @@ public final class COWindowManager {
         window.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0)
         
         // In a real flow, these would be bound to the document
-        let browser = CImageBrowser()
+        let browser = AppCommandCenter.shared.browser
         let adjustmentController = AdjustmentToolController.shared
         let recipeManager = OutputRecipeManager.shared
         let batchQueue = BatchQueue()

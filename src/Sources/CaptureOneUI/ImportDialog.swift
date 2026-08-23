@@ -328,9 +328,9 @@ struct ImportSettingsSidebar: View {
                         
                         Divider().background(Color.white.opacity(0.05))
                         
-                        Toggle("Eject on Completion", isOn: .constant(false)) // Mock for UI
+                        Toggle("Eject on Completion", isOn: $importer.settings.ejectSourceOnCompletion)
                             .font(.system(size: 11))
-                        Toggle("Open Cull View on Completion", isOn: .constant(false)) // Mock for UI
+                        Toggle("Open Cull View on Completion", isOn: $importer.settings.openCullViewOnCompletion)
                             .font(.system(size: 11))
                     }
                 }
@@ -365,8 +365,6 @@ struct ImportSettingsSidebar: View {
                         }
                     }
                 }
-                
-                // TODO: Wire adjustments stacking order/opacity/metadata scopes into import-time style + smart adjustment application.
                 
                 Spacer()
             }
@@ -546,13 +544,23 @@ public struct ImportThumbnailCell: View {
     public var body: some View {
         VStack {
             ZStack(alignment: .topLeading) {
-                Rectangle()
-                    .fill(Color.gray.opacity(0.2))
-                    .aspectRatio(1.0, contentMode: .fit)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4)
-                            .stroke(isSelected ? CaptureOneTheme.Colors.activeHighlight : Color.clear, lineWidth: 2)
-                    )
+                Group {
+                    if let image = NSImage(contentsOf: url) {
+                        Image(nsImage: image)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Rectangle()
+                            .fill(Color.gray.opacity(0.2))
+                            .overlay(Image(systemName: "photo").foregroundColor(.gray))
+                    }
+                }
+                .aspectRatio(1.0, contentMode: .fit)
+                .clipped()
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(isSelected ? CaptureOneTheme.Colors.activeHighlight : Color.clear, lineWidth: 2)
+                )
                 
                 // Pick checkbox
                 Image(systemName: pickedState.isPicked(url) ? "checkmark.square.fill" : "square")
@@ -603,12 +611,25 @@ public struct ImportBottomBar: View {
                 Text("Imported \(count) images.")
                     .font(.system(size: 11))
                     .foregroundColor(.green)
+            } else if case .cancelled(let count) = importer.status {
+                Text("Import cancelled after \(count) images.")
+                    .font(.system(size: 11))
+                    .foregroundColor(.orange)
+            } else if case .failed(let error) = importer.status {
+                Text(error.localizedDescription)
+                    .font(.system(size: 11))
+                    .foregroundColor(.red)
+                    .lineLimit(2)
             }
             
             Spacer()
             
             Button("Cancel") {
-                dismiss()
+                if case .importing = importer.status {
+                    importer.cancelImport()
+                } else {
+                    dismiss()
+                }
             }
             .buttonStyle(PlainButtonStyle())
             .padding(.horizontal, 10)
@@ -623,10 +644,15 @@ public struct ImportBottomBar: View {
                     .cornerRadius(4)
             }
             .buttonStyle(PlainButtonStyle())
-            .disabled(importer.pickedState.count == 0)
+            .disabled(importer.pickedState.count == 0 || isImporting)
         }
         .padding(15)
         .background(CaptureOneTheme.Colors.panelBackground)
+    }
+
+    private var isImporting: Bool {
+        if case .importing = importer.status { return true }
+        return false
     }
 }
 

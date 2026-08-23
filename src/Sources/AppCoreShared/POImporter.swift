@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import DataCore
 import ImageCore
 import ImageIO
@@ -197,6 +198,17 @@ public class POImporter: ObservableObject {
 
                     print("[POImporter] Imported and Registered \(destinationURL.lastPathComponent)")
                     importedCount += 1
+                    let importedAsset = ImportedAsset(
+                        imageUUID: imageUUID,
+                        variantUUID: variantUUID,
+                        fileURL: destinationURL
+                    )
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(
+                            name: .POImporterDidImportAsset,
+                            object: importedAsset
+                        )
+                    }
                 } catch {
                     firstError = firstError ?? error
                     if let destination = createdDestinationURL {
@@ -213,6 +225,17 @@ public class POImporter: ObservableObject {
                     self.status = .importing(progress: progress)
                 }
             }
+
+            if importedCount > 0,
+               importSettings.ejectSourceOnCompletion,
+               !self.isCancellationRequested,
+               let sourceURL = self.sourceURL {
+                do {
+                    try self.ejectSourceVolume(containing: sourceURL)
+                } catch {
+                    print("[POImporter] Imported successfully but could not eject source: \(error.localizedDescription)")
+                }
+            }
             
             DispatchQueue.main.async {
                 if self.isCancellationRequested {
@@ -221,6 +244,13 @@ public class POImporter: ObservableObject {
                     self.status = .failed(error: firstError)
                 } else {
                     self.status = .completed(importedCount: importedCount)
+                }
+                if importedCount > 0, !self.isCancellationRequested {
+                    NotificationCenter.default.post(
+                        name: .POImporterDidComplete,
+                        object: self,
+                        userInfo: ["openCullView": importSettings.openCullViewOnCompletion]
+                    )
                 }
             }
         }
@@ -268,6 +298,12 @@ public class POImporter: ObservableObject {
         formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
         return formatter
     }()
+
+    private func ejectSourceVolume(containing sourceURL: URL) throws {
+        let values = try sourceURL.resourceValues(forKeys: [.volumeURLKey, .volumeIsRemovableKey])
+        guard values.volumeIsRemovable == true, let volumeURL = values.volume else { return }
+        try NSWorkspace.shared.unmountAndEjectDevice(at: volumeURL)
+    }
 
     private func uniqueURL(for destinationURL: URL) -> URL {
         let directory = destinationURL.deletingLastPathComponent()

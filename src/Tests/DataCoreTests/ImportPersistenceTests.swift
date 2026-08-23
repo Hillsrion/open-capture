@@ -232,6 +232,27 @@ final class ImportPersistenceTests: XCTestCase {
         XCTAssertEqual(try scalarInt("SELECT COUNT(*) FROM ZVARIANTMETADATA;"), 0)
     }
 
+    func testReaderHydratesImportedLayerAndMetadataForBrowser() throws {
+        let (writer, variantUUID) = try makeVariant()
+        try writer.applyStyleAdjustments(
+            variantUUID: variantUUID,
+            adjustments: ["ZEXPOSURE": 0.75, "ZSTYLEUUID": "style-id"]
+        )
+        try writer.applyVariantMetadataOverrides(
+            variantUUID: variantUUID,
+            metadata: ["ZBASIC_RATING": 5, "ZCOLOR_TAG_INDEX": 3]
+        )
+
+        let reader = DatabaseReader(database: database)
+        let layer = try reader.fetchDefaultLayerSettings(uuid: variantUUID)
+        let metadata = try reader.fetchVariantMetadata(uuid: variantUUID)
+
+        XCTAssertEqual(layer["ZEXPOSURE"] as? Double, 0.75)
+        XCTAssertEqual(layer["ZSTYLEUUID"] as? String, "style-id")
+        XCTAssertEqual(metadata["ZBASIC_RATING"] as? Int, 5)
+        XCTAssertEqual(metadata["ZCOLOR_TAG_INDEX"] as? Int, 3)
+    }
+
     private func makeVariant() throws -> (DatabaseWriter, String) {
         let writer = DatabaseWriter(database: database)
         let imagePK = try writer.registerImportedImage(

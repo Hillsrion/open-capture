@@ -10,6 +10,19 @@ public struct ImportMetadata {
     public init() {}
 }
 
+/// Identity and physical location of an asset committed by the importer.
+public struct ImportedAsset {
+    public let imageUUID: String
+    public let variantUUID: String
+    public let fileURL: URL
+
+    public init(imageUUID: String, variantUUID: String, fileURL: URL) {
+        self.imageUUID = imageUUID
+        self.variantUUID = variantUUID
+        self.fileURL = fileURL
+    }
+}
+
 /// Reconstructed Data Model for Import Settings.
 public struct ImportSettings {
     public enum DestinationFolderType: Int {
@@ -101,6 +114,10 @@ public struct ImportSettings {
     // EIP Settings (CORE-006)
     public var alwaysUnpackEIP: Bool = false
     public var alwaysPackAsEIP: Bool = false
+
+    // After Import
+    public var ejectSourceOnCompletion: Bool = false
+    public var openCullViewOnCompletion: Bool = false
     
     public var metadata: ImportMetadata = ImportMetadata()
     
@@ -110,6 +127,11 @@ public struct ImportSettings {
         get { duplicateHandling == .skip }
         set { duplicateHandling = newValue ? .skip : .`import` }
     }
+}
+
+extension Notification.Name {
+    public static let POImporterDidImportAsset = Notification.Name("POImporterDidImportAssetNotification")
+    public static let POImporterDidComplete = Notification.Name("POImporterDidCompleteNotification")
 }
 
 /// Reconstructed state tracker for items selected for import.
