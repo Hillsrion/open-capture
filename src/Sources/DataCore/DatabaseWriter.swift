@@ -168,8 +168,7 @@ public class DatabaseWriter {
         )
     }
 
-    /// Applies style adjustments to the default layer of a variant.
-    /// TODO: Extend to cover full adjustment vocabulary (curves, levels, ICC, etc) and style stack metadata.
+    /// Applies the adjustment vocabulary currently represented by the reconstructed layer schema.
     public func applyStyleAdjustments(variantUUID: String, adjustments: [String: Any]) throws {
         guard let defaultLayerPK = try fetchDefaultLayerPK(variantUUID: variantUUID) else { return }
         
@@ -302,7 +301,10 @@ public class DatabaseWriter {
             "ZERASERAIRBRUSH",
             "ZERASERUSEPENPRESSURE",
             "ZERASERAUTOMASK",
-            "ZLAYERSELECTPOINT"
+            "ZLAYERSELECTPOINT",
+            "ZSTYLEUUID",
+            "ZSTYLESOURCE",
+            "ZSTYLEMODIFIED"
         ]
         
         let filtered = adjustments.filter { supportedKeys.contains($0.key) }
