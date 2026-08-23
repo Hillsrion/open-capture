@@ -171,24 +171,25 @@ static float3 applyColorBalance(float3 rgb, ComputeLUTParams params) {
     rgb = applyRegionAdjustment(rgb, shadowWeight, params.shadow);
     rgb = applyRegionAdjustment(rgb, midtoneWeight, params.midtone);
     rgb = applyRegionAdjustment(rgb, highlightWeight, params.highlight);
-    rgb = applyRegionAdjustment(rgb, 1.0, params.master); // Master applies to all
     
     return rgb;
 }
 
-static float sampleCurve(texture1d<float, access::sample> tex, float value) {
-    constexpr sampler s(address::clamp_to_edge, filter::linear);
-    return tex.sample(s, value).r;
+static float sampleCurve(texture1d<float, access::read> tex, float value) {
+    float position = clamp(value, 0.0f, 1.0f) * float(tex.get_width() - 1);
+    uint lower = uint(floor(position));
+    uint upper = min(lower + 1, tex.get_width() - 1);
+    return mix(tex.read(lower).r, tex.read(upper).r, position - float(lower));
 }
 
 kernel void compute_3d_lut(
     texture3d<float, access::write> outTexture [[texture(0)]],
     constant ComputeLUTParams &params [[buffer(0)]],
-    texture1d<float, access::sample> curveX [[texture(1)]],
-    texture1d<float, access::sample> curveL [[texture(2)]],
-    texture1d<float, access::sample> curveR [[texture(3)]],
-    texture1d<float, access::sample> curveG [[texture(4)]],
-    texture1d<float, access::sample> curveB [[texture(5)]],
+    texture1d<float, access::read> curveX [[texture(1)]],
+    texture1d<float, access::read> curveL [[texture(2)]],
+    texture1d<float, access::read> curveR [[texture(3)]],
+    texture1d<float, access::read> curveG [[texture(4)]],
+    texture1d<float, access::read> curveB [[texture(5)]],
     uint3 gid [[thread_position_in_grid]]
 ) {
     if (gid.x >= outTexture.get_width() || gid.y >= outTexture.get_height() || gid.z >= outTexture.get_depth()) {
@@ -197,18 +198,12 @@ kernel void compute_3d_lut(
     
     float3 rgb = float3(gid) / float3(outTexture.get_width() - 1, outTexture.get_height() - 1, outTexture.get_depth() - 1);
     
-    // 1. Exposure
-    rgb *= pow(2.0, params.exposure);
-    
-    // 2. Contrast & Brightness
-    float contrastMultiplier = 1.0 + (params.contrast / 50.0);
-    float brightnessOffset = params.brightness / 100.0;
-    rgb = (rgb - 0.5) * contrastMultiplier + 0.5 + brightnessOffset;
-    
-    // 3. Color Balance
+    // Exposure, contrast, brightness and saturation are separate pipeline
+    // operations. This LUT mirrors ColorLUTBuilder and only folds the
+    // color-balance, curve and advanced-color stages.
     rgb = applyColorBalance(rgb, params);
     
-    // 4. Curves
+    // Curves
     rgb.r = sampleCurve(curveX, rgb.r);
     rgb.g = sampleCurve(curveX, rgb.g);
     rgb.b = sampleCurve(curveX, rgb.b);
@@ -225,13 +220,8 @@ kernel void compute_3d_lut(
     rgb.g = sampleCurve(curveG, rgb.g);
     rgb.b = sampleCurve(curveB, rgb.b);
     
-    // 4.5 Color Corrections
+    // Color Corrections
     rgb = applyColorCorrections(rgb, params);
-    
-    // 5. Saturation
-    float satMultiplier = 1.0 + (params.saturation / 100.0);
-    luma = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
-    rgb = luma + (rgb - luma) * satMultiplier;
     
     outTexture.write(float4(clamp(rgb, 0.0, 1.0), 1.0), gid);
 }
