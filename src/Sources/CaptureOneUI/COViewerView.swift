@@ -308,7 +308,10 @@ public struct COViewerView: View {
                     let tool = commands.selectedCursorToolID
                     if tool == "DrawMagicBrush" || tool == "EraseMagicBrush" {
                         if let variant = adjustmentController.currentVariant {
-                            COMagicBrushController.shared.handleMouseUp(to: variant)
+                            COMagicBrushController.shared.handleMouseUp(
+                                to: variant,
+                                isErasing: tool == "EraseMagicBrush"
+                            )
                         }
                         dragStartOrigin = nil
                     }

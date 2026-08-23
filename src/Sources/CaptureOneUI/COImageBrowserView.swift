@@ -363,7 +363,7 @@ public struct COImageBrowserView: View {
                                 .foregroundColor(.gray)
                                 .padding(.horizontal, geometry.size.width > 300 ? 20 : 10)
                         }
-                        LazyVGrid(columns: columns(for: geometry.size.width), spacing: 25) {
+                        LazyVGrid(columns: groupedColumns(for: geometry.size.width), spacing: 25) {
                             ForEach(section.images, id: \.imageUUID) { image in
                                 let isSelected = interactor.selectedVariants.contains(image.primaryVariant?.variantUUID ?? "")
                                 let isPrimary = selectedVariant?.variantUUID == image.primaryVariant?.variantUUID
@@ -376,7 +376,7 @@ public struct COImageBrowserView: View {
                                     size: CGFloat(zoomStore.thumbnailSize),
                                     showLabel: workspaceManager.activeWorkspace.chromeState.browserLabelsShown,
                                     useFullWidth: true,
-                                    onTap: { handleTap(on: image) }
+                                    onTap: { handleGroupedTap(on: image) }
                                 )
                             }
                         }
@@ -424,6 +424,25 @@ public struct COImageBrowserView: View {
                 }
             }
         }
+    }
+
+    private func groupedColumns(for width: CGFloat) -> [GridItem] {
+        let spacing: CGFloat = 15
+        let padding: CGFloat = width > 300 ? 20 : 10
+        let availableWidth = width - (padding * 2)
+        let itemSize = CGFloat(zoomStore.thumbnailSize)
+        let count = max(1, Int(floor((availableWidth + spacing) / (itemSize + spacing))))
+        return Array(repeating: GridItem(.flexible(), spacing: spacing), count: count)
+    }
+
+    private func handleGroupedTap(on image: ImageBase) {
+        guard let variant = image.primaryVariant else { return }
+        interactor.select(
+            variant: variant,
+            isMultiSelect: NSEvent.modifierFlags.contains(.command),
+            isRangeSelect: NSEvent.modifierFlags.contains(.shift)
+        )
+        selectedVariant = variant
     }
 }
 

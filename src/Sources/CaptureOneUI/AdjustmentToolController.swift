@@ -41,9 +41,9 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         didSet {
             BrushSettingsManager.shared.activeVariant = currentVariant
             refreshToolValues()
-            if let toolType = BrushSettingsManager.cursorToolType(for: AppCommandCenter.shared.selectedCursorToolID) {
-                _ = BrushSettingsManager.shared.appropriateLayerForCursorTool(toolType)
-            }
+            _ = BrushSettingsManager.shared.appropriateLayerForCursorTool(
+                BrushSettingsManager.shared.activeBrushTool
+            )
         }
     }
     private var cancellables = Set<AnyCancellable>()

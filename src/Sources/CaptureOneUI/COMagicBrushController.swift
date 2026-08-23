@@ -42,14 +42,13 @@ public class COMagicBrushController: ObservableObject {
     }
     
     /// Handle mouse up to finalize the mask.
-    public func handleMouseUp(to variant: VariantBase) {
+    public func handleMouseUp(to variant: VariantBase, isErasing: Bool) {
         guard isInteracting, let preview = currentSelectionPreview else { return }
         
         print("[MagicBrush] Finalizing mask for variant: \(variant.variantUUID)")
         
         // Finalize the mask and apply to the variant's active layer
         if let activeLayer = variant.activeLayer as? VariantMagicBrushLayer {
-            let isErasing = AppCommandCenter.shared.selectedCursorToolID == "EraseMagicBrush"
             if isErasing, let existing = activeLayer.mask {
                 activeLayer.mask = COMaskCompositionEngine.combine(mask1: existing, mask2: preview, operation: .subtract)
             } else {
