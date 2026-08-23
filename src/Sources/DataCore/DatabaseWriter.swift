@@ -641,6 +641,21 @@ public class DatabaseWriter {
         sqlite3_finalize(statement)
     }
 
+    /// Creates a keyword, optionally nested below another keyword.
+    public func createKeyword(uuid: String, name: String, parentPK: Int?) throws {
+        let query = "INSERT INTO ZKEYWORD (ZUUID, ZNAME, ZPARENT) VALUES (?, ?, ?);"
+        let statement = try prepare(query, code: 23)
+        defer { sqlite3_finalize(statement) }
+        bindText(uuid, to: statement, at: 1)
+        bindText(name, to: statement, at: 2)
+        if let parentPK {
+            sqlite3_bind_int64(statement, 3, sqlite3_int64(parentPK))
+        } else {
+            sqlite3_bind_null(statement, 3)
+        }
+        try executeDone(statement, code: 23)
+    }
+
     /// Reconstructed logic for updating a smart album's predicate
     public func updateSmartAlbumPredicate(uuid: String, predicateSQL: String) throws {
         let query = "UPDATE ZCOLLECTION SET ZPREDICATE = ? WHERE ZUUID = ?;"
