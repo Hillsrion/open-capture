@@ -35,18 +35,53 @@ public final class DefaultWorkspacePresetLoader {
     }
 
     private func plistURL() throws -> URL {
-        // Now using proper SPM module bundle
-        if let bundled = Bundle.module.url(forResource: "Default", withExtension: "plist", subdirectory: "Resources/Workspaces") {
-            return bundled
-        }
-        if let bundled = Bundle.module.url(forResource: "Default", withExtension: "plist", subdirectory: "Workspaces") {
-            return bundled
-        }
-        if let bundled = Bundle.module.url(forResource: "Default", withExtension: "plist") {
-            return bundled
+        let sourceFileURL = URL(fileURLWithPath: #filePath)
+        let sourceRootURL = sourceFileURL
+            .deletingLastPathComponent() // AppCoreShared
+            .deletingLastPathComponent() // Sources
+            .deletingLastPathComponent() // src
+        let repositoryRootURL = sourceRootURL.deletingLastPathComponent()
+
+        // Several Capture One editions ship a Default.plist. Only the complete
+        // workspace preset contains the decompiled Organize-based session layout.
+        let candidates = [
+            Bundle.main.url(forResource: "Default", withExtension: "plist", subdirectory: "Workspaces"),
+            Bundle.main.url(forResource: "Default", withExtension: "plist", subdirectory: "Resources/Workspaces"),
+            sourceRootURL.appendingPathComponent("Contents/Resources/Workspaces/Default.plist"),
+            repositoryRootURL.appendingPathComponent("Capture One.app/Contents/Resources/Workspaces/Default.plist"),
+            Bundle.module.url(forResource: "Default", withExtension: "plist", subdirectory: "Resources/Workspaces"),
+            Bundle.module.url(forResource: "Default", withExtension: "plist", subdirectory: "Workspaces"),
+            Bundle.module.url(forResource: "Default", withExtension: "plist")
+        ].compactMap { $0 }
+
+        if let fullPresetURL = candidates.first(where: isFullWorkspacePreset) {
+            return fullPresetURL
         }
 
         throw WorkspacePresetError.missingPlist
+    }
+
+    private func isFullWorkspacePreset(at url: URL) -> Bool {
+        guard
+            let data = try? Data(contentsOf: url),
+            let root = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+            let sessionTools = root[WorkspaceWindowKind.session.toolsKey ?? ""] as? [String: Any],
+            let tabs = sessionTools["tabConfiguration"] as? [String]
+        else {
+            return false
+        }
+
+        return tabs == [
+            "OrganizeToolTab",
+            "CaptureToolTab",
+            "LensToolTab",
+            "SettingsToolTab",
+            "ExposureToolTab",
+            "DetailsToolTab"
+        ]
+            && root[WorkspaceWindowKind.viewer.chromeKey] != nil
+            && root[WorkspaceWindowKind.livePreview.chromeKey] != nil
+            && root[WorkspaceWindowKind.culling.toolsKey ?? ""] != nil
     }
 
     private func parseChromeState(for windowKind: WorkspaceWindowKind, root: [String: Any]) -> WorkspaceChromeState {
@@ -111,11 +146,43 @@ public final class DefaultWorkspacePresetLoader {
     private func parseToolConfigurations(rawPalette: Any?) -> [ToolConfiguration] {
         if let toolIDs = rawPalette as? [String] {
             return toolIDs.map { ToolConfiguration(id: $0) }
-        } else if let paletteArray = rawPalette as? [Any],
-                  let toolIDs = paletteArray.first as? [String] {
-            return toolIDs.map { ToolConfiguration(id: $0) }
         }
-        return []
+
+        guard
+            let paletteArray = rawPalette as? [Any],
+            let toolIDs = paletteArray.first as? [String]
+        else {
+            return []
+        }
+
+        let collapsedIndices = Set((paletteArray[safe: 1] as? [Int]) ?? [])
+        let rawStates = (paletteArray[safe: 2] as? [[String: Any]]) ?? []
+
+        return toolIDs.enumerated().map { index, toolID in
+            let rawState = rawStates[safe: index] ?? [:]
+            let sizeOption = integerValue(rawState["sizeOption"])
+            let state = rawState.reduce(into: [String: WorkspaceStoredValue]()) { values, entry in
+                guard entry.key != "sizeOption", let value = WorkspaceStoredValue(any: entry.value) else {
+                    return
+                }
+                values[entry.key] = value
+            }
+
+            return ToolConfiguration(
+                id: toolID,
+                isCollapsed: collapsedIndices.contains(index),
+                sizeOption: sizeOption,
+                state: state
+            )
+        }
+    }
+
+    private func integerValue(_ value: Any?) -> Int? {
+        if let value = value as? Int { return value }
+        if let value = value as? Double { return Int(value) }
+        if let value = value as? Float { return Int(value) }
+        if let value = value as? NSNumber { return value.intValue }
+        return nil
     }
 
     private func paletteInfo(for id: String) -> (String, String) {
@@ -148,6 +215,12 @@ public final class DefaultWorkspacePresetLoader {
         if let val = dict[key] as? Float { return Double(val) }
         if let val = dict[key] as? Int { return Double(val) }
         return nil
+    }
+}
+
+private extension Array {
+    subscript(safe index: Index) -> Element? {
+        indices.contains(index) ? self[index] : nil
     }
 }
 

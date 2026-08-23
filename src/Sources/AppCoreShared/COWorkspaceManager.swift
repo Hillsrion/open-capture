@@ -264,7 +264,15 @@ public class COWorkspaceManager: ObservableObject, Codable {
     }
 
     public static func createWorkspace(windowKind: WorkspaceWindowKind, name: String? = nil) -> Workspace {
-        return fallbackWorkspace(windowKind: windowKind, name: name ?? "Default")
+        let workspaceName = name ?? "Default"
+        if let workspace = try? DefaultWorkspacePresetLoader().makeWorkspace(
+            windowKind: windowKind,
+            name: workspaceName
+        ) {
+            return workspace
+        }
+        // Keep startup resilient when an installed bundle is missing its preset resource.
+        return fallbackWorkspace(windowKind: windowKind, name: workspaceName)
     }
 
     public static func createSimplifiedWorkspace() -> Workspace {
