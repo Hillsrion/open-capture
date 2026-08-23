@@ -6,13 +6,25 @@ import Combine
 public class KeywordEntry: Identifiable, Codable, ObservableObject {
     public let id: String
     @Published public var name: String
-    public var parent: KeywordEntry?
+    public weak var parent: KeywordEntry? {
+        didSet {
+            storedParentID = parent?.id
+        }
+    }
     @Published public var children: [KeywordEntry]? = nil
-    
+
+    private var storedParentID: String?
+
+    /// Remains available after decoding, before the manager has re-linked the parent object.
+    public var parentID: String? {
+        parent?.id ?? storedParentID
+    }
+
     public init(id: String = UUID().uuidString, name: String, parent: KeywordEntry? = nil) {
         self.id = id
         self.name = name
         self.parent = parent
+        self.storedParentID = parent?.id
     }
     
     /// Returns the full hierarchical path string.
@@ -33,14 +45,15 @@ public class KeywordEntry: Identifiable, Codable, ObservableObject {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
         try container.encode(name, forKey: .name)
-        try container.encode(parent?.id, forKey: .parentID)
+        try container.encodeIfPresent(parentID, forKey: .parentID)
     }
     
     required public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)
-        parent = nil // Parent must be re-linked by the manager during hydration
+        parent = nil
+        storedParentID = try container.decodeIfPresent(String.self, forKey: .parentID)
     }
 }
 
@@ -48,29 +61,54 @@ public class KeywordEntry: Identifiable, Codable, ObservableObject {
 /// Mimics _TtC13AppCoreShared21KeywordLibraryManager.
 public class KeywordLibrary: ObservableObject {
     @Published public var rootKeywords: [KeywordEntry] = []
-    
+
     public init() {}
-    
+
+    /// Adds a root or child keyword, returning an existing sibling with the same name when present.
+    @discardableResult
+    public func addKeyword(name: String, parent: KeywordEntry? = nil) -> KeywordEntry {
+        let siblings = parent?.children ?? rootKeywords
+        if let existing = siblings.first(where: { $0.name == name }) {
+            return existing
+        }
+
+        let keyword = KeywordEntry(name: name, parent: parent)
+        if let parent {
+            if parent.children == nil {
+                parent.children = []
+            }
+            parent.children?.append(keyword)
+        } else {
+            rootKeywords.append(keyword)
+        }
+        return keyword
+    }
+
+    public func children(of keyword: KeywordEntry) -> [KeywordEntry] {
+        keyword.children ?? []
+    }
+
+    public func keyword(withID id: String) -> KeywordEntry? {
+        var pending = rootKeywords
+        while let candidate = pending.popLast() {
+            if candidate.id == id {
+                return candidate
+            }
+            pending.append(contentsOf: candidate.children ?? [])
+        }
+        return nil
+    }
+
     /// Adds a keyword at a specific path (ex: "Places/France/Paris")
     public func addKeyword(at path: String) {
-        let components = path.components(separatedBy: CharacterSet(charactersIn: ">|/")).map { $0.trimmingCharacters(in: .whitespaces) }
-        var currentLevel: [KeywordEntry] = rootKeywords
-        var lastParent: KeywordEntry? = nil
-        
+        let components = path
+            .components(separatedBy: CharacterSet(charactersIn: ">|/"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        var lastParent: KeywordEntry?
+
         for component in components {
-            let currentChildren = lastParent?.children ?? rootKeywords
-            if let existing = currentChildren.first(where: { $0.name == component }) {
-                lastParent = existing
-            } else {
-                let newKeyword = KeywordEntry(name: component, parent: lastParent)
-                if let parent = lastParent {
-                    if parent.children == nil { parent.children = [] }
-                    parent.children?.append(newKeyword)
-                } else {
-                    rootKeywords.append(newKeyword)
-                }
-                lastParent = newKeyword
-            }
+            lastParent = addKeyword(name: component, parent: lastParent)
         }
     }
     

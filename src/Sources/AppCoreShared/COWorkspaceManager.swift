@@ -2,7 +2,6 @@ import Foundation
 import Combine
 
 /// Reconstructed manager for workspace presets and persistence (WS-101).
-@MainActor
 public class COWorkspaceManager: ObservableObject, Codable {
     public static let shared = COWorkspaceManager()
     public static var persistenceDirectoryOverride: URL?
@@ -346,3 +345,6 @@ public class COWorkspaceLayout: Codable {
         self.manager = manager
     }
 }
+
+/// Backward-compatible name retained for callers and tests predating the `CO` prefix.
+public typealias WorkspaceManager = COWorkspaceManager
