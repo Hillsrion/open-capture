@@ -30,6 +30,9 @@ public final class EIPManager {
     }
 
     /// Packs a RAW image and optional Capture One settings/profile files into a flat EIP ZIP archive.
+    /// TODO(original parity): add the proprietary LCC/mask payload taxonomy once real packages
+    /// containing those entries are available; the public reconstruction currently preserves RAW,
+    /// `.cos`, ICC and the minimal manifest required by its own reader.
     public func packToEIP(rawURL: URL, settingsURL: URL?, iccURL: URL?, outputURL: URL) throws {
         try validateInputFile(rawURL, expectedExtensions: Self.rawExtensions, role: "RAW")
         if let settingsURL {
@@ -113,6 +116,8 @@ public final class EIPManager {
     }
 
     /// Replaces the existing .cos payload, or inserts one if the EIP did not contain settings.
+    /// TODO(original parity): the EIP framework updates an archive entry in place; this safe
+    /// reconstruction rewrites the complete ZIP because Foundation exposes no equivalent API.
     public func updateSettings(in eipURL: URL, newSettingsURL: URL) throws {
         try validateInputFile(newSettingsURL, expectedExtensions: ["cos"], role: "settings")
 

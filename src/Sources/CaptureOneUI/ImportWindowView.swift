@@ -61,7 +61,7 @@ public struct ImportWindowView: View {
         .frame(minWidth: 1100, minHeight: 700)
         .foregroundColor(.white)
         .onAppear {
-            // Auto-scan if a source URL is already set in importer (mock)
+            // Resume scanning when the window is opened for a preselected source.
             if let url = controller.importer.sourceURL {
                 controller.scanSource(url: url)
             }

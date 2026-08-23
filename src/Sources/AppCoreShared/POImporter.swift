@@ -183,6 +183,9 @@ public class POImporter: ObservableObject {
                     }
 
                     if isEIP, importSettings.alwaysUnpackEIP, let extractionDirectory {
+                        // TODO(original parity): decode the proprietary `.cos` payload into the
+                        // imported variant graph once representative Capture One sidecars are
+                        // available. Until then it is preserved byte-for-byte beside the RAW.
                         let auxiliaryFiles = try FileManager.default.contentsOfDirectory(
                             at: extractionDirectory,
                             includingPropertiesForKeys: [.isRegularFileKey],
