@@ -7,6 +7,8 @@ public class ImportSourceScanner {
         "arw", "cr2", "cr3", "nef", "nrw", "orf", "raf", "rw2", "pef", "dng" // RAW
     ]
 
+    public static let eipExtensions: Set<String> = ["eip"]
+
     public static let jpegExtensions: Set<String> = [
         "jpg", "jpeg", "png", "heif", "heic"
     ]
@@ -36,6 +38,10 @@ public class ImportSourceScanner {
         }
         
         for case let fileURL as URL in enumerator {
+            guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey]),
+                  values.isRegularFile == true else {
+                continue
+            }
             let pathExtension = fileURL.pathExtension.lowercased()
             if isExtensionAllowed(pathExtension, settings: settings) {
                 results.append(fileURL)
@@ -45,8 +51,15 @@ public class ImportSourceScanner {
         return results
     }
 
+    /// Compatibility entry point for callers that accept the default import filters.
+    public func scan(url: URL, includeSubfolders: Bool) -> [URL] {
+        scan(url: url, includeSubfolders: includeSubfolders, settings: ImportSettings())
+    }
+
     private func isExtensionAllowed(_ ext: String, settings: ImportSettings) -> Bool {
-        if settings.includeRAW && ImportSourceScanner.rawExtensions.contains(ext) {
+        if settings.includeRAW
+            && (ImportSourceScanner.rawExtensions.contains(ext)
+                || ImportSourceScanner.eipExtensions.contains(ext)) {
             return true
         }
         if settings.includeJPEG && ImportSourceScanner.jpegExtensions.contains(ext) {

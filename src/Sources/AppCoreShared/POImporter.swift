@@ -68,6 +68,7 @@ public class POImporter: ObservableObject {
         }
         guard !itemsToImport.isEmpty else { return }
         let importSettings = settings
+        let importSourceURL = sourceURL
         setCancellationRequested(false)
         status = .importing(progress: 0.0)
         
@@ -100,11 +101,36 @@ public class POImporter: ObservableObject {
                 
                 let subfolderPath = evaluator.evaluate(format: importSettings.destinationSubfolderTokens, context: context)
                 let newFileName = evaluator.evaluate(format: importSettings.namingFormat, context: context)
-                let finalExtension = isEIP ? "eip" : url.pathExtension
-                let fullFileName = "\(newFileName).\(finalExtension)"
-                
-                var createdDestinationURL: URL?
+                var createdDestinationURLs: [URL] = []
+                var extractionDirectory: URL?
                 do {
+                    if isEIP, !EIPManager.shared.isEIP(at: url) {
+                        throw NSError(
+                            domain: "POImporter",
+                            code: 3,
+                            userInfo: [NSLocalizedDescriptionKey: "\(url.lastPathComponent) is not a valid EIP archive."]
+                        )
+                    }
+                    let shouldExtractEIP = isEIP
+                        && (importSettings.alwaysUnpackEIP || importSettings.smartAdjustmentsEnabled)
+                    var materialSourceURL = url
+                    if shouldExtractEIP {
+                        let directory = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("capture-one-eip-\(UUID().uuidString)", isDirectory: true)
+                        extractionDirectory = directory
+                        materialSourceURL = try EIPManager.shared.unpackEIP(
+                            at: url,
+                            destinationFolder: directory
+                        )
+                    }
+
+                    let shouldPackAsEIP = importSettings.alwaysPackAsEIP
+                        && ImportSourceScanner.rawExtensions.contains(url.pathExtension.lowercased())
+                    let retainsEIP = isEIP && !importSettings.alwaysUnpackEIP
+                    let finalExtension = (shouldPackAsEIP || retainsEIP)
+                        ? "eip"
+                        : materialSourceURL.pathExtension
+                    let fullFileName = "\(newFileName).\(finalExtension)"
                     var destinationURL = try self.destinationURL(
                         for: url,
                         fileName: fullFileName,
@@ -122,6 +148,9 @@ public class POImporter: ObservableObject {
                             DispatchQueue.main.async {
                                 self.status = .importing(progress: progress)
                             }
+                            if let extractionDirectory {
+                                try? FileManager.default.removeItem(at: extractionDirectory)
+                            }
                             continue
                         case .rename:
                             destinationURL = self.uniqueURL(for: destinationURL)
@@ -132,13 +161,43 @@ public class POImporter: ObservableObject {
                         }
                     }
 
-                    if destinationURL.standardizedFileURL != url.standardizedFileURL {
-                        let directory = destinationURL.deletingLastPathComponent()
-                        if !FileManager.default.fileExists(atPath: directory.path) {
-                            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    let directory = destinationURL.deletingLastPathComponent()
+                    if !FileManager.default.fileExists(atPath: directory.path) {
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    }
+
+                    if shouldPackAsEIP {
+                        try EIPManager.shared.packToEIP(
+                            rawURL: url,
+                            settingsURL: self.settingsSidecarURL(for: url),
+                            iccURL: nil,
+                            outputURL: destinationURL
+                        )
+                        createdDestinationURLs.append(destinationURL)
+                    } else {
+                        let copySourceURL = retainsEIP ? url : materialSourceURL
+                        if destinationURL.standardizedFileURL != copySourceURL.standardizedFileURL {
+                            try FileManager.default.copyItem(at: copySourceURL, to: destinationURL)
+                            createdDestinationURLs.append(destinationURL)
                         }
-                        try FileManager.default.copyItem(at: url, to: destinationURL)
-                        createdDestinationURL = destinationURL
+                    }
+
+                    if isEIP, importSettings.alwaysUnpackEIP, let extractionDirectory {
+                        let auxiliaryFiles = try FileManager.default.contentsOfDirectory(
+                            at: extractionDirectory,
+                            includingPropertiesForKeys: [.isRegularFileKey],
+                            options: [.skipsHiddenFiles]
+                        ).filter {
+                            $0.standardizedFileURL != materialSourceURL.standardizedFileURL
+                                && $0.lastPathComponent.caseInsensitiveCompare("Manifest.xml") != .orderedSame
+                        }
+                        for auxiliaryURL in auxiliaryFiles {
+                            let auxiliaryDestination = self.uniqueURL(
+                                for: directory.appendingPathComponent(auxiliaryURL.lastPathComponent)
+                            )
+                            try FileManager.default.copyItem(at: auxiliaryURL, to: auxiliaryDestination)
+                            createdDestinationURLs.append(auxiliaryDestination)
+                        }
                     }
 
                     if let backupURL = self.backupURL(
@@ -180,14 +239,14 @@ public class POImporter: ObservableObject {
                         switch importSettings.adjustmentsStackingOrder {
                         case .stylesThenSmartAdjustments:
                             try self.applyImportStyles(writer: writer, variantUUID: variantUUID, settings: importSettings)
-                            try self.applyImportSmartAdjustments(writer: writer, variantUUID: variantUUID, imageURL: destinationURL, settings: importSettings)
+                            try self.applyImportSmartAdjustments(writer: writer, variantUUID: variantUUID, imageURL: materialSourceURL, settings: importSettings)
                         case .smartAdjustmentsThenStyles:
-                            try self.applyImportSmartAdjustments(writer: writer, variantUUID: variantUUID, imageURL: destinationURL, settings: importSettings)
+                            try self.applyImportSmartAdjustments(writer: writer, variantUUID: variantUUID, imageURL: materialSourceURL, settings: importSettings)
                             try self.applyImportStyles(writer: writer, variantUUID: variantUUID, settings: importSettings)
                         case .stylesOnly:
                             try self.applyImportStyles(writer: writer, variantUUID: variantUUID, settings: importSettings)
                         case .smartAdjustmentsOnly:
-                            try self.applyImportSmartAdjustments(writer: writer, variantUUID: variantUUID, imageURL: destinationURL, settings: importSettings)
+                            try self.applyImportSmartAdjustments(writer: writer, variantUUID: variantUUID, imageURL: materialSourceURL, settings: importSettings)
                         }
 
                         let metadata = self.importMetadataOverrides(from: importSettings.metadata)
@@ -209,10 +268,16 @@ public class POImporter: ObservableObject {
                             object: importedAsset
                         )
                     }
+                    if let extractionDirectory {
+                        try? FileManager.default.removeItem(at: extractionDirectory)
+                    }
                 } catch {
                     firstError = firstError ?? error
-                    if let destination = createdDestinationURL {
+                    for destination in createdDestinationURLs {
                         try? FileManager.default.removeItem(at: destination)
+                    }
+                    if let extractionDirectory {
+                        try? FileManager.default.removeItem(at: extractionDirectory)
                     }
                     print("[POImporter] Failed to import \(url.lastPathComponent): \(error)")
                 }
@@ -229,7 +294,7 @@ public class POImporter: ObservableObject {
             if importedCount > 0,
                importSettings.ejectSourceOnCompletion,
                !self.isCancellationRequested,
-               let sourceURL = self.sourceURL {
+               let sourceURL = importSourceURL {
                 do {
                     try self.ejectSourceVolume(containing: sourceURL)
                 } catch {
@@ -364,6 +429,14 @@ public class POImporter: ObservableObject {
             root.appendPathComponent(subfolderPath, isDirectory: true)
         }
         return root.appendingPathComponent(fileName)
+    }
+
+    private func settingsSidecarURL(for rawURL: URL) -> URL? {
+        let candidates = [
+            rawURL.deletingPathExtension().appendingPathExtension("cos"),
+            URL(fileURLWithPath: rawURL.path + ".cos")
+        ]
+        return candidates.first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     private func importMetadataOverrides(from metadata: ImportMetadata) -> [String: Any] {
