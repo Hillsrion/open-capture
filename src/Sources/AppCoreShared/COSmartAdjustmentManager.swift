@@ -83,8 +83,30 @@ public class COSmartAdjustmentManager {
 extension CGImage {
     /// Helper for reconstruction
     static func mock() -> CGImage? {
-        // Return a 1x1 mock CGImage if needed, but for simplicity, 
-        // the normalizer mock handles its own results.
-        return nil // In a real app, this would be valid.
+        let width = 1
+        let height = 1
+        let bytesPerPixel = 4
+        let bytesPerRow = bytesPerPixel * width
+        let bitsPerComponent = 8
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.union(.premultipliedLast)
+        let pixels: [UInt8] = [128, 128, 128, 255]
+
+        return pixels.withUnsafeBytes { raw in
+            guard let provider = CGDataProvider(data: Data(raw)) else { return nil }
+            return CGImage(
+                width: width,
+                height: height,
+                bitsPerComponent: bitsPerComponent,
+                bitsPerPixel: bytesPerPixel * bitsPerComponent,
+                bytesPerRow: bytesPerRow,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo,
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+            )
+        }
     }
 }

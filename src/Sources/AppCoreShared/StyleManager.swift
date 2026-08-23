@@ -42,6 +42,19 @@ public class COStyleManager: ObservableObject {
         
         return items
     }
+
+    /// Returns a style by its ID (name).
+    public func style(withID id: String) -> COStyle? {
+        for pack in stylePacks {
+            if let style = pack.styles.first(where: { $0.id == id }) {
+                return style
+            }
+        }
+        if let style = userCOStyles.styles.first(where: { $0.id == id }) {
+            return style
+        }
+        return nil
+    }
     
     /// Applies a style's adjustments to a variant.
     /// This bridges STY-001 to the variant's metadata properties.

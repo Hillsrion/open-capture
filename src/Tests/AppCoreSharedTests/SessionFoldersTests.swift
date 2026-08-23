@@ -53,7 +53,7 @@ class SessionFoldersTests: XCTestCase {
         
         // Register in DB first
         let writer = DataCoreManager.shared.writer()
-        try? writer.registerImportedImage(uuid: image.imageUUID, path: image.path, fileName: image.imageFileName)
+        _ = try? writer.registerImportedImage(uuid: image.imageUUID, path: image.path, fileName: image.imageFileName)
         
         // 2. Move to Selects
         do {

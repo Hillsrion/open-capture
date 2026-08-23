@@ -239,6 +239,53 @@ struct ImportSettingsSidebar: View {
                             .disabled(!importer.settings.smartAdjustmentsEnabled)
                     }
                 }
+
+                COToolSection("Adjustments", toolID: "ImportAdjustments") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Picker("Stacking Order", selection: $importer.settings.adjustmentsStackingOrder) {
+                            ForEach(ImportSettings.AdjustmentsStackingOrder.allCases) { option in
+                                Text(option.displayName).tag(option)
+                            }
+                        }
+                        .pickerStyle(MenuPickerStyle())
+                        .font(.system(size: 11))
+
+                        HStack(spacing: 6) {
+                            Text("Opacity")
+                                .font(.system(size: 11))
+                            Slider(value: $importer.settings.adjustmentsOpacity, in: 0...100, step: 1)
+                                .frame(width: 110)
+                            Text("\(Int(importer.settings.adjustmentsOpacity))%")
+                                .font(.system(size: 10))
+                                .foregroundColor(.gray)
+                        }
+
+                        Divider().background(Color.white.opacity(0.05))
+
+                        Text("Metadata Scope")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.gray)
+
+                        Toggle("Ratings", isOn: $importer.settings.adjustmentsMetadataScope.includeRatings)
+                            .font(.system(size: 11))
+                            .toggleStyle(CheckboxToggleStyle())
+                        Toggle("Color Tags", isOn: $importer.settings.adjustmentsMetadataScope.includeColorTags)
+                            .font(.system(size: 11))
+                            .toggleStyle(CheckboxToggleStyle())
+                        Toggle("Keywords", isOn: $importer.settings.adjustmentsMetadataScope.includeKeywords)
+                            .font(.system(size: 11))
+                            .toggleStyle(CheckboxToggleStyle())
+                        Toggle("Caption", isOn: $importer.settings.adjustmentsMetadataScope.includeCaption)
+                            .font(.system(size: 11))
+                            .toggleStyle(CheckboxToggleStyle())
+                        Toggle("Copyright", isOn: $importer.settings.adjustmentsMetadataScope.includeCopyright)
+                            .font(.system(size: 11))
+                            .toggleStyle(CheckboxToggleStyle())
+                        Toggle("Location", isOn: $importer.settings.adjustmentsMetadataScope.includeLocation)
+                            .font(.system(size: 11))
+                            .toggleStyle(CheckboxToggleStyle())
+                    }
+                }
                 
                 // Metadata
                 COToolSection("Metadata", toolID: "ImportMetadata") {
@@ -319,7 +366,7 @@ struct ImportSettingsSidebar: View {
                     }
                 }
                 
-                // TODO: Match Capture One import "Adjustments" panel for stacking order, opacity, and metadata scopes.
+                // TODO: Wire adjustments stacking order/opacity/metadata scopes into import-time style + smart adjustment application.
                 
                 Spacer()
             }

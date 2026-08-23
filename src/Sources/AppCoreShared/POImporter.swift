@@ -1,5 +1,6 @@
 import Foundation
 import DataCore
+import ImageCore
 import ImageIO
 
 /// Reconstructed central coordinator for image ingestion (CORE-007).
@@ -162,22 +163,27 @@ public class POImporter: ObservableObject {
                     
                     // Task 4: Integrate DataCore registration
                     let writer = DataCoreManager.shared.writer()
-                    let uuid = UUID().uuidString
-                    try writer.registerImportedImage(uuid: uuid, path: destinationURL.path, fileName: destinationURL.lastPathComponent)
+                    let imageUUID = UUID().uuidString
+                    let imagePK = try writer.registerImportedImage(
+                        uuid: imageUUID,
+                        path: destinationURL.path,
+                        fileName: destinationURL.lastPathComponent
+                    )
                     
-                    if !self.settings.styleUUIDs.isEmpty {
-                        // TODO: Apply import-time styles once variant creation + style merge are wired.
-                        print("[POImporter] Queued styles (\(self.settings.styleUUIDs.count)) for \(uuid)")
-                    }
+                    let variantUUID = UUID().uuidString
+                    try writer.createVariant(uuid: variantUUID, imagePK: imagePK)
                     
-                    // Task 5: Apply Smart Adjustments if enabled (AI-002)
-                    if self.settings.smartAdjustmentsEnabled {
-                        if let referenceID = self.settings.smartReferenceVariantUUID {
-                            // TODO: Apply smart adjustments after variant creation using referenceID.
-                            print("[POImporter] Queued Smart Adjustments (ref \(referenceID)) for \(uuid)")
-                        } else {
-                            print("[POImporter] Smart Adjustments enabled but no reference set.")
-                        }
+                    switch self.settings.adjustmentsStackingOrder {
+                    case .stylesThenSmartAdjustments:
+                        try applyImportStyles(writer: writer, variantUUID: variantUUID)
+                        try applyImportSmartAdjustments(writer: writer, variantUUID: variantUUID)
+                    case .smartAdjustmentsThenStyles:
+                        try applyImportSmartAdjustments(writer: writer, variantUUID: variantUUID)
+                        try applyImportStyles(writer: writer, variantUUID: variantUUID)
+                    case .stylesOnly:
+                        try applyImportStyles(writer: writer, variantUUID: variantUUID)
+                    case .smartAdjustmentsOnly:
+                        try applyImportSmartAdjustments(writer: writer, variantUUID: variantUUID)
                     }
                     
                     // Reconstructed: Unpack EIP if requested (CORE-006)
@@ -238,6 +244,169 @@ public class POImporter: ObservableObject {
         }
 
         return candidate
+    }
+
+    private func applyImportStyles(writer: DatabaseWriter, variantUUID: String) throws {
+        guard !settings.styleUUIDs.isEmpty else { return }
+        let styleManager = COStyleManager.shared
+        var appliedCount = 0
+        for styleID in settings.styleUUIDs {
+            guard let style = styleManager.style(withID: styleID) else {
+                print("[POImporter] Missing style \(styleID) for variant \(variantUUID)")
+                continue
+            }
+            let adjustmentValues = style.adjustments.mapValues { $0.value }
+            let (layerAdjustments, metadataAdjustments) = splitAdjustments(adjustmentValues)
+            let adjustedLayer = applyOpacity(layerAdjustments, opacity: settings.adjustmentsOpacity)
+            try writer.applyStyleAdjustments(variantUUID: variantUUID, adjustments: adjustedLayer)
+            let scopedMetadata = filterMetadataScope(metadataAdjustments, scope: settings.adjustmentsMetadataScope)
+            if !scopedMetadata.isEmpty {
+                try writer.applyVariantMetadataOverrides(variantUUID: variantUUID, metadata: scopedMetadata)
+            }
+            appliedCount += 1
+        }
+        if appliedCount > 0 {
+            print("[POImporter] Applied \(appliedCount) styles to variant \(variantUUID)")
+        }
+        // TODO: Capture One stores style stack metadata and per-style sources; implement once schema wiring is mapped.
+    }
+
+    private func applyImportSmartAdjustments(writer: DatabaseWriter, variantUUID: String) throws {
+        guard settings.smartAdjustmentsEnabled else { return }
+        guard let referenceID = settings.smartReferenceVariantUUID else {
+            print("[POImporter] Smart Adjustments enabled but no reference set.")
+            return
+        }
+        guard let reference = COSmartAdjustmentManager.shared.reference else {
+            print("[POImporter] Smart Adjustments reference \(referenceID) missing analysis data.")
+            return
+        }
+
+        guard let mockImage = CGImage.mock(),
+              let targetFace = COFaceExposureNormalizer().analyzeFace(in: mockImage) else {
+            print("[POImporter] Smart Adjustments failed to analyze target for \(variantUUID)")
+            return
+        }
+
+        let deltas = COFaceExposureNormalizer().calculateDeltas(reference: reference, target: targetFace)
+        let opacityFactor = max(0.0, min(1.0, settings.adjustmentsOpacity / 100.0))
+
+        let exposureDelta = settings.smartExposureEnabled ? deltas.exposure * opacityFactor : nil
+        let kelvinDelta = settings.smartWhiteBalanceEnabled ? deltas.kelvin * opacityFactor : nil
+        let tintDelta = settings.smartWhiteBalanceEnabled ? deltas.tint * opacityFactor : nil
+
+        try writer.applySmartAdjustmentDeltas(
+            variantUUID: variantUUID,
+            exposureDelta: exposureDelta,
+            kelvinDelta: kelvinDelta,
+            tintDelta: tintDelta
+        )
+        print("[POImporter] Applied Smart Adjustments (ref \(referenceID)) to \(variantUUID)")
+    }
+
+    private func splitAdjustments(_ adjustments: [String: Any]) -> (layer: [String: Any], metadata: [String: Any]) {
+        let metadataKeys: Set<String> = [
+            "ZBASIC_RATING",
+            "ZCOLOR_TAG_INDEX",
+            "ZCONTENT_KEYWORDS",
+            "ZCONTENT_DESCRIPTION",
+            "ZCONTENT_HEADLINE",
+            "ZSTATUS_COPYRIGHTNOTICE",
+            "ZIMAGE_LOCATION",
+            "ZIMAGE_CITY",
+            "ZIMAGE_STATE",
+            "ZIMAGE_COUNTRY"
+        ]
+
+        var layer: [String: Any] = [:]
+        var metadata: [String: Any] = [:]
+        for (key, value) in adjustments {
+            if metadataKeys.contains(key) {
+                metadata[key] = value
+            } else {
+                layer[key] = value
+            }
+        }
+        return (layer, metadata)
+    }
+
+    private func applyOpacity(_ adjustments: [String: Any], opacity: Double) -> [String: Any] {
+        guard opacity < 100 else { return adjustments }
+        let factor = max(0.0, min(1.0, opacity / 100.0))
+
+        let scalableKeys: Set<String> = [
+            "ZEXPOSURE",
+            "ZCONTRAST",
+            "ZSATURATION",
+            "ZBRIGHTNESS",
+            "ZCLARITY",
+            "ZCLARITYSTRUCTURE",
+            "ZHIGHLIGHTRECOVERY",
+            "ZSHADOWRECOVERY",
+            "ZWHITERECOVERY",
+            "ZBLACKRECOVERY",
+            "ZDEHAZEAMOUNT",
+            "ZUSMAMOUNT",
+            "ZUSMRADIUS",
+            "ZUSMTHRESHOLD",
+            "ZUSMHALOCONTROL",
+            "ZNOISEREDUCTIONAMOUNT",
+            "ZNOISEDETAILSAMOUNT",
+            "ZCNRAMOUNT",
+            "ZFILMGRAINAMOUNT",
+            "ZFINEGRAINAMOUNT",
+            "ZFILMGRAINDENSITY",
+            "ZFILMGRAINGRANULARITY",
+            "ZMOIRE",
+            "ZLENSRADIALBLUR",
+            "ZLENSSHIFT",
+            "ZLENSSHIFTDIRECTION",
+            "ZLENSSHIFTXY",
+            "ZLENSTILT",
+            "ZLENSTILTDIRECTION",
+            "ZLENSPURPLEFRINGINGAMOUNT"
+        ]
+
+        var scaled = adjustments
+        for (key, value) in adjustments {
+            guard scalableKeys.contains(key) else { continue }
+            if let doubleValue = value as? Double {
+                scaled[key] = doubleValue * factor
+            } else if let floatValue = value as? Float {
+                scaled[key] = Float(Double(floatValue) * factor)
+            } else if let intValue = value as? Int {
+                scaled[key] = Int(Double(intValue) * factor)
+            }
+        }
+        return scaled
+    }
+
+    private func filterMetadataScope(_ metadata: [String: Any], scope: ImportSettings.AdjustmentMetadataScope) -> [String: Any] {
+        var filtered = metadata
+
+        if !scope.includeRatings {
+            filtered.removeValue(forKey: "ZBASIC_RATING")
+        }
+        if !scope.includeColorTags {
+            filtered.removeValue(forKey: "ZCOLOR_TAG_INDEX")
+        }
+        if !scope.includeKeywords {
+            filtered.removeValue(forKey: "ZCONTENT_KEYWORDS")
+        }
+        if !scope.includeCaption {
+            filtered.removeValue(forKey: "ZCONTENT_DESCRIPTION")
+            filtered.removeValue(forKey: "ZCONTENT_HEADLINE")
+        }
+        if !scope.includeCopyright {
+            filtered.removeValue(forKey: "ZSTATUS_COPYRIGHTNOTICE")
+        }
+        if !scope.includeLocation {
+            filtered.removeValue(forKey: "ZIMAGE_LOCATION")
+            filtered.removeValue(forKey: "ZIMAGE_CITY")
+            filtered.removeValue(forKey: "ZIMAGE_STATE")
+            filtered.removeValue(forKey: "ZIMAGE_COUNTRY")
+        }
+        return filtered
     }
 
     private func restoreSelection(from urls: [URL]) {

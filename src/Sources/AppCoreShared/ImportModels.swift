@@ -63,6 +63,40 @@ public struct ImportSettings {
     public var smartWhiteBalanceEnabled: Bool = true
     public var smartStyleUUID: String? = nil
     public var smartReferenceVariantUUID: String? = nil
+
+    // Import Adjustments (UI-Import)
+    public enum AdjustmentsStackingOrder: Int, CaseIterable, Identifiable {
+        case stylesThenSmartAdjustments = 0
+        case smartAdjustmentsThenStyles = 1
+        case stylesOnly = 2
+        case smartAdjustmentsOnly = 3
+
+        public var id: Int { rawValue }
+
+        public var displayName: String {
+            switch self {
+            case .stylesThenSmartAdjustments: return "Styles then Smart Adjustments"
+            case .smartAdjustmentsThenStyles: return "Smart Adjustments then Styles"
+            case .stylesOnly: return "Styles Only"
+            case .smartAdjustmentsOnly: return "Smart Adjustments Only"
+            }
+        }
+    }
+
+    public struct AdjustmentMetadataScope {
+        public var includeRatings: Bool = true
+        public var includeColorTags: Bool = true
+        public var includeKeywords: Bool = true
+        public var includeCaption: Bool = true
+        public var includeCopyright: Bool = true
+        public var includeLocation: Bool = false
+
+        public init() {}
+    }
+
+    public var adjustmentsStackingOrder: AdjustmentsStackingOrder = .stylesThenSmartAdjustments
+    public var adjustmentsOpacity: Double = 100.0
+    public var adjustmentsMetadataScope: AdjustmentMetadataScope = AdjustmentMetadataScope()
     
     // EIP Settings (CORE-006)
     public var alwaysUnpackEIP: Bool = false
