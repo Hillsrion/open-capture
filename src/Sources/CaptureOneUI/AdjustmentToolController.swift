@@ -1002,8 +1002,6 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         } else {
             source = mc
         }
-        let colorBalanceSource = source as? ColorBalanceStorageContainer
-        
         func getFloat(_ key: String, _ defaultVal: Float) -> Float {
             let val = (source as? MCVariant)?.objectForKey(key) ?? (source as? MCAdjLayer)?.objectForKey(key)
             if let f = val as? Float { return f }
@@ -1028,7 +1026,9 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         updateIfChanged(&structureAmount, getFloat("ZSTRUCTURE_AMOUNT", 0.0))
         updateIfChanged(&clarityMethod, Int(getFloat("ZCLARITY_METHOD", 0.0)))
         
-        let colorBalanceSettings = ColorBalanceStorage.settings(from: colorBalanceSource)
+        // Capture One stores the Color Balance tool on the variant rather than
+        // redirecting it to whichever mask layer happens to be selected.
+        let colorBalanceSettings = ColorBalanceStorage.settings(from: mc)
         updateIfChanged(&cbMaster, colorBalanceSettings.master)
         updateIfChanged(&cbShadow, colorBalanceSettings.shadow)
         updateIfChanged(&cbMidtone, colorBalanceSettings.midtone)
@@ -1287,7 +1287,6 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             activeLayer.mcLayer?.setObject(retouchEyesLeftImpact, forKey: "ZRETOUCH_EYES_L_IMPACT")
             activeLayer.mcLayer?.setObject(retouchEyesRightImpact, forKey: "ZRETOUCH_EYES_R_IMPACT")
             
-            ColorBalanceStorage.apply(colorBalanceSettings, to: activeLayer.mcLayer)
         } else {
             mc.setObject(exposure, forKey: "ZEXPOSURE")
             mc.setObject(contrast, forKey: "ZCONTRAST")
@@ -1321,8 +1320,10 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             mc.setObject(retouchEyesLeftImpact, forKey: "ZRETOUCH_EYES_L_IMPACT")
             mc.setObject(retouchEyesRightImpact, forKey: "ZRETOUCH_EYES_R_IMPACT")
             
-            ColorBalanceStorage.apply(colorBalanceSettings, to: mc)
         }
+
+        // Color Balance is variant-global even while a local adjustment layer is active.
+        ColorBalanceStorage.apply(colorBalanceSettings, to: mc)
         
         // 2. Global updates
         mc.setObject(kelvin, forKey: "ZKELVIN")
