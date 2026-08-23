@@ -192,6 +192,7 @@ public struct IC_LocalAdjustSettings {
     
     public var clarity: IC_Clarity
     public var moire: IC_Moire
+    public var colorBalance: ColorBalanceSettings
     
     public init() {
         self.exposure = 0.0
@@ -201,8 +202,12 @@ public struct IC_LocalAdjustSettings {
         self.kelvin = 0.0
         self.clarity = IC_Clarity()
         self.moire = IC_Moire()
+        self.colorBalance = ColorBalanceSettings()
     }
 }
+
+/// Compatibility name exposed by the original ImageCore headers.
+public typealias IC_LocalAdjustmentSettings = IC_LocalAdjustSettings
 
 /// Configuration for a single Local Adjustment Layer.
 public struct IC_LocalAdjustCfg {
@@ -214,7 +219,7 @@ public struct IC_LocalAdjustCfg {
     
     // Compatibility for pipeline
     public var exposure: Float { settings.exposure }
-    public var colorBalance: ColorBalanceSettings { ColorBalanceSettings() }
+    public var colorBalance: ColorBalanceSettings { settings.colorBalance }
     
     public init(layerId: UInt32 = 0) {
         self.layerId = layerId

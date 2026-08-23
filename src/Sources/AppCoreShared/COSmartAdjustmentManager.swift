@@ -1,112 +1,100 @@
-import Foundation
+import AppKit
 import CoreGraphics
+import Foundation
 import ImageCore
 
-/// Reconstructed Smart Adjustment Manager (AI-002).
-/// Manages the reference variant and coordinates batch adjustments.
-public class COSmartAdjustmentManager {
-    
+/// Manages a measured Smart Adjustments reference and applies it to real variant images.
+public final class COSmartAdjustmentManager {
     public struct Settings {
         public var exposureEnabled: Bool = true
         public var whiteBalanceEnabled: Bool = true
-        
+
         public init(exposureEnabled: Bool = true, whiteBalanceEnabled: Bool = true) {
             self.exposureEnabled = exposureEnabled
             self.whiteBalanceEnabled = whiteBalanceEnabled
         }
     }
-    
+
     public static let shared = COSmartAdjustmentManager()
-    
-    /// The reference state to match against.
+
     public private(set) var reference: COFaceExposureNormalizer.FaceReference?
-    
-    /// The UUID of the variant used as reference.
     public private(set) var referenceVariantID: String?
-    
-    private let normalizer = COFaceExposureNormalizer()
-    
-    private init() {}
-    
-    /// Sets a variant as the reference for future smart adjustments.
-    /// In the real app, this analyzes faces in the variant.
-    public func setAsReference(_ variant: VariantBase) {
-        // AI-002: In a real implementation, we'd get a CGImage for the variant.
-        // For reconstruction, we simulate analysis using the normalizer.
-        
-        // Simulating image analysis:
-        if let mockRef = self.normalizer.analyzeFace(in: CGImage.mock()!) {
-            self.reference = mockRef
-            self.referenceVariantID = variant.variantUUID
-            print("[Smart] Reference set for variant: \(variant.variantUUID)")
-        }
+
+    private let normalizer: COFaceExposureNormalizer
+
+    public init(normalizer: COFaceExposureNormalizer = COFaceExposureNormalizer()) {
+        self.normalizer = normalizer
     }
-    
-    /// Applies smart adjustments to the given variants to match the current reference.
-    public func applyToVariants(_ variants: [VariantBase], settings: Settings = Settings()) {
-        guard let reference = self.reference else {
-            print("[Smart] No reference set. Cannot apply adjustments.")
-            return
+
+    /// Provides the URL-based entry point used by imported files before a UI preview exists.
+    public func analyzeImage(at url: URL) throws -> COFaceExposureNormalizer.FaceReference {
+        try normalizer.analyzeImage(at: url)
+    }
+
+    /// Analyzes the actual rendered preview, then the full image, then the source file.
+    public func analyzeVariant(_ variant: VariantBase) -> COFaceExposureNormalizer.FaceReference? {
+        guard let image = variant.image else { return nil }
+
+        if let preview = image.previewImage,
+           let cgImage = preview.analysisCGImage,
+           let result = normalizer.analyzeFace(in: cgImage) {
+            return result
         }
-        
-        print("[Smart] Applying adjustments to \(variants.count) variants.")
-        
+        if let fullImage = image.fullImage,
+           let cgImage = fullImage.analysisCGImage,
+           let result = normalizer.analyzeFace(in: cgImage) {
+            return result
+        }
+        guard !image.path.isEmpty else { return nil }
+        return try? analyzeImage(at: URL(fileURLWithPath: image.path))
+    }
+
+    /// Returns false and leaves the previous reference untouched when the variant cannot be decoded.
+    @discardableResult
+    public func setAsReference(_ variant: VariantBase) -> Bool {
+        guard let measuredReference = analyzeVariant(variant) else {
+            return false
+        }
+
+        reference = measuredReference
+        referenceVariantID = variant.variantUUID
+        return true
+    }
+
+    public func clearReference() {
+        reference = nil
+        referenceVariantID = nil
+    }
+
+    public func applyToVariants(_ variants: [VariantBase], settings: Settings = Settings()) {
+        guard let reference else { return }
+
         for variant in variants {
-            // 1. Analyze target face
-            if let targetFace = self.normalizer.analyzeFace(in: CGImage.mock()!) {
-                
-                // 2. Calculate deltas
-                let deltas = self.normalizer.calculateDeltas(reference: reference, target: targetFace)
-                
-                // 3. Apply deltas to variant adjustments
-                if let mc = variant.mcVariant {
-                    if settings.exposureEnabled {
-                        let currentExp = (mc.objectForKey("ZEXPOSURE") as? Double) ?? 0.0
-                        mc.setObject(currentExp + deltas.exposure, forKey: "ZEXPOSURE")
-                    }
-                    
-                    if settings.whiteBalanceEnabled {
-                        let currentKelvin = (mc.objectForKey("ZKELVIN") as? Double) ?? 5000.0
-                        let currentTint = (mc.objectForKey("ZTINT") as? Double) ?? 0.0
-                        mc.setObject(currentKelvin + deltas.kelvin, forKey: "ZKELVIN")
-                        mc.setObject(currentTint + deltas.tint, forKey: "ZTINT")
-                    }
-                    
-                    variant.isModified = true
-                }
+            guard let target = analyzeVariant(variant), let mcVariant = variant.mcVariant else {
+                continue
             }
+            let deltas = normalizer.calculateDeltas(reference: reference, target: target)
+
+            if settings.exposureEnabled {
+                let currentExposure = (mcVariant.objectForKey("ZEXPOSURE") as? Double) ?? 0
+                mcVariant.setObject(currentExposure + deltas.exposure, forKey: "ZEXPOSURE")
+            }
+
+            if settings.whiteBalanceEnabled {
+                let currentKelvin = (mcVariant.objectForKey("ZKELVIN") as? Double) ?? 5_000
+                let currentTint = (mcVariant.objectForKey("ZTINT") as? Double) ?? 0
+                mcVariant.setObject(currentKelvin + deltas.kelvin, forKey: "ZKELVIN")
+                mcVariant.setObject(currentTint + deltas.tint, forKey: "ZTINT")
+            }
+
+            variant.isModified = true
         }
     }
 }
 
-// MARK: - Mock Extensions
-extension CGImage {
-    /// Helper for reconstruction
-    static func mock() -> CGImage? {
-        let width = 1
-        let height = 1
-        let bytesPerPixel = 4
-        let bytesPerRow = bytesPerPixel * width
-        let bitsPerComponent = 8
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo.byteOrder32Big.union(.premultipliedLast)
-        let pixels: [UInt8] = [128, 128, 128, 255]
-
-        return pixels.withUnsafeBytes { raw in
-            guard let provider = CGDataProvider(data: Data(raw)) else { return nil }
-            return CGImage(
-                width: width,
-                height: height,
-                bitsPerComponent: bitsPerComponent,
-                bitsPerPixel: bytesPerPixel * bitsPerComponent,
-                bytesPerRow: bytesPerRow,
-                space: colorSpace,
-                bitmapInfo: bitmapInfo,
-                provider: provider,
-                decode: nil,
-                shouldInterpolate: false,
-                intent: .defaultIntent
-            )
-        }
+private extension NSImage {
+    var analysisCGImage: CGImage? {
+        var proposedRect = CGRect(origin: .zero, size: size)
+        return cgImage(forProposedRect: &proposedRect, context: nil, hints: nil)
     }
 }

@@ -1,5 +1,7 @@
 import XCTest
 @testable import AppCoreShared
+import CoreGraphics
+import ImageIO
 import ImageCore
 
 final class SmartAdjustmentsTests: XCTestCase {
@@ -11,17 +13,72 @@ final class SmartAdjustmentsTests: XCTestCase {
         let normalizer = COFaceExposureNormalizer()
         let deltas = normalizer.calculateDeltas(reference: reference, target: target)
         
-        XCTAssertEqual(deltas.exposure, 0.3, accuracy: 0.001, "Exposure delta should be 0.3")
+        XCTAssertEqual(deltas.exposure, log2(0.8 / 0.5), accuracy: 0.001)
         XCTAssertEqual(deltas.kelvin, 500.0, "Kelvin delta should be 500")
         XCTAssertEqual(deltas.tint, 5.0, "Tint delta should be 5")
     }
     
-    func testSmartAdjustmentManagerReference() {
-        let variant = VariantBase(variantUUID: UUID().uuidString, image: nil, context: nil)
-        COSmartAdjustmentManager.shared.setAsReference(variant)
-        
-        XCTAssertNotNil(COSmartAdjustmentManager.shared.reference)
-        XCTAssertEqual(COSmartAdjustmentManager.shared.referenceVariantID, variant.variantUUID)
+    func testSmartAdjustmentManagerReferenceUsesVariantImage() throws {
+        let url = try makeTemporaryPNG(red: 180, green: 140, blue: 100)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let image = ImageBase(imageUUID: "reference-image", path: url.path, context: nil)
+        let variant = VariantBase(variantUUID: "reference-variant", image: image, context: nil)
+        let manager = COSmartAdjustmentManager(
+            normalizer: COFaceExposureNormalizer(detectsFaces: false)
+        )
+
+        XCTAssertTrue(manager.setAsReference(variant))
+        let expected = try manager.analyzeImage(at: url)
+
+        XCTAssertEqual(manager.referenceVariantID, variant.variantUUID)
+        XCTAssertEqual(try XCTUnwrap(manager.reference).luma, expected.luma, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(manager.reference).kelvin, expected.kelvin, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(manager.reference).tint, expected.tint, accuracy: 0.001)
+    }
+
+    func testSmartAdjustmentManagerDoesNotReplaceReferenceForMissingImage() throws {
+        let url = try makeTemporaryPNG(red: 128, green: 128, blue: 128)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let manager = COSmartAdjustmentManager(
+            normalizer: COFaceExposureNormalizer(detectsFaces: false)
+        )
+        let validImage = ImageBase(imageUUID: "valid", path: url.path, context: nil)
+        let validVariant = VariantBase(variantUUID: "valid", image: validImage, context: nil)
+        XCTAssertTrue(manager.setAsReference(validVariant))
+        let originalReference = manager.reference
+
+        let missingVariant = VariantBase(variantUUID: "missing", image: nil, context: nil)
+        XCTAssertFalse(manager.setAsReference(missingVariant))
+        XCTAssertEqual(manager.reference, originalReference)
+        XCTAssertEqual(manager.referenceVariantID, validVariant.variantUUID)
+    }
+
+    func testApplyingToRealVariantImagesIsRepeatable() throws {
+        let referenceURL = try makeTemporaryPNG(red: 200, green: 200, blue: 200)
+        let targetURL = try makeTemporaryPNG(red: 80, green: 80, blue: 80)
+        defer {
+            try? FileManager.default.removeItem(at: referenceURL)
+            try? FileManager.default.removeItem(at: targetURL)
+        }
+
+        let manager = COSmartAdjustmentManager(
+            normalizer: COFaceExposureNormalizer(detectsFaces: false)
+        )
+        let referenceImage = ImageBase(imageUUID: "reference", path: referenceURL.path, context: nil)
+        let referenceVariant = VariantBase(variantUUID: "reference", image: referenceImage, context: nil)
+        XCTAssertTrue(manager.setAsReference(referenceVariant))
+
+        let first = makeVariant(uuid: "target-1", path: targetURL.path)
+        let second = makeVariant(uuid: "target-2", path: targetURL.path)
+        manager.applyToVariants([first, second])
+
+        let firstExposure = try XCTUnwrap(first.mcVariant?.objectForKey("ZEXPOSURE") as? Double)
+        let secondExposure = try XCTUnwrap(second.mcVariant?.objectForKey("ZEXPOSURE") as? Double)
+        XCTAssertGreaterThan(firstExposure, 0)
+        XCTAssertEqual(firstExposure, secondExposure, accuracy: 0.000_001)
+        XCTAssertEqual(first.mcVariant?.objectForKey("ZKELVIN") as? Double, 5_000)
+        XCTAssertEqual(first.mcVariant?.objectForKey("ZTINT") as? Double, 0)
+        XCTAssertTrue(first.isModified)
     }
     
     func testSmartDescriptorPersistence() {
@@ -39,5 +96,47 @@ final class SmartAdjustmentsTests: XCTestCase {
         } catch {
             XCTFail("Serialization failed: \(error)")
         }
+    }
+
+    private func makeVariant(uuid: String, path: String) -> VariantBase {
+        let image = ImageBase(imageUUID: "image-\(uuid)", path: path, context: nil)
+        let variant = VariantBase(variantUUID: uuid, image: image, context: nil)
+        variant.mcVariant = MCVariant(dictionary: [:])
+        return variant
+    }
+
+    private func makeTemporaryPNG(red: UInt8, green: UInt8, blue: UInt8) throws -> URL {
+        let width = 16
+        let height = 16
+        let pixel = [red, green, blue, UInt8.max]
+        let pixels = [UInt8](repeating: 0, count: width * height * 4).enumerated().map {
+            pixel[$0.offset % 4]
+        }
+        let provider = try XCTUnwrap(CGDataProvider(data: Data(pixels) as CFData))
+        let image = try XCTUnwrap(CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: width * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(
+                rawValue: CGBitmapInfo.byteOrder32Big.rawValue
+                    | CGImageAlphaInfo.premultipliedLast.rawValue
+            ),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        ))
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension("png")
+        let destination = try XCTUnwrap(
+            CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)
+        )
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return url
     }
 }
