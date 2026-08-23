@@ -433,11 +433,21 @@ public final class AppCommandCenter: ObservableObject {
     }
 
     public func newCatalog() {
+        prepareDraftDocument(name: "Untitled Catalog", type: 0)
         presentedSheet = .newCatalog
     }
 
     public func newSession() {
+        prepareDraftDocument(name: "Untitled Session", type: 1)
         presentedSheet = .newSession
+    }
+
+    private func prepareDraftDocument(name: String, type: Int16) {
+        let context = ObjectContext()
+        documentContext = context
+        let draft = SessionBase(documentUUID: UUID().uuidString, type: type, context: context)
+        draft.name = name
+        session = draft
     }
 
     public func createCatalog(name: String, location: URL) {
