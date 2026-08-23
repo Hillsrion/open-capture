@@ -105,6 +105,7 @@ final class ImportPersistenceTests: XCTestCase {
                 "ZGRADATIONCURVE": "0,0;0.5,0.6;1,1",
                 "ZICCPROFILE": "Phase One/Generic",
                 "ZWHITEBALANCE": "2.100000;1.000000;1.430000",
+                "ZTECHNICALPROCESSINGMETHOD": 2,
                 "ZRELATIVEDUST": dustPayload,
                 "ZMASKUUID": "mask-uuid",
                 "ZBRUSHSIZE": Float(42.5),
@@ -117,7 +118,8 @@ final class ImportPersistenceTests: XCTestCase {
         let row = try querySingleRow(
             "SELECT L.ZEXPOSURE, L.ZCLARITYMETHOD, L.ZCROPOUTSIDEIMAGE, "
                 + "L.ZGRADATIONCURVE, L.ZICCPROFILE, L.ZWHITEBALANCE, L.ZRELATIVEDUST, "
-                + "L.ZMASKUUID, L.ZBRUSHSIZE, L.ZERASERAUTOMASK, L.ZOPACITY, V.ZISMODIFIED "
+                + "L.ZTECHNICALPROCESSINGMETHOD, L.ZMASKUUID, L.ZBRUSHSIZE, "
+                + "L.ZERASERAUTOMASK, L.ZOPACITY, V.ZISMODIFIED "
                 + "FROM ZVARIANT V JOIN ZVARIANTLAYER L ON L.Z_PK = V.ZDEFAULTLAYER "
                 + "WHERE V.ZVARIANTUUID = '\(variantUUID)';"
         )
@@ -128,11 +130,12 @@ final class ImportPersistenceTests: XCTestCase {
         XCTAssertEqual(row.text(at: 4), "Phase One/Generic")
         XCTAssertEqual(row.text(at: 5), "2.100000;1.000000;1.430000")
         XCTAssertEqual(row.data(at: 6), dustPayload)
-        XCTAssertEqual(row.text(at: 7), "mask-uuid")
-        XCTAssertEqual(row.double(at: 8), 42.5, accuracy: 0.000_001)
-        XCTAssertEqual(row.int(at: 9), 1)
-        XCTAssertEqual(row.double(at: 10), 0.65, accuracy: 0.000_001)
-        XCTAssertEqual(row.int(at: 11), 1)
+        XCTAssertEqual(row.int(at: 7), 2)
+        XCTAssertEqual(row.text(at: 8), "mask-uuid")
+        XCTAssertEqual(row.double(at: 9), 42.5, accuracy: 0.000_001)
+        XCTAssertEqual(row.int(at: 10), 1)
+        XCTAssertEqual(row.double(at: 11), 0.65, accuracy: 0.000_001)
+        XCTAssertEqual(row.int(at: 12), 1)
 
         XCTAssertEqual(
             try scalarInt(
@@ -302,7 +305,8 @@ final class ImportPersistenceTests: XCTestCase {
         "ZUSMTHRESHOLD", "ZUSMHALOCONTROL", "ZUSMMETHOD", "ZNOISEREDUCTIONAMOUNT",
         "ZNOISEDETAILSAMOUNT", "ZCNRAMOUNT", "ZCLEANLONGEXPOSUREAMOUNT",
         "ZFILMGRAINAMOUNT", "ZFILMGRAINDENSITY", "ZFILMGRAINGRANULARITY",
-        "ZFILMGRAINTYPE", "ZFINEGRAINAMOUNT", "ZCOLORBALANCE", "ZCOLORBALANCESHADOW",
+        "ZFILMGRAINTYPE", "ZFINEGRAINAMOUNT", "ZTECHNICALPROCESSINGMETHOD",
+        "ZCOLORBALANCE", "ZCOLORBALANCESHADOW",
         "ZCOLORBALANCEMIDTONE", "ZCOLORBALANCEHIGHLIGHT", "ZCOLORCORRECTIONS",
         "ZCORRESPONDINGPOINTS", "ZLENSAPERTURE", "ZLENSFOCALLENGTH", "ZLENSDISTORTION",
         "ZLENSLIGHTFALLOFF", "ZLENSLCC", "ZLENSLCCLIGHTFALLOFF",

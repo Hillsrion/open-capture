@@ -352,9 +352,10 @@ public class POImporter: ObservableObject {
                 print("[POImporter] Missing style \(styleID) for variant \(variantUUID)")
                 continue
             }
-            let adjustmentValues = style.adjustments.mapValues { $0.value }
+            let adjustmentValues = normalizedStyleAdjustments(style.adjustments.mapValues { $0.value })
             let (layerAdjustments, metadataAdjustments) = splitAdjustments(adjustmentValues)
             var adjustedLayer = applyOpacity(layerAdjustments, opacity: settings.adjustmentsOpacity)
+            adjustedLayer["ZOPACITY"] = max(0.0, min(1.0, settings.adjustmentsOpacity / 100.0))
             adjustedLayer["ZSTYLEUUID"] = style.id
             adjustedLayer["ZSTYLESOURCE"] = style.source ?? style.name
             adjustedLayer["ZSTYLEMODIFIED"] = false
@@ -433,6 +434,40 @@ public class POImporter: ObservableObject {
         return (layer, metadata)
     }
 
+    private func normalizedStyleAdjustments(_ adjustments: [String: Any]) -> [String: Any] {
+        var normalized = adjustments
+        guard let kelvin = numericValue(normalized.removeValue(forKey: "ZKELVIN")) else {
+            normalized.removeValue(forKey: "ZTINT")
+            return normalized
+        }
+
+        let tint = numericValue(normalized.removeValue(forKey: "ZTINT")) ?? 0
+        let rgb = WhiteBalanceKernels.kelvinToRGB(
+            kelvin: min(max(kelvin, 1_000), 40_000),
+            tint: min(max(tint, -150), 150)
+        )
+        let green = max(rgb.g, 0.01)
+        let gains = [
+            min(max(green / max(rgb.r, 0.01), 0.05), 8.0),
+            1.0,
+            min(max(green / max(rgb.b, 0.01), 0.05), 8.0)
+        ]
+        normalized["ZWHITEBALANCE"] = String(
+            format: "%.6f;%.6f;%.6f",
+            gains[0], gains[1], gains[2]
+        )
+        return normalized
+    }
+
+    private func numericValue(_ value: Any?) -> Double? {
+        switch value {
+        case let value as Double: return value
+        case let value as Float: return Double(value)
+        case let value as Int: return Double(value)
+        default: return nil
+        }
+    }
+
     private func applyOpacity(_ adjustments: [String: Any], opacity: Double) -> [String: Any] {
         guard opacity < 100 else { return adjustments }
         let factor = max(0.0, min(1.0, opacity / 100.0))
@@ -461,16 +496,47 @@ public class POImporter: ObservableObject {
 
         var scaled = adjustments
         for (key, value) in adjustments {
-            guard scalableKeys.contains(key) else { continue }
-            if let doubleValue = value as? Double {
-                scaled[key] = doubleValue * factor
-            } else if let floatValue = value as? Float {
-                scaled[key] = Float(Double(floatValue) * factor)
-            } else if let intValue = value as? Int {
-                scaled[key] = Int(Double(intValue) * factor)
+            if scalableKeys.contains(key) {
+                if let doubleValue = value as? Double {
+                    scaled[key] = doubleValue * factor
+                } else if let floatValue = value as? Float {
+                    scaled[key] = Float(Double(floatValue) * factor)
+                } else if let intValue = value as? Int {
+                    scaled[key] = Int((Double(intValue) * factor).rounded())
+                }
+            } else if key.hasPrefix("ZGRADATIONCURVE"), let curve = value as? String {
+                scaled[key] = scaledCurve(curve, factor: factor)
+            } else if [
+                "ZCOLORBALANCE", "ZCOLORBALANCESHADOW", "ZCOLORBALANCEMIDTONE",
+                "ZCOLORBALANCEHIGHLIGHT", "ZWHITEBALANCE"
+            ].contains(key), let tuple = value as? String {
+                scaled[key] = scaledNeutralTuple(tuple, factor: factor)
             }
         }
         return scaled
+    }
+
+    private func scaledCurve(_ curve: String, factor: Double) -> String {
+        curve.split(separator: ";").map { point in
+            let components = point.split(separator: ",", omittingEmptySubsequences: false)
+            guard components.count == 2,
+                  let x = Double(components[0]),
+                  let y = Double(components[1]) else {
+                return String(point)
+            }
+            return String(format: "%.15g,%.15g", x, x + ((y - x) * factor))
+        }.joined(separator: ";")
+    }
+
+    private func scaledNeutralTuple(_ tuple: String, factor: Double) -> String {
+        let components = tuple.split(separator: ";", omittingEmptySubsequences: false)
+        guard !components.isEmpty, components.allSatisfy({ Double($0) != nil }) else {
+            return tuple
+        }
+        return components.map { component in
+            let value = Double(component) ?? 1
+            return String(format: "%.15g", 1 + ((value - 1) * factor))
+        }.joined(separator: ";")
     }
 
     private func filterMetadataScope(_ metadata: [String: Any], scope: ImportSettings.AdjustmentMetadataScope) -> [String: Any] {

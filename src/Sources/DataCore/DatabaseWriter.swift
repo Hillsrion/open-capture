@@ -89,7 +89,7 @@ public class DatabaseWriter {
         case let value as Int64:
             sqlite3_bind_int64(statement, index, sqlite3_int64(value))
         case let value as Data:
-            value.withUnsafeBytes { bytes in
+            _ = value.withUnsafeBytes { bytes in
                 sqlite3_bind_blob(statement, index, bytes.baseAddress, Int32(value.count), Self.sqliteTransient)
             }
         case let value as String:
@@ -227,6 +227,7 @@ public class DatabaseWriter {
             "ZFILMGRAINGRANULARITY",
             "ZFILMGRAINTYPE",
             "ZFINEGRAINAMOUNT",
+            "ZTECHNICALPROCESSINGMETHOD",
             "ZCOLORBALANCE",
             "ZCOLORBALANCESHADOW",
             "ZCOLORBALANCEMIDTONE",
@@ -424,14 +425,24 @@ public class DatabaseWriter {
         if kelvinDelta != nil || tintDelta != nil {
             let wbComponents = parseWhiteBalance(currentWhiteBalance)
             var nextWB = wbComponents
-            // TODO: Map Kelvin/Tint deltas to the C1 WB triplet properly.
-            // For now, we apply a small linear scale to keep values in the existing range.
+
+            // ZWHITEBALANCE stores camera RGB gains (green normalized to 1), not Kelvin/Tint.
+            // Without the source camera matrix we cannot recover an absolute temperature, but
+            // relative temperature/tint changes can be applied faithfully as gain ratios.
             if let kelvinDelta {
-                nextWB[0] += kelvinDelta / 1000.0
+                let normalizedDelta = min(max(kelvinDelta / 5_000.0, -1.0), 1.0)
+                let temperatureFactor = exp(normalizedDelta * 0.5)
+                nextWB[0] *= temperatureFactor
+                nextWB[2] /= temperatureFactor
             }
             if let tintDelta {
-                nextWB[2] += tintDelta / 100.0
+                let normalizedDelta = min(max(tintDelta / 100.0, -1.0), 1.0)
+                let magentaFactor = exp(normalizedDelta * 0.25)
+                nextWB[0] *= magentaFactor
+                nextWB[2] *= magentaFactor
             }
+            let green = max(nextWB[1], 0.000_001)
+            nextWB = nextWB.map { min(max($0 / green, 0.05), 8.0) }
             adjustments["ZWHITEBALANCE"] = formatWhiteBalance(nextWB)
         }
 
