@@ -12,6 +12,7 @@ public class POImporter: ObservableObject {
         case scanning
         case importing(progress: Float)
         case completed(importedCount: Int)
+        case cancelled(importedCount: Int)
         case failed(error: Error)
     }
     
@@ -23,6 +24,8 @@ public class POImporter: ObservableObject {
     private let scanner = ImportSourceScanner()
     @Published public var settings = ImportSettings()
     public let pickedState = ImporterPickedState()
+    private let cancellationLock = NSLock()
+    private var cancellationRequested = false
     
     public init() {}
     
@@ -59,69 +62,57 @@ public class POImporter: ObservableObject {
     
     /// Starts the import process for picked items.
     public func startImport() {
-        let itemsToImport = pickedState.pickedURLs
+        let itemsToImport = pickedState.pickedURLs.sorted {
+            $0.path.localizedStandardCompare($1.path) == .orderedAscending
+        }
         guard !itemsToImport.isEmpty else { return }
-        
+        let importSettings = settings
+        setCancellationRequested(false)
         status = .importing(progress: 0.0)
         
         DispatchQueue.global(qos: .utility).async {
             var importedCount = 0
             var processedCount = 0
+            var firstError: Error?
             let total = Float(itemsToImport.count)
             
             let evaluator = TokenEvaluator()
             var sequence = 1
             
             for url in itemsToImport {
+                guard !self.isCancellationRequested else { break }
+
                 // Reconstructed EIP Ingest (CORE-006)
                 let isEIP = url.pathExtension.lowercased() == "eip"
                 
                 // Task 3: Implement file copying logic with token-based renaming and subfolders
                 let baseName = url.deletingPathExtension().lastPathComponent
-                let camera = self.extractCameraModel(from: url)
+                let imageProperties = self.extractImageProperties(from: url)
                 
                 let context = TokenEvaluator.Context(
                     imageName: baseName,
-                    date: Date(),
+                    date: imageProperties.captureDate ?? Date(),
                     sequence: sequence,
-                    jobName: self.settings.metadata.jobName,
-                    camera: camera
+                    jobName: importSettings.metadata.jobName,
+                    camera: imageProperties.camera
                 )
                 
-                let subfolderPath = evaluator.evaluate(format: self.settings.destinationSubfolderTokens, context: context)
-                let newFileName = evaluator.evaluate(format: self.settings.namingFormat, context: context)
+                let subfolderPath = evaluator.evaluate(format: importSettings.destinationSubfolderTokens, context: context)
+                let newFileName = evaluator.evaluate(format: importSettings.namingFormat, context: context)
                 let finalExtension = isEIP ? "eip" : url.pathExtension
                 let fullFileName = "\(newFileName).\(finalExtension)"
                 
-                var destinationURL: URL
-                if self.settings.destinationFolderType == .insideCatalog {
-                    // In real app, this resolves to the Catalog's "Adjustments" or "Originals" package folder
-                    let catalogDir = FileManager.default.temporaryDirectory.appendingPathComponent("CaptureOne_Internal_Catalog")
-                    destinationURL = catalogDir
-                } else if self.settings.destinationFolderType == .currentLocation {
-                    destinationURL = url.deletingLastPathComponent()
-                } else {
-                    destinationURL = URL(fileURLWithPath: self.settings.destinationCustomPath)
-                }
-                
-                // Integrate subfolder
-                if !subfolderPath.isEmpty {
-                    destinationURL = destinationURL.appendingPathComponent(subfolderPath)
-                }
-                destinationURL = destinationURL.appendingPathComponent(fullFileName)
-                
-                var backupURL: URL?
-                if self.settings.backupType == .customPath, !self.settings.backupCustomPath.isEmpty {
-                    var backupRoot = URL(fileURLWithPath: self.settings.backupCustomPath)
-                    if !subfolderPath.isEmpty {
-                        backupRoot = backupRoot.appendingPathComponent(subfolderPath)
-                    }
-                    backupURL = backupRoot.appendingPathComponent(fullFileName)
-                }
-                
+                var createdDestinationURL: URL?
                 do {
+                    var destinationURL = try self.destinationURL(
+                        for: url,
+                        fileName: fullFileName,
+                        subfolderPath: subfolderPath,
+                        settings: importSettings
+                    )
+
                     if FileManager.default.fileExists(atPath: destinationURL.path) {
-                        switch self.settings.duplicateHandling {
+                        switch importSettings.duplicateHandling {
                         case .skip:
                             print("[POImporter] Skipping duplicate \(destinationURL.lastPathComponent)")
                             sequence += 1
@@ -134,72 +125,87 @@ public class POImporter: ObservableObject {
                         case .rename:
                             destinationURL = self.uniqueURL(for: destinationURL)
                         case .`import`:
-                            break
+                            // Importing a duplicate creates another physical original instead of
+                            // overwriting an existing file, matching Capture One's non-destructive model.
+                            destinationURL = self.uniqueURL(for: destinationURL)
                         }
                     }
 
-                    if destinationURL != url {
+                    if destinationURL.standardizedFileURL != url.standardizedFileURL {
                         let directory = destinationURL.deletingLastPathComponent()
                         if !FileManager.default.fileExists(atPath: directory.path) {
                             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                         }
                         try FileManager.default.copyItem(at: url, to: destinationURL)
+                        createdDestinationURL = destinationURL
                     }
-                    
-                    if let backupURL {
+
+                    if let backupURL = self.backupURL(
+                        fileName: destinationURL.lastPathComponent,
+                        subfolderPath: subfolderPath,
+                        settings: importSettings
+                    ) {
                         let backupDirectory = backupURL.deletingLastPathComponent()
                         if !FileManager.default.fileExists(atPath: backupDirectory.path) {
                             try FileManager.default.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
                         }
                         if FileManager.default.fileExists(atPath: backupURL.path) {
-                            if self.settings.duplicateHandling == .rename {
-                                let uniqueBackup = self.uniqueURL(for: backupURL)
-                                try FileManager.default.copyItem(at: url, to: uniqueBackup)
-                            }
+                            let uniqueBackup = self.uniqueURL(for: backupURL)
+                            try FileManager.default.copyItem(at: destinationURL, to: uniqueBackup)
                         } else {
-                            try FileManager.default.copyItem(at: url, to: backupURL)
+                            try FileManager.default.copyItem(at: destinationURL, to: backupURL)
                         }
                     }
-                    
-                    // Task 4: Integrate DataCore registration
+
                     let writer = DataCoreManager.shared.writer()
                     let imageUUID = UUID().uuidString
-                    let imagePK = try writer.registerImportedImage(
-                        uuid: imageUUID,
-                        path: destinationURL.path,
-                        fileName: destinationURL.lastPathComponent
-                    )
-                    
                     let variantUUID = UUID().uuidString
-                    try writer.createVariant(uuid: variantUUID, imagePK: imagePK)
-                    
-                    switch self.settings.adjustmentsStackingOrder {
-                    case .stylesThenSmartAdjustments:
-                        try applyImportStyles(writer: writer, variantUUID: variantUUID)
-                        try applyImportSmartAdjustments(writer: writer, variantUUID: variantUUID)
-                    case .smartAdjustmentsThenStyles:
-                        try applyImportSmartAdjustments(writer: writer, variantUUID: variantUUID)
-                        try applyImportStyles(writer: writer, variantUUID: variantUUID)
-                    case .stylesOnly:
-                        try applyImportStyles(writer: writer, variantUUID: variantUUID)
-                    case .smartAdjustmentsOnly:
-                        try applyImportSmartAdjustments(writer: writer, variantUUID: variantUUID)
+                    try writer.performTransaction {
+                        let imagePK = try writer.registerImportedImage(
+                            uuid: imageUUID,
+                            path: destinationURL.path,
+                            fileName: destinationURL.lastPathComponent,
+                            copyIntoCatalog: importSettings.destinationFolderType == .insideCatalog
+                        )
+                        guard imagePK > 0 else {
+                            throw NSError(
+                                domain: "POImporter",
+                                code: 2,
+                                userInfo: [NSLocalizedDescriptionKey: "The imported image did not receive a database identifier."]
+                            )
+                        }
+                        try writer.createVariant(uuid: variantUUID, imagePK: imagePK)
+
+                        switch importSettings.adjustmentsStackingOrder {
+                        case .stylesThenSmartAdjustments:
+                            try self.applyImportStyles(writer: writer, variantUUID: variantUUID, settings: importSettings)
+                            try self.applyImportSmartAdjustments(writer: writer, variantUUID: variantUUID, imageURL: destinationURL, settings: importSettings)
+                        case .smartAdjustmentsThenStyles:
+                            try self.applyImportSmartAdjustments(writer: writer, variantUUID: variantUUID, imageURL: destinationURL, settings: importSettings)
+                            try self.applyImportStyles(writer: writer, variantUUID: variantUUID, settings: importSettings)
+                        case .stylesOnly:
+                            try self.applyImportStyles(writer: writer, variantUUID: variantUUID, settings: importSettings)
+                        case .smartAdjustmentsOnly:
+                            try self.applyImportSmartAdjustments(writer: writer, variantUUID: variantUUID, imageURL: destinationURL, settings: importSettings)
+                        }
+
+                        let metadata = self.importMetadataOverrides(from: importSettings.metadata)
+                        if !metadata.isEmpty {
+                            try writer.applyVariantMetadataOverrides(variantUUID: variantUUID, metadata: metadata)
+                        }
                     }
-                    
-                    // Reconstructed: Unpack EIP if requested (CORE-006)
-                    if isEIP && self.settings.alwaysUnpackEIP {
-                        _ = try EIPManager.shared.unpackEIP(at: destinationURL, destinationFolder: destinationURL.deletingLastPathComponent())
-                        print("[POImporter] Unpacked EIP contents for \(destinationURL.lastPathComponent)")
-                    }
-                    
+
                     print("[POImporter] Imported and Registered \(destinationURL.lastPathComponent)")
-                    
+                    importedCount += 1
                 } catch {
+                    firstError = firstError ?? error
+                    if let destination = createdDestinationURL {
+                        try? FileManager.default.removeItem(at: destination)
+                    }
                     print("[POImporter] Failed to import \(url.lastPathComponent): \(error)")
                 }
                 
                 sequence += 1
-                importedCount += 1
                 processedCount += 1
                 let progress = Float(processedCount) / total
                 
@@ -209,25 +215,59 @@ public class POImporter: ObservableObject {
             }
             
             DispatchQueue.main.async {
-                self.status = .completed(importedCount: importedCount)
+                if self.isCancellationRequested {
+                    self.status = .cancelled(importedCount: importedCount)
+                } else if importedCount == 0, let firstError {
+                    self.status = .failed(error: firstError)
+                } else {
+                    self.status = .completed(importedCount: importedCount)
+                }
             }
         }
     }
-    
-    private func extractCameraModel(from url: URL) -> String {
+
+    public func cancelImport() {
+        setCancellationRequested(true)
+    }
+
+    private func setCancellationRequested(_ requested: Bool) {
+        cancellationLock.lock()
+        cancellationRequested = requested
+        cancellationLock.unlock()
+    }
+
+    private var isCancellationRequested: Bool {
+        cancellationLock.lock()
+        defer { cancellationLock.unlock() }
+        return cancellationRequested
+    }
+
+    private func extractImageProperties(from url: URL) -> (camera: String, captureDate: Date?) {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] else {
-            return "Unknown Camera"
+            return ("Unknown Camera", nil)
         }
-        
-        // Try TIFF model first
+
+        var camera = "Unknown Camera"
+        var captureDate: Date?
         if let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any],
            let model = tiff[kCGImagePropertyTIFFModel as String] as? String {
-            return model
+            camera = model
         }
-        
-        return "Unknown Camera"
+        if let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any],
+           let value = exif[kCGImagePropertyExifDateTimeOriginal as String] as? String {
+            captureDate = Self.exifDateFormatter.date(from: value)
+        }
+        return (camera, captureDate)
     }
+
+    private static let exifDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
+        return formatter
+    }()
 
     private func uniqueURL(for destinationURL: URL) -> URL {
         let directory = destinationURL.deletingLastPathComponent()
@@ -246,7 +286,64 @@ public class POImporter: ObservableObject {
         return candidate
     }
 
-    private func applyImportStyles(writer: DatabaseWriter, variantUUID: String) throws {
+    private func destinationURL(
+        for sourceURL: URL,
+        fileName: String,
+        subfolderPath: String,
+        settings: ImportSettings
+    ) throws -> URL {
+        let root: URL
+        switch settings.destinationFolderType {
+        case .insideCatalog:
+            root = try DataCoreManager.shared.importDestinationURL()
+        case .currentLocation:
+            root = sourceURL.deletingLastPathComponent()
+        case .customFolder:
+            guard !settings.destinationCustomPath.isEmpty else {
+                throw NSError(
+                    domain: "POImporter",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "Choose an import destination folder."]
+                )
+            }
+            root = URL(fileURLWithPath: settings.destinationCustomPath, isDirectory: true)
+        }
+
+        let destinationDirectory = subfolderPath.isEmpty
+            ? root
+            : root.appendingPathComponent(subfolderPath, isDirectory: true)
+        return destinationDirectory.appendingPathComponent(fileName)
+    }
+
+    private func backupURL(
+        fileName: String,
+        subfolderPath: String,
+        settings: ImportSettings
+    ) -> URL? {
+        guard settings.backupType == .customPath, !settings.backupCustomPath.isEmpty else {
+            return nil
+        }
+        var root = URL(fileURLWithPath: settings.backupCustomPath, isDirectory: true)
+        if !subfolderPath.isEmpty {
+            root.appendPathComponent(subfolderPath, isDirectory: true)
+        }
+        return root.appendingPathComponent(fileName)
+    }
+
+    private func importMetadataOverrides(from metadata: ImportMetadata) -> [String: Any] {
+        var overrides: [String: Any] = [:]
+        if !metadata.jobName.isEmpty { overrides["ZSTATUS_JOBIDENTIFIER"] = metadata.jobName }
+        if !metadata.description.isEmpty { overrides["ZCONTENT_DESCRIPTION"] = metadata.description }
+        if !metadata.caption.isEmpty { overrides["ZCONTENT_HEADLINE"] = metadata.caption }
+        if !metadata.copyright.isEmpty { overrides["ZSTATUS_COPYRIGHTNOTICE"] = metadata.copyright }
+        return overrides
+    }
+
+    private func applyImportStyles(
+        writer: DatabaseWriter,
+        variantUUID: String,
+        settings: ImportSettings
+    ) throws {
         guard !settings.styleUUIDs.isEmpty else { return }
         let styleManager = COStyleManager.shared
         var appliedCount = 0
@@ -257,7 +354,10 @@ public class POImporter: ObservableObject {
             }
             let adjustmentValues = style.adjustments.mapValues { $0.value }
             let (layerAdjustments, metadataAdjustments) = splitAdjustments(adjustmentValues)
-            let adjustedLayer = applyOpacity(layerAdjustments, opacity: settings.adjustmentsOpacity)
+            var adjustedLayer = applyOpacity(layerAdjustments, opacity: settings.adjustmentsOpacity)
+            adjustedLayer["ZSTYLEUUID"] = style.id
+            adjustedLayer["ZSTYLESOURCE"] = style.source ?? style.name
+            adjustedLayer["ZSTYLEMODIFIED"] = false
             try writer.applyStyleAdjustments(variantUUID: variantUUID, adjustments: adjustedLayer)
             let scopedMetadata = filterMetadataScope(metadataAdjustments, scope: settings.adjustmentsMetadataScope)
             if !scopedMetadata.isEmpty {
@@ -268,10 +368,16 @@ public class POImporter: ObservableObject {
         if appliedCount > 0 {
             print("[POImporter] Applied \(appliedCount) styles to variant \(variantUUID)")
         }
-        // TODO: Capture One stores style stack metadata and per-style sources; implement once schema wiring is mapped.
+        // TODO: Capture One can retain a true multi-style stack. The observed schema exposes one
+        // provenance tuple on the flattened default layer, so earlier style IDs are not preserved.
     }
 
-    private func applyImportSmartAdjustments(writer: DatabaseWriter, variantUUID: String) throws {
+    private func applyImportSmartAdjustments(
+        writer: DatabaseWriter,
+        variantUUID: String,
+        imageURL: URL,
+        settings: ImportSettings
+    ) throws {
         guard settings.smartAdjustmentsEnabled else { return }
         guard let referenceID = settings.smartReferenceVariantUUID else {
             print("[POImporter] Smart Adjustments enabled but no reference set.")
@@ -282,11 +388,7 @@ public class POImporter: ObservableObject {
             return
         }
 
-        guard let mockImage = CGImage.mock(),
-              let targetFace = COFaceExposureNormalizer().analyzeFace(in: mockImage) else {
-            print("[POImporter] Smart Adjustments failed to analyze target for \(variantUUID)")
-            return
-        }
+        let targetFace = try COSmartAdjustmentManager.shared.analyzeImage(at: imageURL)
 
         let deltas = COFaceExposureNormalizer().calculateDeltas(reference: reference, target: targetFace)
         let opacityFactor = max(0.0, min(1.0, settings.adjustmentsOpacity / 100.0))
@@ -312,6 +414,7 @@ public class POImporter: ObservableObject {
             "ZCONTENT_DESCRIPTION",
             "ZCONTENT_HEADLINE",
             "ZSTATUS_COPYRIGHTNOTICE",
+            "ZSTATUS_JOBIDENTIFIER",
             "ZIMAGE_LOCATION",
             "ZIMAGE_CITY",
             "ZIMAGE_STATE",
@@ -347,23 +450,12 @@ public class POImporter: ObservableObject {
             "ZBLACKRECOVERY",
             "ZDEHAZEAMOUNT",
             "ZUSMAMOUNT",
-            "ZUSMRADIUS",
-            "ZUSMTHRESHOLD",
-            "ZUSMHALOCONTROL",
             "ZNOISEREDUCTIONAMOUNT",
             "ZNOISEDETAILSAMOUNT",
             "ZCNRAMOUNT",
             "ZFILMGRAINAMOUNT",
             "ZFINEGRAINAMOUNT",
-            "ZFILMGRAINDENSITY",
-            "ZFILMGRAINGRANULARITY",
             "ZMOIRE",
-            "ZLENSRADIALBLUR",
-            "ZLENSSHIFT",
-            "ZLENSSHIFTDIRECTION",
-            "ZLENSSHIFTXY",
-            "ZLENSTILT",
-            "ZLENSTILTDIRECTION",
             "ZLENSPURPLEFRINGINGAMOUNT"
         ]
 

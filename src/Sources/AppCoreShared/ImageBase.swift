@@ -178,7 +178,7 @@ public class ImageBase: BaseObject, ICImageMetadataProvider, SmartSelectionImage
             if let created = attributes[.creationDate] as? Date {
                 return created
             }
-            if let modified = attributes[.contentModificationDate] as? Date {
+            if let modified = attributes[.modificationDate] as? Date {
                 return modified
             }
         }

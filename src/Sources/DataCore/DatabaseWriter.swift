@@ -10,88 +10,158 @@ public class DatabaseWriter {
     public init(database: OpaquePointer?) {
         self.db = database
     }
+
+    /// Runs a unit of database work atomically. Import uses one transaction per asset so a
+    /// failed layer/style write cannot leave a half-created image or variant behind.
+    public func performTransaction<T>(_ work: () throws -> T) throws -> T {
+        let database = try requireDatabase()
+        guard sqlite3_get_autocommit(database) != 0 else {
+            return try work()
+        }
+
+        try executeTransactionSQL("BEGIN IMMEDIATE TRANSACTION;")
+        do {
+            let result = try work()
+            try executeTransactionSQL("COMMIT;")
+            return result
+        } catch {
+            try? executeTransactionSQL("ROLLBACK;")
+            throw error
+        }
+    }
+
+    private func requireDatabase() throws -> OpaquePointer {
+        guard let db else {
+            throw NSError(domain: "DataCore", code: 3, userInfo: [NSLocalizedDescriptionKey: "No database is open."])
+        }
+        return db
+    }
+
+    private func prepare(_ query: String, code: Int) throws -> OpaquePointer {
+        let database = try requireDatabase()
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, query, -1, &statement, nil) == SQLITE_OK,
+              let statement else {
+            throw sqliteError(database: database, code: code, operation: "prepare")
+        }
+        return statement
+    }
+
+    private func executeDone(_ statement: OpaquePointer, code: Int) throws {
+        let database = try requireDatabase()
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw sqliteError(database: database, code: code, operation: "execute")
+        }
+    }
+
+    private func executeTransactionSQL(_ query: String) throws {
+        let database = try requireDatabase()
+        guard sqlite3_exec(database, query, nil, nil, nil) == SQLITE_OK else {
+            throw sqliteError(database: database, code: 19, operation: query)
+        }
+    }
+
+    private func sqliteError(database: OpaquePointer, code: Int, operation: String) -> NSError {
+        let message = String(cString: sqlite3_errmsg(database))
+        return NSError(
+            domain: "DataCore",
+            code: code,
+            userInfo: [NSLocalizedDescriptionKey: "SQLite \(operation) failed: \(message)"]
+        )
+    }
+
+    private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    private func bindText(_ value: String, to statement: OpaquePointer, at index: Int32) {
+        sqlite3_bind_text(statement, index, (value as NSString).utf8String, -1, Self.sqliteTransient)
+    }
+
+    private func bindValue(_ value: Any?, to statement: OpaquePointer, at index: Int32) {
+        switch value {
+        case let value as Bool:
+            sqlite3_bind_int(statement, index, value ? 1 : 0)
+        case let value as Double:
+            sqlite3_bind_double(statement, index, value)
+        case let value as Float:
+            sqlite3_bind_double(statement, index, Double(value))
+        case let value as Int:
+            sqlite3_bind_int64(statement, index, sqlite3_int64(value))
+        case let value as Int64:
+            sqlite3_bind_int64(statement, index, sqlite3_int64(value))
+        case let value as Data:
+            value.withUnsafeBytes { bytes in
+                sqlite3_bind_blob(statement, index, bytes.baseAddress, Int32(value.count), Self.sqliteTransient)
+            }
+        case let value as String:
+            bindText(value, to: statement, at: index)
+        default:
+            sqlite3_bind_null(statement, index)
+        }
+    }
     
     /// Reconstructed logic for registering a newly imported image.
-    public func registerImportedImage(uuid: String, path: String, fileName: String) throws -> Int {
+    public func registerImportedImage(
+        uuid: String,
+        path: String,
+        fileName: String,
+        copyIntoCatalog: Bool = true
+    ) throws -> Int {
         // Handle physical file storage differences between Catalogs and Sessions
-        let finalPath = try DataCoreManager.shared.handleImageStorage(sourcePath: path, fileName: fileName)
+        let finalPath = copyIntoCatalog
+            ? try DataCoreManager.shared.handleImageStorage(sourcePath: path, fileName: fileName)
+            : path
         
         let query = "INSERT INTO ZIMAGE (ZIMAGEUUID, ZSIDECARPATH, ZDISPLAYNAME, ZIMAGEFILENAME, ZRAWMETADATAMODIFICATIONDATE) VALUES (?, ?, ?, ?, ?);"
-        var statement: OpaquePointer?
-        
-        guard let db = db else { throw NSError(domain: "DataCore", code: 3, userInfo: nil) }
-        
-        var insertedRowID: Int64 = 0
-        if sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_text(statement, 1, (uuid as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(statement, 2, (finalPath as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(statement, 3, (fileName as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(statement, 4, (fileName as NSString).utf8String, -1, nil)
-            sqlite3_bind_double(statement, 5, Date().timeIntervalSince1970)
-            
-            if sqlite3_step(statement) != SQLITE_DONE {
-                let error = String(cString: sqlite3_errmsg(db))
-                sqlite3_finalize(statement)
-                throw NSError(domain: "DataCore", code: 5, userInfo: [NSLocalizedDescriptionKey: error])
-            }
-            insertedRowID = sqlite3_last_insert_rowid(db)
-        }
-        sqlite3_finalize(statement)
-        return Int(insertedRowID)
+        let database = try requireDatabase()
+        let statement = try prepare(query, code: 5)
+        defer { sqlite3_finalize(statement) }
+
+        bindText(uuid, to: statement, at: 1)
+        bindText(finalPath, to: statement, at: 2)
+        bindText(fileName, to: statement, at: 3)
+        bindText(fileName, to: statement, at: 4)
+        sqlite3_bind_double(statement, 5, Date().timeIntervalSince1970)
+        try executeDone(statement, code: 5)
+        return Int(sqlite3_last_insert_rowid(database))
     }
     
     /// Updates the image name and filename in the database (WF-501).
     public func updateImageName(uuid: String, displayName: String, fileName: String, path: String) throws {
         let query = "UPDATE ZIMAGE SET ZDISPLAYNAME = ?, ZIMAGEFILENAME = ?, ZSIDECARPATH = ? WHERE ZIMAGEUUID = ?;"
-        var statement: OpaquePointer?
-        
-        guard let db = db else { throw NSError(domain: "DataCore", code: 3, userInfo: nil) }
-        
-        if sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_text(statement, 1, (displayName as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(statement, 2, (fileName as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(statement, 3, (path as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(statement, 4, (uuid as NSString).utf8String, -1, nil)
-            
-            if sqlite3_step(statement) != SQLITE_DONE {
-                let error = String(cString: sqlite3_errmsg(db))
-                sqlite3_finalize(statement)
-                throw NSError(domain: "DataCore", code: 11, userInfo: [NSLocalizedDescriptionKey: error])
-            }
-        }
-        sqlite3_finalize(statement)
+        let statement = try prepare(query, code: 11)
+        defer { sqlite3_finalize(statement) }
+        bindText(displayName, to: statement, at: 1)
+        bindText(fileName, to: statement, at: 2)
+        bindText(path, to: statement, at: 3)
+        bindText(uuid, to: statement, at: 4)
+        try executeDone(statement, code: 11)
     }
     
     /// Reconstructed logic for creating a variant for an image.
     public func createVariant(uuid: String, imagePK: Int) throws {
         let query = "INSERT INTO ZVARIANT (ZVARIANTUUID, ZIMAGE, ZISMODIFIED) VALUES (?, ?, ?);"
-        var statement: OpaquePointer?
-        
-        guard let db = db else { throw NSError(domain: "DataCore", code: 3, userInfo: nil) }
-        
-        var variantPK: Int64 = 0
-        if sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_text(statement, 1, (uuid as NSString).utf8String, -1, nil)
-            sqlite3_bind_int(statement, 2, Int32(imagePK))
-            sqlite3_bind_int(statement, 3, 0)
-            
-            if sqlite3_step(statement) != SQLITE_DONE {
-                let error = String(cString: sqlite3_errmsg(db))
-                sqlite3_finalize(statement)
-                throw NSError(domain: "DataCore", code: 6, userInfo: [NSLocalizedDescriptionKey: error])
-            }
-            variantPK = sqlite3_last_insert_rowid(db)
+        let database = try requireDatabase()
+        let statement = try prepare(query, code: 6)
+        bindText(uuid, to: statement, at: 1)
+        sqlite3_bind_int64(statement, 2, sqlite3_int64(imagePK))
+        sqlite3_bind_int(statement, 3, 0)
+        do {
+            try executeDone(statement, code: 6)
+        } catch {
+            sqlite3_finalize(statement)
+            throw error
         }
         sqlite3_finalize(statement)
+        let variantPK = Int(sqlite3_last_insert_rowid(database))
         
         // Create default + adjustment + combined settings layers to match the C1 schema expectations.
         // TODO: Capture One seeds layer presets and canvas sizes; we only create empty layers for now.
-        let defaultLayerPK = try createVariantLayer(variantPK: Int(variantPK))
-        let adjustmentLayerPK = try createVariantLayer(variantPK: Int(variantPK))
-        let combinedLayerPK = try createVariantLayer(variantPK: Int(variantPK))
+        let defaultLayerPK = try createVariantLayer(variantPK: variantPK)
+        let adjustmentLayerPK = try createVariantLayer(variantPK: variantPK)
+        let combinedLayerPK = try createVariantLayer(variantPK: variantPK)
         
         try updateVariantLayerLinks(
-            variantPK: Int(variantPK),
+            variantPK: variantPK,
             defaultLayerPK: defaultLayerPK,
             adjustmentLayerPK: adjustmentLayerPK,
             combinedLayerPK: combinedLayerPK
@@ -101,8 +171,6 @@ public class DatabaseWriter {
     /// Applies style adjustments to the default layer of a variant.
     /// TODO: Extend to cover full adjustment vocabulary (curves, levels, ICC, etc) and style stack metadata.
     public func applyStyleAdjustments(variantUUID: String, adjustments: [String: Any]) throws {
-        guard let db = db else { throw NSError(domain: "DataCore", code: 3, userInfo: nil) }
-        
         guard let defaultLayerPK = try fetchDefaultLayerPK(variantUUID: variantUUID) else { return }
         
         // Map supported adjustments directly onto ZVARIANTLAYER columns.
@@ -249,55 +317,27 @@ public class DatabaseWriter {
         let sortedKeys = filtered.keys.sorted()
         let assignments = sortedKeys.map { "\($0) = ?" }.joined(separator: ", ")
         let query = "UPDATE ZVARIANTLAYER SET \(assignments) WHERE Z_PK = ?;"
-        var statement: OpaquePointer?
-        
-        if sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK {
-            var bindIndex: Int32 = 1
-            for key in sortedKeys {
-                let value = filtered[key]
-                if let doubleValue = value as? Double {
-                    sqlite3_bind_double(statement, bindIndex, doubleValue)
-                } else if let floatValue = value as? Float {
-                    sqlite3_bind_double(statement, bindIndex, Double(floatValue))
-                } else if let intValue = value as? Int {
-                    sqlite3_bind_int(statement, bindIndex, Int32(intValue))
-                } else if let boolValue = value as? Bool {
-                    sqlite3_bind_int(statement, bindIndex, boolValue ? 1 : 0)
-                } else if let dataValue = value as? Data {
-                    dataValue.withUnsafeBytes { raw in
-                        sqlite3_bind_blob(statement, bindIndex, raw.baseAddress, Int32(dataValue.count), nil)
-                    }
-                } else if let stringValue = value as? String {
-                    sqlite3_bind_text(statement, bindIndex, (stringValue as NSString).utf8String, -1, nil)
-                } else {
-                    sqlite3_bind_null(statement, bindIndex)
-                }
-                bindIndex += 1
-            }
-            sqlite3_bind_int(statement, bindIndex, Int32(defaultLayerPK))
-            
-            if sqlite3_step(statement) != SQLITE_DONE {
-                let error = String(cString: sqlite3_errmsg(db))
-                sqlite3_finalize(statement)
-                throw NSError(domain: "DataCore", code: 13, userInfo: [NSLocalizedDescriptionKey: error])
-            }
+        let statement = try prepare(query, code: 13)
+        defer { sqlite3_finalize(statement) }
+
+        var bindIndex: Int32 = 1
+        for key in sortedKeys {
+            bindValue(filtered[key], to: statement, at: bindIndex)
+            bindIndex += 1
         }
-        sqlite3_finalize(statement)
-        
-        // Mark variant as modified
+        sqlite3_bind_int64(statement, bindIndex, sqlite3_int64(defaultLayerPK))
+        try executeDone(statement, code: 13)
+
         let modifiedQuery = "UPDATE ZVARIANT SET ZISMODIFIED = 1 WHERE ZVARIANTUUID = ?;"
-        if sqlite3_prepare_v2(db, modifiedQuery, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_text(statement, 1, (variantUUID as NSString).utf8String, -1, nil)
-            sqlite3_step(statement)
-        }
-        sqlite3_finalize(statement)
+        let modifiedStatement = try prepare(modifiedQuery, code: 13)
+        defer { sqlite3_finalize(modifiedStatement) }
+        bindText(variantUUID, to: modifiedStatement, at: 1)
+        try executeDone(modifiedStatement, code: 13)
     }
 
     /// Applies metadata overrides to the variant metadata table.
     /// Only updates supported keys present in the metadata dictionary.
     public func applyVariantMetadataOverrides(variantUUID: String, metadata: [String: Any]) throws {
-        guard let db = db else { throw NSError(domain: "DataCore", code: 3, userInfo: nil) }
-
         guard let metadataPK = try fetchVariantMetadataPK(variantUUID: variantUUID) else { return }
 
         let supportedKeys: Set<String> = [
@@ -307,6 +347,7 @@ public class DatabaseWriter {
             "ZCONTENT_DESCRIPTION",
             "ZCONTENT_HEADLINE",
             "ZSTATUS_COPYRIGHTNOTICE",
+            "ZSTATUS_JOBIDENTIFIER",
             "ZIMAGE_LOCATION",
             "ZIMAGE_CITY",
             "ZIMAGE_STATE",
@@ -319,79 +360,59 @@ public class DatabaseWriter {
         let sortedKeys = filtered.keys.sorted()
         let assignments = sortedKeys.map { "\($0) = ?" }.joined(separator: ", ")
         let query = "UPDATE ZVARIANTMETADATA SET \(assignments) WHERE Z_PK = ?;"
-        var statement: OpaquePointer?
+        let statement = try prepare(query, code: 18)
+        defer { sqlite3_finalize(statement) }
 
-        if sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK {
-            var bindIndex: Int32 = 1
-            for key in sortedKeys {
-                let value = filtered[key]
-                if let doubleValue = value as? Double {
-                    sqlite3_bind_double(statement, bindIndex, doubleValue)
-                } else if let floatValue = value as? Float {
-                    sqlite3_bind_double(statement, bindIndex, Double(floatValue))
-                } else if let intValue = value as? Int {
-                    sqlite3_bind_int(statement, bindIndex, Int32(intValue))
-                } else if let boolValue = value as? Bool {
-                    sqlite3_bind_int(statement, bindIndex, boolValue ? 1 : 0)
-                } else if let stringValue = value as? String {
-                    sqlite3_bind_text(statement, bindIndex, (stringValue as NSString).utf8String, -1, nil)
-                } else {
-                    sqlite3_bind_null(statement, bindIndex)
-                }
-                bindIndex += 1
-            }
-            sqlite3_bind_int(statement, bindIndex, Int32(metadataPK))
-
-            if sqlite3_step(statement) != SQLITE_DONE {
-                let error = String(cString: sqlite3_errmsg(db))
-                sqlite3_finalize(statement)
-                throw NSError(domain: "DataCore", code: 18, userInfo: [NSLocalizedDescriptionKey: error])
-            }
+        var bindIndex: Int32 = 1
+        for key in sortedKeys {
+            bindValue(filtered[key], to: statement, at: bindIndex)
+            bindIndex += 1
         }
-        sqlite3_finalize(statement)
+        sqlite3_bind_int64(statement, bindIndex, sqlite3_int64(metadataPK))
+        try executeDone(statement, code: 18)
     }
 
     private func fetchVariantMetadataPK(variantUUID: String) throws -> Int? {
-        guard let db = db else { throw NSError(domain: "DataCore", code: 3, userInfo: nil) }
         let query = """
             SELECT ZMETADATA FROM ZVARIANTLAYER
             WHERE Z_PK = (SELECT ZDEFAULTLAYER FROM ZVARIANT WHERE ZVARIANTUUID = ?);
         """
-        var statement: OpaquePointer?
-        var metadataPK: Int?
-
-        if sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_text(statement, 1, (variantUUID as NSString).utf8String, -1, nil)
-            if sqlite3_step(statement) == SQLITE_ROW {
-                metadataPK = Int(sqlite3_column_int(statement, 0))
-            }
+        let statement = try prepare(query, code: 18)
+        defer { sqlite3_finalize(statement) }
+        bindText(variantUUID, to: statement, at: 1)
+        let result = sqlite3_step(statement)
+        if result == SQLITE_ROW, sqlite3_column_type(statement, 0) != SQLITE_NULL {
+            return Int(sqlite3_column_int64(statement, 0))
         }
-        sqlite3_finalize(statement)
-        return metadataPK
+        guard result == SQLITE_DONE else {
+            throw sqliteError(database: try requireDatabase(), code: 18, operation: "fetch variant metadata")
+        }
+        return nil
     }
 
     /// Applies smart adjustment deltas to the default layer (exposure + white balance).
     /// The white balance format is preserved as a semicolon-separated triplet.
     public func applySmartAdjustmentDeltas(variantUUID: String, exposureDelta: Double?, kelvinDelta: Double?, tintDelta: Double?) throws {
-        guard let db = db else { throw NSError(domain: "DataCore", code: 3, userInfo: nil) }
         guard let defaultLayerPK = try fetchDefaultLayerPK(variantUUID: variantUUID) else { return }
 
         let query = "SELECT ZEXPOSURE, ZWHITEBALANCE FROM ZVARIANTLAYER WHERE Z_PK = ?;"
-        var statement: OpaquePointer?
-
         var currentExposure: Double = 0.0
         var currentWhiteBalance: String?
 
-        if sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_int(statement, 1, Int32(defaultLayerPK))
-            if sqlite3_step(statement) == SQLITE_ROW {
-                if sqlite3_column_type(statement, 0) != SQLITE_NULL {
-                    currentExposure = sqlite3_column_double(statement, 0)
-                }
-                if let wbText = sqlite3_column_text(statement, 1) {
-                    currentWhiteBalance = String(cString: wbText)
-                }
+        let statement = try prepare(query, code: 20)
+        sqlite3_bind_int64(statement, 1, sqlite3_int64(defaultLayerPK))
+        let result = sqlite3_step(statement)
+        if result == SQLITE_ROW {
+            if sqlite3_column_type(statement, 0) != SQLITE_NULL {
+                currentExposure = sqlite3_column_double(statement, 0)
             }
+            if let wbText = sqlite3_column_text(statement, 1) {
+                currentWhiteBalance = String(cString: wbText)
+            }
+        } else if result != SQLITE_DONE {
+            let error = sqliteError(database: try requireDatabase(), code: 20, operation: "fetch smart adjustment base")
+            sqlite3_finalize(statement)
+            throw error
         }
         sqlite3_finalize(statement)
 
@@ -435,101 +456,76 @@ public class DatabaseWriter {
     }
 
     private func fetchDefaultLayerPK(variantUUID: String) throws -> Int? {
-        guard let db = db else { throw NSError(domain: "DataCore", code: 3, userInfo: nil) }
         let query = "SELECT ZDEFAULTLAYER FROM ZVARIANT WHERE ZVARIANTUUID = ?;"
-        var statement: OpaquePointer?
-        var layerPK: Int?
-        
-        if sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_text(statement, 1, (variantUUID as NSString).utf8String, -1, nil)
-            if sqlite3_step(statement) == SQLITE_ROW {
-                layerPK = Int(sqlite3_column_int(statement, 0))
-            }
+        let statement = try prepare(query, code: 13)
+        defer { sqlite3_finalize(statement) }
+        bindText(variantUUID, to: statement, at: 1)
+        let result = sqlite3_step(statement)
+        if result == SQLITE_ROW, sqlite3_column_type(statement, 0) != SQLITE_NULL {
+            return Int(sqlite3_column_int64(statement, 0))
         }
-        sqlite3_finalize(statement)
-        return layerPK
+        guard result == SQLITE_DONE else {
+            throw sqliteError(database: try requireDatabase(), code: 13, operation: "fetch default layer")
+        }
+        return nil
     }
     
     private func createVariantLayer(variantPK: Int) throws -> Int {
-        guard let db = db else { throw NSError(domain: "DataCore", code: 3, userInfo: nil) }
+        let database = try requireDatabase()
         let insertQuery = "INSERT INTO ZVARIANTLAYER (ZVARIANT) VALUES (?);"
-        var statement: OpaquePointer?
-        var layerPK: Int64 = 0
-        
-        if sqlite3_prepare_v2(db, insertQuery, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_int(statement, 1, Int32(variantPK))
-            if sqlite3_step(statement) != SQLITE_DONE {
-                let error = String(cString: sqlite3_errmsg(db))
-                sqlite3_finalize(statement)
-                throw NSError(domain: "DataCore", code: 14, userInfo: [NSLocalizedDescriptionKey: error])
-            }
-            layerPK = sqlite3_last_insert_rowid(db)
+        let statement = try prepare(insertQuery, code: 14)
+        sqlite3_bind_int64(statement, 1, sqlite3_int64(variantPK))
+        do {
+            try executeDone(statement, code: 14)
+        } catch {
+            sqlite3_finalize(statement)
+            throw error
         }
         sqlite3_finalize(statement)
+        let layerPK = Int(sqlite3_last_insert_rowid(database))
         
-        let metadataPK = try createVariantMetadata(layerPK: Int(layerPK))
-        try updateVariantLayerMetadata(layerPK: Int(layerPK), metadataPK: metadataPK)
-        return Int(layerPK)
+        let metadataPK = try createVariantMetadata(layerPK: layerPK)
+        try updateVariantLayerMetadata(layerPK: layerPK, metadataPK: metadataPK)
+        return layerPK
     }
     
     private func createVariantMetadata(layerPK: Int) throws -> Int {
-        guard let db = db else { throw NSError(domain: "DataCore", code: 3, userInfo: nil) }
+        let database = try requireDatabase()
         let insertQuery = "INSERT INTO ZVARIANTMETADATA (ZLAYER, ZBASIC_RATING, ZCOLOR_TAG_INDEX) VALUES (?, 0, 0);"
-        var statement: OpaquePointer?
-        var metadataPK: Int64 = 0
-        
-        if sqlite3_prepare_v2(db, insertQuery, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_int(statement, 1, Int32(layerPK))
-            if sqlite3_step(statement) != SQLITE_DONE {
-                let error = String(cString: sqlite3_errmsg(db))
-                sqlite3_finalize(statement)
-                throw NSError(domain: "DataCore", code: 15, userInfo: [NSLocalizedDescriptionKey: error])
-            }
-            metadataPK = sqlite3_last_insert_rowid(db)
+        let statement = try prepare(insertQuery, code: 15)
+        sqlite3_bind_int64(statement, 1, sqlite3_int64(layerPK))
+        do {
+            try executeDone(statement, code: 15)
+        } catch {
+            sqlite3_finalize(statement)
+            throw error
         }
         sqlite3_finalize(statement)
-        return Int(metadataPK)
+        return Int(sqlite3_last_insert_rowid(database))
     }
     
     private func updateVariantLayerMetadata(layerPK: Int, metadataPK: Int) throws {
-        guard let db = db else { throw NSError(domain: "DataCore", code: 3, userInfo: nil) }
         let updateQuery = "UPDATE ZVARIANTLAYER SET ZMETADATA = ? WHERE Z_PK = ?;"
-        var statement: OpaquePointer?
-        
-        if sqlite3_prepare_v2(db, updateQuery, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_int(statement, 1, Int32(metadataPK))
-            sqlite3_bind_int(statement, 2, Int32(layerPK))
-            if sqlite3_step(statement) != SQLITE_DONE {
-                let error = String(cString: sqlite3_errmsg(db))
-                sqlite3_finalize(statement)
-                throw NSError(domain: "DataCore", code: 16, userInfo: [NSLocalizedDescriptionKey: error])
-            }
-        }
-        sqlite3_finalize(statement)
+        let statement = try prepare(updateQuery, code: 16)
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int64(statement, 1, sqlite3_int64(metadataPK))
+        sqlite3_bind_int64(statement, 2, sqlite3_int64(layerPK))
+        try executeDone(statement, code: 16)
     }
     
     private func updateVariantLayerLinks(variantPK: Int, defaultLayerPK: Int, adjustmentLayerPK: Int, combinedLayerPK: Int) throws {
-        guard let db = db else { throw NSError(domain: "DataCore", code: 3, userInfo: nil) }
         let updateQuery = """
             UPDATE ZVARIANT
             SET ZDEFAULTLAYER = ?, ZADJUSTMENTLAYER = ?, ZCOMBINEDSETTINGS = ?
             WHERE Z_PK = ?;
         """
-        var statement: OpaquePointer?
-        
-        if sqlite3_prepare_v2(db, updateQuery, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_int(statement, 1, Int32(defaultLayerPK))
-            sqlite3_bind_int(statement, 2, Int32(adjustmentLayerPK))
-            sqlite3_bind_int(statement, 3, Int32(combinedLayerPK))
-            sqlite3_bind_int(statement, 4, Int32(variantPK))
-            
-            if sqlite3_step(statement) != SQLITE_DONE {
-                let error = String(cString: sqlite3_errmsg(db))
-                sqlite3_finalize(statement)
-                throw NSError(domain: "DataCore", code: 17, userInfo: [NSLocalizedDescriptionKey: error])
-            }
-        }
-        sqlite3_finalize(statement)
+        let statement = try prepare(updateQuery, code: 17)
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int64(statement, 1, sqlite3_int64(defaultLayerPK))
+        sqlite3_bind_int64(statement, 2, sqlite3_int64(adjustmentLayerPK))
+        sqlite3_bind_int64(statement, 3, sqlite3_int64(combinedLayerPK))
+        sqlite3_bind_int64(statement, 4, sqlite3_int64(variantPK))
+        try executeDone(statement, code: 17)
     }
     
     /// Reconstructed logic for updating an image's path (e.g., during move to selects/trash).

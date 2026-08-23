@@ -60,13 +60,36 @@ public class DataCoreManager {
     // MARK: - Document Management
     
     public func createDatabase(at url: URL, for documentType: Int16) throws {
-        // Logic recovery
+        closeDatabase()
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try openDatabase(at: url)
+        do {
+            try execute(query: DatabaseSchema.createTablesQuery)
+            let escapedUUID = UUID().uuidString.replacingOccurrences(of: "'", with: "''")
+            let timestamp = Date().timeIntervalSince1970
+            try execute(query: """
+                INSERT INTO ZDOCUMENTCONTENT
+                    (Z_ENT, Z_PK, ZDOCUMENTUUID, ZDOCUMENTTYPE, ZDATECREATED)
+                VALUES (1, 1, '\(escapedUUID)', \(documentType), \(timestamp));
+                """)
+            self.documentType = documentType
+        } catch {
+            closeDatabase()
+            throw error
+        }
     }
     
     public func openDatabase(at url: URL) throws {
+        closeDatabase()
         self.documentURL = url
         if sqlite3_open(url.path, &db) != SQLITE_OK {
             let error = String(cString: sqlite3_errmsg(db))
+            sqlite3_close(db)
+            db = nil
+            documentURL = nil
             throw NSError(domain: "DataCore", code: 1, userInfo: [NSLocalizedDescriptionKey: error])
         }
         print("Successfully opened database at \(url.path)")
@@ -82,7 +105,9 @@ public class DataCoreManager {
     }
     
     public func closeDatabase() {
-        sqlite3_close(db)
+        if let db {
+            sqlite3_close(db)
+        }
         db = nil
         documentURL = nil
         documentType = nil
@@ -95,21 +120,29 @@ public class DataCoreManager {
         guard let type = documentType else { return sourcePath }
         
         if type == 1 { // Catalog
-            guard let docURL = documentURL else { return sourcePath }
-            
-            let packageURL = docURL.deletingLastPathComponent()
-            let originalsURL = packageURL.appendingPathComponent("Originals")
+            let originalsURL = try importDestinationURL()
             
             if !FileManager.default.fileExists(atPath: originalsURL.path) {
                 try FileManager.default.createDirectory(at: originalsURL, withIntermediateDirectories: true, attributes: nil)
             }
             
-            let destinationURL = originalsURL.appendingPathComponent(fileName)
-            let sourceURL = URL(fileURLWithPath: sourcePath)
+            let sourceURL = URL(fileURLWithPath: sourcePath).standardizedFileURL
+            let standardizedOriginals = originalsURL.standardizedFileURL
+
+            if sourceURL.path == standardizedOriginals.path || sourceURL.path.hasPrefix(standardizedOriginals.path + "/") {
+                let relativePath = String(sourceURL.path.dropFirst(standardizedOriginals.path.count + 1))
+                return "Originals/\(relativePath)"
+            }
+
+            let destinationURL = standardizedOriginals.appendingPathComponent(fileName)
             
             if sourceURL != destinationURL {
                 if FileManager.default.fileExists(atPath: destinationURL.path) {
-                    try FileManager.default.removeItem(at: destinationURL)
+                    throw NSError(
+                        domain: "DataCore",
+                        code: 21,
+                        userInfo: [NSLocalizedDescriptionKey: "Managed original already exists at \(destinationURL.path)."]
+                    )
                 }
                 try FileManager.default.copyItem(at: sourceURL, to: destinationURL)
                 print("[DataCore] Copied image to Catalog managed storage: \(destinationURL.path)")
@@ -119,6 +152,31 @@ public class DataCoreManager {
         } else { // Session
             return sourcePath
         }
+    }
+
+    /// Resolves the real import root of the currently open project.
+    /// Catalogs use their managed Originals directory; sessions use the configured Capture folder.
+    public func importDestinationURL() throws -> URL {
+        guard let documentURL, let documentType else {
+            throw NSError(
+                domain: "DataCore",
+                code: 22,
+                userInfo: [NSLocalizedDescriptionKey: "Open a catalog or session before importing inside it."]
+            )
+        }
+
+        let projectRoot = documentURL.deletingLastPathComponent()
+        if documentType == 1 {
+            return projectRoot.appendingPathComponent("Originals", isDirectory: true)
+        }
+
+        let sessionInfo = try reader().fetchSessionInfo()
+        if let configuredPath = sessionInfo["ZCAPTUREFOLDER"] as? String, !configuredPath.isEmpty {
+            return (configuredPath as NSString).isAbsolutePath
+                ? URL(fileURLWithPath: configuredPath, isDirectory: true)
+                : projectRoot.appendingPathComponent(configuredPath, isDirectory: true)
+        }
+        return projectRoot.appendingPathComponent("Capture", isDirectory: true)
     }
     
     public func reader() -> DatabaseReader {
