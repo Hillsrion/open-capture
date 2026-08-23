@@ -1,6 +1,11 @@
 import Foundation
 import Combine
 
+/// Compatibility name used by Capture One's older Styles UI surface.
+/// `COStyle` remains the canonical model; both names intentionally describe
+/// the same value so parsed styles and in-memory styles follow one code path.
+public typealias Style = COStyle
+
 /// Reconstructed Style Manager (STY-002).
 /// Mimics _TtC13AppCoreShared13StylesManager protocol implementations.
 public class COStyleManager: ObservableObject {

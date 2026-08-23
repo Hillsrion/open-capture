@@ -351,6 +351,15 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     private var originalSettings: [String: Any]?
     @Published public var previewingCOStyle: COStyle?
 
+    /// Compatibility surface used by the original Styles tool.
+    public var previewingStyle: Style? { previewingCOStyle }
+
+    /// Compatibility surface for the original stacking preference name.
+    public var stackStyles: Bool {
+        get { stackCOStyles }
+        set { stackCOStyles = newValue }
+    }
+
     // Filtering State
     @Published public var activePredicate: COFilterPredicate = COFilterPredicate()
     
@@ -467,6 +476,10 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         // BEFORE the debounce delays the execution. This mimics Capture One's 'ChangeOrigin' (User vs Internal).
         let observe = { [weak self] (publisher: AnyPublisher<Void, Never>) -> AnyPublisher<Void, Never> in
             publisher
+                // Published emits its initial value on subscription. Treating
+                // that emission as a user edit overwrites a variant shortly
+                // after binding it with the controller's neutral defaults.
+                .dropFirst()
                 .filter { _ in self?.isUpdatingFromModel == false }
                 .eraseToAnyPublisher()
         }
@@ -672,40 +685,30 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     /// Temporarily applies a style for live preview (hover).
     public func temporarilyApplyCOStyle(_ style: COStyle?) {
         guard let variant = currentVariant, let mc = variant.mcVariant else { return }
-        
-        if let style = style {
-            // 1. Capture original state if not already captured
-            if originalSettings == nil {
-                originalSettings = [:]
-                // Simplified: Capture key adjustment values
-                let keys = ["ZEXPOSURE", "ZCONTRAST", "ZBRIGHTNESS", "ZSATURATION", "ZKELVIN", "ZTINT"]
-                for key in keys {
-                    originalSettings?[key] = mc.objectForKey(key) ?? getDefaultValue(for: key)
-                }
+
+        if let style {
+            // A second hovered style must start from the same unmodified base,
+            // rather than accumulating the first preview's adjustments.
+            if let originalSettings {
+                mc.properties = originalSettings
+            } else {
+                originalSettings = mc.properties
             }
-            
-            // 2. Apply style adjustments
-            isUpdatingFromModel = true
-            for (key, val) in style.adjustments {
-                applyAdjustmentValue(val, forKey: key)
-            }
-            isUpdatingFromModel = false
-            
+
+            applyStyleAdjustments(style, to: mc)
+            updateStyleControls(with: style.adjustments)
             previewingCOStyle = style
-            commitChanges(to: variant)
+            variant.isPreviewing = true
         } else {
-            // 3. Revert to original state
-            if let original = originalSettings {
-                isUpdatingFromModel = true
-                for (key, val) in original {
-                    applyAdjustmentValue(val, forKey: key)
-                }
-                isUpdatingFromModel = false
-                originalSettings = nil
-            }
-            previewingCOStyle = nil
-            commitChanges(to: variant)
+            restoreStylePreview(on: variant, mcVariant: mc)
         }
+
+        variant.objectWillChange.send()
+    }
+
+    /// Compatibility entry point exposed by the original Styles tool.
+    public func temporarilyApplyStyle(_ style: Style?) {
+        temporarilyApplyCOStyle(style)
     }
     
     /// Feature: COStyles in Layers
@@ -728,26 +731,71 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     
     /// Permanently applies a style to the current variant.
     public func applyCOStyle(_ style: COStyle) {
-        guard let variant = currentVariant else { return }
-        
-        // 1. If not stacking, reset to neutral first (simulated)
+        guard let variant = currentVariant, let mc = variant.mcVariant else { return }
+
+        // A click while hovering applies to the pre-hover state, not on top of
+        // the temporary preview. This also closes the preview lifecycle.
+        restoreStylePreview(on: variant, mcVariant: mc)
+
+        // COHistoryStack stores complete post-operation snapshots. Seeding the
+        // current state makes the first style application undoable as well.
+        COUndoRedoManager.shared.pushState(for: variant, actionName: "Before Apply Style")
+
+        // Capture One's non-stacking mode replaces existing adjustments with a
+        // neutral baseline before adding the selected style.
         if !stackCOStyles {
+            isUpdatingFromModel = true
             resetToNeutral()
+            isUpdatingFromModel = false
+            commitChanges(to: variant)
         }
-        
-        // 2. Apply style adjustments permanently
+
+        // Preserve every parsed style key in the model, including adjustments
+        // that do not yet have a dedicated UI control.
+        applyStyleAdjustments(style, to: mc)
+        updateStyleControls(with: style.adjustments)
+        variant.isModified = true
+        variant.objectWillChange.send()
+        COUndoRedoManager.shared.pushState(for: variant, actionName: "Apply Style")
+        print("[Adjustment] COStyle applied: \(style.name)")
+    }
+
+    /// Compatibility entry point exposed by the original Styles tool.
+    public func applyStyle(_ style: Style) {
+        applyCOStyle(style)
+    }
+
+    private func applyStyleAdjustments(_ style: COStyle, to mc: MCVariant) {
+        for (key, adjustment) in style.adjustments {
+            mc.setObject(adjustment.value, forKey: key)
+        }
+    }
+
+    private func updateStyleControls(with adjustments: [String: AnyCodable]) {
         isUpdatingFromModel = true
-        for (key, val) in style.adjustments {
-            applyAdjustmentValue(val.value, forKey: key)
+        for (key, adjustment) in adjustments {
+            applyAdjustmentValue(adjustment.value, forKey: key)
         }
         isUpdatingFromModel = false
-        
-        // 3. Clear preview state since it's now permanent
+    }
+
+    private func updateStyleControls(from mc: MCVariant) {
+        let keys = ["ZEXPOSURE", "ZCONTRAST", "ZBRIGHTNESS", "ZSATURATION", "ZKELVIN", "ZTINT"]
+        isUpdatingFromModel = true
+        for key in keys {
+            applyAdjustmentValue(mc.objectForKey(key) ?? getDefaultValue(for: key), forKey: key)
+        }
+        isUpdatingFromModel = false
+    }
+
+    private func restoreStylePreview(on variant: VariantBase, mcVariant mc: MCVariant) {
+        if let originalSettings {
+            mc.properties = originalSettings
+            updateStyleControls(from: mc)
+        }
         originalSettings = nil
         previewingCOStyle = nil
-        
-        commitChanges(to: variant)
-        print("[Adjustment] COStyle applied: \(style.name)")
+        variant.isPreviewing = false
     }
     
     public func resetToNeutral(includeComposition: Bool = true) {
@@ -788,13 +836,22 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     private func applyAdjustmentValue(_ value: Any?, forKey key: String) {
         // Map dictionary keys to published properties
         switch key {
-        case "ZEXPOSURE": exposure = (value as? Float) ?? Float(value as? Double ?? 0.0)
-        case "ZCONTRAST": contrast = (value as? Float) ?? Float(value as? Double ?? 0.0)
-        case "ZBRIGHTNESS": brightness = (value as? Float) ?? Float(value as? Double ?? 0.0)
-        case "ZSATURATION": saturation = (value as? Float) ?? Float(value as? Double ?? 0.0)
-        case "ZKELVIN": kelvin = (value as? Float) ?? Float(value as? Double ?? 5000.0)
-        case "ZTINT": tint = (value as? Float) ?? Float(value as? Double ?? 0.0)
+        case "ZEXPOSURE": exposure = numericFloat(value, default: 0.0)
+        case "ZCONTRAST": contrast = numericFloat(value, default: 0.0)
+        case "ZBRIGHTNESS": brightness = numericFloat(value, default: 0.0)
+        case "ZSATURATION": saturation = numericFloat(value, default: 0.0)
+        case "ZKELVIN": kelvin = numericFloat(value, default: 5000.0)
+        case "ZTINT": tint = numericFloat(value, default: 0.0)
         default: break
+        }
+    }
+
+    private func numericFloat(_ value: Any?, default defaultValue: Float) -> Float {
+        switch value {
+        case let value as Float: return value
+        case let value as Double: return Float(value)
+        case let value as NSNumber: return value.floatValue
+        default: return defaultValue
         }
     }
     
@@ -1126,7 +1183,9 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         self.aiCropReferencePoint = (mc.objectForKey("ZAI_CROP_REF_POINT") as? Int) ?? 0
         self.aiCropLockAspect = (mc.objectForKey("ZAI_CROP_LOCK_ASPECT") as? Bool) ?? true
         
-        self.stackCOStyles = (mc.objectForKey("ZSTACK_STYLES") as? Bool) ?? false
+        if let storedStackStyles = mc.objectForKey("ZSTACK_STYLES") as? Bool {
+            self.stackCOStyles = storedStackStyles
+        }
         self.styleOpacity = getDouble("ZSTYLE_OPACITY", 100.0)
 
         self.cropRatioIndex = (mc.objectForKey("ZCROP_RATIO") as? Int) ?? 0
