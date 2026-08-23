@@ -56,14 +56,16 @@ public class TokenEvaluator {
     
     private func formatDate(_ date: Date) -> String {
         let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd" // Updated to match example in prompt 2024-03-21
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = "yyyyMMdd"
         return formatter.string(from: date)
     }
     
     public static let availableTokens: [NamingToken] = [
         NamingToken(id: "[Image Name]", displayName: "Image Name", exampleValue: "DSC001"),
         NamingToken(id: "[Job Name]", displayName: "Job Name", exampleValue: "Wedding_Session"),
-        NamingToken(id: "[Date]", displayName: "Date (yyyy-MM-dd)", exampleValue: "2024-03-21"),
+        NamingToken(id: "[Date]", displayName: "Date (yyyyMMdd)", exampleValue: "20240321"),
         NamingToken(id: "[Sequence]", displayName: "4-digit Sequence", exampleValue: "0001"),
         NamingToken(id: "[Camera]", displayName: "Camera Model", exampleValue: "NikonZ9")
     ]
