@@ -54,8 +54,8 @@ public final class TimeBasedGroupingEngine {
 
         for (variant, date) in sorted {
             let bucketStart = bucketStartDate(for: date, interval: resolvedInterval, fallbackSeconds: effectiveInterval)
-            if let currentBucket, currentBucket != bucketStart {
-                groups.append(CullGroup(name: groupName(for: currentBucket, interval: resolvedInterval), variants: currentVariants))
+            if let activeBucket = currentBucket, activeBucket != bucketStart {
+                groups.append(CullGroup(name: groupName(for: activeBucket, interval: resolvedInterval), variants: currentVariants))
                 currentVariants = [variant]
                 currentBucket = bucketStart
             } else {

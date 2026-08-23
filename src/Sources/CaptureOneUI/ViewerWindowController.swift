@@ -46,6 +46,7 @@ public class ViewerWindowController: NSWindowController {
 fileprivate struct ViewerRootView: View {
     let session: SessionBase
     @State var workspace: Workspace
+    @ObservedObject private var commands = AppCommandCenter.shared
     @StateObject private var adjustmentController = AdjustmentToolController.shared
     @StateObject private var keywordCache: DocumentKeywordCache
     
