@@ -43,6 +43,37 @@ public struct ExportFormatToolView: View {
                                     .frame(width: 25, alignment: .trailing)
                             }
                         }
+
+                        if activeRecipe.format == .tiff {
+                            HStack {
+                                Text("Bit Depth").font(.system(size: 11)).foregroundColor(.gray)
+                                Spacer()
+                                Picker("", selection: Binding(
+                                    get: { activeRecipe.bitsPerChannel },
+                                    set: { activeRecipe.bitsPerChannel = $0 }
+                                )) {
+                                    Text("8-bit").tag(8)
+                                    Text("16-bit").tag(16)
+                                }
+                                .labelsHidden()
+                                .frame(width: 100)
+                            }
+
+                            HStack {
+                                Text("Compression").font(.system(size: 11)).foregroundColor(.gray)
+                                Spacer()
+                                Picker("", selection: Binding(
+                                    get: { activeRecipe.tiffCompression },
+                                    set: { activeRecipe.tiffCompression = $0 }
+                                )) {
+                                    ForEach(OutputRecipe.TIFFCompression.allCases, id: \.self) { compression in
+                                        Text(compression.title).tag(compression)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 100)
+                            }
+                        }
                         
                         HStack {
                             Text("ICC Profile").font(.system(size: 11)).foregroundColor(.gray)
@@ -59,12 +90,61 @@ public struct ExportFormatToolView: View {
                         Divider().background(Color.white.opacity(0.05))
                         
                         HStack {
+                            Text("Scale").font(.system(size: 11)).foregroundColor(.gray)
+                            Spacer()
+                            Picker("", selection: Binding(
+                                get: { activeRecipe.scaleType },
+                                set: { activeRecipe.scaleType = $0 }
+                            )) {
+                                Text("Fixed").tag(OutputRecipe.ScaleType.fixed)
+                                Text("Width").tag(OutputRecipe.ScaleType.width)
+                                Text("Height").tag(OutputRecipe.ScaleType.height)
+                                Text("Long Edge").tag(OutputRecipe.ScaleType.longEdge)
+                                Text("Short Edge").tag(OutputRecipe.ScaleType.shortEdge)
+                                Text("Width x Height").tag(OutputRecipe.ScaleType.widthAndHeight)
+                                Text("Percent").tag(OutputRecipe.ScaleType.percentage)
+                            }
+                            .labelsHidden()
+                            .frame(width: 130)
+                        }
+
+                        if activeRecipe.scaleType != .fixed {
+                            HStack {
+                                Text(scaleValueLabel(for: activeRecipe.scaleType))
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.gray)
+                                Spacer()
+                                numericField(value: Binding(
+                                    get: { activeRecipe.scaleValue },
+                                    set: { activeRecipe.scaleValue = $0 }
+                                ))
+                                if activeRecipe.scaleType == .widthAndHeight {
+                                    Text("x").font(.system(size: 10)).foregroundColor(.gray)
+                                    numericField(value: Binding(
+                                        get: { activeRecipe.scaleHeight },
+                                        set: { activeRecipe.scaleHeight = $0 }
+                                    ))
+                                }
+                                Text(activeRecipe.scaleType == .percentage ? "%" : "px")
+                                    .font(.system(size: 10))
+                                    .foregroundColor(.gray)
+                            }
+
+                            Toggle("Never Upscale", isOn: Binding(
+                                get: { activeRecipe.neverUpscale },
+                                set: { activeRecipe.neverUpscale = $0 }
+                            ))
+                            .toggleStyle(POCheckboxStyle())
+                            .font(.system(size: 11))
+                        }
+
+                        HStack {
                             Text("Resolution").font(.system(size: 11)).foregroundColor(.gray)
                             Spacer()
-                            TextField("300", text: .constant("300"))
-                                .textFieldStyle(RoundedBorderTextFieldStyle())
-                                .frame(width: 40)
-                                .font(.system(size: 11, design: .monospaced))
+                            numericField(value: Binding(
+                                get: { activeRecipe.resolution },
+                                set: { activeRecipe.resolution = $0 }
+                            ))
                             Text("px/in").font(.system(size: 10)).foregroundColor(.gray)
                         }
                     }
@@ -77,6 +157,28 @@ public struct ExportFormatToolView: View {
                 }
             }
             .padding(.vertical, 4)
+        }
+    }
+
+    private func numericField(value: Binding<Double>) -> some View {
+        TextField("", text: Binding(
+            get: { String(format: "%.0f", value.wrappedValue) },
+            set: { if let number = Double($0) { value.wrappedValue = number } }
+        ))
+        .textFieldStyle(RoundedBorderTextFieldStyle())
+        .frame(width: 58)
+        .font(.system(size: 11, design: .monospaced))
+    }
+
+    private func scaleValueLabel(for type: OutputRecipe.ScaleType) -> String {
+        switch type {
+        case .width: return "Width"
+        case .height: return "Height"
+        case .longEdge: return "Long Edge"
+        case .shortEdge: return "Short Edge"
+        case .widthAndHeight: return "Dimensions"
+        case .percentage: return "Scale"
+        case .fixed: return ""
         }
     }
 }

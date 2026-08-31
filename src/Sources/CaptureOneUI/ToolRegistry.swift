@@ -127,7 +127,13 @@ public enum ToolRegistry {
         case "SmartAdjustments":
             return .implemented { context in AnyView(SmartAdjustmentsToolView(controller: context.adjustmentController)) }
         case "ProcessSummary":
-            return .implemented { _ in AnyView(ProcessSummaryToolView()) }
+            return .implemented { context in
+                AnyView(ProcessSummaryToolView(
+                    recipeManager: context.recipeManager,
+                    batchQueue: context.batchQueue,
+                    variants: context.adjustmentController.currentVariant.map { [$0] } ?? []
+                ))
+            }
         case "OutputCrossRecipeTokensInspectorTool":
             return .implemented { _ in AnyView(CrossRecipeTokensToolView()) }
         case "ProcessHistory":
@@ -256,11 +262,16 @@ public enum ToolRegistry {
         case "ExportLocation":
             return .implemented { context in AnyView(ExportLocationToolView(recipeManager: context.recipeManager)) }
         case "ExportNaming":
-            return .implemented { _ in AnyView(ExportNamingToolView()) }
+            return .implemented { context in
+                AnyView(ExportNamingToolView(
+                    recipeManager: context.recipeManager,
+                    selectedVariant: context.adjustmentController.currentVariant
+                ))
+            }
         case "FormatAndSize":
             return .implemented { context in AnyView(ExportFormatToolView(recipeManager: context.recipeManager)) }
         case "OutputMetadata":
-            return .implemented { _ in AnyView(ExportMetadataToolView()) }
+            return .implemented { context in AnyView(ExportMetadataToolView(recipeManager: context.recipeManager)) }
         case "Watermark":
             return .implemented { _ in AnyView(ExportWatermarkToolView()) }
         case "ExportQueue":

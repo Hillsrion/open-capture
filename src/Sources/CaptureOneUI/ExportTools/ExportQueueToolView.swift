@@ -34,10 +34,21 @@ public struct ExportQueueToolView: View {
                 
                 HStack {
                     Spacer()
-                    Button("Stop All") { }
+                    Button("Stop All") { batchQueue.stopAll() }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .disabled(batchQueue.activeJob == nil)
+                    Button("Clear") { batchQueue.clearCompleted() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(batchQueue.completedJobs.isEmpty)
+                }
+
+                if let lastFailure = batchQueue.completedJobs.last(where: { $0.status == .failed }) {
+                    Text(lastFailure.errorDescription ?? "Export failed")
+                        .font(.system(size: 9))
+                        .foregroundColor(.red.opacity(0.85))
+                        .lineLimit(2)
                 }
             }
             .padding(.vertical, 4)

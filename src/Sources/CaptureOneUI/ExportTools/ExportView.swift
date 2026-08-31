@@ -23,14 +23,18 @@ public struct ExportView: View {
                 ExportLocationToolView(recipeManager: recipeManager)
                 ExportNamingToolView(recipeManager: recipeManager, selectedVariant: sampleVariant)
                 ExportFormatToolView(recipeManager: recipeManager)
-                ExportMetadataToolView()
+                ExportMetadataToolView(recipeManager: recipeManager)
                 ExportWatermarkToolView()
                 ExportContentCredentialsToolView()
                 ExportQueueToolView(batchQueue: batchQueue)
                 
                 Spacer(minLength: 20)
                 
-                ProcessSummaryToolView()
+                ProcessSummaryToolView(
+                    recipeManager: recipeManager,
+                    batchQueue: batchQueue,
+                    variants: exportVariants
+                )
                 
                 HStack(spacing: 8) {
                     Button(action: {

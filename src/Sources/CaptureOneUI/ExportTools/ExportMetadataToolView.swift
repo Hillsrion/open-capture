@@ -3,17 +3,28 @@ import AppCoreShared
 
 /// Reconstructed high-fidelity Export Metadata tool (TD-601).
 public struct ExportMetadataToolView: View {
-    @ObservedObject var recipeManager = OutputRecipeManager.shared
+    @ObservedObject var recipeManager: OutputRecipeManager
     
-    public init() {}
+    public init(recipeManager: OutputRecipeManager) {
+        self.recipeManager = recipeManager
+    }
     
     public var body: some View {
         COToolSection("Metadata", toolID: "OutputMetadata") {
             VStack(alignment: .leading, spacing: 8) {
                 if let recipe = recipeManager.primaryRecipe ?? recipeManager.recipes.first {
-                    Toggle("Include Copyright", isOn: .constant(true))
-                    Toggle("Include GPS", isOn: .constant(false))
-                    Toggle("Include Camera Settings", isOn: .constant(true))
+                    Toggle("Include Copyright", isOn: Binding(
+                        get: { recipe.includeCopyrightMetadata },
+                        set: { recipe.includeCopyrightMetadata = $0 }
+                    ))
+                    Toggle("Include GPS", isOn: Binding(
+                        get: { recipe.includeGPSMetadata },
+                        set: { recipe.includeGPSMetadata = $0 }
+                    ))
+                    Toggle("Include Camera Settings", isOn: Binding(
+                        get: { recipe.includeCameraMetadata },
+                        set: { recipe.includeCameraMetadata = $0 }
+                    ))
                     
                     Divider().background(Color.white.opacity(0.05))
                     
@@ -30,11 +41,9 @@ public struct ExportMetadataToolView: View {
                 
                 Divider().background(Color.white.opacity(0.05))
                 
-                HStack {
-                    Text("IPTC Selection").font(.system(size: 11)).foregroundColor(.gray)
-                    Spacer()
-                    Text("All").font(.system(size: 11, weight: .medium))
-                }
+                Text("Metadata is filtered per recipe before the destination file is finalized.")
+                    .font(.system(size: 9))
+                    .foregroundColor(CaptureOneTheme.Colors.textSecondary)
             }
             .font(.system(size: 11))
             .toggleStyle(POCheckboxStyle())
