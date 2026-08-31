@@ -36,6 +36,19 @@ public class ExportTranslator {
         exportSettings.includeCopyrightMetadata = recipe.includeCopyrightMetadata
         exportSettings.includeGPSMetadata = recipe.includeGPSMetadata
         exportSettings.includeCameraMetadata = recipe.includeCameraMetadata
+        exportSettings.watermarkType = Int32(recipe.watermarkType.rawValue)
+        exportSettings.watermarkText = ExportNaming().evaluate(
+            format: recipe.watermarkText,
+            for: variant,
+            recipe: recipe
+        )
+        exportSettings.watermarkImagePath = recipe.watermarkImagePath
+        exportSettings.watermarkOpacity = Float(recipe.watermarkOpacity / 100)
+        exportSettings.watermarkScale = Float(recipe.watermarkScale / 100)
+        exportSettings.watermarkPlacementH = Int32(recipe.watermarkPlacementH)
+        exportSettings.watermarkPlacementV = Int32(recipe.watermarkPlacementV)
+        exportSettings.watermarkFontName = recipe.watermarkFontName
+        exportSettings.watermarkFontSize = Float(recipe.watermarkFontSize)
         
         return (processSettings, exportSettings)
     }

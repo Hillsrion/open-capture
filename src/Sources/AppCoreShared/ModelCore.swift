@@ -145,7 +145,21 @@ public class MCRecipe: NSObject {
             "MCRecipeKeyMetadataIncludeKeywords",
             "MCRecipeKeyMetadataIncludeRating",
             "MCRecipeKeyProcessedFileOverwriteAction",
-            "MCRecipeKeyProcessQuality"
+            "MCRecipeKeyProcessQuality",
+            "MCRecipeKeyIncludeOverlay",
+            "MCRecipeKeyWatermarkType",
+            "MCRecipeKeyWatermarkText",
+            "MCRecipeKeyWatermarkTextOpacity",
+            "MCRecipeKeyWatermarkTextScale",
+            "MCRecipeKeyWatermarkTextPlacementH",
+            "MCRecipeKeyWatermarkTextPlacementV",
+            "MCRecipeKeyWatermarkImageFilePath",
+            "MCRecipeKeyWatermarkImageOpacity",
+            "MCRecipeKeyWatermarkImageScale",
+            "MCRecipeKeyWatermarkImagePlacementH",
+            "MCRecipeKeyWatermarkImagePlacementV",
+            "MCRecipeKeyWatermarkFontName",
+            "MCRecipeKeyWatermarkFontSize"
         ]
     }
 

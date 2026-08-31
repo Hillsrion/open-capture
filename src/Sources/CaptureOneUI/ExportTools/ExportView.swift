@@ -24,7 +24,7 @@ public struct ExportView: View {
                 ExportNamingToolView(recipeManager: recipeManager, selectedVariant: sampleVariant)
                 ExportFormatToolView(recipeManager: recipeManager)
                 ExportMetadataToolView(recipeManager: recipeManager)
-                ExportWatermarkToolView()
+                ExportWatermarkToolView(recipeManager: recipeManager)
                 ExportContentCredentialsToolView()
                 ExportQueueToolView(batchQueue: batchQueue)
                 

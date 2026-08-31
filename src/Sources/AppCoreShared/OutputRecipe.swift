@@ -58,6 +58,12 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
             }
         }
     }
+
+    public enum WatermarkType: Int, Codable, CaseIterable {
+        case none = 0
+        case text = 1
+        case image = 2
+    }
     
     public init(name: String, recipe: MCRecipe, context: ObjectContext) {
         self.mcRecipe = recipe
@@ -285,6 +291,121 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
         get { return mcRecipe.objectForKey("MCRecipeKeyAnnotationsAsLayer") as? Bool ?? false }
         set {
             mcRecipe.setObject(newValue, forKey: "MCRecipeKeyAnnotationsAsLayer")
+            notifyChange()
+        }
+    }
+
+    public var includeOverlay: Bool {
+        get { bool(forKey: "MCRecipeKeyIncludeOverlay", default: false) }
+        set {
+            mcRecipe.setObject(newValue, forKey: "MCRecipeKeyIncludeOverlay")
+            notifyChange()
+        }
+    }
+
+    public var watermarkType: WatermarkType {
+        get {
+            let rawValue = number(forKey: "MCRecipeKeyWatermarkType")?.intValue ?? 0
+            return WatermarkType(rawValue: rawValue) ?? .none
+        }
+        set {
+            mcRecipe.setObject(newValue.rawValue, forKey: "MCRecipeKeyWatermarkType")
+            notifyChange()
+        }
+    }
+
+    public var watermarkText: String {
+        get { mcRecipe.objectForKey("MCRecipeKeyWatermarkText") as? String ?? "© [Date] [Image Name]" }
+        set {
+            mcRecipe.setObject(newValue, forKey: "MCRecipeKeyWatermarkText")
+            notifyChange()
+        }
+    }
+
+    public var watermarkImagePath: String {
+        get { mcRecipe.objectForKey("MCRecipeKeyWatermarkImageFilePath") as? String ?? "" }
+        set {
+            mcRecipe.setObject(newValue, forKey: "MCRecipeKeyWatermarkImageFilePath")
+            notifyChange()
+        }
+    }
+
+    public var watermarkOpacity: Double {
+        get {
+            let key = watermarkType == .image
+                ? "MCRecipeKeyWatermarkImageOpacity"
+                : "MCRecipeKeyWatermarkTextOpacity"
+            return number(forKey: key)?.doubleValue ?? 100
+        }
+        set {
+            let key = watermarkType == .image
+                ? "MCRecipeKeyWatermarkImageOpacity"
+                : "MCRecipeKeyWatermarkTextOpacity"
+            mcRecipe.setObject(min(max(newValue, 0), 100), forKey: key)
+            notifyChange()
+        }
+    }
+
+    public var watermarkScale: Double {
+        get {
+            let key = watermarkType == .image
+                ? "MCRecipeKeyWatermarkImageScale"
+                : "MCRecipeKeyWatermarkTextScale"
+            return number(forKey: key)?.doubleValue ?? 15
+        }
+        set {
+            let key = watermarkType == .image
+                ? "MCRecipeKeyWatermarkImageScale"
+                : "MCRecipeKeyWatermarkTextScale"
+            mcRecipe.setObject(min(max(newValue, 1), 100), forKey: key)
+            notifyChange()
+        }
+    }
+
+    public var watermarkPlacementH: Int {
+        get {
+            let key = watermarkType == .image
+                ? "MCRecipeKeyWatermarkImagePlacementH"
+                : "MCRecipeKeyWatermarkTextPlacementH"
+            return min(max(number(forKey: key)?.intValue ?? 2, 0), 2)
+        }
+        set {
+            let key = watermarkType == .image
+                ? "MCRecipeKeyWatermarkImagePlacementH"
+                : "MCRecipeKeyWatermarkTextPlacementH"
+            mcRecipe.setObject(min(max(newValue, 0), 2), forKey: key)
+            notifyChange()
+        }
+    }
+
+    public var watermarkPlacementV: Int {
+        get {
+            let key = watermarkType == .image
+                ? "MCRecipeKeyWatermarkImagePlacementV"
+                : "MCRecipeKeyWatermarkTextPlacementV"
+            return min(max(number(forKey: key)?.intValue ?? 0, 0), 2)
+        }
+        set {
+            let key = watermarkType == .image
+                ? "MCRecipeKeyWatermarkImagePlacementV"
+                : "MCRecipeKeyWatermarkTextPlacementV"
+            mcRecipe.setObject(min(max(newValue, 0), 2), forKey: key)
+            notifyChange()
+        }
+    }
+
+    public var watermarkFontName: String {
+        get { mcRecipe.objectForKey("MCRecipeKeyWatermarkFontName") as? String ?? "Helvetica Neue" }
+        set {
+            mcRecipe.setObject(newValue, forKey: "MCRecipeKeyWatermarkFontName")
+            notifyChange()
+        }
+    }
+
+    public var watermarkFontSize: Double {
+        get { number(forKey: "MCRecipeKeyWatermarkFontSize")?.doubleValue ?? 36 }
+        set {
+            mcRecipe.setObject(min(max(newValue, 8), 288), forKey: "MCRecipeKeyWatermarkFontSize")
             notifyChange()
         }
     }

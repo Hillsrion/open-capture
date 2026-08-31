@@ -1,120 +1,183 @@
-import SwiftUI
 import AppCoreShared
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
 
-/// Reconstructed high-fidelity Export Watermark tool (ENG-204).
-/// Supports text (with tokens), images, and overlay inclusion.
+/// Recipe-backed watermark controls matching the original text/image watermark keys.
 public struct ExportWatermarkToolView: View {
-    @State private var kind: Int = 0 // 0: None, 1: Text, 2: Image
-    @State private var text: String = "© [Date] [Image Name]"
-    @State private var opacity: Double = 100.0
-    @State private var scale: Double = 10.0
-    @State private var includeOverlay: Bool = false
-    @State private var imagePath: String = "No image selected"
-    
-    // Parses the text to identify tokens (pill UI simulation)
-    private var parsedTokens: [CaptureNamingToken] {
-        CaptureNamingFormatter.parse(formatString: text)
+    @ObservedObject var recipeManager: OutputRecipeManager
+
+    public init(recipeManager: OutputRecipeManager) {
+        self.recipeManager = recipeManager
     }
-    
-    public init() {}
-    
+
     public var body: some View {
         COToolSection("Watermark", toolID: "Watermark") {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("Kind")
-                        .font(.system(size: 11))
-                        .foregroundColor(CaptureOneTheme.Colors.textSecondary)
-                    Spacer()
-                    Picker("", selection: $kind) {
-                        Text("None").tag(0)
-                        Text("Text").tag(1)
-                        Text("Image").tag(2)
+            if let recipe = recipeManager.primaryRecipe {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("Kind")
+                            .font(.system(size: 11))
+                            .foregroundColor(CaptureOneTheme.Colors.textSecondary)
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { recipe.watermarkType },
+                            set: { recipe.watermarkType = $0 }
+                        )) {
+                            Text("None").tag(OutputRecipe.WatermarkType.none)
+                            Text("Text").tag(OutputRecipe.WatermarkType.text)
+                            Text("Image").tag(OutputRecipe.WatermarkType.image)
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .frame(width: 120)
                     }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
-                    .frame(width: 120)
-                }
-                
-                if kind == 1 { // Text
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Text")
-                            .font(.system(size: 10))
-                            .foregroundColor(.gray)
-                        
-                        HStack {
-                            TextField("", text: $text)
+
+                    if recipe.watermarkType == .text {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Text").font(.system(size: 10)).foregroundColor(.gray)
+                            TextField("", text: Binding(
+                                get: { recipe.watermarkText },
+                                set: { recipe.watermarkText = $0 }
+                            ))
+                            .textFieldStyle(RoundedBorderTextFieldStyle())
+                            .font(.system(size: 11))
+
+                            HStack {
+                                TextField("Font", text: Binding(
+                                    get: { recipe.watermarkFontName },
+                                    set: { recipe.watermarkFontName = $0 }
+                                ))
                                 .textFieldStyle(RoundedBorderTextFieldStyle())
-                                .font(.system(size: 11))
-                            
-                            Button(action: { /* Open Token picker */ }) {
-                                Image(systemName: "ellipsis")
+                                numericField(value: Binding(
+                                    get: { recipe.watermarkFontSize },
+                                    set: { recipe.watermarkFontSize = $0 }
+                                ))
+                                Text("pt").font(.system(size: 10)).foregroundColor(.gray)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
                         }
-                        
-                        // Sample Preview
-                        HStack {
-                            Text("Preview:")
-                                .font(.system(size: 10))
-                                .foregroundColor(.gray)
-                            Text(CaptureNamingFormatter.format(tokens: parsedTokens, cameraName: "Studio", counter: 1))
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundColor(.white)
-                                .lineLimit(1)
-                        }
-                    }
-                } else if kind == 2 { // Image
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Image")
-                            .font(.system(size: 10))
-                            .foregroundColor(.gray)
-                        
-                        HStack {
-                            Text(imagePath)
-                                .font(.system(size: 11))
-                                .foregroundColor(.white)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 4)
-                                .background(Color.white.opacity(0.05))
-                                .cornerRadius(4)
-                            
-                            Button(action: { /* File open dialog */ }) {
-                                Image(systemName: "folder")
+                    } else if recipe.watermarkType == .image {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Image").font(.system(size: 10)).foregroundColor(.gray)
+                            HStack {
+                                Text(recipe.watermarkImagePath.isEmpty
+                                     ? "No image selected"
+                                     : (recipe.watermarkImagePath as NSString).lastPathComponent)
+                                    .font(.system(size: 11))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 4)
+                                    .background(Color.white.opacity(0.05))
+                                    .cornerRadius(4)
+
+                                Button(action: { chooseImage(for: recipe) }) {
+                                    Image(systemName: "folder")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
                         }
                     }
-                }
-                
-                if kind != 0 {
-                    VStack(spacing: 8) {
-                        watermarkSlider(label: "Opacity", value: $opacity, range: 0...100)
-                        watermarkSlider(label: "Scale", value: $scale, range: 1...100)
+
+                    if recipe.watermarkType != .none {
+                        watermarkSlider(
+                            label: "Opacity",
+                            value: Binding(
+                                get: { recipe.watermarkOpacity },
+                                set: { recipe.watermarkOpacity = $0 }
+                            ),
+                            range: 0...100
+                        )
+                        watermarkSlider(
+                            label: "Scale",
+                            value: Binding(
+                                get: { recipe.watermarkScale },
+                                set: { recipe.watermarkScale = $0 }
+                            ),
+                            range: 1...100
+                        )
+
+                        HStack {
+                            Text("Position").font(.system(size: 11)).foregroundColor(.gray)
+                            Spacer()
+                            Picker("", selection: Binding(
+                                get: { recipe.watermarkPlacementH },
+                                set: { recipe.watermarkPlacementH = $0 }
+                            )) {
+                                Text("Left").tag(0)
+                                Text("Center").tag(1)
+                                Text("Right").tag(2)
+                            }
+                            .labelsHidden()
+                            .frame(width: 90)
+                            Picker("", selection: Binding(
+                                get: { recipe.watermarkPlacementV },
+                                set: { recipe.watermarkPlacementV = $0 }
+                            )) {
+                                Text("Bottom").tag(0)
+                                Text("Center").tag(1)
+                                Text("Top").tag(2)
+                            }
+                            .labelsHidden()
+                            .frame(width: 90)
+                        }
                     }
-                    .padding(.top, 4)
-                }
-                
-                Divider().background(Color.white.opacity(0.1))
-                
-                Toggle("Include Overlay", isOn: $includeOverlay)
+
+                    Divider().background(Color.white.opacity(0.1))
+                    Toggle("Include Overlay", isOn: Binding(
+                        get: { recipe.includeOverlay },
+                        set: { recipe.includeOverlay = $0 }
+                    ))
                     .toggleStyle(POCheckboxStyle())
                     .font(.system(size: 11))
+                }
+                .padding(.vertical, 4)
+            } else {
+                Text("No recipe selected")
+                    .font(.system(size: 10))
+                    .foregroundColor(.gray)
             }
-            .padding(.vertical, 4)
         }
     }
-    
-    private func watermarkSlider(label: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+
+    private func watermarkSlider(
+        label: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>
+    ) -> some View {
         HStack {
-            Text(label).font(.system(size: 11)).foregroundColor(.gray).frame(width: 50, alignment: .leading)
-            Slider(value: value, in: range).accentColor(CaptureOneTheme.Colors.activeHighlight)
-            Text("\(Int(value.wrappedValue))").font(.system(size: 10, design: .monospaced)).frame(width: 30, alignment: .trailing)
+            Text(label)
+                .font(.system(size: 11))
+                .foregroundColor(.gray)
+                .frame(width: 50, alignment: .leading)
+            Slider(value: value, in: range)
+                .accentColor(CaptureOneTheme.Colors.activeHighlight)
+            Text("\(Int(value.wrappedValue))")
+                .font(.system(size: 10, design: .monospaced))
+                .frame(width: 30, alignment: .trailing)
+        }
+    }
+
+    private func numericField(value: Binding<Double>) -> some View {
+        TextField("", text: Binding(
+            get: { String(format: "%.0f", value.wrappedValue) },
+            set: { if let number = Double($0) { value.wrappedValue = number } }
+        ))
+        .textFieldStyle(RoundedBorderTextFieldStyle())
+        .font(.system(size: 11, design: .monospaced))
+        .frame(width: 50)
+    }
+
+    private func chooseImage(for recipe: OutputRecipe) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.png, .jpeg, .tiff]
+        if panel.runModal() == .OK, let url = panel.url {
+            recipe.watermarkImagePath = url.path
         }
     }
 }

@@ -273,7 +273,7 @@ public enum ToolRegistry {
         case "OutputMetadata":
             return .implemented { context in AnyView(ExportMetadataToolView(recipeManager: context.recipeManager)) }
         case "Watermark":
-            return .implemented { _ in AnyView(ExportWatermarkToolView()) }
+            return .implemented { context in AnyView(ExportWatermarkToolView(recipeManager: context.recipeManager)) }
         case "ExportQueue":
             return .implemented { context in AnyView(ExportQueueToolView(batchQueue: context.batchQueue)) }
         case "OutputContentCredentials":

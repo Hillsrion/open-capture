@@ -238,7 +238,44 @@ final class ExportEngineTests: XCTestCase {
         XCTAssertEqual(restored.objectForKey("MCRecipeKeyRecipeEnabled") as? Bool, true)
     }
 
-    private func makeSourceImage(at url: URL, width: Int, height: Int) throws {
+    func testImageWatermarkIsCompositedIntoExport() throws {
+        let watermarkURL = tempDir.appendingPathComponent("watermark.png")
+        try makeSourceImage(
+            at: watermarkURL,
+            width: 10,
+            height: 10,
+            color: CGColor(red: 1, green: 0, blue: 0, alpha: 1)
+        )
+        let recipe = OutputRecipe(name: "Watermarked", recipe: MCRecipe(dictionary: [:]), context: context)
+        recipe.format = .png
+        recipe.fileNameTokens = "watermarked"
+        recipe.watermarkType = .image
+        recipe.watermarkImagePath = watermarkURL.path
+        recipe.watermarkOpacity = 100
+        recipe.watermarkScale = 25
+        recipe.watermarkPlacementH = 1
+        recipe.watermarkPlacementV = 1
+
+        let finished = expectation(description: "Watermark completion")
+        let job = queue.addJob(variant: variant, recipe: recipe, outputFolder: tempDir) { job in
+            XCTAssertEqual(job.status, .completed)
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 5)
+
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(URL(fileURLWithPath: job.destinationPath) as CFURL, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let pixel = try pixel(atX: image.width / 2, y: image.height / 2, in: image)
+        XCTAssertGreaterThan(pixel.red, pixel.blue)
+        XCTAssertGreaterThan(pixel.red, 180)
+    }
+
+    private func makeSourceImage(
+        at url: URL,
+        width: Int,
+        height: Int,
+        color: CGColor = CGColor(red: 0.25, green: 0.5, blue: 0.75, alpha: 1)
+    ) throws {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let context = try XCTUnwrap(CGContext(
             data: nil,
@@ -249,11 +286,27 @@ final class ExportEngineTests: XCTestCase {
             space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
-        context.setFillColor(CGColor(red: 0.25, green: 0.5, blue: 0.75, alpha: 1))
+        context.setFillColor(color)
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         let image = try XCTUnwrap(context.makeImage())
         let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
         CGImageDestinationAddImage(destination, image, nil)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
+    }
+
+    private func pixel(atX x: Int, y: Int, in image: CGImage) throws -> (red: UInt8, green: UInt8, blue: UInt8) {
+        var bytes = [UInt8](repeating: 0, count: 4)
+        let context = try XCTUnwrap(CGContext(
+            data: &bytes,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.translateBy(x: CGFloat(-x), y: CGFloat(-y))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return (bytes[0], bytes[1], bytes[2])
     }
 }

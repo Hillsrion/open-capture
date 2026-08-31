@@ -10,6 +10,8 @@ public class ExportNaming {
         case sequenceID = "[Sequence ID]"
         case jobName = "[Job Name]"
         case fileFormat = "[Format]"
+        case recipeName = "[Recipe Name]"
+        case date = "[Date]"
     }
     
     public init() {}
@@ -37,7 +39,12 @@ public class ExportNaming {
         // [Format]
         if let recipe {
             result = result.replacingOccurrences(of: Token.fileFormat.rawValue, with: recipe.format.rawValue)
+            result = result.replacingOccurrences(of: Token.recipeName.rawValue, with: recipe.name)
         }
+
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        result = result.replacingOccurrences(of: Token.date.rawValue, with: formatter.string(from: Date()))
         
         return result
     }

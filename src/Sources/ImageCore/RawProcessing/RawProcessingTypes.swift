@@ -180,6 +180,15 @@ public struct IC_ExportSettings {
     public var includeCopyrightMetadata: Bool
     public var includeGPSMetadata: Bool
     public var includeCameraMetadata: Bool
+    public var watermarkType: Int32
+    public var watermarkText: String?
+    public var watermarkImagePath: String?
+    public var watermarkOpacity: Float
+    public var watermarkScale: Float
+    public var watermarkPlacementH: Int32
+    public var watermarkPlacementV: Int32
+    public var watermarkFontName: String?
+    public var watermarkFontSize: Float
     
     public init() {
         self.format = 0
@@ -195,6 +204,15 @@ public struct IC_ExportSettings {
         self.includeCopyrightMetadata = true
         self.includeGPSMetadata = false
         self.includeCameraMetadata = true
+        self.watermarkType = 0
+        self.watermarkText = nil
+        self.watermarkImagePath = nil
+        self.watermarkOpacity = 1
+        self.watermarkScale = 0.15
+        self.watermarkPlacementH = 2
+        self.watermarkPlacementV = 0
+        self.watermarkFontName = "Helvetica Neue"
+        self.watermarkFontSize = 36
     }
 }
 

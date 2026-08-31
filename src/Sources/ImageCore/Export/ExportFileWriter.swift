@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreImage
+import CoreText
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -89,6 +90,8 @@ public final class ExportFileWriter {
                 ])
                 .cropped(to: CGRect(origin: .zero, size: outputSize))
         }
+
+        image = applyingWatermark(to: image, settings: exportSettings)
 
         let type = try destinationType(for: exportSettings.format)
         let colorSpace = outputColorSpace(for: exportSettings.iccProfilePath)
@@ -202,6 +205,67 @@ public final class ExportFileWriter {
         default:
             return CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         }
+    }
+
+    private func applyingWatermark(to image: CIImage, settings: IC_ExportSettings) -> CIImage {
+        guard settings.watermarkType != 0, settings.watermarkOpacity > 0 else { return image }
+        let overlay: CIImage?
+        switch settings.watermarkType {
+        case 1:
+            guard let text = settings.watermarkText, !text.isEmpty else { return image }
+            let font = CTFontCreateWithName(
+                (settings.watermarkFontName ?? "Helvetica Neue") as CFString,
+                CGFloat(max(settings.watermarkFontSize, 8)),
+                nil
+            )
+            let attributedText = NSAttributedString(
+                string: text,
+                attributes: [
+                    NSAttributedString.Key(kCTFontAttributeName as String): font,
+                    NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1)
+                ]
+            )
+            let filter = CIFilter(name: "CIAttributedTextImageGenerator")
+            filter?.setValue(attributedText, forKey: "inputText")
+            filter?.setValue(1, forKey: "inputScaleFactor")
+            overlay = filter?.outputImage
+        case 2:
+            guard let path = settings.watermarkImagePath, !path.isEmpty else { return image }
+            overlay = CIImage(contentsOf: URL(fileURLWithPath: path))
+        default:
+            return image
+        }
+
+        guard var overlay, overlay.extent.width > 0, overlay.extent.height > 0 else { return image }
+        overlay = overlay.transformed(by: CGAffineTransform(
+            translationX: -overlay.extent.origin.x,
+            y: -overlay.extent.origin.y
+        ))
+
+        let targetWidth = max(1, image.extent.width * CGFloat(max(settings.watermarkScale, 0.01)))
+        let ratio = min(targetWidth / overlay.extent.width, image.extent.height * 0.9 / overlay.extent.height)
+        overlay = overlay.transformed(by: CGAffineTransform(scaleX: ratio, y: ratio))
+        if settings.watermarkOpacity < 1 {
+            overlay = overlay.applyingFilter("CIColorMatrix", parameters: [
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(settings.watermarkOpacity))
+            ])
+        }
+
+        let margin = max(8, min(image.extent.width, image.extent.height) * 0.02)
+        let x: CGFloat
+        switch settings.watermarkPlacementH {
+        case 0: x = margin
+        case 1: x = (image.extent.width - overlay.extent.width) / 2
+        default: x = image.extent.width - overlay.extent.width - margin
+        }
+        let y: CGFloat
+        switch settings.watermarkPlacementV {
+        case 1: y = (image.extent.height - overlay.extent.height) / 2
+        case 2: y = image.extent.height - overlay.extent.height - margin
+        default: y = margin
+        }
+        overlay = overlay.transformed(by: CGAffineTransform(translationX: x, y: y))
+        return overlay.composited(over: image).cropped(to: image.extent)
     }
 
     private func exportProperties(sourceURL: URL, settings: IC_ExportSettings) -> [CFString: Any] {
