@@ -176,6 +176,68 @@ final class ExportEngineTests: XCTestCase {
         XCTAssertEqual(settings.localAdjustments[0].maskData ?? [], [0, 0.5, 1])
     }
 
+    func testOutputRecipeWritesOriginalModelCoreKeys() {
+        let model = MCRecipe(dictionary: [:])
+        let recipe = OutputRecipe(name: "Archive", recipe: model, context: context)
+        recipe.isEnabled = false
+        recipe.fileNameTokens = "[Image Name]-[Recipe Name]"
+        recipe.scaleType = .widthAndHeight
+        recipe.scaleValue = 2_000
+        recipe.scaleHeight = 1_500
+        recipe.neverUpscale = true
+        recipe.bitsPerChannel = 16
+        recipe.tiffCompression = .zip
+        recipe.includeCameraMetadata = false
+
+        XCTAssertEqual(model.objectForKey("MCRecipeKeyRecipeName") as? String, "Archive")
+        XCTAssertEqual(model.objectForKey("MCRecipeKeyRecipeUniqueIdentifier") as? String, recipe.id)
+        XCTAssertEqual(model.objectForKey("MCRecipeKeyRecipeEnabled") as? Bool, false)
+        XCTAssertEqual(model.objectForKey("MCRecipeKeyFileName") as? String, "[Image Name]-[Recipe Name]")
+        XCTAssertEqual((model.objectForKey("MCRecipeKeyScalingMethod") as? NSNumber)?.intValue, 5)
+        XCTAssertEqual((model.objectForKey("MCRecipeKeyScalingWidth") as? NSNumber)?.doubleValue, 2_000)
+        XCTAssertEqual((model.objectForKey("MCRecipeKeyScalingWidthByHeight") as? NSNumber)?.doubleValue, 1_500)
+        XCTAssertEqual(model.objectForKey("MCRecipeKeyScalingNeverUpscale") as? Bool, true)
+        XCTAssertEqual((model.objectForKey("MCRecipeKeyTiffBitDepth") as? NSNumber)?.intValue, 16)
+        XCTAssertEqual((model.objectForKey("MCRecipeKeyTiffCompressionMethod") as? NSNumber)?.intValue, 8)
+        XCTAssertEqual(model.objectForKey("MCRecipeKeyMetadataIncludeCameraData") as? Bool, false)
+    }
+
+    func testRecipeManagerPersistsIdentityOrderAndEnabledState() throws {
+        let first = OutputRecipe(name: "First", recipe: MCRecipe(dictionary: [:]), context: context)
+        let second = OutputRecipe(name: "Second", recipe: MCRecipe(dictionary: [:]), context: context)
+        first.isEnabled = false
+        second.format = .tiff
+        let manager = OutputRecipeManager()
+        manager.addRecipe(first)
+        manager.addRecipe(second)
+        manager.moveRecipes(fromOffsets: IndexSet(integer: 1), toOffset: 0)
+
+        let url = tempDir.appendingPathComponent("recipes.plist")
+        try manager.saveRecipes(to: url)
+        let restored = OutputRecipeManager()
+        try restored.loadRecipes(from: url, context: context)
+
+        XCTAssertEqual(restored.recipes.map(\.name), ["Second", "First"])
+        XCTAssertEqual(restored.recipes.map(\.id), [second.id, first.id])
+        XCTAssertEqual(restored.recipes.map(\.sortIndex), [0, 1])
+        XCTAssertEqual(restored.recipes[0].format, .tiff)
+        XCTAssertFalse(restored.recipes[1].isEnabled)
+        XCTAssertTrue(restored.primaryRecipe === restored.recipes.first)
+    }
+
+    func testMCRecipeStringRoundTrip() throws {
+        let original = MCRecipe(dictionary: [
+            "MCRecipeKeyRecipeName": "Web",
+            "MCRecipeKeyJpegQuality": 92,
+            "MCRecipeKeyRecipeEnabled": true
+        ])
+        let serialized = try XCTUnwrap(original.recipeToString())
+        let restored = try XCTUnwrap(MCRecipe.recipeFromString(serialized))
+        XCTAssertEqual(restored.objectForKey("MCRecipeKeyRecipeName") as? String, "Web")
+        XCTAssertEqual((restored.objectForKey("MCRecipeKeyJpegQuality") as? NSNumber)?.intValue, 92)
+        XCTAssertEqual(restored.objectForKey("MCRecipeKeyRecipeEnabled") as? Bool, true)
+    }
+
     private func makeSourceImage(at url: URL, width: Int, height: Int) throws {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let context = try XCTUnwrap(CGContext(

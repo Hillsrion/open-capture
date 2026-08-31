@@ -113,23 +113,64 @@ public class MCRecipe: NSObject {
     
     public static func allKeys() -> [String] {
         return [
+            "MCRecipeKeyRecipeEnabled",
+            "MCRecipeKeyRecipeName",
+            "MCRecipeKeyRecipeSortIndex",
+            "MCRecipeKeyRecipeUniqueIdentifier",
+            "MCRecipeKeyRecipeVersion",
             "MCRecipeKeyFileFormat",
+            "MCRecipeKeyFileName",
             "MCRecipeKeyJpegQuality",
             "MCRecipeKeyDestinationRootFolder",
+            "MCRecipeKeyDestinationRootFolderPath",
             "MCRecipeKeyDestinationSubFolder",
             "MCRecipeKeyICCOutputProfile",
-            "MCRecipeKeyScaleType",
-            "MCRecipeKeyScaleValue",
-            "MCRecipeKeyScaleHeight",
-            "MCRecipeKeyNeverUpscale",
+            "MCRecipeKeyScalingMethod",
+            "MCRecipeKeyScalingFixed",
+            "MCRecipeKeyScalingWidth",
+            "MCRecipeKeyScalingHeight",
+            "MCRecipeKeyScalingLongEdge",
+            "MCRecipeKeyScalingShortEdge",
+            "MCRecipeKeyScalingSize",
+            "MCRecipeKeyScalingWidthByHeight",
+            "MCRecipeKeyScalingNeverUpscale",
             "MCRecipeKeyResolution",
-            "MCRecipeKeyBits",
-            "MCRecipeKeyTiffCompression",
-            "MCRecipeKeyMetadataIncludeAll",
+            "MCRecipeKeyResolutionUnit",
+            "MCRecipeKeyTiffBitDepth",
+            "MCRecipeKeyTiffCompressionMethod",
+            "MCRecipeKeyMetadataIncludeAllOther",
             "MCRecipeKeyMetadataIncludeCopyright",
             "MCRecipeKeyMetadataIncludeGPS",
-            "MCRecipeKeyMetadataIncludeCamera",
-            "MCRecipeKeyNamingFormat"
+            "MCRecipeKeyMetadataIncludeCameraData",
+            "MCRecipeKeyMetadataIncludeKeywords",
+            "MCRecipeKeyMetadataIncludeRating",
+            "MCRecipeKeyProcessedFileOverwriteAction",
+            "MCRecipeKeyProcessQuality"
         ]
+    }
+
+    public func cloneWithRecipe() -> MCRecipe {
+        MCRecipe(dictionary: properties)
+    }
+
+    public func recipeToString() -> String? {
+        guard let data = try? PropertyListSerialization.data(
+            fromPropertyList: properties,
+            format: .xml,
+            options: 0
+        ) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public static func recipeFromString(_ string: String) -> MCRecipe? {
+        guard let data = string.data(using: .utf8),
+              let dictionary = try? PropertyListSerialization.propertyList(
+                from: data,
+                options: [],
+                format: nil
+              ) as? [String: Any] else {
+            return nil
+        }
+        return MCRecipe(dictionary: dictionary)
     }
 }

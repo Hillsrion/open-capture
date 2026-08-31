@@ -4,8 +4,28 @@ import ImageCore
 /// High-level wrapper for an export recipe.
 /// Based on _TtC12AppCoreShared12OutputRecipe metadata.
 public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
-    public var id: String { name }
+    public let id: String
     public let mcRecipe: MCRecipe
+
+    private enum Key {
+        static let enabled = "MCRecipeKeyRecipeEnabled"
+        static let name = "MCRecipeKeyRecipeName"
+        static let uniqueIdentifier = "MCRecipeKeyRecipeUniqueIdentifier"
+        static let sortIndex = "MCRecipeKeyRecipeSortIndex"
+        static let fileName = "MCRecipeKeyFileName"
+        static let scalingMethod = "MCRecipeKeyScalingMethod"
+        static let scalingFixed = "MCRecipeKeyScalingFixed"
+        static let scalingWidth = "MCRecipeKeyScalingWidth"
+        static let scalingHeight = "MCRecipeKeyScalingHeight"
+        static let scalingLongEdge = "MCRecipeKeyScalingLongEdge"
+        static let scalingShortEdge = "MCRecipeKeyScalingShortEdge"
+        static let scalingSize = "MCRecipeKeyScalingSize"
+        static let scalingWidthByHeight = "MCRecipeKeyScalingWidthByHeight"
+        static let scalingNeverUpscale = "MCRecipeKeyScalingNeverUpscale"
+        static let tiffBitDepth = "MCRecipeKeyTiffBitDepth"
+        static let tiffCompression = "MCRecipeKeyTiffCompressionMethod"
+        static let metadataCamera = "MCRecipeKeyMetadataIncludeCameraData"
+    }
     
     public enum FileFormat: String, Codable, CaseIterable {
         case jpeg = "JPEG"
@@ -41,15 +61,18 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
     
     public init(name: String, recipe: MCRecipe, context: ObjectContext) {
         self.mcRecipe = recipe
-        self._name = name
+        let existingID = recipe.objectForKey(Key.uniqueIdentifier) as? String
+        let resolvedID = existingID ?? UUID().uuidString
+        self.id = resolvedID
+        if existingID == nil { recipe.setObject(resolvedID, forKey: Key.uniqueIdentifier) }
+        if recipe.objectForKey(Key.name) == nil { recipe.setObject(name, forKey: Key.name) }
         super.init(managedObjectContext: context)
     }
     
-    private var _name: String = "Untitled Recipe"
     public var name: String {
-        get { _name }
+        get { mcRecipe.objectForKey(Key.name) as? String ?? "Untitled Recipe" }
         set {
-            _name = newValue
+            mcRecipe.setObject(newValue, forKey: Key.name)
             notifyChange()
         }
     }
@@ -83,37 +106,52 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
     
     public var scaleType: ScaleType {
         get {
-            let val = number(forKey: "MCRecipeKeyScaleType")?.intValue ?? 0
+            let val = number(forKey: Key.scalingMethod)?.intValue
+                ?? number(forKey: "MCRecipeKeyScaleType")?.intValue
+                ?? 0
             return ScaleType(rawValue: val) ?? .fixed
         }
         set {
-            mcRecipe.setObject(newValue.rawValue, forKey: "MCRecipeKeyScaleType")
+            mcRecipe.setObject(newValue.rawValue, forKey: Key.scalingMethod)
             notifyChange()
         }
     }
 
     /// Value associated with width, height, edge or percentage scaling modes.
     public var scaleValue: Double {
-        get { number(forKey: "MCRecipeKeyScaleValue")?.doubleValue ?? 100.0 }
+        get {
+            number(forKey: scaleValueKey)?.doubleValue
+                ?? number(forKey: "MCRecipeKeyScaleValue")?.doubleValue
+                ?? 100.0
+        }
         set {
-            mcRecipe.setObject(max(newValue, 1), forKey: "MCRecipeKeyScaleValue")
+            mcRecipe.setObject(max(newValue, 1), forKey: scaleValueKey)
             notifyChange()
         }
     }
 
     /// Secondary dimension used by Capture One's Width x Height bounding-box mode.
     public var scaleHeight: Double {
-        get { number(forKey: "MCRecipeKeyScaleHeight")?.doubleValue ?? scaleValue }
+        get {
+            number(forKey: Key.scalingWidthByHeight)?.doubleValue
+                ?? number(forKey: "MCRecipeKeyScaleHeight")?.doubleValue
+                ?? scaleValue
+        }
         set {
-            mcRecipe.setObject(max(newValue, 1), forKey: "MCRecipeKeyScaleHeight")
+            mcRecipe.setObject(max(newValue, 1), forKey: Key.scalingWidthByHeight)
             notifyChange()
         }
     }
 
     public var neverUpscale: Bool {
-        get { bool(forKey: "MCRecipeKeyNeverUpscale", default: true) }
+        get {
+            if mcRecipe.objectForKey(Key.scalingNeverUpscale) != nil {
+                return bool(forKey: Key.scalingNeverUpscale, default: true)
+            }
+            return bool(forKey: "MCRecipeKeyNeverUpscale", default: true)
+        }
         set {
-            mcRecipe.setObject(newValue, forKey: "MCRecipeKeyNeverUpscale")
+            mcRecipe.setObject(newValue, forKey: Key.scalingNeverUpscale)
             notifyChange()
         }
     }
@@ -127,21 +165,27 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
     }
 
     public var bitsPerChannel: Int {
-        get { number(forKey: "MCRecipeKeyBits")?.intValue ?? (format == .tiff ? 16 : 8) }
+        get {
+            number(forKey: Key.tiffBitDepth)?.intValue
+                ?? number(forKey: "MCRecipeKeyBits")?.intValue
+                ?? (format == .tiff ? 16 : 8)
+        }
         set {
             let supportedValue = newValue > 8 ? 16 : 8
-            mcRecipe.setObject(supportedValue, forKey: "MCRecipeKeyBits")
+            mcRecipe.setObject(supportedValue, forKey: Key.tiffBitDepth)
             notifyChange()
         }
     }
 
     public var tiffCompression: TIFFCompression {
         get {
-            let rawValue = number(forKey: "MCRecipeKeyTiffCompression")?.intValue ?? TIFFCompression.lzw.rawValue
+            let rawValue = number(forKey: Key.tiffCompression)?.intValue
+                ?? number(forKey: "MCRecipeKeyTiffCompression")?.intValue
+                ?? TIFFCompression.lzw.rawValue
             return TIFFCompression(rawValue: rawValue) ?? .lzw
         }
         set {
-            mcRecipe.setObject(newValue.rawValue, forKey: "MCRecipeKeyTiffCompression")
+            mcRecipe.setObject(newValue.rawValue, forKey: Key.tiffCompression)
             notifyChange()
         }
     }
@@ -163,15 +207,32 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
     }
 
     public var includeCameraMetadata: Bool {
-        get { bool(forKey: "MCRecipeKeyMetadataIncludeCamera", default: true) }
+        get {
+            if mcRecipe.objectForKey(Key.metadataCamera) != nil {
+                return bool(forKey: Key.metadataCamera, default: true)
+            }
+            return bool(forKey: "MCRecipeKeyMetadataIncludeCamera", default: true)
+        }
         set {
-            mcRecipe.setObject(newValue, forKey: "MCRecipeKeyMetadataIncludeCamera")
+            mcRecipe.setObject(newValue, forKey: Key.metadataCamera)
             notifyChange()
         }
     }
     
-    public var isEnabled: Bool = true {
-        didSet { notifyChange() }
+    public var isEnabled: Bool {
+        get { bool(forKey: Key.enabled, default: true) }
+        set {
+            mcRecipe.setObject(newValue, forKey: Key.enabled)
+            notifyChange()
+        }
+    }
+
+    public var sortIndex: Int {
+        get { number(forKey: Key.sortIndex)?.intValue ?? 0 }
+        set {
+            mcRecipe.setObject(newValue, forKey: Key.sortIndex)
+            notifyChange()
+        }
     }
     
     public var outputFolder: String? {
@@ -191,9 +252,13 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
     }
     
     public var fileNameTokens: String {
-        get { return mcRecipe.objectForKey("MCRecipeKeyNamingFormat") as? String ?? "[Image Name]" }
+        get {
+            mcRecipe.objectForKey(Key.fileName) as? String
+                ?? mcRecipe.objectForKey("MCRecipeKeyNamingFormat") as? String
+                ?? "[Image Name]"
+        }
         set {
-            mcRecipe.setObject(newValue, forKey: "MCRecipeKeyNamingFormat")
+            mcRecipe.setObject(newValue, forKey: Key.fileName)
             notifyChange()
         }
     }
@@ -241,6 +306,18 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
         return nil
     }
 
+    private var scaleValueKey: String {
+        switch scaleType {
+        case .fixed: return Key.scalingFixed
+        case .width: return Key.scalingWidth
+        case .height: return Key.scalingHeight
+        case .longEdge: return Key.scalingLongEdge
+        case .shortEdge: return Key.scalingShortEdge
+        case .widthAndHeight: return Key.scalingWidth
+        case .percentage: return Key.scalingSize
+        }
+    }
+
     private func bool(forKey key: String, default defaultValue: Bool) -> Bool {
         let value = mcRecipe.objectForKey(key)
         if let bool = value as? Bool { return bool }
@@ -265,6 +342,7 @@ public class OutputRecipeManager: ObservableObject {
     public init() {}
     
     public func addRecipe(_ recipe: OutputRecipe) {
+        recipe.sortIndex = recipes.count
         recipes.append(recipe)
         if primaryRecipe == nil {
             primaryRecipe = recipe
@@ -273,13 +351,50 @@ public class OutputRecipeManager: ObservableObject {
     
     public func removeRecipe(_ recipe: OutputRecipe) {
         recipes.removeAll { $0 === recipe }
+        normalizeSortIndexes()
         if primaryRecipe === recipe {
             primaryRecipe = recipes.first
         }
     }
     
     public var activeRecipes: [OutputRecipe] {
-        return recipes.filter { $0.isEnabled }
+        recipes.filter { $0.isEnabled }.sorted { $0.sortIndex < $1.sortIndex }
+    }
+
+    public func moveRecipes(fromOffsets: IndexSet, toOffset: Int) {
+        var reordered = recipes
+        let moving = fromOffsets.sorted().map { reordered[$0] }
+        for index in fromOffsets.sorted(by: >) { reordered.remove(at: index) }
+        let removedBeforeDestination = fromOffsets.filter { $0 < toOffset }.count
+        let insertion = max(0, min(toOffset - removedBeforeDestination, reordered.count))
+        reordered.insert(contentsOf: moving, at: insertion)
+        recipes = reordered
+        normalizeSortIndexes()
+    }
+
+    public func saveRecipes(to url: URL) throws {
+        let dictionaries = recipes
+            .sorted { $0.sortIndex < $1.sortIndex }
+            .map { $0.mcRecipe.properties }
+        let data = try PropertyListSerialization.data(fromPropertyList: dictionaries, format: .xml, options: 0)
+        try data.write(to: url, options: .atomic)
+    }
+
+    public func loadRecipes(from url: URL, context: ObjectContext = ObjectContext()) throws {
+        let data = try Data(contentsOf: url)
+        let propertyList = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+        guard let dictionaries = propertyList as? [[String: Any]] else {
+            throw CocoaError(.propertyListReadCorrupt)
+        }
+        recipes = dictionaries.enumerated().map { index, dictionary in
+            let recipe = MCRecipe(dictionary: dictionary)
+            let name = dictionary["MCRecipeKeyRecipeName"] as? String ?? "Untitled Recipe"
+            let output = OutputRecipe(name: name, recipe: recipe, context: context)
+            if recipe.objectForKey("MCRecipeKeyRecipeSortIndex") == nil { output.sortIndex = index }
+            return output
+        }
+        recipes.sort { $0.sortIndex < $1.sortIndex }
+        primaryRecipe = recipes.first
     }
     
     public static func defaultManager() -> OutputRecipeManager {
@@ -294,5 +409,9 @@ public class OutputRecipeManager: ObservableObject {
         
         manager.primaryRecipe = manager.recipes.first
         return manager
+    }
+
+    private func normalizeSortIndexes() {
+        for (index, recipe) in recipes.enumerated() { recipe.sortIndex = index }
     }
 }
