@@ -1,0 +1,209 @@
+import CoreGraphics
+import Foundation
+import ImageCore
+import AppKit
+
+/// Builds the immutable ImageCore settings snapshot stored by an original `BatchJob`.
+/// Export must not depend on whichever adjustment tool happens to be mounted in the UI.
+public enum VariantProcessSettingsBuilder {
+    public static func makeSettings(for variant: VariantBase) -> IC_ProcessSettings {
+        guard let model = variant.mcVariant else { return IC_ProcessSettings() }
+        let source = PropertySource { model.objectForKey($0) }
+        var settings = IC_ProcessSettings()
+
+        settings.exposure = source.float("ZEXPOSURE")
+        settings.contrast = source.float("ZCONTRAST")
+        settings.brightness = source.float("ZBRIGHTNESS")
+        settings.saturation = source.float("ZSATURATION")
+        settings.kelvin = source.float("ZKELVIN", default: 5_000)
+        settings.tint = source.float("ZTINT")
+        settings.highlight = source.float("ZHIGHLIGHTS")
+        settings.shadow = source.float("ZSHADOWS")
+        settings.white = source.float("ZWHITES")
+        settings.black = source.float("ZBLACKS")
+        settings.colorBalance = ColorBalanceStorage.settings(from: model)
+
+        settings.clarity.amount = source.float("ZCLARITY_AMOUNT")
+        settings.clarity.structureAmount = source.float("ZSTRUCTURE_AMOUNT")
+        settings.clarity.clarityMethod = source.int32("ZCLARITY_METHOD")
+        settings.dehazeAmount = source.float("ZDEHAZE_AMOUNT")
+        settings.dehazeShadowHue = source.float("ZDEHAZE_SHADOW_HUE")
+
+        settings.sharpening.amount = source.float("ZSHARP_AMOUNT")
+        settings.sharpening.radius = source.float("ZSHARP_RADIUS")
+        settings.sharpening.threshold = source.float("ZSHARP_THRESHOLD")
+        settings.sharpening.haloControl = source.float("ZSHARP_HALO")
+        settings.noiseReduction.luminance = source.float("ZNR_LUMINANCE")
+        settings.noiseReduction.details = source.float("ZNR_DETAILS")
+        settings.noiseReduction.color = source.float("ZNR_COLOR")
+        settings.noiseReduction.singlePixel = source.float("ZNR_SINGLE_PIXEL")
+
+        settings.lensCorrection.distortion = source.float("ZLENS_DISTORTION")
+        settings.lensCorrection.lightFalloff = source.float("ZLENS_LIGHT_FALLOFF")
+        settings.lensCorrection.sharpnessFalloff = source.float("ZLENS_SHARPNESS_FALLOFF")
+        settings.lensCorrection.chromaticAberration = source.bool("ZCHROMATIC_ABERRATION")
+        settings.lensCorrection.diffraction = source.bool("ZDIFFRACTION")
+        settings.lensCorrection.lccProfileUUID = source.string("ZLCC_PROFILE_UUID")
+        settings.lensCorrection.lccLightFalloffEnabled = source.bool("ZLCC_LIGHTFALLOFF_ENABLED", default: true)
+        settings.lensCorrection.lccLightFalloffAmount = source.float("ZLCC_LIGHTFALLOFF_AMOUNT", default: 100)
+        settings.lensCorrection.lccDustRemovalEnabled = source.bool("ZLCC_DUSTREMOVAL_ENABLED", default: true)
+        settings.lensCorrection.lccUniformityEnabled = source.bool("ZLCC_UNIFORMITY_ENABLED", default: true)
+
+        settings.geometry.cropRect = source.rect("ZCROP_RECT") ?? .zero
+        settings.geometry.rotation = source.double("ZROTATION_ANGLE")
+        settings.geometry.keystoneTiltX = source.float("ZKEYSTONE_TILTX")
+        settings.geometry.keystoneTiltY = source.float("ZKEYSTONE_TILTY")
+        settings.geometry.keystoneAmount = source.float("ZKEYSTONE_AMOUNT")
+        settings.geometry.keystoneAspect = source.float("ZKEYSTONE_ASPECT")
+        settings.geometry.keystoneSkew = source.float("ZKEYSTONE_SKEW")
+        settings.geometry.keystoneFocalLength = source.float("ZKEYSTONE_FOCALLENGTH", default: 35)
+        settings.flipHorizontal = source.bool("ZFLIP_HORIZONTAL")
+        settings.flipVertical = source.bool("ZFLIP_VERTICAL")
+
+        settings.levels.levelsRGB = levels(source, suffix: "RGB")
+        settings.levels.levelsR = levels(source, suffix: "R")
+        settings.levels.levelsG = levels(source, suffix: "G")
+        settings.levels.levelsB = levels(source, suffix: "B")
+        settings.gradationCurves.curveX = curve(source.points("ZCURVE_POINTS_RGB"))
+        settings.gradationCurves.curveL = curve(source.points("ZCURVE_POINTS_LUMA"))
+        settings.gradationCurves.curveR = curve(source.points("ZCURVE_POINTS_RED"))
+        settings.gradationCurves.curveG = curve(source.points("ZCURVE_POINTS_GREEN"))
+        settings.gradationCurves.curveB = curve(source.points("ZCURVE_POINTS_BLUE"))
+
+        settings.blackAndWhite.enabled = source.bool("ZBW_ENABLED")
+        settings.blackAndWhite.red = source.float("ZBW_RED")
+        settings.blackAndWhite.orange = source.float("ZBW_ORANGE")
+        settings.blackAndWhite.yellow = source.float("ZBW_YELLOW")
+        settings.blackAndWhite.green = source.float("ZBW_GREEN")
+        settings.blackAndWhite.blue = source.float("ZBW_BLUE")
+        settings.blackAndWhite.magenta = source.float("ZBW_MAGENTA")
+        settings.blackAndWhite.splitToneHighlightHue = source.float("ZBW_ST_HL_HUE")
+        settings.blackAndWhite.splitToneHighlightSaturation = source.float("ZBW_ST_HL_SAT")
+        settings.blackAndWhite.splitToneShadowHue = source.float("ZBW_ST_SH_HUE")
+        settings.blackAndWhite.splitToneShadowSaturation = source.float("ZBW_ST_SH_SAT")
+
+        settings.negativeFilm.isEnabled = source.bool("ZNEGATIVE_FILM_ENABLED")
+        settings.negativeFilm.filmType = source.int32("ZNEGATIVE_FILM_TYPE")
+        settings.filmGrain.amount = source.float("ZFILM_GRAIN_AMOUNT")
+        settings.filmGrain.size = source.float("ZFILM_GRAIN_SIZE")
+        settings.filmGrain.granularity = source.float("ZFILM_GRAIN_GRANULARITY")
+        settings.filmGrain.type = source.int32("ZFILM_GRAIN_TYPE")
+        settings.inputProfileID = source.string("ZICC_PROFILE")
+        settings.toneCurveID = source.string("ZTONE_CURVE") ?? "Auto"
+
+        if let data = source.value("ZCOLOR_CORRECTIONS") as? Data,
+           let corrections = try? JSONDecoder().decode([IC_ColorCorrection].self, from: data) {
+            settings.colorCorrectionList.count = UInt32(min(corrections.count, 35))
+            for (index, correction) in corrections.prefix(35).enumerated() {
+                settings.colorCorrectionList.corrections[index] = correction
+            }
+        } else if let corrections = source.value("ZCOLOR_CORRECTIONS") as? [IC_ColorCorrection] {
+            settings.colorCorrectionList.count = UInt32(min(corrections.count, 35))
+            for (index, correction) in corrections.prefix(35).enumerated() {
+                settings.colorCorrectionList.corrections[index] = correction
+            }
+        }
+
+        for (targetIndex, layer) in variant.layers.filter({ $0.type != .background }).prefix(16).enumerated() {
+            settings.localAdjustments[targetIndex] = localAdjustment(for: layer, index: targetIndex)
+        }
+        return settings
+    }
+
+    private static func localAdjustment(for layer: LayerBase, index: Int) -> IC_LocalAdjustCfg {
+        let source = PropertySource { layer.mcLayer?.objectForKey($0) }
+        var config = IC_LocalAdjustCfg(layerId: UInt32(index))
+        config.opacity = min(max(layer.opacity > 1 ? layer.opacity / 100 : layer.opacity, 0), 1)
+        config.isVisible = layer.isVisible
+        config.maskData = layer.mask
+        config.settings.exposure = source.float("ZEXPOSURE")
+        config.settings.contrast = source.float("ZCONTRAST")
+        config.settings.brightness = source.float("ZBRIGHTNESS")
+        config.settings.saturation = source.float("ZSATURATION")
+        config.settings.kelvin = source.float("ZKELVIN")
+        config.settings.clarity.amount = source.float("ZCLARITY_AMOUNT")
+        config.settings.clarity.structureAmount = source.float("ZSTRUCTURE_AMOUNT")
+        config.settings.clarity.clarityMethod = source.int32("ZCLARITY_METHOD")
+        config.settings.moire.amount = source.float("ZMOIRE_AMOUNT")
+        config.settings.moire.type = source.int32("ZMOIRE_PATTERN")
+        config.settings.colorBalance = ColorBalanceStorage.settings(from: layer.mcLayer)
+        return config
+    }
+
+    private static func levels(_ source: PropertySource, suffix: String) -> IC_Levels {
+        var value = IC_Levels()
+        value.shadow = source.float("ZLEVELS_BLACK_\(suffix)")
+        value.highlight = source.float("ZLEVELS_WHITE_\(suffix)", default: 1)
+        value.midtone = source.float("ZLEVELS_MIDTONE_\(suffix)", default: 1)
+        value.targetShadow = source.float("ZLEVELS_TBLACK_\(suffix)")
+        value.targetHighlight = source.float("ZLEVELS_TWHITE_\(suffix)", default: 1)
+        return value
+    }
+
+    private static func curve(_ points: [CGPoint]) -> ICCurve {
+        var curve = ICCurve()
+        let clamped = Array(points.prefix(16))
+        curve.count = Int32(clamped.count)
+        for (index, point) in clamped.enumerated() {
+            curve.points[index] = ICCurvePoint(x: Float(point.x), y: Float(point.y))
+        }
+        if let first = clamped.first {
+            curve.startPoint = ICCurvePoint(x: Float(first.x), y: Float(first.y))
+        }
+        if let last = clamped.last {
+            curve.endPoint = ICCurvePoint(x: Float(last.x), y: Float(last.y))
+        }
+        return curve
+    }
+}
+
+private struct PropertySource {
+    let value: (String) -> Any?
+
+    func float(_ key: String, default defaultValue: Float = 0) -> Float {
+        if let value = value(key) as? NSNumber { return value.floatValue }
+        if let value = value(key) as? String, let number = Float(value) { return number }
+        return defaultValue
+    }
+
+    func double(_ key: String, default defaultValue: Double = 0) -> Double {
+        if let value = value(key) as? NSNumber { return value.doubleValue }
+        if let value = value(key) as? String, let number = Double(value) { return number }
+        return defaultValue
+    }
+
+    func int32(_ key: String, default defaultValue: Int32 = 0) -> Int32 {
+        if let value = value(key) as? NSNumber { return value.int32Value }
+        if let value = value(key) as? String, let number = Int32(value) { return number }
+        return defaultValue
+    }
+
+    func bool(_ key: String, default defaultValue: Bool = false) -> Bool {
+        if let value = value(key) as? Bool { return value }
+        if let value = value(key) as? NSNumber { return value.boolValue }
+        if let value = value(key) as? String {
+            return ["1", "true", "yes"].contains(value.lowercased())
+        }
+        return defaultValue
+    }
+
+    func string(_ key: String) -> String? {
+        value(key) as? String
+    }
+
+    func rect(_ key: String) -> CGRect? {
+        if let rect = value(key) as? CGRect { return rect }
+        if let value = value(key) as? NSValue { return value.rectValue }
+        if let string = value(key) as? String { return NSRectFromString(string) }
+        return nil
+    }
+
+    func points(_ key: String) -> [CGPoint] {
+        if let points = value(key) as? [CGPoint] { return points }
+        if let data = value(key) as? Data,
+           let points = try? JSONDecoder().decode([CGPoint].self, from: data) {
+            return points
+        }
+        return [CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 1)]
+    }
+}

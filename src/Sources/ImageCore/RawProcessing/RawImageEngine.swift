@@ -33,14 +33,21 @@ public class RawImageEngine {
     public func developImage(at url: URL,
                              with settings: IC_ProcessSettings,
                              isLiveDrag: Bool = false,
-                             viewport: CGRect? = nil) -> CIImage? {
+                             viewport: CGRect? = nil,
+                             quality requestedQuality: IC_ProcessQuality? = nil) -> CIImage? {
         guard let resolvedPipeline = proxyCache.pipeline(for: url, context: context, loader: { [weak self] in
             guard let self = self else { return nil }
             return self.loadSourceImage(from: url)
         }) else {
             return createPlaceholderImage()
         }
-        let output = resolvedPipeline.process(settings: settings, isLiveDrag: isLiveDrag, viewport: viewport)
+        let quality = requestedQuality ?? (isLiveDrag ? .display : .render)
+        let output = resolvedPipeline.process(
+            settings: settings,
+            quality: quality,
+            isLiveDrag: isLiveDrag,
+            viewport: viewport
+        )
         
         // 3. Return CIImage directly to avoid CPU Readback
         return output
@@ -66,9 +73,13 @@ public class RawImageEngine {
             self.renderExecutor = TileGPUExecutor(context: context)
         }
         
-        func process(settings: IC_ProcessSettings, isLiveDrag: Bool, viewport: CGRect?) -> CIImage {
+        func process(
+            settings: IC_ProcessSettings,
+            quality: IC_ProcessQuality,
+            isLiveDrag: Bool,
+            viewport: CGRect?
+        ) -> CIImage {
             processQueue.sync { () -> CIImage in
-                let quality: IC_ProcessQuality = isLiveDrag ? .display : .render
                 let displayScale = isLiveDrag ? displayScaleFactor(for: viewport) : 1
                 let canTile = canTileProcess(settings: settings, quality: quality)
                 let chainBuilder = isLiveDrag ? displayChainBuilder : renderChainBuilder

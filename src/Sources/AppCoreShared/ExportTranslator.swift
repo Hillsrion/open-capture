@@ -8,20 +8,11 @@ public class ExportTranslator {
     public init() {}
     
     public func translate(variant: VariantBase, recipe: OutputRecipe) -> (IC_ProcessSettings, IC_ExportSettings) {
-        var processSettings = IC_ProcessSettings()
+        var processSettings = VariantProcessSettingsBuilder.makeSettings(for: variant)
         var exportSettings = IC_ExportSettings()
-        
-        // 1. Translate Basic Adjustments from Variant's MCVariant
-        if let mc = variant.mcVariant {
-            processSettings.exposure = Float((mc.objectForKey("ZEXPOSURE") as? Double) ?? 0.0)
-            processSettings.contrast = Float((mc.objectForKey("ZCONTRAST") as? Double) ?? 0.0)
-            processSettings.brightness = Float((mc.objectForKey("ZBRIGHTNESS") as? Double) ?? 0.0)
-            processSettings.saturation = Float((mc.objectForKey("ZSATURATION") as? Double) ?? 0.0)
-            
-            processSettings.whiteBalanceTemperature = (mc.objectForKey("ZWB_TEMP") as? Double) ?? 5000.0
-            processSettings.whiteBalanceTint = (mc.objectForKey("ZWB_TINT") as? Double) ?? 0.0
-            processSettings.colorBalance = ColorBalanceStorage.settings(from: mc)
-        }
+
+        // The recipe's output profile is the final transform after the variant's input profile.
+        processSettings.outputProfileID = recipe.iccProfile
         
         // 2. Translate Export specific settings from Recipe
         exportSettings.quality = Int32(recipe.jpegQuality)

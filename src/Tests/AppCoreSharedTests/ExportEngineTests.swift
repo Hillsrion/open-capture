@@ -132,6 +132,50 @@ final class ExportEngineTests: XCTestCase {
         XCTAssertFalse(output.includeCameraMetadata)
     }
 
+    func testTranslatorSnapshotsCompleteVariantAndLayerAdjustments() {
+        variant.mcVariant = MCVariant(dictionary: [
+            "ZEXPOSURE": 1.25,
+            "ZKELVIN": 6_200,
+            "ZHIGHLIGHTS": -22,
+            "ZSHARP_AMOUNT": 145,
+            "ZNR_LUMINANCE": 35,
+            "ZLENS_DISTORTION": 18,
+            "ZBW_ENABLED": true,
+            "ZDEHAZE_AMOUNT": 12,
+            "ZLEVELS_MIDTONE_RGB": 0.85,
+            "ZCURVE_POINTS_RGB": [CGPoint(x: 0, y: 0), CGPoint(x: 0.5, y: 0.65), CGPoint(x: 1, y: 1)]
+        ])
+        let layer = LayerBase(uuid: "layer-1", name: "Local", type: .adjustment, context: context)
+        layer.opacity = 0.65
+        layer.isVisible = true
+        layer.mask = [0, 0.5, 1]
+        layer.mcLayer = MCAdjLayer(dictionary: [
+            "ZEXPOSURE": -0.75,
+            "ZCLARITY_AMOUNT": 20,
+            "ZMOIRE_AMOUNT": 15
+        ])
+        variant.layers.append(layer)
+
+        let recipe = OutputRecipe(name: "JPEG", recipe: MCRecipe(dictionary: [:]), context: context)
+        let (settings, _) = ExportTranslator().translate(variant: variant, recipe: recipe)
+
+        XCTAssertEqual(settings.exposure, 1.25)
+        XCTAssertEqual(settings.kelvin, 6_200)
+        XCTAssertEqual(settings.highlight, -22)
+        XCTAssertEqual(settings.sharpening.amount, 145)
+        XCTAssertEqual(settings.noiseReduction.luminance, 35)
+        XCTAssertEqual(settings.lensCorrection.distortion, 18)
+        XCTAssertTrue(settings.blackAndWhite.enabled)
+        XCTAssertEqual(settings.dehazeAmount, 12)
+        XCTAssertEqual(settings.levels.levelsRGB.midtone, 0.85)
+        XCTAssertEqual(settings.gradationCurves.curveX.count, 3)
+        XCTAssertEqual(settings.localAdjustments[0].opacity, 0.65)
+        XCTAssertEqual(settings.localAdjustments[0].settings.exposure, -0.75)
+        XCTAssertEqual(settings.localAdjustments[0].settings.clarity.amount, 20)
+        XCTAssertEqual(settings.localAdjustments[0].settings.moire.amount, 15)
+        XCTAssertEqual(settings.localAdjustments[0].maskData ?? [], [0, 0.5, 1])
+    }
+
     private func makeSourceImage(at url: URL, width: Int, height: Int) throws {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let context = try XCTUnwrap(CGContext(

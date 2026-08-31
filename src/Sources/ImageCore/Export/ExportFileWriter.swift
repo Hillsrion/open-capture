@@ -56,7 +56,11 @@ public final class ExportFileWriter {
         guard CGImageSourceCreateWithURL(sourceURL as CFURL, nil) != nil else {
             throw WriterError.sourceUnreadable(sourceURL)
         }
-        guard var image = RawImageEngine.shared.developImage(at: sourceURL, with: processSettings) else {
+        guard var image = RawImageEngine.shared.developImage(
+            at: sourceURL,
+            with: processSettings,
+            quality: .export
+        ) else {
             throw WriterError.sourceUnreadable(sourceURL)
         }
 
