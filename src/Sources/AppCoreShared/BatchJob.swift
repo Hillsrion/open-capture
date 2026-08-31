@@ -7,6 +7,8 @@ public class BatchJob: BaseObject, Identifiable {
     public let variant: VariantBase
     public let recipe: OutputRecipe
     public let destinationPath: String
+    public let processSettings: IC_ProcessSettings
+    public let exportSettings: IC_ExportSettings
     
     public enum Status: Int {
         case pending = 0
@@ -33,10 +35,19 @@ public class BatchJob: BaseObject, Identifiable {
         return abortedStorage
     }
     
-    public init(variant: VariantBase, recipe: OutputRecipe, destinationPath: String, context: ObjectContext) {
+    public init(
+        variant: VariantBase,
+        recipe: OutputRecipe,
+        destinationPath: String,
+        processSettings: IC_ProcessSettings,
+        exportSettings: IC_ExportSettings,
+        context: ObjectContext
+    ) {
         self.variant = variant
         self.recipe = recipe
         self.destinationPath = destinationPath
+        self.processSettings = processSettings
+        self.exportSettings = exportSettings
         super.init(managedObjectContext: context)
     }
 
@@ -53,6 +64,7 @@ public class BatchQueue: ObservableObject {
     @Published public var pendingJobs: [BatchJob] = []
     @Published public var completedJobs: [BatchJob] = []
     @Published public var activeJob: BatchJob?
+    @Published public private(set) var isPaused = false
     
     private let namingService = ExportNaming()
     private let translator = ExportTranslator()
@@ -81,12 +93,20 @@ public class BatchQueue: ObservableObject {
         let folderURL = subfolder.isEmpty ? outputFolder : outputFolder.appendingPathComponent(subfolder)
         let requestedURL = folderURL.appendingPathComponent("\(fileName).\(formatExt)")
         let fullPath = availableDestination(for: requestedURL).path
+        let translated = translator.translate(variant: variant, recipe: recipe)
 
         do {
             try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
         } catch {
             let ctx = variant.managedObjectContext ?? ObjectContext()
-            let job = BatchJob(variant: variant, recipe: recipe, destinationPath: fullPath, context: ctx)
+            let job = BatchJob(
+                variant: variant,
+                recipe: recipe,
+                destinationPath: fullPath,
+                processSettings: translated.0,
+                exportSettings: translated.1,
+                context: ctx
+            )
             job.completionBlock = completion
             job.status = .failed
             job.errorDescription = error.localizedDescription
@@ -95,7 +115,14 @@ public class BatchQueue: ObservableObject {
         }
         
         let ctx = variant.managedObjectContext ?? ObjectContext()
-        let job = BatchJob(variant: variant, recipe: recipe, destinationPath: fullPath, context: ctx)
+        let job = BatchJob(
+            variant: variant,
+            recipe: recipe,
+            destinationPath: fullPath,
+            processSettings: translated.0,
+            exportSettings: translated.1,
+            context: ctx
+        )
         job.completionBlock = completion
         pendingJobs.append(job)
         
@@ -118,11 +145,36 @@ public class BatchQueue: ObservableObject {
         activeJob?.abort()
     }
 
+    public func pause() {
+        isPaused = true
+    }
+
+    public func resume() {
+        guard isPaused else { return }
+        isPaused = false
+        if activeJob == nil { processNext() }
+    }
+
+    @discardableResult
+    public func retry(_ job: BatchJob, completion: ((BatchJob) -> Void)? = nil) -> BatchJob {
+        let folder = URL(fileURLWithPath: job.destinationPath).deletingLastPathComponent()
+        return addJob(
+            variant: job.variant,
+            recipe: job.recipe,
+            outputFolder: folder,
+            completion: completion
+        )
+    }
+
     public func clearCompleted() {
         completedJobs.removeAll()
     }
     
     private func processNext() {
+        guard !isPaused else {
+            activeJob = nil
+            return
+        }
         guard !pendingJobs.isEmpty else {
             activeJob = nil
             return
@@ -134,9 +186,6 @@ public class BatchQueue: ObservableObject {
         job.startTime = Date()
         job.progress = 0.05
         
-        // Use Translator
-        let (pSettings, eSettings) = translator.translate(variant: job.variant, recipe: job.recipe)
-        
         DispatchQueue.global().async {
             var result: Result<URL, Error>
             if job.aborted {
@@ -147,8 +196,8 @@ public class BatchQueue: ObservableObject {
                 result = Result {
                     try self.fileWriter.write(
                         sourceURL: URL(fileURLWithPath: imagePath),
-                        processSettings: pSettings,
-                        exportSettings: eSettings,
+                        processSettings: job.processSettings,
+                        exportSettings: job.exportSettings,
                         destinationURL: URL(fileURLWithPath: job.destinationPath)
                     )
                 }

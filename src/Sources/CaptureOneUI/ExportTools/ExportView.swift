@@ -27,6 +27,7 @@ public struct ExportView: View {
                 ExportWatermarkToolView(recipeManager: recipeManager)
                 ExportContentCredentialsToolView()
                 ExportQueueToolView(batchQueue: batchQueue)
+                ProcessHistoryToolView(batchQueue: batchQueue)
                 
                 Spacer(minLength: 20)
                 

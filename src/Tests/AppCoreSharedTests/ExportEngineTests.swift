@@ -270,6 +270,54 @@ final class ExportEngineTests: XCTestCase {
         XCTAssertGreaterThan(pixel.red, 180)
     }
 
+    func testPausedQueueKeepsImmutableJobSettingsUntilResume() {
+        variant.mcVariant?.setObject(0.5, forKey: "ZEXPOSURE")
+        let recipe = OutputRecipe(name: "Queued", recipe: MCRecipe(dictionary: [:]), context: context)
+        recipe.format = .png
+        recipe.jpegQuality = 70
+        queue.pause()
+
+        let finished = expectation(description: "Resumed completion")
+        let job = queue.addJob(variant: variant, recipe: recipe, outputFolder: tempDir) { job in
+            XCTAssertEqual(job.status, .completed)
+            finished.fulfill()
+        }
+        XCTAssertTrue(queue.isPaused)
+        XCTAssertNil(queue.activeJob)
+        XCTAssertEqual(queue.pendingJobs.count, 1)
+
+        variant.mcVariant?.setObject(2.0, forKey: "ZEXPOSURE")
+        recipe.jpegQuality = 10
+        XCTAssertEqual(job.processSettings.exposure, 0.5)
+        XCTAssertEqual(job.exportSettings.quality, 70)
+
+        queue.resume()
+        wait(for: [finished], timeout: 5)
+        XCTAssertFalse(queue.isPaused)
+    }
+
+    func testRetryCreatesNewCollisionSafeJob() {
+        let recipe = OutputRecipe(name: "Retry", recipe: MCRecipe(dictionary: [:]), context: context)
+        recipe.format = .png
+        recipe.fileNameTokens = "retry"
+        let firstFinished = expectation(description: "First completion")
+        let first = queue.addJob(variant: variant, recipe: recipe, outputFolder: tempDir) { _ in
+            firstFinished.fulfill()
+        }
+        wait(for: [firstFinished], timeout: 5)
+
+        let retryFinished = expectation(description: "Retry completion")
+        let retried = queue.retry(first) { job in
+            XCTAssertEqual(job.status, .completed)
+            retryFinished.fulfill()
+        }
+        wait(for: [retryFinished], timeout: 5)
+
+        XCTAssertNotEqual(first.id, retried.id)
+        XCTAssertNotEqual(first.destinationPath, retried.destinationPath)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: retried.destinationPath))
+    }
+
     private func makeSourceImage(
         at url: URL,
         width: Int,

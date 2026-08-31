@@ -34,10 +34,20 @@ public struct ExportQueueToolView: View {
                 
                 HStack {
                     Spacer()
+                    Button(batchQueue.isPaused ? "Resume" : "Pause") {
+                        if batchQueue.isPaused {
+                            batchQueue.resume()
+                        } else {
+                            batchQueue.pause()
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(batchQueue.activeJob == nil && batchQueue.pendingJobs.isEmpty)
                     Button("Stop All") { batchQueue.stopAll() }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .disabled(batchQueue.activeJob == nil)
+                        .disabled(batchQueue.activeJob == nil && batchQueue.pendingJobs.isEmpty)
                     Button("Clear") { batchQueue.clearCompleted() }
                         .buttonStyle(.bordered)
                         .controlSize(.small)

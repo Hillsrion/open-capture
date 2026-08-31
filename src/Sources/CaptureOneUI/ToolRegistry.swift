@@ -137,7 +137,7 @@ public enum ToolRegistry {
         case "OutputCrossRecipeTokensInspectorTool":
             return .implemented { _ in AnyView(CrossRecipeTokensToolView()) }
         case "ProcessHistory":
-            return .implemented { _ in AnyView(ProcessHistoryToolView()) }
+            return .implemented { context in AnyView(ProcessHistoryToolView(batchQueue: context.batchQueue)) }
         case "WhiteBalance":
             return .implemented { context in
                 AnyView(WhiteBalanceToolView(
