@@ -93,7 +93,6 @@ public final class ExportFileWriter {
 
         image = applyingWatermark(to: image, settings: exportSettings)
 
-        let type = try destinationType(for: exportSettings.format)
         let colorSpace = outputColorSpace(for: exportSettings.iccProfilePath)
         let renderFormat: CIFormat = exportSettings.format == 0 || exportSettings.bitsPerChannel <= 8
             ? .RGBA8
@@ -112,22 +111,37 @@ public final class ExportFileWriter {
         let temporaryURL = folderURL.appendingPathComponent(".capture-one-export-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temporaryURL) }
 
-        guard let destination = CGImageDestinationCreateWithURL(
-            temporaryURL as CFURL,
-            type.identifier as CFString,
-            1,
-            nil
-        ) else {
-            throw WriterError.destinationCreationFailed(destinationURL)
-        }
+        switch exportSettings.format {
+        case 3:
+            try PSDWriter.write(
+                image: cgImage,
+                bitsPerChannel: exportSettings.bitsPerChannel,
+                to: temporaryURL
+            )
+        case 4:
+            try DNGWriter.shared.writeLinearDNG(
+                image: cgImage,
+                destination: temporaryURL.path
+            )
+        default:
+            let type = try destinationType(for: exportSettings.format)
+            guard let destination = CGImageDestinationCreateWithURL(
+                temporaryURL as CFURL,
+                type.identifier as CFString,
+                1,
+                nil
+            ) else {
+                throw WriterError.destinationCreationFailed(destinationURL)
+            }
 
-        let properties = exportProperties(
-            sourceURL: sourceURL,
-            settings: exportSettings
-        )
-        CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
-        guard CGImageDestinationFinalize(destination) else {
-            throw WriterError.destinationFinalizeFailed(destinationURL)
+            let properties = exportProperties(
+                sourceURL: sourceURL,
+                settings: exportSettings
+            )
+            CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
+            guard CGImageDestinationFinalize(destination) else {
+                throw WriterError.destinationFinalizeFailed(destinationURL)
+            }
         }
 
         if FileManager.default.fileExists(atPath: destinationURL.path) {
@@ -172,21 +186,8 @@ public final class ExportFileWriter {
         case 0: return .jpeg
         case 1: return .tiff
         case 2: return .png
-        case 3:
-            let psd = UTType(importedAs: "com.adobe.photoshop-image")
-            guard supportedDestinationTypes.contains(psd.identifier) else {
-                throw WriterError.unsupportedFormat(format)
-            }
-            return psd
-        // A valid DNG requires the Adobe DNG SDK and camera color metadata. Producing a TIFF
-        // with a `.dng` suffix would silently corrupt the user's workflow, so fail honestly.
-        case 4: throw WriterError.unsupportedFormat(format)
         default: throw WriterError.unsupportedFormat(format)
         }
-    }
-
-    private var supportedDestinationTypes: Set<String> {
-        Set((CGImageDestinationCopyTypeIdentifiers() as? [String]) ?? [])
     }
 
     private func outputColorSpace(for profile: String?) -> CGColorSpace {

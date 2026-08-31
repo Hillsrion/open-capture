@@ -74,6 +74,58 @@ final class ExportEngineTests: XCTestCase {
         XCTAssertEqual((properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue, 60)
     }
 
+    func testPSDExportWritesFlattenedPhotoshopDocument() throws {
+        let recipe = OutputRecipe(name: "PSD 16-bit", recipe: MCRecipe(dictionary: [:]), context: context)
+        recipe.format = .psd
+        recipe.bitsPerChannel = 16
+        recipe.fileNameTokens = "photoshop"
+        recipe.scaleType = .width
+        recipe.scaleValue = 40
+
+        let finished = expectation(description: "PSD completion")
+        let job = queue.addJob(variant: variant, recipe: recipe, outputFolder: tempDir) { job in
+            XCTAssertEqual(job.status, .completed, job.errorDescription ?? "")
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 5)
+
+        let data = try Data(contentsOf: URL(fileURLWithPath: job.destinationPath))
+        XCTAssertEqual(String(decoding: data.prefix(4), as: UTF8.self), "8BPS")
+        XCTAssertEqual(readBigEndianUInt16(data, at: 4), 1)
+        XCTAssertEqual(readBigEndianUInt32(data, at: 14), 30)
+        XCTAssertEqual(readBigEndianUInt32(data, at: 18), 40)
+        XCTAssertEqual(readBigEndianUInt16(data, at: 22), 16)
+        XCTAssertEqual(readBigEndianUInt16(data, at: 24), 3)
+        XCTAssertGreaterThan(data.count, 26 + 40 * 30 * 3 * 2)
+    }
+
+    func testDNGExportWritesLinearDNGTagsAndPixels() throws {
+        let recipe = OutputRecipe(name: "Linear DNG", recipe: MCRecipe(dictionary: [:]), context: context)
+        recipe.format = .dng
+        recipe.fileNameTokens = "linear"
+        recipe.scaleType = .width
+        recipe.scaleValue = 40
+
+        let finished = expectation(description: "DNG completion")
+        let job = queue.addJob(variant: variant, recipe: recipe, outputFolder: tempDir) { job in
+            XCTAssertEqual(job.status, .completed, job.errorDescription ?? "")
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 5)
+
+        let data = try Data(contentsOf: URL(fileURLWithPath: job.destinationPath))
+        XCTAssertEqual(Array(data.prefix(4)), [0x49, 0x49, 0x2A, 0x00])
+        let tags = littleEndianTIFFTags(in: data)
+        XCTAssertEqual(tags[256]?.value, 40)
+        XCTAssertEqual(tags[257]?.value, 30)
+        XCTAssertEqual(tags[262]?.value, 34_892)
+        XCTAssertEqual(tags[277]?.value, 3)
+        XCTAssertEqual(tags[50_706]?.count, 4)
+        XCTAssertEqual(tags[50_706]?.inlineBytes, [1, 4, 0, 0])
+        XCTAssertGreaterThan(tags[279]?.value ?? 0, 40 * 30 * 3)
+        XCTAssertGreaterThan(data.count, 40 * 30 * 6)
+    }
+
     func testMissingSourceMarksJobFailedAndDoesNotCreateOutput() {
         variant.image?.path = tempDir.appendingPathComponent("missing.raw").path
         let recipe = OutputRecipe(name: "JPEG", recipe: MCRecipe(dictionary: [:]), context: context)
@@ -356,5 +408,53 @@ final class ExportEngineTests: XCTestCase {
         context.translateBy(x: CGFloat(-x), y: CGFloat(-y))
         context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         return (bytes[0], bytes[1], bytes[2])
+    }
+
+    private func readBigEndianUInt16(_ data: Data, at offset: Int) -> UInt16 {
+        UInt16(data[offset]) << 8 | UInt16(data[offset + 1])
+    }
+
+    private func readBigEndianUInt32(_ data: Data, at offset: Int) -> UInt32 {
+        UInt32(data[offset]) << 24
+            | UInt32(data[offset + 1]) << 16
+            | UInt32(data[offset + 2]) << 8
+            | UInt32(data[offset + 3])
+    }
+
+    private struct TIFFTag {
+        let count: UInt32
+        let value: UInt32
+        let inlineBytes: [UInt8]
+    }
+
+    private func littleEndianTIFFTags(in data: Data) -> [UInt16: TIFFTag] {
+        func uint16(at offset: Int) -> UInt16 {
+            UInt16(data[offset]) | UInt16(data[offset + 1]) << 8
+        }
+        func uint32(at offset: Int) -> UInt32 {
+            UInt32(data[offset])
+                | UInt32(data[offset + 1]) << 8
+                | UInt32(data[offset + 2]) << 16
+                | UInt32(data[offset + 3]) << 24
+        }
+
+        let ifdOffset = Int(uint32(at: 4))
+        let entryCount = Int(uint16(at: ifdOffset))
+        var result: [UInt16: TIFFTag] = [:]
+        for index in 0..<entryCount {
+            let offset = ifdOffset + 2 + index * 12
+            let tag = uint16(at: offset)
+            let type = uint16(at: offset + 2)
+            let count = uint32(at: offset + 4)
+            let bytes = Array(data[(offset + 8)..<(offset + 12)])
+            let value: UInt32
+            if type == 3, count == 1 {
+                value = UInt32(uint16(at: offset + 8))
+            } else {
+                value = uint32(at: offset + 8)
+            }
+            result[tag] = TIFFTag(count: count, value: value, inlineBytes: bytes)
+        }
+        return result
     }
 }
