@@ -109,6 +109,35 @@ public class VariantBase: BaseObject, ColorGradingTarget, Identifiable {
     
     // MARK: - Metadata (ENG-005)
     public var keywords: [KeywordEntry] = []
+
+    public enum MetadataField: String, CaseIterable {
+        case creator = "ZCONTACT_CREATOR"
+        case copyright = "ZSTATUS_COPYRIGHTNOTICE"
+        case description = "ZCONTENT_DESCRIPTION"
+        case headline = "ZCONTENT_HEADLINE"
+        case title = "ZSTATUS_TITLE"
+        case jobIdentifier = "ZSTATUS_JOBIDENTIFIER"
+        case city = "ZIMAGE_CITY"
+        case state = "ZIMAGE_STATE"
+        case country = "ZIMAGE_COUNTRY"
+        case location = "ZIMAGE_LOCATION"
+    }
+
+    public func metadataValue(for field: MetadataField) -> String {
+        mcVariant?.objectForKey(field.rawValue) as? String ?? ""
+    }
+
+    public func setMetadataValue(_ value: String, for field: MetadataField) {
+        if mcVariant == nil { mcVariant = MCVariant(dictionary: [:]) }
+        guard metadataValue(for: field) != value else { return }
+        objectWillChange.send()
+        mcVariant?.setObject(value, forKey: field.rawValue)
+        NotificationCenter.default.post(
+            name: .DCVariantIPTCMetadataDidChange,
+            object: self,
+            userInfo: ["uuid": variantUUID, "metadata": [field.rawValue: value]]
+        )
+    }
     
     // MARK: - Annotations (UI-007)
     public var annotations: MCAnnotations = MCAnnotations()

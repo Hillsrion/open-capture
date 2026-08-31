@@ -4,14 +4,26 @@ import AppCoreShared
 /// Reconstructed Metadata Inspector Tool.
 /// Shows EXIF (Read-only) and IPTC (Editable) metadata.
 /// Based on _TtC10CaptureOne21MetadataInspectorTool metadata.
+/// TODO(original parity): show mixed values for multi-selection and expose the session XMP auto-sync policy.
 
 public struct MetadataInspectorView: View {
-    let image: ImageBase?
-    
-    public init(image: ImageBase?) {
-        self.image = image
+    @ObservedObject private var adjustmentController: AdjustmentToolController
+    private let fixedVariant: VariantBase?
+
+    public init(adjustmentController: AdjustmentToolController) {
+        _adjustmentController = ObservedObject(wrappedValue: adjustmentController)
+        fixedVariant = nil
     }
-    
+
+    /// Compatibility initializer for callers that already resolved an image.
+    public init(image: ImageBase?) {
+        _adjustmentController = ObservedObject(wrappedValue: .shared)
+        fixedVariant = image?.primaryVariant
+    }
+
+    private var variant: VariantBase? { fixedVariant ?? adjustmentController.currentVariant }
+    private var image: ImageBase? { variant?.image }
+
     public var body: some View {
         COToolSection("Metadata", toolID: "Metadata") {
             VStack(alignment: .leading, spacing: 12) {
@@ -31,19 +43,50 @@ public struct MetadataInspectorView: View {
                 
                 Divider().background(Color.white.opacity(0.1))
                 
-                // IPTC Section (Editable placeholders)
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text("IPTC - CONTACT").font(.system(size: 9, weight: .bold)).foregroundColor(.gray)
-                    
-                    MetadataEditRow(label: "Creator", value: .constant("Unknown"))
-                    MetadataEditRow(label: "Copyright", value: .constant("© 2026"))
-                    MetadataEditRow(label: "Description", value: .constant(""))
+
+                    if variant != nil {
+                        MetadataEditRow(label: "Creator", value: binding(for: .creator))
+                        MetadataEditRow(label: "Copyright", value: binding(for: .copyright))
+                    } else {
+                        Text("No selection").font(.system(size: 11)).foregroundColor(.gray)
+                    }
+                }
+
+                if variant != nil {
+                    Divider().background(Color.white.opacity(0.1))
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("IPTC - CONTENT").font(.system(size: 9, weight: .bold)).foregroundColor(.gray)
+                        MetadataEditRow(label: "Headline", value: binding(for: .headline))
+                        MetadataEditRow(label: "Description", value: binding(for: .description))
+                        MetadataEditRow(label: "Title", value: binding(for: .title))
+                        MetadataEditRow(label: "Job Identifier", value: binding(for: .jobIdentifier))
+                    }
+
+                    Divider().background(Color.white.opacity(0.1))
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("IPTC - LOCATION").font(.system(size: 9, weight: .bold)).foregroundColor(.gray)
+                        MetadataEditRow(label: "Location", value: binding(for: .location))
+                        MetadataEditRow(label: "City", value: binding(for: .city))
+                        MetadataEditRow(label: "State / Province", value: binding(for: .state))
+                        MetadataEditRow(label: "Country", value: binding(for: .country))
+                    }
                 }
             }
             .padding(.vertical, 4)
         }
     }
-    
+
+    private func binding(for field: VariantBase.MetadataField) -> Binding<String> {
+        Binding(
+            get: { variant?.metadataValue(for: field) ?? "" },
+            set: { variant?.setMetadataValue($0, for: field) }
+        )
+    }
+
     private func formatShutter(_ val: Double) -> String {
         if val >= 1.0 {
             return "\(Int(val))s"

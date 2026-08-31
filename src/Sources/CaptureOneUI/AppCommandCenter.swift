@@ -120,6 +120,9 @@ public final class AppCommandCenter: ObservableObject {
         let metadata = (try? DataCoreManager.shared.reader().fetchVariantMetadata(uuid: asset.variantUUID)) ?? [:]
         properties["ZRATING"] = metadata["ZBASIC_RATING"] ?? 0
         properties["ZCOLOR_TAG"] = metadata["ZCOLOR_TAG_INDEX"] ?? 0
+        for (key, value) in metadata where !["Z_ENT", "Z_PK", "ZLAYER"].contains(key) {
+            properties[key] = value
+        }
         variant.mcVariant = MCVariant(dictionary: properties)
         variant.isModified = (properties["ZSTYLEUUID"] != nil) || (properties["ZEXPOSURE"] != nil)
         image.variants = [variant]

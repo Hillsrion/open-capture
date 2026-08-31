@@ -400,6 +400,15 @@ public class DatabaseWriter {
         }
         sqlite3_bind_int64(statement, bindIndex, sqlite3_int64(metadataPK))
         try executeDone(statement, code: 18)
+
+        let modified = try prepare(
+            "UPDATE ZVARIANT SET ZLASTMETADATAMODIFICATIONDATE = ? WHERE ZVARIANTUUID = ?;",
+            code: 18
+        )
+        defer { sqlite3_finalize(modified) }
+        sqlite3_bind_double(modified, 1, Date().timeIntervalSince1970)
+        bindText(variantUUID, to: modified, at: 2)
+        try executeDone(modified, code: 18)
     }
 
     private func fetchVariantMetadataPK(variantUUID: String) throws -> Int? {
@@ -641,9 +650,14 @@ public class DatabaseWriter {
         sqlite3_finalize(statement)
         
         // 2. Mark variant as modified
-        let modifiedQuery = "UPDATE ZVARIANT SET ZISMODIFIED = 1 WHERE ZVARIANTUUID = ?;"
+        let modifiedQuery = """
+            UPDATE ZVARIANT
+            SET ZISMODIFIED = 1, ZLASTMETADATAMODIFICATIONDATE = ?
+            WHERE ZVARIANTUUID = ?;
+            """
         if sqlite3_prepare_v2(db, modifiedQuery, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_text(statement, 1, (uuid as NSString).utf8String, -1, nil)
+            sqlite3_bind_double(statement, 1, Date().timeIntervalSince1970)
+            sqlite3_bind_text(statement, 2, (uuid as NSString).utf8String, -1, nil)
             sqlite3_step(statement)
         }
         sqlite3_finalize(statement)

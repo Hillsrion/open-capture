@@ -63,7 +63,7 @@ public enum ToolRegistry {
             return .implemented { context in AnyView(KeywordInspectorTool(cache: context.keywordCache)) }
         case "Metadata":
             return .implemented { context in
-                AnyView(MetadataInspectorView(image: context.adjustmentController.currentVariant?.image))
+                AnyView(MetadataInspectorView(adjustmentController: context.adjustmentController))
             }
         case "Camera", "CameraSettings":
             return .implemented { _ in AnyView(CameraToolView()) }

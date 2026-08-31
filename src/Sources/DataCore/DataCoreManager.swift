@@ -34,6 +34,18 @@ public class DataCoreManager {
                 print("[DataCore] Error persisting metadata: \(error.localizedDescription)")
             }
         }
+
+        NotificationCenter.default.addObserver(forName: .DCVariantIPTCMetadataDidChange, object: nil, queue: .main) { notification in
+            guard let userInfo = notification.userInfo,
+                  let uuid = userInfo["uuid"] as? String,
+                  let metadata = userInfo["metadata"] as? [String: Any] else { return }
+
+            do {
+                try self.writer().applyVariantMetadataOverrides(variantUUID: uuid, metadata: metadata)
+            } catch {
+                print("[DataCore] Error persisting IPTC metadata: \(error.localizedDescription)")
+            }
+        }
         
         // Image Naming (Renaming file)
         NotificationCenter.default.addObserver(forName: .DCImageNameDidChange, object: nil, queue: .main) { notification in
@@ -209,5 +221,6 @@ public struct DCVersionInfo {
 // MARK: - Notifications
 extension Notification.Name {
     public static let DCVariantMetadataDidChange = Notification.Name("DCVariantMetadataDidChangeNotification")
+    public static let DCVariantIPTCMetadataDidChange = Notification.Name("DCVariantIPTCMetadataDidChangeNotification")
     public static let DCImageNameDidChange = Notification.Name("DCImageNameDidChangeNotification")
 }
