@@ -1,4 +1,5 @@
 import Foundation
+import DataCore
 
 /// Reconstructed XMP Sidecar Manager (MET-002).
 /// Responsible for reading and writing .xmp files next to images.
@@ -21,41 +22,46 @@ public class XMPManager {
         let url = xmpURL(for: imagePath)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         
-        print("[Metadata] Reading sidecar: \(url.lastPathComponent)")
-        
-        // Simulation of pugixml/XML parsing logic
-        // In a real reconstruction, we would parse <dc:description>, <dc:rights>, etc.
-        return IPTCData() 
+        guard let data = try? Data(contentsOf: url),
+              let values = try? XMPParser().parseThrowing(xmp: data) else { return nil }
+
+        var iptc = IPTCData()
+        iptc.creator = values["creator"] as? String
+        iptc.copyright = values["copyright"] as? String
+        iptc.caption = values["description"] as? String
+        iptc.headline = values["headline"] as? String
+        iptc.jobIdentifier = values["jobIdentifier"] as? String
+        iptc.keywords = values["keywords"] as? [String] ?? []
+        iptc.city = values["city"] as? String
+        iptc.state = values["state"] as? String
+        iptc.country = values["country"] as? String
+        return iptc
     }
     
     /// Writes IPTC metadata to an XMP sidecar file.
     public func writeMetadata(_ iptc: IPTCData, for imagePath: String) throws {
         let url = xmpURL(for: imagePath)
         
-        print("[Metadata] Writing sidecar: \(url.lastPathComponent)")
-        
-        // Simple XML Template (standard XMP/IPTC)
-        let xml = """
-        <?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
-        <x:xmpmeta xmlns:x="adobe:ns:meta/">
-         <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-          <rdf:Description rdf:about=""
-            xmlns:dc="http://purl.org/dc/elements/1.1/"
-            xmlns:Iptc4xmpCore="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/">
-           <dc:description>
-            <rdf:Alt><rdf:li xml:lang="x-default">\(iptc.caption ?? "")</rdf:li></rdf:Alt>
-           </dc:description>
-           <dc:rights>
-            <rdf:Alt><rdf:li xml:lang="x-default">\(iptc.copyright ?? "")</rdf:li></rdf:Alt>
-           </dc:rights>
-           <dc:creator><rdf:Seq><rdf:li>\(iptc.creator ?? "")</rdf:li></rdf:Seq></dc:creator>
-           <Iptc4xmpCore:Headline>\(iptc.headline ?? "")</Iptc4xmpCore:Headline>
-          </rdf:Description>
-         </rdf:RDF>
-        </x:xmpmeta>
-        <?xpacket end="w"?>
-        """
-        
+        var existing = XMPMetadata()
+        if let data = try? Data(contentsOf: url), let values = try? XMPParser().parseThrowing(xmp: data) {
+            existing.rating = values["rating"] as? Int
+            existing.colorLabel = values["colorTag"] as? String
+            existing.title = values["title"] as? String
+            existing.hierarchicalKeywords = values["hierarchicalKeywords"] as? [String] ?? []
+            existing.countryCode = values["countryCode"] as? String
+            existing.location = values["location"] as? String
+        }
+        existing.creators = iptc.creator.map { [$0] } ?? []
+        existing.copyright = iptc.copyright
+        existing.description = iptc.caption
+        existing.headline = iptc.headline
+        existing.jobIdentifier = iptc.jobIdentifier
+        existing.keywords = iptc.keywords
+        existing.city = iptc.city
+        existing.state = iptc.state
+        existing.country = iptc.country
+        // TODO(original parity): preserve opaque third-party RDF namespaces when rewriting a sidecar.
+        let xml = XMPGenerator.generateXMP(metadata: existing)
         try xml.write(to: url, atomically: true, encoding: .utf8)
     }
     
