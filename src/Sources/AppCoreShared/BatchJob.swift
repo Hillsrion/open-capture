@@ -13,16 +13,37 @@ public class BatchJob: BaseObject, Identifiable {
         case processing = 1
         case completed = 2
         case failed = 3
+        case aborted = 4
     }
     
     @Published public var status: Status = .pending
     @Published public var progress: Double = 0.0
+    @Published public var errorDescription: String?
+    public let dateAddedToQueue = Date()
+    public var startTime: Date?
+    public var dateLastProcessed: Date?
+    public var completionBlock: ((BatchJob) -> Void)?
+
+    private let stateLock = NSLock()
+    private var abortedStorage = false
+
+    public var aborted: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return abortedStorage
+    }
     
     public init(variant: VariantBase, recipe: OutputRecipe, destinationPath: String, context: ObjectContext) {
         self.variant = variant
         self.recipe = recipe
         self.destinationPath = destinationPath
         super.init(managedObjectContext: context)
+    }
+
+    public func abort() {
+        stateLock.lock()
+        abortedStorage = true
+        stateLock.unlock()
     }
 }
 
@@ -35,30 +56,70 @@ public class BatchQueue: ObservableObject {
     
     private let namingService = ExportNaming()
     private let translator = ExportTranslator()
-    private let pipeline = ImageCorePipeline()
+    private let fileWriter = ExportFileWriter()
     
     public init() {}
     
-    public func addJob(variant: VariantBase, recipe: OutputRecipe, outputFolder: URL) {
+    @discardableResult
+    public func addJob(
+        variant: VariantBase,
+        recipe: OutputRecipe,
+        outputFolder: URL,
+        completion: ((BatchJob) -> Void)? = nil
+    ) -> BatchJob {
         // Evaluate naming
-        let fileName = namingService.evaluate(format: recipe.fileNameTokens, for: variant, recipe: recipe)
-        let formatExt = recipe.format.rawValue.lowercased()
+        let sequenceIndex = pendingJobs.count + completedJobs.count + (activeJob == nil ? 1 : 2)
+        let evaluatedName = namingService.evaluate(
+            format: recipe.fileNameTokens,
+            for: variant,
+            sequenceIndex: sequenceIndex,
+            recipe: recipe
+        )
+        let fileName = sanitizedFileName(evaluatedName)
+        let formatExt = recipe.packAsEIP ? "eip" : recipe.preferredFileExtension
         let subfolder = resolveSubfolderTokens(recipe.outputSubfolder, variant: variant, recipe: recipe)
         let folderURL = subfolder.isEmpty ? outputFolder : outputFolder.appendingPathComponent(subfolder)
-        let fullPath = folderURL.appendingPathComponent("\(fileName).\(formatExt)").path
+        let requestedURL = folderURL.appendingPathComponent("\(fileName).\(formatExt)")
+        let fullPath = availableDestination(for: requestedURL).path
 
-        if !FileManager.default.fileExists(atPath: folderURL.path) {
-            try? FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        do {
+            try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        } catch {
+            let ctx = variant.managedObjectContext ?? ObjectContext()
+            let job = BatchJob(variant: variant, recipe: recipe, destinationPath: fullPath, context: ctx)
+            job.completionBlock = completion
+            job.status = .failed
+            job.errorDescription = error.localizedDescription
+            completedJobs.append(job)
+            return job
         }
         
         let ctx = variant.managedObjectContext ?? ObjectContext()
         let job = BatchJob(variant: variant, recipe: recipe, destinationPath: fullPath, context: ctx)
+        job.completionBlock = completion
         pendingJobs.append(job)
         
         // Auto-start if not busy
         if activeJob == nil {
             processNext()
         }
+        return job
+    }
+
+    public func stopAll() {
+        for job in pendingJobs {
+            job.abort()
+            job.status = .aborted
+            job.dateLastProcessed = Date()
+            completedJobs.append(job)
+            job.completionBlock?(job)
+        }
+        pendingJobs.removeAll()
+        activeJob?.abort()
+    }
+
+    public func clearCompleted() {
+        completedJobs.removeAll()
     }
     
     private func processNext() {
@@ -70,49 +131,73 @@ public class BatchQueue: ObservableObject {
         let job = pendingJobs.removeFirst()
         activeJob = job
         job.status = .processing
+        job.startTime = Date()
+        job.progress = 0.05
         
         // Use Translator
         let (pSettings, eSettings) = translator.translate(variant: job.variant, recipe: job.recipe)
         
-        // Use Pipeline
         DispatchQueue.global().async {
-            // Setup RawImageRep for the variant
-            let size = CGSize(width: 1000, height: 1000) // Placeholder for real sensor size
-            let rep = RawImageRep(model: "Generic Sensor", size: size)
-            
-            self.pipeline.processToFile(input: rep, settings: pSettings, exportSettings: eSettings, destination: job.destinationPath)
-            
-            // Reconstructed EIP Packing (CORE-006)
-            if job.recipe.packAsEIP {
-                self.performEIPPacking(for: job)
+            var result: Result<URL, Error>
+            if job.aborted {
+                result = .failure(BatchQueueError.aborted)
+            } else if job.recipe.packAsEIP {
+                result = Result { try self.performEIPPacking(for: job) }
+            } else if let imagePath = job.variant.image?.path {
+                result = Result {
+                    try self.fileWriter.write(
+                        sourceURL: URL(fileURLWithPath: imagePath),
+                        processSettings: pSettings,
+                        exportSettings: eSettings,
+                        destinationURL: URL(fileURLWithPath: job.destinationPath)
+                    )
+                }
+            } else {
+                result = .failure(BatchQueueError.missingSource)
             }
-            
+
             DispatchQueue.main.async {
-                job.status = .completed
+                job.dateLastProcessed = Date()
+                if job.aborted {
+                    job.status = .aborted
+                    job.errorDescription = BatchQueueError.aborted.localizedDescription
+                } else {
+                    switch result {
+                    case .success:
+                        job.progress = 1
+                        job.status = .completed
+                    case .failure(let error):
+                        job.status = .failed
+                        job.errorDescription = error.localizedDescription
+                    }
+                }
                 self.completedJobs.append(job)
+                job.completionBlock?(job)
                 self.processNext()
             }
         }
     }
     
-    private func performEIPPacking(for job: BatchJob) {
-        guard let variant = job.variant as? VariantBase, let imagePath = variant.image?.path else { return }
+    @discardableResult
+    private func performEIPPacking(for job: BatchJob) throws -> URL {
+        guard let imagePath = job.variant.image?.path else { throw BatchQueueError.missingSource }
         
         let rawURL = URL(fileURLWithPath: imagePath)
-        let archiveURL = URL(fileURLWithPath: job.destinationPath).deletingPathExtension().appendingPathExtension("eip")
-        
-        // Gather sidecars (Simulation)
-        // In real app, this would find .cos, masks, etc.
-        
-        do {
-            try EIPManager.shared.packToEIP(rawURL: rawURL, settingsURL: nil, iccURL: nil, outputURL: archiveURL)
-            print("[Batch] EIP Packed: \(archiveURL.lastPathComponent)")
-            
-            // Clean up the temporary exported file if it was just a sidecar for EIP
-            // (Capture One usually packs the original RAW and sidecars)
-        } catch {
-            print("[Batch] EIP Packing failed: \(error)")
-        }
+        let archiveURL = URL(fileURLWithPath: job.destinationPath)
+        let cosURL = rawURL.deletingPathExtension().appendingPathExtension("cos")
+        let settingsURL = FileManager.default.fileExists(atPath: cosURL.path) ? cosURL : nil
+        let configuredICC = job.recipe.iccProfile
+        let iccURL = FileManager.default.fileExists(atPath: configuredICC)
+            ? URL(fileURLWithPath: configuredICC)
+            : nil
+
+        try EIPManager.shared.packToEIP(
+            rawURL: rawURL,
+            settingsURL: settingsURL,
+            iccURL: iccURL,
+            outputURL: archiveURL
+        )
+        return archiveURL
     }
 
     private func resolveSubfolderTokens(_ format: String, variant: VariantBase, recipe: OutputRecipe) -> String {
@@ -147,8 +232,51 @@ public class BatchQueue: ObservableObject {
             }
         }
 
-        return result
+        return safeRelativePath(result)
             .replacingOccurrences(of: "//", with: "/")
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    private func sanitizedFileName(_ name: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/:\\?%*|\"<>").union(.controlCharacters)
+        let components = name.components(separatedBy: invalid).filter { !$0.isEmpty }
+        let candidate = components.joined(separator: "_").trimmingCharacters(in: .whitespacesAndNewlines)
+        return candidate.isEmpty ? "Untitled" : candidate
+    }
+
+    private func safeRelativePath(_ path: String) -> String {
+        path
+            .split(separator: "/")
+            .map(String.init)
+            .filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+            .map(sanitizedFileName)
+            .joined(separator: "/")
+    }
+
+    private func availableDestination(for requestedURL: URL) -> URL {
+        guard FileManager.default.fileExists(atPath: requestedURL.path) else { return requestedURL }
+        let folder = requestedURL.deletingLastPathComponent()
+        let base = requestedURL.deletingPathExtension().lastPathComponent
+        let ext = requestedURL.pathExtension
+        var counter = 1
+        while true {
+            let candidate = folder
+                .appendingPathComponent("\(base)-\(counter)")
+                .appendingPathExtension(ext)
+            if !FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+            counter += 1
+        }
+    }
+}
+
+public enum BatchQueueError: LocalizedError {
+    case missingSource
+    case aborted
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingSource: return "The variant has no source image to export."
+        case .aborted: return "The export was stopped."
+        }
     }
 }

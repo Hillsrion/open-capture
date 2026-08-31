@@ -24,6 +24,20 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
         case widthAndHeight = 5
         case percentage = 6
     }
+
+    public enum TIFFCompression: Int, Codable, CaseIterable {
+        case none = 1
+        case lzw = 5
+        case zip = 8
+
+        public var title: String {
+            switch self {
+            case .none: return "None"
+            case .lzw: return "LZW"
+            case .zip: return "ZIP"
+            }
+        }
+    }
     
     public init(name: String, recipe: MCRecipe, context: ObjectContext) {
         self.mcRecipe = recipe
@@ -52,9 +66,9 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
     }
     
     public var jpegQuality: Int {
-        get { return mcRecipe.objectForKey("MCRecipeKeyJpegQuality") as? Int ?? 80 }
+        get { number(forKey: "MCRecipeKeyJpegQuality")?.intValue ?? 80 }
         set {
-            mcRecipe.setObject(newValue, forKey: "MCRecipeKeyJpegQuality")
+            mcRecipe.setObject(min(max(newValue, 0), 100), forKey: "MCRecipeKeyJpegQuality")
             notifyChange()
         }
     }
@@ -69,11 +83,89 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
     
     public var scaleType: ScaleType {
         get {
-            let val = mcRecipe.objectForKey("MCRecipeKeyScaleType") as? Int ?? 0
+            let val = number(forKey: "MCRecipeKeyScaleType")?.intValue ?? 0
             return ScaleType(rawValue: val) ?? .fixed
         }
         set {
             mcRecipe.setObject(newValue.rawValue, forKey: "MCRecipeKeyScaleType")
+            notifyChange()
+        }
+    }
+
+    /// Value associated with width, height, edge or percentage scaling modes.
+    public var scaleValue: Double {
+        get { number(forKey: "MCRecipeKeyScaleValue")?.doubleValue ?? 100.0 }
+        set {
+            mcRecipe.setObject(max(newValue, 1), forKey: "MCRecipeKeyScaleValue")
+            notifyChange()
+        }
+    }
+
+    /// Secondary dimension used by Capture One's Width x Height bounding-box mode.
+    public var scaleHeight: Double {
+        get { number(forKey: "MCRecipeKeyScaleHeight")?.doubleValue ?? scaleValue }
+        set {
+            mcRecipe.setObject(max(newValue, 1), forKey: "MCRecipeKeyScaleHeight")
+            notifyChange()
+        }
+    }
+
+    public var neverUpscale: Bool {
+        get { bool(forKey: "MCRecipeKeyNeverUpscale", default: true) }
+        set {
+            mcRecipe.setObject(newValue, forKey: "MCRecipeKeyNeverUpscale")
+            notifyChange()
+        }
+    }
+
+    public var resolution: Double {
+        get { number(forKey: "MCRecipeKeyResolution")?.doubleValue ?? 300.0 }
+        set {
+            mcRecipe.setObject(max(newValue, 1), forKey: "MCRecipeKeyResolution")
+            notifyChange()
+        }
+    }
+
+    public var bitsPerChannel: Int {
+        get { number(forKey: "MCRecipeKeyBits")?.intValue ?? (format == .tiff ? 16 : 8) }
+        set {
+            let supportedValue = newValue > 8 ? 16 : 8
+            mcRecipe.setObject(supportedValue, forKey: "MCRecipeKeyBits")
+            notifyChange()
+        }
+    }
+
+    public var tiffCompression: TIFFCompression {
+        get {
+            let rawValue = number(forKey: "MCRecipeKeyTiffCompression")?.intValue ?? TIFFCompression.lzw.rawValue
+            return TIFFCompression(rawValue: rawValue) ?? .lzw
+        }
+        set {
+            mcRecipe.setObject(newValue.rawValue, forKey: "MCRecipeKeyTiffCompression")
+            notifyChange()
+        }
+    }
+
+    public var includeCopyrightMetadata: Bool {
+        get { bool(forKey: "MCRecipeKeyMetadataIncludeCopyright", default: true) }
+        set {
+            mcRecipe.setObject(newValue, forKey: "MCRecipeKeyMetadataIncludeCopyright")
+            notifyChange()
+        }
+    }
+
+    public var includeGPSMetadata: Bool {
+        get { bool(forKey: "MCRecipeKeyMetadataIncludeGPS", default: false) }
+        set {
+            mcRecipe.setObject(newValue, forKey: "MCRecipeKeyMetadataIncludeGPS")
+            notifyChange()
+        }
+    }
+
+    public var includeCameraMetadata: Bool {
+        get { bool(forKey: "MCRecipeKeyMetadataIncludeCamera", default: true) }
+        set {
+            mcRecipe.setObject(newValue, forKey: "MCRecipeKeyMetadataIncludeCamera")
             notifyChange()
         }
     }
@@ -131,6 +223,33 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
             notifyChange()
         }
     }
+
+    public var preferredFileExtension: String {
+        switch format {
+        case .jpeg: return "jpg"
+        case .tiff: return "tif"
+        case .png: return "png"
+        case .psd: return "psd"
+        case .dng: return "dng"
+        }
+    }
+
+    private func number(forKey key: String) -> NSNumber? {
+        let value = mcRecipe.objectForKey(key)
+        if let number = value as? NSNumber { return number }
+        if let string = value as? String, let double = Double(string) { return NSNumber(value: double) }
+        return nil
+    }
+
+    private func bool(forKey key: String, default defaultValue: Bool) -> Bool {
+        let value = mcRecipe.objectForKey(key)
+        if let bool = value as? Bool { return bool }
+        if let number = value as? NSNumber { return number.boolValue }
+        if let string = value as? String {
+            return ["1", "true", "yes"].contains(string.lowercased())
+        }
+        return defaultValue
+    }
 }
 
 /// Manages the collection of recipes.
@@ -141,16 +260,7 @@ public class OutputRecipeManager: ObservableObject {
     @Published public var recipes: [OutputRecipe] = []
     
     // The "primary" recipe is the one that settings are being edited for (orange highlight)
-    @Published public var primaryRecipe: OutputRecipe? {
-        didSet {
-            // Ensure the primary recipe is also enabled if it's selected for editing
-            // (Capture One behavior: clicking a recipe selects it as primary)
-            if let primary = primaryRecipe {
-                // Not necessarily enabled just by being primary, but often they are.
-                // However, we must ensure it's NOT nil if we have recipes.
-            }
-        }
-    }
+    @Published public var primaryRecipe: OutputRecipe?
     
     public init() {}
     
@@ -162,7 +272,6 @@ public class OutputRecipeManager: ObservableObject {
     }
     
     public func removeRecipe(_ recipe: OutputRecipe) {
-        let index = recipes.firstIndex { $0 === recipe }
         recipes.removeAll { $0 === recipe }
         if primaryRecipe === recipe {
             primaryRecipe = recipes.first

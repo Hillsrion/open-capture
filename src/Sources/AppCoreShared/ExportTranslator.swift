@@ -35,10 +35,16 @@ public class ExportTranslator {
         }
         
         exportSettings.iccProfilePath = recipe.iccProfile
-        
-        // 3. Translate Scale Type
-        // We'll map recipe.scaleType to IC_ProcessSettings.cropRect or a specialized scale param
-        // For now, let's keep it simple.
+        exportSettings.bitsPerChannel = Int32(recipe.bitsPerChannel)
+        exportSettings.compression = Int32(recipe.tiffCompression.rawValue)
+        exportSettings.scaleMode = Int32(recipe.scaleType.rawValue)
+        exportSettings.scaleValue = recipe.scaleValue
+        exportSettings.scaleHeight = recipe.scaleHeight
+        exportSettings.neverUpscale = recipe.neverUpscale
+        exportSettings.resolution = recipe.resolution
+        exportSettings.includeCopyrightMetadata = recipe.includeCopyrightMetadata
+        exportSettings.includeGPSMetadata = recipe.includeGPSMetadata
+        exportSettings.includeCameraMetadata = recipe.includeCameraMetadata
         
         return (processSettings, exportSettings)
     }

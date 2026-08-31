@@ -172,6 +172,14 @@ public struct IC_ExportSettings {
     public var iccProfilePath: String?
     public var bitsPerChannel: Int32
     public var compression: Int32
+    public var scaleMode: Int32
+    public var scaleValue: Double
+    public var scaleHeight: Double
+    public var neverUpscale: Bool
+    public var resolution: Double
+    public var includeCopyrightMetadata: Bool
+    public var includeGPSMetadata: Bool
+    public var includeCameraMetadata: Bool
     
     public init() {
         self.format = 0
@@ -179,6 +187,14 @@ public struct IC_ExportSettings {
         self.iccProfilePath = nil
         self.bitsPerChannel = 8
         self.compression = 0
+        self.scaleMode = 0
+        self.scaleValue = 100
+        self.scaleHeight = 100
+        self.neverUpscale = true
+        self.resolution = 300
+        self.includeCopyrightMetadata = true
+        self.includeGPSMetadata = false
+        self.includeCameraMetadata = true
     }
 }
 

@@ -1,54 +1,153 @@
 import AppCoreShared
+import CoreGraphics
+import ImageIO
 import XCTest
 
-class ExportEngineTests: XCTestCase {
-    
-    var context: ObjectContext!
-    var variant: VariantBase!
-    var queue: BatchQueue!
-    var tempDir: URL!
-    
-    override func setUp() {
-        super.setUp()
+final class ExportEngineTests: XCTestCase {
+    private var context: ObjectContext!
+    private var variant: VariantBase!
+    private var queue: BatchQueue!
+    private var tempDir: URL!
+    private var sourceURL: URL!
+
+    override func setUpWithError() throws {
         context = ObjectContext()
-        let image = ImageBase(imageUUID: "export-img", path: "/tmp/test.raw", context: context)
-        variant = VariantBase(variantUUID: "export-var", image: image, context: context)
-        variant.mcVariant = MCVariant(dictionary: ["ZEXPOSURE": 1.5, "ZCONTRAST": 10.0])
-        
         queue = BatchQueue()
-        tempDir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("CaptureOneExportTest")
-        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capture-one-export-tests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        sourceURL = tempDir.appendingPathComponent("source.png")
+        try makeSourceImage(at: sourceURL, width: 80, height: 60)
+
+        let image = ImageBase(imageUUID: "export-img", path: sourceURL.path, context: context)
+        variant = VariantBase(variantUUID: "export-var", image: image, context: context)
+        variant.mcVariant = MCVariant(dictionary: ["ZEXPOSURE": 0.25, "ZCONTRAST": 5.0])
     }
-    
-    override func tearDown() {
+
+    override func tearDownWithError() throws {
         try? FileManager.default.removeItem(at: tempDir)
-        super.tearDown()
     }
-    
-    func testExportJobCreation() {
+
+    func testJPEGExportProducesDecodableScaledImage() throws {
         let recipe = OutputRecipe(name: "JPEG High", recipe: MCRecipe(dictionary: [:]), context: context)
         recipe.format = .jpeg
         recipe.jpegQuality = 90
-        recipe.fileNameTokens = "[Image Name]_test"
-        
-        let expectation = XCTestExpectation(description: "Export Completion")
-        
-        // Add job
-        queue.addJob(variant: variant, recipe: recipe, outputFolder: tempDir)
-        
-        // Wait for completion (simulated async)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            XCTAssertEqual(self.queue.completedJobs.count, 1)
-            let job = self.queue.completedJobs.first!
+        recipe.fileNameTokens = "[Image Name]_web"
+        recipe.scaleType = .width
+        recipe.scaleValue = 40
+        recipe.neverUpscale = true
+
+        let finished = expectation(description: "Export Completion")
+        let job = queue.addJob(variant: variant, recipe: recipe, outputFolder: tempDir) { job in
             XCTAssertEqual(job.status, .completed)
-            
-            // Check file existence
-            let expectedPath = self.tempDir.appendingPathComponent("test_test.jpeg").path
-            XCTAssertTrue(FileManager.default.fileExists(atPath: expectedPath))
-            
-            expectation.fulfill()
+            XCTAssertNil(job.errorDescription)
+            finished.fulfill()
         }
-        
-        wait(for: [expectation], timeout: 2.0)
+
+        wait(for: [finished], timeout: 5)
+        XCTAssertEqual(job.progress, 1)
+        XCTAssertEqual(URL(fileURLWithPath: job.destinationPath).pathExtension, "jpg")
+
+        let outputURL = URL(fileURLWithPath: job.destinationPath)
+        let imageSource = try XCTUnwrap(CGImageSourceCreateWithURL(outputURL as CFURL, nil))
+        let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any])
+        XCTAssertEqual((properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue, 40)
+        XCTAssertEqual((properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue, 30)
+    }
+
+    func testPNGExportPreservesOriginalSizeInFixedMode() throws {
+        let recipe = OutputRecipe(name: "PNG", recipe: MCRecipe(dictionary: [:]), context: context)
+        recipe.format = .png
+        recipe.fileNameTokens = "[Image Name]"
+        recipe.scaleType = .fixed
+
+        let finished = expectation(description: "PNG completion")
+        let job = queue.addJob(variant: variant, recipe: recipe, outputFolder: tempDir) { job in
+            XCTAssertEqual(job.status, .completed)
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 5)
+
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(URL(fileURLWithPath: job.destinationPath) as CFURL, nil))
+        let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        XCTAssertEqual((properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue, 80)
+        XCTAssertEqual((properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue, 60)
+    }
+
+    func testMissingSourceMarksJobFailedAndDoesNotCreateOutput() {
+        variant.image?.path = tempDir.appendingPathComponent("missing.raw").path
+        let recipe = OutputRecipe(name: "JPEG", recipe: MCRecipe(dictionary: [:]), context: context)
+        recipe.format = .jpeg
+
+        let finished = expectation(description: "Failure completion")
+        let job = queue.addJob(variant: variant, recipe: recipe, outputFolder: tempDir) { job in
+            XCTAssertEqual(job.status, .failed)
+            XCTAssertNotNil(job.errorDescription)
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 5)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: job.destinationPath))
+    }
+
+    func testExistingOutputGetsCollisionSuffix() throws {
+        let recipe = OutputRecipe(name: "PNG", recipe: MCRecipe(dictionary: [:]), context: context)
+        recipe.format = .png
+        recipe.fileNameTokens = "same-name"
+        try Data([0]).write(to: tempDir.appendingPathComponent("same-name.png"))
+
+        let finished = expectation(description: "Collision completion")
+        let job = queue.addJob(variant: variant, recipe: recipe, outputFolder: tempDir) { job in
+            XCTAssertEqual(job.status, .completed)
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 5)
+
+        XCTAssertEqual(URL(fileURLWithPath: job.destinationPath).lastPathComponent, "same-name-1.png")
+    }
+
+    func testTranslatorCarriesRecipeOutputSettings() {
+        let recipe = OutputRecipe(name: "TIFF", recipe: MCRecipe(dictionary: [:]), context: context)
+        recipe.format = .tiff
+        recipe.bitsPerChannel = 16
+        recipe.tiffCompression = .zip
+        recipe.scaleType = .widthAndHeight
+        recipe.scaleValue = 1200
+        recipe.scaleHeight = 800
+        recipe.neverUpscale = false
+        recipe.resolution = 240
+        recipe.includeGPSMetadata = true
+        recipe.includeCameraMetadata = false
+
+        let (_, output) = ExportTranslator().translate(variant: variant, recipe: recipe)
+        XCTAssertEqual(output.format, 1)
+        XCTAssertEqual(output.bitsPerChannel, 16)
+        XCTAssertEqual(output.compression, 8)
+        XCTAssertEqual(output.scaleMode, 5)
+        XCTAssertEqual(output.scaleValue, 1200)
+        XCTAssertEqual(output.scaleHeight, 800)
+        XCTAssertFalse(output.neverUpscale)
+        XCTAssertEqual(output.resolution, 240)
+        XCTAssertTrue(output.includeGPSMetadata)
+        XCTAssertFalse(output.includeCameraMetadata)
+    }
+
+    private func makeSourceImage(at url: URL, width: Int, height: Int) throws {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let context = try XCTUnwrap(CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(red: 0.25, green: 0.5, blue: 0.75, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try XCTUnwrap(context.makeImage())
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
     }
 }

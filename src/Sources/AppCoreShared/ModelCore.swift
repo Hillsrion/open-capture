@@ -120,7 +120,15 @@ public class MCRecipe: NSObject {
             "MCRecipeKeyICCOutputProfile",
             "MCRecipeKeyScaleType",
             "MCRecipeKeyScaleValue",
+            "MCRecipeKeyScaleHeight",
+            "MCRecipeKeyNeverUpscale",
+            "MCRecipeKeyResolution",
+            "MCRecipeKeyBits",
+            "MCRecipeKeyTiffCompression",
             "MCRecipeKeyMetadataIncludeAll",
+            "MCRecipeKeyMetadataIncludeCopyright",
+            "MCRecipeKeyMetadataIncludeGPS",
+            "MCRecipeKeyMetadataIncludeCamera",
             "MCRecipeKeyNamingFormat"
         ]
     }
