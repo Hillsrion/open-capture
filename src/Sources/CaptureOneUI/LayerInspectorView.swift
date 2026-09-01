@@ -205,7 +205,7 @@ public struct LayerInspectorView: View {
     
     private func clearMask(_ layer: LayerBase) {
         COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Clear Mask") {
-            layer.mask = nil
+            layer.setMask(nil, preferredSize: nil)
             layer.objectWillChange.send()
             variant.isModified = true
         }
@@ -216,7 +216,10 @@ public struct LayerInspectorView: View {
         let count = maskSampleCount(for: layer)
         guard count > 0 else { return }
         COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Fill Mask") {
-            layer.mask = [Float](repeating: 1.0, count: count)
+            layer.setMask(
+                [Float](repeating: 1.0, count: count),
+                preferredSize: layer.maskSize ?? variant.image?.size
+            )
             layer.objectWillChange.send()
             variant.isModified = true
         }
@@ -226,7 +229,7 @@ public struct LayerInspectorView: View {
     private func invertMask(_ layer: LayerBase) {
         guard let mask = layer.mask else { return }
         COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Invert Mask") {
-            layer.mask = mask.map { 1.0 - $0 }
+            layer.setMask(mask.map { 1.0 - $0 }, preferredSize: layer.maskSize)
             layer.objectWillChange.send()
             variant.isModified = true
         }
@@ -402,9 +405,20 @@ struct CombineMasksModal: View {
         let layersToCombine = variant.layers.filter { selectedLayerIDs.contains($0.id) }
         guard !layersToCombine.isEmpty else { return }
         
+        let targetSize = layersToCombine.first?.resolvedMaskSize(imageSize: variant.image?.size)
         var resultingMask = layersToCombine.first?.mask
         for i in 1..<layersToCombine.count {
-            resultingMask = COMaskCompositionEngine.combine(mask1: resultingMask, mask2: layersToCombine[i].mask, operation: operation)
+            let sourceSize = layersToCombine[i].resolvedMaskSize(imageSize: variant.image?.size)
+            guard let operand = COMaskCompositionEngine.resample(
+                mask: layersToCombine[i].mask,
+                from: sourceSize,
+                to: targetSize
+            ) else { continue }
+            resultingMask = COMaskCompositionEngine.combine(
+                mask1: resultingMask,
+                mask2: operand,
+                operation: operation
+            )
         }
         
         let targetLayerName = "Combined Mask"
@@ -412,11 +426,11 @@ struct CombineMasksModal: View {
         COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Combine Masks") {
             if createNewLayer {
                 let newLayer = COLayerManager.shared.createLayer(for: variant, name: targetLayerName, type: .adjustment)
-                newLayer.mask = resultingMask
+                newLayer.setMask(resultingMask, preferredSize: targetSize)
                 print("[Masks] Created new layer: \(targetLayerName)")
             } else if let firstID = selectedLayerIDs.first,
                       let layer = variant.layers.first(where: { $0.id == firstID }) {
-                    layer.mask = resultingMask
+                    layer.setMask(resultingMask, preferredSize: targetSize)
                     layer.objectWillChange.send()
                     variant.isModified = true
                     print("[Masks] Applied combination directly to layer: \(layer.name)")

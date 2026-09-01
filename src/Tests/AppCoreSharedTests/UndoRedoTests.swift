@@ -48,7 +48,7 @@ final class UndoRedoTests: XCTestCase {
         let variant = makeVariant()
         let local = LayerBase(uuid: "local-layer", name: "Local", type: .heal, context: nil)
         local.opacity = 0.75
-        local.mask = [0, 0.5, 1]
+        local.setMask([0, 0.5, 1], width: 3, height: 1)
         local.mcLayer = MCAdjLayer(dictionary: ["ZEXPOSURE": -0.25])
         local.repairArrows = [RepairArrow(
             id: "repair-1",
@@ -71,7 +71,7 @@ final class UndoRedoTests: XCTestCase {
         manager.clearHistory(for: variant)
         manager.performGrouped(for: variant, actionName: "Mask and Retouch") {
             local.opacity = 0.2
-            local.mask = [1, 1, 1]
+            local.setMask([1, 1, 1], width: 1, height: 3)
             local.mcLayer?.setObject(2.0, forKey: "ZEXPOSURE")
             local.repairArrows.append(RepairArrow(
                 id: "repair-2",
@@ -97,6 +97,7 @@ final class UndoRedoTests: XCTestCase {
         let restored = try XCTUnwrap(variant.layers.first(where: { $0.uuid == "local-layer" }))
         XCTAssertEqual(restored.opacity, 0.75)
         XCTAssertEqual(restored.mask ?? [], [0, 0.5, 1])
+        XCTAssertEqual(restored.maskSize, CGSize(width: 3, height: 1))
         XCTAssertEqual(restored.mcLayer?.objectForKey("ZEXPOSURE") as? Double, -0.25)
         XCTAssertEqual(restored.repairArrows.map(\.id), ["repair-1"])
         XCTAssertNotNil(restored.linearGradient)
@@ -108,6 +109,7 @@ final class UndoRedoTests: XCTestCase {
         let redone = try XCTUnwrap(variant.layers.first(where: { $0.uuid == "local-layer" }))
         XCTAssertEqual(redone.opacity, 0.2)
         XCTAssertEqual(redone.mask ?? [], [1, 1, 1])
+        XCTAssertEqual(redone.maskSize, CGSize(width: 1, height: 3))
         XCTAssertEqual(redone.mcLayer?.objectForKey("ZEXPOSURE") as? Double, 2)
         XCTAssertEqual(redone.repairArrows.map(\.id), ["repair-1", "repair-2"])
         XCTAssertNotNil(redone.radialGradient)

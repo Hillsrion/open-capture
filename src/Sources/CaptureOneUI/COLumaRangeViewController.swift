@@ -48,11 +48,15 @@ public class COLumaRangeViewController: ObservableObject {
             radius: radius,
             sensitivity: sensitivity
         )
-        let mask = COLuminosityMaskService.generateMask(fromLuminance: luminance, settings: settings)
+        let mask = COLuminosityMaskService.generateMask(
+            fromLuminance: luminance,
+            size: variant.image?.size,
+            settings: settings
+        )
         
         // 3. Generate preview overlay
         if isDisplayingMask {
-            let preview = COMaskPreviewGenerator.generatePreview(fromMask: mask, mode: .grayscale)
+            _ = COMaskPreviewGenerator.generatePreview(fromMask: mask, mode: .grayscale)
             // In a real implementation, we would pass this preview data to the Viewer for rendering.
             print("[LumaRange] Live Preview Updated with range: \(rangeMin)-\(rangeMax)")
         }
@@ -64,7 +68,9 @@ public class COLumaRangeViewController: ObservableObject {
             start: rangeMin,
             end: rangeMax,
             falloffStart: falloffMin,
-            falloffEnd: falloffMax
+            falloffEnd: falloffMax,
+            radius: radius,
+            sensitivity: sensitivity
         )
     }
 }

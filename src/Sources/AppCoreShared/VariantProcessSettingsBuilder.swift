@@ -108,17 +108,29 @@ public enum VariantProcessSettingsBuilder {
         }
 
         for (targetIndex, layer) in variant.layers.filter({ $0.type != .background }).prefix(16).enumerated() {
-            settings.localAdjustments[targetIndex] = localAdjustment(for: layer, index: targetIndex)
+            settings.localAdjustments[targetIndex] = localAdjustment(
+                for: layer,
+                index: targetIndex,
+                imageSize: variant.image?.size
+            )
         }
         return settings
     }
 
-    private static func localAdjustment(for layer: LayerBase, index: Int) -> IC_LocalAdjustCfg {
+    private static func localAdjustment(
+        for layer: LayerBase,
+        index: Int,
+        imageSize: CGSize?
+    ) -> IC_LocalAdjustCfg {
         let source = PropertySource { layer.mcLayer?.objectForKey($0) }
         var config = IC_LocalAdjustCfg(layerId: UInt32(index))
         config.opacity = min(max(layer.opacity > 1 ? layer.opacity / 100 : layer.opacity, 0), 1)
         config.isVisible = layer.isVisible
         config.maskData = layer.mask
+        if let maskSize = layer.resolvedMaskSize(imageSize: imageSize) {
+            config.maskWidth = Int(maskSize.width)
+            config.maskHeight = Int(maskSize.height)
+        }
         config.settings.exposure = source.float("ZEXPOSURE")
         config.settings.contrast = source.float("ZCONTRAST")
         config.settings.brightness = source.float("ZBRIGHTNESS")

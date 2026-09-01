@@ -8,6 +8,46 @@ public enum COBooleanMaskOperator: Int {
 }
 
 public class COMaskCompositionEngine {
+
+    /// Resamples a raster mask while preserving soft edges. The original performs
+    /// this through `ICMaskHandle`; this CPU path keeps mixed-resolution masks valid.
+    public static func resample(
+        mask: [Float]?,
+        from sourceSize: CGSize?,
+        to destinationSize: CGSize?
+    ) -> [Float]? {
+        guard let mask, let destinationSize else { return mask }
+        let destinationWidth = Int(destinationSize.width.rounded())
+        let destinationHeight = Int(destinationSize.height.rounded())
+        guard destinationWidth > 0, destinationHeight > 0 else { return nil }
+        if mask.count == destinationWidth * destinationHeight,
+           sourceSize == nil || sourceSize == destinationSize {
+            return mask
+        }
+        guard let sourceSize else { return nil }
+        let sourceWidth = Int(sourceSize.width.rounded())
+        let sourceHeight = Int(sourceSize.height.rounded())
+        guard sourceWidth > 0, sourceHeight > 0,
+              sourceWidth * sourceHeight == mask.count else { return nil }
+
+        var result = [Float](repeating: 0, count: destinationWidth * destinationHeight)
+        for y in 0..<destinationHeight {
+            let sourceY = (Float(y) + 0.5) * Float(sourceHeight) / Float(destinationHeight) - 0.5
+            let y0 = max(0, min(sourceHeight - 1, Int(floor(sourceY))))
+            let y1 = min(sourceHeight - 1, y0 + 1)
+            let fy = max(0, min(1, sourceY - Float(y0)))
+            for x in 0..<destinationWidth {
+                let sourceX = (Float(x) + 0.5) * Float(sourceWidth) / Float(destinationWidth) - 0.5
+                let x0 = max(0, min(sourceWidth - 1, Int(floor(sourceX))))
+                let x1 = min(sourceWidth - 1, x0 + 1)
+                let fx = max(0, min(1, sourceX - Float(x0)))
+                let top = mask[y0 * sourceWidth + x0] * (1 - fx) + mask[y0 * sourceWidth + x1] * fx
+                let bottom = mask[y1 * sourceWidth + x0] * (1 - fx) + mask[y1 * sourceWidth + x1] * fx
+                result[y * destinationWidth + x] = top * (1 - fy) + bottom * fy
+            }
+        }
+        return result
+    }
     
     public static func combine(mask1: [Float]?, mask2: [Float]?, operation: COBooleanMaskOperator) -> [Float]? {
         guard let m1 = mask1 else {

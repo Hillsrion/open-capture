@@ -903,7 +903,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
                   let targetLayer = variant.layers.first(where: { $0.id == targetLayerID }) else { return }
 
             COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Select Subject") {
-                targetLayer.mask = mask
+                targetLayer.setMask(mask, preferredSize: image.size)
                 targetLayer.objectWillChange.send()
                 variant.isModified = true
             }
@@ -1507,15 +1507,49 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     
     // MARK: - AI Masking (GAP-401)
     
-    public func computeLumaRange(start: Double, end: Double, falloffStart: Double, falloffEnd: Double) {
-        guard let variant = currentVariant else { return }
+    public func computeLumaRange(
+        start: Double,
+        end: Double,
+        falloffStart: Double,
+        falloffEnd: Double,
+        radius: Double = 5,
+        sensitivity: Double = 50
+    ) {
+        guard let variant = currentVariant,
+              let layer = variant.activeLayer,
+              layer.type != .background,
+              let luminance = variant.luminanceData,
+              !luminance.isEmpty else { return }
         print("[AdjustmentToolController] Requesting Luma Range mask for \(variant.variantUUID)")
-        // ImageCorePipeline will handle the actual pixel-level generation during the next render cycle
+        let settings = COLuminosityMaskService.LumaRangeSettings(
+            rangeMin: start,
+            rangeMax: end,
+            falloffMin: falloffStart,
+            falloffMax: falloffEnd,
+            radius: radius,
+            sensitivity: sensitivity
+        )
+        let size = variant.image?.size
+        let mask = COLuminosityMaskService.generateMask(
+            fromLuminance: luminance,
+            size: size,
+            settings: settings
+        )
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Luma Range") {
+            layer.setMask(mask, preferredSize: size)
+            layer.objectWillChange.send()
+            variant.isModified = true
+        }
+        notifyMaskUpdated()
+        NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
     }
     
     public func applyMagicBrush(at point: CGPoint, tolerance: Double) {
         guard let variant = currentVariant else { return }
         print("[AdjustmentToolController] Requesting Magic Brush at \(point) with tolerance \(tolerance) for \(variant.variantUUID)")
+        // TODO: The original routes scripting/programmatic requests through the same
+        // sampled-pixel interaction context as COMagicBrushController. This method has
+        // no image/canvas context yet, so pointer interaction remains the faithful path.
     }
 
     public func autoKeystone() {

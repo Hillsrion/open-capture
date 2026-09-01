@@ -250,6 +250,8 @@ public struct IC_LocalAdjustCfg {
     public var opacity: Float
     public var isVisible: Bool
     public var maskData: [Float]? // Reconstructed: Pointer/Buffer to the actual mask
+    public var maskWidth: Int
+    public var maskHeight: Int
     
     // Compatibility for pipeline
     public var exposure: Float { settings.exposure }
@@ -261,6 +263,8 @@ public struct IC_LocalAdjustCfg {
         self.opacity = 1.0
         self.isVisible = true
         self.maskData = nil
+        self.maskWidth = 0
+        self.maskHeight = 0
     }
 }
 
@@ -297,17 +301,20 @@ public struct SImageOperationAllParameters {
     public var isInteractive: Bool
     public var viewport: CGRect?
     public var fullSize: CGSize?
+    public var tileRect: CGRect?
 
     public init(settings: IC_ProcessSettings,
                 quality: IC_ProcessQuality,
                 isInteractive: Bool = false,
                 viewport: CGRect? = nil,
-                fullSize: CGSize? = nil) {
+                fullSize: CGSize? = nil,
+                tileRect: CGRect? = nil) {
         self.settings = settings
         self.quality = quality
         self.isInteractive = isInteractive
         self.viewport = viewport
         self.fullSize = fullSize
+        self.tileRect = tileRect
     }
 }
 public struct IC_BlackAndWhiteSettings {

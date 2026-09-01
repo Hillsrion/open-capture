@@ -118,6 +118,8 @@ private struct LayerSnapshot {
     let isVisible: Bool
     let type: LayerBase.LayerType
     let mask: [Float]?
+    let maskWidth: Int
+    let maskHeight: Int
     let repairArrows: Data?
     let linearGradient: Data?
     let radialGradient: Data?
@@ -133,6 +135,8 @@ private struct LayerSnapshot {
         isVisible = layer.isVisible
         type = layer.type
         mask = layer.mask
+        maskWidth = layer.maskWidth
+        maskHeight = layer.maskHeight
         repairArrows = encodeHistory(layer.repairArrows)
         linearGradient = layer.linearGradient.flatMap(encodeHistory)
         radialGradient = layer.radialGradient.flatMap(encodeHistory)
@@ -165,7 +169,11 @@ private struct LayerSnapshot {
         }
         layer.opacity = opacity
         layer.isVisible = isVisible
-        layer.mask = mask
+        if maskWidth > 0, maskHeight > 0 {
+            layer.setMask(mask, width: maskWidth, height: maskHeight)
+        } else {
+            layer.mask = mask
+        }
         let restoredRepairArrows = repairArrows.flatMap {
             try? JSONDecoder().decode([RepairArrow].self, from: $0)
         } ?? []
@@ -196,6 +204,8 @@ private struct LayerSnapshot {
             && isVisible == other.isVisible
             && type == other.type
             && mask == other.mask
+            && maskWidth == other.maskWidth
+            && maskHeight == other.maskHeight
             && repairArrows == other.repairArrows
             && linearGradient == other.linearGradient
             && radialGradient == other.radialGradient

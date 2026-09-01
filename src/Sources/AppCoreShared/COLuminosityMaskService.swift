@@ -26,7 +26,11 @@ public class COLuminosityMaskService {
     /// Generates a grayscale mask from luminance data.
     /// Luminance data is expected to be in 0.0...1.0 range.
     /// Settings are in 0...255 range.
-    public static func generateMask(fromLuminance luminance: [Float], settings: LumaRangeSettings) -> [Float] {
+    public static func generateMask(
+        fromLuminance luminance: [Float],
+        size: CGSize? = nil,
+        settings: LumaRangeSettings
+    ) -> [Float] {
         let count = luminance.count
         var mask = [Float](repeating: 0.0, count: count)
         
@@ -65,7 +69,7 @@ public class COLuminosityMaskService {
         if settings.radius > 0 {
             let original = mask
             let radius = max(1, Int(settings.radius.rounded()))
-            let blurred = boxBlur(mask: mask, radius: radius)
+            let blurred = boxBlur(mask: mask, size: size, radius: radius)
 
             let sensitivity = Float(max(0.0, min(100.0, settings.sensitivity))) / 100.0
             for i in 0..<count {
@@ -77,8 +81,16 @@ public class COLuminosityMaskService {
         return mask
     }
 
-    private static func boxBlur(mask: [Float], radius: Int) -> [Float] {
+    private static func boxBlur(mask: [Float], size: CGSize?, radius: Int) -> [Float] {
         guard radius > 0, !mask.isEmpty else { return mask }
+
+        if let size {
+            let width = Int(size.width.rounded())
+            let height = Int(size.height.rounded())
+            if width > 0, height > 0, width * height == mask.count {
+                return boxBlur2D(mask: mask, width: width, height: height, radius: radius)
+            }
+        }
 
         if let dimension = inferredSquareDimension(for: mask.count) {
             return boxBlur2D(mask: mask, width: dimension, height: dimension, radius: radius)

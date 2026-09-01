@@ -25,7 +25,85 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
     // MARK: - Mask Data (AI-001)
     /// The grayscale mask data for this layer.
     /// In original C1, this is an ICMask object pointing to a GPU texture.
-    public var mask: [Float]?
+    public var mask: [Float]? {
+        didSet {
+            if mask == nil {
+                maskWidth = 0
+                maskHeight = 0
+            }
+        }
+    }
+    /// Dimensions carried by the original opaque `ICMaskHandle`.
+    /// Kept separately while mask-asset persistence is still reconstructed.
+    public private(set) var maskWidth: Int = 0
+    public private(set) var maskHeight: Int = 0
+
+    public var maskSize: CGSize? {
+        guard maskWidth > 0, maskHeight > 0 else { return nil }
+        return CGSize(width: maskWidth, height: maskHeight)
+    }
+
+    public func setMask(_ samples: [Float]?, width: Int, height: Int) {
+        guard let samples else {
+            mask = nil
+            maskWidth = 0
+            maskHeight = 0
+            return
+        }
+        guard width > 0, height > 0, width * height == samples.count else {
+            assertionFailure("Mask dimensions must match the sample count")
+            return
+        }
+        mask = samples
+        maskWidth = width
+        maskHeight = height
+    }
+
+    public func setMask(_ samples: [Float]?, size: CGSize) {
+        setMask(samples, width: Int(size.width.rounded()), height: Int(size.height.rounded()))
+    }
+
+    public func setMask(_ samples: [Float]?, preferredSize: CGSize?) {
+        guard let samples else {
+            setMask(nil, width: 0, height: 0)
+            return
+        }
+        if let preferredSize {
+            let width = Int(preferredSize.width.rounded())
+            let height = Int(preferredSize.height.rounded())
+            if width > 0, height > 0, width * height == samples.count {
+                setMask(samples, width: width, height: height)
+                return
+            }
+        }
+        let side = Int(Double(samples.count).squareRoot().rounded())
+        if side > 0, side * side == samples.count {
+            setMask(samples, width: side, height: side)
+        } else {
+            // Keep legacy data available, but do not invent dimensions for it.
+            mask = samples
+            maskWidth = 0
+            maskHeight = 0
+        }
+    }
+
+    /// Resolves legacy masks that predate explicit runtime dimensions.
+    public func resolvedMaskSize(imageSize: CGSize? = nil) -> CGSize? {
+        guard let mask, !mask.isEmpty else { return nil }
+        if let maskSize, Int(maskSize.width) * Int(maskSize.height) == mask.count {
+            return maskSize
+        }
+        if let imageSize {
+            let width = Int(imageSize.width.rounded())
+            let height = Int(imageSize.height.rounded())
+            if width > 0, height > 0, width * height == mask.count {
+                return CGSize(width: width, height: height)
+            }
+        }
+        let side = Int(Double(mask.count).squareRoot().rounded())
+        guard side * side == mask.count else { return nil }
+        return CGSize(width: side, height: side)
+    }
     
     // MARK: - Repair Arrows (UI-006)
     public var repairArrows: [RepairArrow] = []

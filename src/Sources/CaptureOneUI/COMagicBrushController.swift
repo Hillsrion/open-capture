@@ -66,9 +66,19 @@ public class COMagicBrushController: ObservableObject {
         // Finalize the mask and apply to the variant's active layer
         if let activeLayer = targetVariant.activeLayer as? VariantMagicBrushLayer {
             if isErasing, let existing = activeLayer.mask {
-                activeLayer.mask = COMaskCompositionEngine.combine(mask1: existing, mask2: preview, operation: .subtract)
+                let targetSize = activeLayer.resolvedMaskSize(imageSize: targetVariant.image?.size)
+                let previewSize = targetVariant.image?.size
+                let eraseMask = COMaskCompositionEngine.resample(
+                    mask: preview,
+                    from: previewSize,
+                    to: targetSize
+                ) ?? preview
+                activeLayer.setMask(
+                    COMaskCompositionEngine.combine(mask1: existing, mask2: eraseMask, operation: .subtract),
+                    preferredSize: targetSize
+                )
             } else {
-                activeLayer.mask = preview
+                activeLayer.setMask(preview, preferredSize: targetVariant.image?.size)
             }
             activeLayer.objectWillChange.send()
             targetVariant.isModified = true

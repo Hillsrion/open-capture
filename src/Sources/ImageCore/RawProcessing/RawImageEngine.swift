@@ -112,11 +112,13 @@ public class RawImageEngine {
                     self.stageCacheKey(for: settings, stage: stage, quality: quality, scale: displayScale, operationKey: operationKey)
                 }
 
-                let applyStage: (TileStage, [ImageOperation], CIImage) -> CIImage = { stage, chain, input in
+                let applyStage: (TileStage, [ImageOperation], CIImage, CGRect) -> CIImage = { stage, chain, input, tileRect in
                     let stageOps = self.operations(for: stage, in: chain)
+                    var tileParameters = parameters
+                    tileParameters.tileRect = tileRect
                     var current = input
                     for op in stageOps {
-                        current = op.execute(input: current, settings: settings, parameters: parameters)
+                        current = op.execute(input: current, settings: settings, parameters: tileParameters)
                     }
                     return current
                 }
@@ -145,7 +147,7 @@ public class RawImageEngine {
                         let transform = self.transformForTile(rect: rect, extent: extent.size, settings: settings)
                         let sourceRect = rect.applying(transform)
                         let stageInput = (stage == .precolor) ? sourceForTiles.cropped(to: sourceRect) : input
-                        return applyStage(stage, chain, stageInput)
+                        return applyStage(stage, chain, stageInput, rect)
                     })
                 } else {
                     let applyChain: (CIImage) -> CIImage = { input in
@@ -305,6 +307,11 @@ public class RawImageEngine {
                 hasher.combine(layer.settings.moire.amount.bitPattern)
                 if let mask = layer.maskData {
                     hasher.combine(mask.count)
+                    hasher.combine(layer.maskWidth)
+                    hasher.combine(layer.maskHeight)
+                    // Original mask handles expose a generation token; hashing samples is
+                    // the equivalent until opaque handle identity is reconstructed.
+                    for sample in mask { hasher.combine(sample.bitPattern) }
                 }
             }
             if stage == .local { return hasher.finalize() }
@@ -460,19 +467,32 @@ internal class ColorGradingOperation: ImageOperation {
 }
 
 internal class LocalAdjustmentsOperation: ImageOperation {
-    private let layerBlendFilter = CIFilter(name: "CIBlendWithAlphaMask")!
+    private let layerBlendFilter = CIFilter(name: "CIBlendWithMask")!
     private let layerExposureFilter = CIFilter(name: "CIExposureAdjust")!
-    private let layerOpacityFilter = CIFilter(name: "CIColorControls")!
+    private let layerColorFilter = CIFilter(name: "CIColorControls")!
+    private let layerWhiteBalanceFilter = CIFilter(name: "CITemperatureAndTint")!
+    private let layerOpacityFilter = CIFilter(name: "CIColorMatrix")!
     
     func execute(input: CIImage, settings: IC_ProcessSettings, parameters: SImageOperationAllParameters) -> CIImage {
         var output = input
         for layerCfg in settings.localAdjustments where layerCfg.isVisible && layerCfg.opacity > 0 {
-            output = applyLayer(layerCfg, to: output, baseImage: input)
+            output = applyLayer(layerCfg, to: output, parameters: parameters)
         }
         return output
     }
     
-    private func applyLayer(_ layer: IC_LocalAdjustCfg, to currentImage: CIImage, baseImage: CIImage) -> CIImage {
+    private func applyLayer(
+        _ layer: IC_LocalAdjustCfg,
+        to currentImage: CIImage,
+        parameters: SImageOperationAllParameters
+    ) -> CIImage {
+        guard let realData = layer.maskData,
+              layer.maskWidth > 0,
+              layer.maskHeight > 0,
+              layer.maskWidth * layer.maskHeight == realData.count else {
+            return currentImage
+        }
+
         var layerAdjusted = currentImage
         let s = layer.settings
         
@@ -481,59 +501,88 @@ internal class LocalAdjustmentsOperation: ImageOperation {
             layerExposureFilter.setValue(s.exposure, forKey: kCIInputEVKey)
             layerAdjusted = layerExposureFilter.outputImage ?? layerAdjusted
         }
-        
-        let mask: CIImage
-        // The currentImage in a tiled render is at origin (0,0) with tile-size.
-        // But it corresponds to a specific tileRect in the global coordinate space.
-        // We need to use the mask's pixels that correspond to that tile.
-        if let realData = layer.maskData {
-            // Reconstructed: Create a full-size mask image first, then crop it to the current tile's region.
-            // NOTE: This assumes currentImage's extent matches the tile we are processing.
-            // If the pipeline is correctly tiled, currentImage should have been translated to origin,
-            // but its content represents the global position.
-            
-            // For now, we assume the mask is full-size and we need to crop it to the tile's global position.
-            // We can infer the global position from the chain's execution if we pass it down.
-            // Simplified for now: use the input image's own extent if it's already translated/cropped.
-            mask = createCIImage(from: realData, size: currentImage.extent.size)
-        } else {
-            mask = createSimulationMask(for: layer.layerId, extent: currentImage.extent)
+
+        if s.contrast != 0 || s.brightness != 0 || s.saturation != 0 {
+            layerColorFilter.setValue(layerAdjusted, forKey: kCIInputImageKey)
+            layerColorFilter.setValue(1 + s.contrast / 100, forKey: kCIInputContrastKey)
+            layerColorFilter.setValue(s.brightness / 100, forKey: kCIInputBrightnessKey)
+            layerColorFilter.setValue(1 + s.saturation / 100, forKey: kCIInputSaturationKey)
+            layerAdjusted = layerColorFilter.outputImage ?? layerAdjusted
         }
+
+        if s.kelvin > 0, s.kelvin != 5_000 {
+            layerWhiteBalanceFilter.setValue(layerAdjusted, forKey: kCIInputImageKey)
+            layerWhiteBalanceFilter.setValue(CIVector(x: CGFloat(s.kelvin), y: 0), forKey: "inputNeutral")
+            layerWhiteBalanceFilter.setValue(CIVector(x: 5_000, y: 0), forKey: "inputTargetNeutral")
+            layerAdjusted = layerWhiteBalanceFilter.outputImage ?? layerAdjusted
+        }
+
+        // TODO: Match the original local-operation set for clarity/structure, moire,
+        // HDR, levels/curves, Color Editor and per-layer sharpening. Their values are
+        // preserved in settings but require dedicated mask-aware kernels.
+
+        guard var mask = createCIImage(
+            from: realData,
+            width: layer.maskWidth,
+            height: layer.maskHeight,
+            imageExtent: CGRect(origin: .zero, size: parameters.fullSize ?? currentImage.extent.size),
+            tileRect: parameters.tileRect,
+            outputExtent: currentImage.extent
+        ) else { return currentImage }
         
         layerBlendFilter.setValue(layerAdjusted, forKey: kCIInputImageKey)
         layerBlendFilter.setValue(currentImage, forKey: kCIInputBackgroundImageKey)
         
-        var alphaMask = mask
         if layer.opacity < 1.0 {
-            layerOpacityFilter.setValue(alphaMask, forKey: kCIInputImageKey)
-            layerOpacityFilter.setValue(layer.opacity, forKey: "inputBrightness")
-            alphaMask = layerOpacityFilter.outputImage ?? alphaMask
+            let opacity = CGFloat(max(0, min(1, layer.opacity)))
+            layerOpacityFilter.setValue(mask, forKey: kCIInputImageKey)
+            layerOpacityFilter.setValue(CIVector(x: opacity, y: 0, z: 0, w: 0), forKey: "inputRVector")
+            layerOpacityFilter.setValue(CIVector(x: 0, y: opacity, z: 0, w: 0), forKey: "inputGVector")
+            layerOpacityFilter.setValue(CIVector(x: 0, y: 0, z: opacity, w: 0), forKey: "inputBVector")
+            layerOpacityFilter.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
+            mask = layerOpacityFilter.outputImage ?? mask
         }
         
-        layerBlendFilter.setValue(alphaMask, forKey: kCIInputMaskImageKey)
+        layerBlendFilter.setValue(mask, forKey: kCIInputMaskImageKey)
         return layerBlendFilter.outputImage ?? currentImage
     }
     
-    private func createCIImage(from maskData: [Float], size: CGSize) -> CIImage {
-        let width = Int(size.width); let height = Int(size.height)
-        guard maskData.count >= width * height else { return CIImage.empty() }
+    private func createCIImage(
+        from maskData: [Float],
+        width: Int,
+        height: Int,
+        imageExtent: CGRect,
+        tileRect: CGRect?,
+        outputExtent: CGRect
+    ) -> CIImage? {
+        guard width > 0, height > 0, maskData.count == width * height,
+              imageExtent.width > 0, imageExtent.height > 0 else { return nil }
         let data = Data(bytes: maskData, count: maskData.count * MemoryLayout<Float>.size)
-        return CIImage(bitmapData: data, bytesPerRow: width * MemoryLayout<Float>.size, size: size, format: .RGBAf, colorSpace: nil)
-    }
-    
-    private func createSimulationMask(for layerId: UInt32, extent: CGRect) -> CIImage {
-        if layerId % 2 == 0 {
-            return CIFilter(name: "CIRadialGradient", parameters: [
-                "inputCenter": CIVector(x: extent.midX, y: extent.midY),
-                "inputRadius0": extent.width * 0.1, "inputRadius1": extent.width * 0.3,
-                "inputColor0": CIColor.white, "inputColor1": CIColor.clear
-            ])?.outputImage?.cropped(to: extent) ?? CIImage.empty()
-        } else {
-            return CIFilter(name: "CILinearGradient", parameters: [
-                "inputPoint0": CIVector(x: 0, y: extent.height), "inputPoint1": CIVector(x: 0, y: extent.height * 0.6),
-                "inputColor0": CIColor.white, "inputColor1": CIColor.clear
-            ])?.outputImage?.cropped(to: extent) ?? CIImage.empty()
+        var image = CIImage(
+            bitmapData: data,
+            bytesPerRow: width * MemoryLayout<Float>.size,
+            size: CGSize(width: width, height: height),
+            format: .Lf,
+            colorSpace: nil
+        )
+        image = image.transformed(by: CGAffineTransform(
+            scaleX: imageExtent.width / CGFloat(width),
+            y: imageExtent.height / CGFloat(height)
+        ))
+        image = image.transformed(by: CGAffineTransform(
+            translationX: imageExtent.minX,
+            y: imageExtent.minY
+        ))
+
+        let sampledRect = tileRect ?? imageExtent
+        image = image.cropped(to: sampledRect)
+        if sampledRect.origin != outputExtent.origin {
+            image = image.transformed(by: CGAffineTransform(
+                translationX: outputExtent.minX - sampledRect.minX,
+                y: outputExtent.minY - sampledRect.minY
+            ))
         }
+        return image.cropped(to: outputExtent)
     }
 }
 

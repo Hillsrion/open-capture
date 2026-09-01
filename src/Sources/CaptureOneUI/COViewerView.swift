@@ -500,19 +500,21 @@ public struct COViewerView: View {
             maskImage = nil
             return
         }
-        maskImage = maskImageFromMask(mask)
+        maskImage = maskImageFromMask(
+            mask,
+            size: adjustmentController.currentVariant?.activeLayer?.resolvedMaskSize(
+                imageSize: adjustmentController.currentVariant?.image?.size
+            )
+        )
     }
     
-    private func maskImageFromMask(_ mask: [Float]) -> NSImage? {
+    private func maskImageFromMask(_ mask: [Float], size: CGSize?) -> NSImage? {
         let count = mask.count
         guard count > 0 else { return nil }
-        let side = Int(Double(count).squareRoot())
-        guard side > 0 else { return nil }
-        let height = max(1, count / side)
-        guard side * height == count else {
-            // TODO: Handle non-square masks by tracking explicit mask dimensions.
-            return nil
-        }
+        guard let size else { return nil }
+        let width = Int(size.width.rounded())
+        let height = Int(size.height.rounded())
+        guard width > 0, height > 0, width * height == count else { return nil }
         
         var pixels = [UInt8](repeating: 0, count: count * 4)
         for i in 0..<count {
@@ -529,11 +531,11 @@ public struct COViewerView: View {
         guard let provider = CGDataProvider(data: data as CFData) else { return nil }
         let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
         guard let cgImage = CGImage(
-            width: side,
+            width: width,
             height: height,
             bitsPerComponent: 8,
             bitsPerPixel: 32,
-            bytesPerRow: side * 4,
+            bytesPerRow: width * 4,
             space: colorSpace,
             bitmapInfo: bitmapInfo,
             provider: provider,
@@ -541,7 +543,7 @@ public struct COViewerView: View {
             shouldInterpolate: false,
             intent: .defaultIntent
         ) else { return nil }
-        return NSImage(cgImage: cgImage, size: NSSize(width: side, height: height))
+        return NSImage(cgImage: cgImage, size: NSSize(width: width, height: height))
     }
     
     @State private var renderedCIImage: CIImage? = nil

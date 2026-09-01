@@ -88,7 +88,7 @@ public class CORetouchFaceDetectionManager {
                         }
                     }
                 }
-                eyeLayer.mask = eyeMask
+                eyeLayer.setMask(eyeMask, width: 512, height: 512)
 
                 if eyeLayer.mcLayer == nil { eyeLayer.mcLayer = MCAdjLayer(dictionary: [:]) }
                 if let mcLayer = eyeLayer.mcLayer {

@@ -41,7 +41,7 @@ public class COLayerManager {
                 var layer: LayerBase?
                 COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Select Subject") {
                     layer = COLayerManager.shared.createLayer(for: variant, name: "Subject", type: .adjustment)
-                    layer?.mask = mask
+                    layer?.setMask(mask, preferredSize: image.size)
                 }
                 completion(layer)
             }
@@ -67,7 +67,7 @@ public class COLayerManager {
                 var layer: LayerBase?
                 COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Select Background") {
                     layer = COLayerManager.shared.createLayer(for: variant, name: "Background", type: .adjustment)
-                    layer?.mask = mask
+                    layer?.setMask(mask, preferredSize: image.size)
                 }
                 completion(layer)
             }
@@ -93,7 +93,7 @@ public class COLayerManager {
                 var layer: LayerBase?
                 COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Select Skin") {
                     layer = COLayerManager.shared.createLayer(for: variant, name: "Skin", type: .adjustment)
-                    layer?.mask = mask
+                    layer?.setMask(mask, preferredSize: image.size)
                 }
                 completion(layer)
             }

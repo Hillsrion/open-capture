@@ -21,7 +21,7 @@ final class ViewerProcessSettingsTests: XCTestCase {
         let local = LayerBase(uuid: "local", name: "Local", type: .adjustment, context: nil)
         local.opacity = 0.42
         local.isVisible = false
-        local.mask = [0, 1, 1, 0]
+        local.setMask([0, 1, 1, 0], width: 4, height: 1)
         local.mcLayer = MCAdjLayer(dictionary: ["ZEXPOSURE": 2.0, "ZCLARITY_AMOUNT": 17.0])
         variant.layers.append(local)
         variant.activeLayerIndex = 1
@@ -53,6 +53,8 @@ final class ViewerProcessSettingsTests: XCTestCase {
         XCTAssertEqual(settings.localAdjustments[0].opacity, 0.42)
         XCTAssertFalse(settings.localAdjustments[0].isVisible)
         XCTAssertEqual(settings.localAdjustments[0].maskData ?? [], [0, 1, 1, 0])
+        XCTAssertEqual(settings.localAdjustments[0].maskWidth, 4)
+        XCTAssertEqual(settings.localAdjustments[0].maskHeight, 1)
     }
 
     func testBaseCharacteristicsFilmGrainNegativeAndFlipPersistIntoBuilder() {
