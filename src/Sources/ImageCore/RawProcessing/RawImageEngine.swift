@@ -210,9 +210,14 @@ public class RawImageEngine {
             // For display/render quality in the viewer, we bypass tiling to avoid coordinate mismatch bugs
             // that cause "colored squares" (IMG-009).
             let hasRepairs = settings.localAdjustments.contains { !$0.repairArrows.isEmpty }
+            let hasGeometry = settings.flipHorizontal
+                || settings.flipVertical
+                || abs(settings.geometry.rotation) > 0.000_001
+                || ICGeometryMapping.hasEffectiveCrop(settings.geometry.cropRect)
             // Original export tiling carries a pre-clone source cache across tiles.
-            // Until that cache is reconstructed, full-frame processing prevents seams.
-            return quality == .export && !hasRepairs
+            // Its geometry stage also maps output tiles back through crop, rotation and
+            // keystone. Until that tile transform is reconstructed, use the full frame.
+            return quality == .export && !hasRepairs && !hasGeometry
         }
 
         private func transformForTile(rect: CGRect, extent: CGSize, settings: IC_ProcessSettings) -> CGAffineTransform {
@@ -268,6 +273,11 @@ public class RawImageEngine {
             hasher.combine(operationKey)
             hasher.combine(settings.flipHorizontal)
             hasher.combine(settings.flipVertical)
+            hasher.combine(settings.geometry.rotation.bitPattern)
+            hasher.combine(Double(settings.geometry.cropRect.minX).bitPattern)
+            hasher.combine(Double(settings.geometry.cropRect.minY).bitPattern)
+            hasher.combine(Double(settings.geometry.cropRect.width).bitPattern)
+            hasher.combine(Double(settings.geometry.cropRect.height).bitPattern)
             
             // precolor dependencies
             hasher.combine(settings.exposure.bitPattern)
@@ -519,16 +529,16 @@ internal class WhiteBalanceOperation: ImageOperation {
 
 internal class GeometryOperation: ImageOperation {
     func execute(input: CIImage, settings: IC_ProcessSettings, parameters: SImageOperationAllParameters) -> CIImage {
-        var output = input
-        let globalSize = parameters.fullSize ?? input.extent.size
-        
-        if settings.flipHorizontal {
-            output = output.transformed(by: CGAffineTransform(scaleX: -1, y: 1).translatedBy(x: -globalSize.width, y: 0))
-        }
-        if settings.flipVertical {
-            output = output.transformed(by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: -globalSize.height))
-        }
-        return output
+        let mapping = ICGeometryMapping(
+            sourceSize: input.extent.size,
+            rotationDegrees: settings.geometry.rotation,
+            cropRect: settings.geometry.cropRect,
+            flipHorizontal: settings.flipHorizontal,
+            flipVertical: settings.flipVertical
+        )
+        // TODO(original parity): fold keystone perspective and lens-derived auto crop
+        // into this shared mapping once the proprietary projection coefficients are known.
+        return mapping.apply(to: input)
     }
 }
 
@@ -911,13 +921,15 @@ internal final class OperationChainBuilder {
         if shouldApplyWhiteBalance(settings) { chain.append(whiteBalance) }
         if shouldApplyICCInput(settings) { chain.append(iccInput) }
         if shouldApplyFilmCurve(settings) { chain.append(filmCurve) }
-        if shouldApplyGeometry(settings) { chain.append(geometry) }
         if shouldApplyColorControls(settings) { chain.append(colorControls) }
         if shouldApplyHDR(settings) { chain.append(hdrOperation) }
         if shouldApplyColorGrading(settings) { chain.append(colorGrading) }
         if shouldApplyColorLUT(settings) { chain.append(colorLUT) }
         if shouldApplyRepairs(settings) { chain.append(repairs) }
         if shouldApplyLocalAdjustments(settings) { chain.append(localAdjustments) }
+        // Masks and repair arrows are stored in source-image coordinates. Geometry is
+        // consequently applied after their pixels have been composited.
+        if shouldApplyGeometry(settings) { chain.append(geometry) }
         
         if parameters.quality != .display {
             if shouldApplyNoiseReduction(settings) { chain.append(noiseReduction) }
@@ -937,7 +949,10 @@ internal final class OperationChainBuilder {
     }
     
     private func shouldApplyGeometry(_ settings: IC_ProcessSettings) -> Bool {
-        settings.flipHorizontal || settings.flipVertical
+        return settings.flipHorizontal
+            || settings.flipVertical
+            || abs(settings.geometry.rotation) > 0.000_001
+            || ICGeometryMapping.hasEffectiveCrop(settings.geometry.cropRect)
     }
     
     private func shouldApplyColorControls(_ settings: IC_ProcessSettings) -> Bool {

@@ -1,0 +1,130 @@
+import CoreImage
+import XCTest
+@testable import ImageCore
+
+final class GeometryMappingTests: XCTestCase {
+    private let context = CIContext(options: [.useSoftwareRenderer: true])
+
+    func testNormalizedCropProducesRebasedOutputPixels() {
+        let input = makeImage(redValues: [
+            0.1, 0.2, 0.3, 0.4,
+            0.5, 0.6, 0.7, 0.8
+        ], width: 4, height: 2)
+        let mapping = ICGeometryMapping(
+            sourceSize: input.extent.size,
+            cropRect: CGRect(x: 0.5, y: 0, width: 0.5, height: 1)
+        )
+
+        let output = mapping.apply(to: input)
+        let values = renderRed(output, width: 2, height: 2)
+
+        XCTAssertEqual(output.extent, CGRect(x: 0, y: 0, width: 2, height: 2))
+        XCTAssertEqual(values[0], 0.3, accuracy: 0.01)
+        XCTAssertEqual(values[1], 0.4, accuracy: 0.01)
+        XCTAssertEqual(values[2], 0.7, accuracy: 0.01)
+        XCTAssertEqual(values[3], 0.8, accuracy: 0.01)
+    }
+
+    func testPositiveNinetyDegreeRotationIsClockwiseAndSwapsDimensions() throws {
+        let mapping = ICGeometryMapping(
+            sourceSize: CGSize(width: 3, height: 2),
+            rotationDegrees: 90
+        )
+
+        XCTAssertEqual(mapping.outputSize.width, 2, accuracy: 0.000_001)
+        XCTAssertEqual(mapping.outputSize.height, 3, accuracy: 0.000_001)
+        let outputTopRight = try XCTUnwrap(mapping.outputNormalizedPoint(
+            fromSourceNormalizedPoint: CGPoint(x: 0, y: 0)
+        ))
+        XCTAssertEqual(outputTopRight.x, 1, accuracy: 0.000_001)
+        XCTAssertEqual(outputTopRight.y, 0, accuracy: 0.000_001)
+    }
+
+    func testCropRotationAndFlipsRoundTripViewerCoordinates() throws {
+        let mapping = ICGeometryMapping(
+            sourceSize: CGSize(width: 6000, height: 4000),
+            rotationDegrees: 17.5,
+            cropRect: CGRect(x: 0.12, y: 0.18, width: 0.7, height: 0.6),
+            flipHorizontal: true,
+            flipVertical: true
+        )
+        let outputPoint = CGPoint(x: 0.37, y: 0.62)
+
+        let sourcePoint = try XCTUnwrap(mapping.sourceNormalizedPoint(
+            fromOutputNormalizedPoint: outputPoint
+        ))
+        let roundTrip = try XCTUnwrap(mapping.outputNormalizedPoint(
+            fromSourceNormalizedPoint: sourcePoint
+        ))
+
+        XCTAssertEqual(roundTrip.x, outputPoint.x, accuracy: 0.000_001)
+        XCTAssertEqual(roundTrip.y, outputPoint.y, accuracy: 0.000_001)
+    }
+
+    func testOperationChainCompositesSourceSpaceLayersBeforeGeometry() {
+        var settings = IC_ProcessSettings()
+        settings.localAdjustments[0].settings.exposure = 1
+        settings.localAdjustments[0].maskData = [1]
+        settings.localAdjustments[0].maskWidth = 1
+        settings.localAdjustments[0].maskHeight = 1
+        settings.geometry.rotation = 5
+        let parameters = SImageOperationAllParameters(settings: settings, quality: .render)
+
+        let chain = OperationChainBuilder().buildChain(parameters)
+        let localIndex = chain.firstIndex { $0 is LocalAdjustmentsOperation }
+        let geometryIndex = chain.firstIndex { $0 is GeometryOperation }
+
+        XCTAssertNotNil(localIndex)
+        XCTAssertNotNil(geometryIndex)
+        XCTAssertLessThan(try XCTUnwrap(localIndex), try XCTUnwrap(geometryIndex))
+    }
+
+    func testSourceMaskRemainsAlignedAfterFlipAndCrop() {
+        let input = makeImage(redValues: [0.25, 0.25, 0.25, 0.25], width: 4, height: 1)
+        var settings = IC_ProcessSettings()
+        settings.localAdjustments[0].settings.exposure = 1
+        settings.localAdjustments[0].maskData = [1, 0, 0, 0]
+        settings.localAdjustments[0].maskWidth = 4
+        settings.localAdjustments[0].maskHeight = 1
+        settings.flipHorizontal = true
+        settings.geometry.cropRect = CGRect(x: 0.5, y: 0, width: 0.5, height: 1)
+        let parameters = SImageOperationAllParameters(
+            settings: settings,
+            quality: .display,
+            fullSize: input.extent.size
+        )
+
+        let output = OperationChainBuilder().buildChain(parameters).reduce(input) { image, operation in
+            operation.execute(input: image, settings: settings, parameters: parameters)
+        }
+        let values = renderRed(output, width: 2, height: 1)
+
+        XCTAssertEqual(values[0], 0.25, accuracy: 0.03)
+        XCTAssertGreaterThan(values[1], 0.3)
+    }
+
+    private func makeImage(redValues: [Float], width: Int, height: Int) -> CIImage {
+        var pixels: [Float] = []
+        for red in redValues { pixels.append(contentsOf: [red, red, red, 1]) }
+        return CIImage(
+            bitmapData: Data(bytes: pixels, count: pixels.count * MemoryLayout<Float>.size),
+            bytesPerRow: width * 4 * MemoryLayout<Float>.size,
+            size: CGSize(width: width, height: height),
+            format: .RGBAf,
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+    }
+
+    private func renderRed(_ image: CIImage, width: Int, height: Int) -> [Float] {
+        var pixels = [Float](repeating: 0, count: width * height * 4)
+        context.render(
+            image,
+            toBitmap: &pixels,
+            rowBytes: width * 4 * MemoryLayout<Float>.size,
+            bounds: CGRect(x: 0, y: 0, width: width, height: height),
+            format: .RGBAf,
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+        return stride(from: 0, to: pixels.count, by: 4).map { pixels[$0] }
+    }
+}

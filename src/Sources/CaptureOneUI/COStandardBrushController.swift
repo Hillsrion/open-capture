@@ -1,6 +1,7 @@
 import SwiftUI
 import AppCoreShared
 import DataCore
+import ImageCore
 
 /// Controller for the Standard Masking Brush (Reference: 2-HZ7HSYXUQ).
 @MainActor
@@ -147,15 +148,14 @@ public class COStandardBrushController: ObservableObject {
         let diameter = max(1, CGFloat(settings.size) * CGFloat(effectivePressure))
         let spacing = max(1, diameter * 0.2)
         let samples = interpolatedPoints(from: lastCanvasPoint, to: point, spacing: spacing)
-        let display = displayGeometry(for: image, canvasSize: canvasSize)
+        let display = displayGeometry(for: image, canvasSize: canvasSize, variant: variant)
         var didApply = false
 
         for sample in samples {
             guard let normalized = normalizedImagePoint(
                 from: sample,
                 display: display,
-                canvasSize: canvasSize,
-                variant: variant
+                canvasSize: canvasSize
             ) else { continue }
             didApply = stamp(
                 normalizedPoint: normalized,
@@ -184,12 +184,31 @@ public class COStandardBrushController: ObservableObject {
         let rect: CGRect
         let zoom: CGFloat
         let offset: CGPoint
+        let mapping: ICGeometryMapping
     }
 
-    private func displayGeometry(for image: ImageBase, canvasSize: CGSize) -> DisplayGeometry {
-        let imageSize = image.size.width > 0 && image.size.height > 0 ? image.size : canvasSize
-        let fitScale = min(canvasSize.width / imageSize.width, canvasSize.height / imageSize.height)
-        let fittedSize = CGSize(width: imageSize.width * fitScale, height: imageSize.height * fitScale)
+    private func displayGeometry(
+        for image: ImageBase,
+        canvasSize: CGSize,
+        variant: VariantBase
+    ) -> DisplayGeometry {
+        let sourceSize = image.size.width > 0 && image.size.height > 0 ? image.size : canvasSize
+        let settings = VariantProcessSettingsBuilder.makeSettings(for: variant)
+        let mapping = ICGeometryMapping(
+            sourceSize: sourceSize,
+            rotationDegrees: settings.geometry.rotation,
+            cropRect: settings.geometry.cropRect,
+            flipHorizontal: settings.flipHorizontal,
+            flipVertical: settings.flipVertical
+        )
+        let fitScale = min(
+            canvasSize.width / mapping.outputSize.width,
+            canvasSize.height / mapping.outputSize.height
+        )
+        let fittedSize = CGSize(
+            width: mapping.outputSize.width * fitScale,
+            height: mapping.outputSize.height * fitScale
+        )
         let rect = CGRect(
             x: (canvasSize.width - fittedSize.width) * 0.5,
             y: (canvasSize.height - fittedSize.height) * 0.5,
@@ -205,15 +224,15 @@ public class COStandardBrushController: ObservableObject {
             offset: CGPoint(
                 x: (0.5 - (viewport.origin.x + viewport.width / 2)) * canvasSize.width * zoom,
                 y: (0.5 - (viewport.origin.y + viewport.height / 2)) * canvasSize.height * zoom
-            )
+            ),
+            mapping: mapping
         )
     }
 
     private func normalizedImagePoint(
         from canvasPoint: CGPoint,
         display: DisplayGeometry,
-        canvasSize: CGSize,
-        variant: VariantBase
+        canvasSize: CGSize
     ) -> CGPoint? {
         let center = CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5)
         let unscaled = CGPoint(
@@ -223,20 +242,11 @@ public class COStandardBrushController: ObservableObject {
         guard display.rect.contains(unscaled), display.rect.width > 0, display.rect.height > 0 else {
             return nil
         }
-        var normalized = CGPoint(
+        let normalized = CGPoint(
             x: (unscaled.x - display.rect.minX) / display.rect.width,
             y: (unscaled.y - display.rect.minY) / display.rect.height
         )
-        if variant.mcVariant?.objectForKey("ZFLIP_HORIZONTAL") as? Bool == true {
-            normalized.x = 1 - normalized.x
-        }
-        if variant.mcVariant?.objectForKey("ZFLIP_VERTICAL") as? Bool == true {
-            normalized.y = 1 - normalized.y
-        }
-        // TODO(original parity): once GeometryOperation renders crop and arbitrary
-        // rotation, apply the same inverse transform here. Mapping it before the
-        // viewer renders that geometry would currently move strokes off the image.
-        return normalized
+        return display.mapping.sourceNormalizedPoint(fromOutputNormalizedPoint: normalized)
     }
 
     private func interpolatedPoints(from start: CGPoint?, to end: CGPoint, spacing: CGFloat) -> [CGPoint] {
@@ -267,9 +277,15 @@ public class COStandardBrushController: ObservableObject {
         let centerX = normalizedPoint.x * CGFloat(width - 1)
         let centerY = normalizedPoint.y * CGFloat(height - 1)
         let displayedWidth = max(1, display.rect.width * display.zoom)
-        let displayedHeight = max(1, display.rect.height * display.zoom)
-        let radiusX = max(0.5, diameter / displayedWidth * CGFloat(width) * 0.5)
-        let radiusY = max(0.5, diameter / displayedHeight * CGFloat(height) * 0.5)
+        let sourcePixelDiameter = diameter / displayedWidth * display.mapping.outputSize.width
+        let radiusX = max(
+            0.5,
+            sourcePixelDiameter / display.mapping.sourceSize.width * CGFloat(width) * 0.5
+        )
+        let radiusY = max(
+            0.5,
+            sourcePixelDiameter / display.mapping.sourceSize.height * CGFloat(height) * 0.5
+        )
         let hardness = max(0, min(1, settings.hardness / 100))
         let flow = max(0, min(1, settings.flow / 100)) * pressure
         let opacity = max(0, min(1, settings.opacity / 100)) * pressure

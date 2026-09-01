@@ -6,6 +6,7 @@ import Combine
 /// Reconstructed high-fidelity Viewer for Capture One.
 /// Based on _TtC10CaptureOne25ViewerDisplayModeSettings and related metadata.
 public struct COViewerView: View {
+    private static let maskRenderContext = CIContext(options: [.useSoftwareRenderer: true])
     
     let image: ImageBase?
     @ObservedObject var adjustmentController: AdjustmentToolController
@@ -76,6 +77,10 @@ public struct COViewerView: View {
         .onReceive(adjustmentController.$showMaskOverlay) { _ in updateMaskPreview() }
         .onReceive(adjustmentController.$currentVariant) { _ in updateMaskPreview() }
         .onReceive(adjustmentController.$maskOverlayVersion) { _ in updateMaskPreview() }
+        .onReceive(adjustmentController.$cropRect) { _ in updateMaskPreview() }
+        .onReceive(adjustmentController.$rotationAngle) { _ in updateMaskPreview() }
+        .onReceive(adjustmentController.$flipHorizontal) { _ in updateMaskPreview() }
+        .onReceive(adjustmentController.$flipVertical) { _ in updateMaskPreview() }
         .onReceive(NotificationCenter.default.publisher(for: .COVariantProcessSettingsDidChange)) { notification in
             guard let changedVariant = notification.object as? VariantBase,
                   changedVariant.variantUUID == adjustmentController.currentVariant?.variantUUID else { return }
@@ -165,14 +170,24 @@ public struct COViewerView: View {
             }
             
             if adjustmentController.showMaskOverlay {
-                COMaskOverlayRenderer(maskImage: maskImage, zoomLevel: adjustmentController.zoomLevel, color: maskOverlayColor)
+                COMaskOverlayRenderer(
+                    maskImage: maskImage,
+                    zoomLevel: adjustmentController.zoomLevel,
+                    viewportRect: adjustmentController.viewportRect,
+                    color: maskOverlayColor
+                )
             }
             
-            if let active = adjustmentController.currentVariant?.activeLayer {
+            if let active = adjustmentController.currentVariant?.activeLayer,
+               let image,
+               let mapping = geometryMapping(for: image) {
                 ForEach(active.repairArrows) { arrow in
                     RepairArrowView(
                         arrow: arrow,
                         viewerSize: size,
+                        mapping: mapping,
+                        zoomLevel: adjustmentController.zoomLevel,
+                        viewportRect: adjustmentController.viewportRect,
                         onBeginEditing: { adjustmentController.beginRepairArrowEditing() },
                         onChange: { adjustmentController.repairArrowDidChange() },
                         onEndEditing: { adjustmentController.endRepairArrowEditing() }
@@ -181,6 +196,8 @@ public struct COViewerView: View {
             }
             
             if let annotations = adjustmentController.currentVariant?.annotations {
+                // TODO(original parity): annotations and gradient handles still need
+                // source/output mapping equivalent to RepairArrowView under geometry.
                 let tool = commands.selectedCursorToolID
                 if tool == "Annotate" || tool == "EraseAnnotation" || tool == "Select" {
                     AnnotationsOverlayView(annotations: annotations)
@@ -524,12 +541,16 @@ public struct COViewerView: View {
             maskImage = nil
             return
         }
-        maskImage = maskImageFromMask(
+        guard let rawMask = maskImageFromMask(
             mask,
             size: adjustmentController.currentVariant?.activeLayer?.resolvedMaskSize(
                 imageSize: adjustmentController.currentVariant?.image?.size
             )
-        )
+        ) else {
+            maskImage = nil
+            return
+        }
+        maskImage = transformedMaskImage(rawMask)
     }
     
     private func maskImageFromMask(_ mask: [Float], size: CGSize?) -> NSImage? {
@@ -569,6 +590,46 @@ public struct COViewerView: View {
         ) else { return nil }
         return NSImage(cgImage: cgImage, size: NSSize(width: width, height: height))
     }
+
+    private func transformedMaskImage(_ image: NSImage) -> NSImage? {
+        guard let variant = adjustmentController.currentVariant else { return image }
+        var proposedRect = CGRect(origin: .zero, size: image.size)
+        guard let cgImage = image.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil) else {
+            return image
+        }
+        var settings = VariantProcessSettingsBuilder.makeSettings(for: variant)
+        if commands.selectedCursorToolID == "Crop" {
+            settings.geometry.cropRect = .zero
+        }
+        let mapping = ICGeometryMapping(
+            sourceSize: CGSize(width: cgImage.width, height: cgImage.height),
+            rotationDegrees: settings.geometry.rotation,
+            cropRect: settings.geometry.cropRect,
+            flipHorizontal: settings.flipHorizontal,
+            flipVertical: settings.flipVertical
+        )
+        let transformed = mapping.apply(to: CIImage(cgImage: cgImage))
+        guard let output = Self.maskRenderContext.createCGImage(transformed, from: transformed.extent) else {
+            return image
+        }
+        return NSImage(cgImage: output, size: mapping.outputSize)
+    }
+
+    private func geometryMapping(for image: ImageBase) -> ICGeometryMapping? {
+        let sourceSize = image.size
+        guard sourceSize.width > 0, sourceSize.height > 0 else { return nil }
+        var settings = adjustmentController.toProcessSettings()
+        if commands.selectedCursorToolID == "Crop" {
+            settings.geometry.cropRect = .zero
+        }
+        return ICGeometryMapping(
+            sourceSize: sourceSize,
+            rotationDegrees: settings.geometry.rotation,
+            cropRect: settings.geometry.cropRect,
+            flipHorizontal: settings.flipHorizontal,
+            flipVertical: settings.flipVertical
+        )
+    }
     
     @State private var renderedCIImage: CIImage? = nil
 
@@ -582,7 +643,12 @@ public struct COViewerView: View {
         let url = URL(fileURLWithPath: image.path)
         let imagePath = image.path
         let viewport = adjustmentController.viewportRect
-        let settings = adjustmentController.toProcessSettings()
+        var settings = adjustmentController.toProcessSettings()
+        if commands.selectedCursorToolID == "Crop" {
+            // Capture One keeps the rotated source visible behind the crop mask while
+            // editing, then applies the crop when the tool is left.
+            settings.geometry.cropRect = .zero
+        }
         let isInteracting = dragStartOrigin != nil
             || activeCropZone != .none
             || (commands.selectedCursorToolID.contains("Draw") && adjustmentController.currentLinearGradient != nil)

@@ -166,6 +166,43 @@ final class StandardBrushInteractionTests: XCTestCase {
         XCTAssertEqual(mask[10 * 41 + 20], 0, accuracy: 0.001)
     }
 
+    func testCropIsInvertedBeforeRasterizingSourceMask() throws {
+        let (image, variant, layer) = makeVariant(initialMask: [Float](repeating: 0, count: 41 * 21))
+        variant.mcVariant?.setObject(
+            CGRect(x: 0.5, y: 0, width: 0.5, height: 1),
+            forKey: "ZCROP_RECT"
+        )
+
+        COStandardBrushController.shared.handleMouseDown(
+            at: CGPoint(x: 50, y: 50),
+            in: image,
+            canvasSize: CGSize(width: 100, height: 100),
+            mode: .draw
+        )
+        COStandardBrushController.shared.handleMouseUp(to: variant)
+
+        let mask = try XCTUnwrap(layer.mask)
+        XCTAssertGreaterThan(mask[10 * 41 + 30], 0)
+        XCTAssertEqual(mask[10 * 41 + 20], 0, accuracy: 0.001)
+    }
+
+    func testClockwiseRotationIsInvertedBeforeRasterizingSourceMask() throws {
+        let (image, variant, layer) = makeVariant(initialMask: [Float](repeating: 0, count: 41 * 21))
+        variant.mcVariant?.setObject(90.0, forKey: "ZROTATION_ANGLE")
+
+        COStandardBrushController.shared.handleMouseDown(
+            at: CGPoint(x: 62.5, y: 50),
+            in: image,
+            canvasSize: CGSize(width: 100, height: 100),
+            mode: .draw
+        )
+        COStandardBrushController.shared.handleMouseUp(to: variant)
+
+        let mask = try XCTUnwrap(layer.mask)
+        XCTAssertGreaterThan(mask[5 * 41 + 20], 0)
+        XCTAssertEqual(mask[10 * 41 + 30], 0, accuracy: 0.001)
+    }
+
     private func makeVariant(initialMask: [Float]) -> (ImageBase, VariantBase, LayerBase) {
         let image = ImageBase(imageUUID: UUID().uuidString, path: "/tmp/brush-test.raw", context: nil)
         image.mcImage = MCImage(dictionary: ["ZWIDTH": 200, "ZHEIGHT": 100])
