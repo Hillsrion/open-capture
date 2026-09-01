@@ -111,6 +111,7 @@ internal struct LUTKey: Hashable {
     let curveG: ICCurve
     let curveB: ICCurve
     let curveL: ICCurve
+    let levels: IC_LevelsSettings
     let colorCorrectionList: IC_ColorCorrectionList
     
     init(settings: IC_ProcessSettings) {
@@ -124,6 +125,7 @@ internal struct LUTKey: Hashable {
         self.curveG = settings.gradationCurves.curveG
         self.curveB = settings.gradationCurves.curveB
         self.curveL = settings.gradationCurves.curveL
+        self.levels = settings.levels
         self.colorCorrectionList = settings.colorCorrectionList
     }
     
@@ -138,6 +140,7 @@ internal struct LUTKey: Hashable {
         hashCurve(curveG, into: &hasher)
         hashCurve(curveB, into: &hasher)
         hashCurve(curveL, into: &hasher)
+        hashLevels(levels, into: &hasher)
         hashColorCorrectionList(colorCorrectionList, into: &hasher)
     }
     
@@ -196,6 +199,29 @@ internal struct LUTKey: Hashable {
             hasher.combine(corr.isInverted)
         }
     }
+
+    private func hashLevels(_ settings: IC_LevelsSettings, into hasher: inout Hasher) {
+        for levels in [settings.levelsRGB, settings.levelsR, settings.levelsG, settings.levelsB] {
+            hasher.combine(levels.shadow.bitPattern)
+            hasher.combine(levels.highlight.bitPattern)
+            hasher.combine(levels.midtone.bitPattern)
+            hasher.combine(levels.targetShadow.bitPattern)
+            hasher.combine(levels.targetHighlight.bitPattern)
+        }
+    }
+}
+
+internal func levelsAreNeutral(_ settings: IC_LevelsSettings) -> Bool {
+    func isNeutral(_ levels: IC_Levels) -> Bool {
+        guard levels.shadow == 0, levels.highlight == 1, levels.midtone == 1 else {
+            return false
+        }
+        return levels.targetShadow == 0 && levels.targetHighlight == 1
+    }
+    return isNeutral(settings.levelsRGB)
+        && isNeutral(settings.levelsR)
+        && isNeutral(settings.levelsG)
+        && isNeutral(settings.levelsB)
 }
 
 internal final class ColorLUTOperation: ImageOperation {
@@ -265,7 +291,7 @@ internal final class ComputeLUTCache: MemoryEvictable {
         }
         
         let lut: ColorLUT
-        if let metalBuilder = metalBuilder {
+        if let metalBuilder = metalBuilder, levelsAreNeutral(settings.levels) {
             // Async GPU generation
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 metalBuilder.buildAsync(settings: settings) { metalLUT in
@@ -392,6 +418,7 @@ internal final class ColorLUTBuilder {
                     var gf = Float(g) / Float(dimension - 1)
                     var bf = Float(b) / Float(dimension - 1)
                     
+                    applyLevels(settings.levels, r: &rf, g: &gf, b: &bf)
                     applyColorBalance(settings.colorBalance, r: &rf, g: &gf, b: &bf)
                     applyCurves(curveX: curveX, curveL: curveL, curveR: curveR, curveG: curveG, curveB: curveB, r: &rf, g: &gf, b: &bf)
                     applyColorCorrections(settings.colorCorrectionList, r: &rf, g: &gf, b: &bf)
@@ -418,6 +445,24 @@ internal final class ColorLUTBuilder {
         var bb = b
         AdjustmentKernels.applyColorBalance(r: &rr, g: &gg, b: &bb, count: 1, settings: settings)
         r = rr; g = gg; b = bb
+    }
+
+    private func applyLevels(_ settings: IC_LevelsSettings, r: inout Float, g: inout Float, b: inout Float) {
+        r = applyLevel(settings.levelsRGB, to: r)
+        g = applyLevel(settings.levelsRGB, to: g)
+        b = applyLevel(settings.levelsRGB, to: b)
+        r = applyLevel(settings.levelsR, to: r)
+        g = applyLevel(settings.levelsG, to: g)
+        b = applyLevel(settings.levelsB, to: b)
+    }
+
+    private func applyLevel(_ levels: IC_Levels, to value: Float) -> Float {
+        let inputRange = max(0.0001, levels.highlight - levels.shadow)
+        let normalized = clamp((value - levels.shadow) / inputRange)
+        let gamma = max(0.01, levels.midtone)
+        let corrected = pow(normalized, 1 / gamma)
+        return levels.targetShadow
+            + corrected * (levels.targetHighlight - levels.targetShadow)
     }
     
     private func applyCurves(curveX: [Float], curveL: [Float], curveR: [Float], curveG: [Float], curveB: [Float], r: inout Float, g: inout Float, b: inout Float) {
@@ -470,6 +515,43 @@ internal final class ColorLUTBuilder {
     
     private func clamp(_ value: Float) -> Float {
         max(0.0, min(1.0, value))
+    }
+}
+
+internal final class LocalColorLUTCache {
+    static let shared = LocalColorLUTCache()
+
+    private let builder = ColorLUTBuilder()
+    private let lock = NSLock()
+    private var entries: [LUTKey: ColorLUT] = [:]
+    private var order: [LUTKey] = []
+    private let capacity = 32
+
+    func lut(for settings: IC_ProcessSettings) -> ColorLUT {
+        let key = LUTKey(settings: settings)
+        lock.lock()
+        if let cached = entries[key] {
+            touch(key)
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let lut = builder.build(settings: settings)
+        lock.lock()
+        entries[key] = lut
+        touch(key)
+        while order.count > capacity, let oldest = order.first {
+            order.removeFirst()
+            entries.removeValue(forKey: oldest)
+        }
+        lock.unlock()
+        return lut
+    }
+
+    private func touch(_ key: LUTKey) {
+        order.removeAll { $0 == key }
+        order.append(key)
     }
 }
 

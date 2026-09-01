@@ -223,10 +223,18 @@ public struct IC_LocalAdjustSettings {
     public var brightness: Float
     public var saturation: Float
     public var kelvin: Float
+    public var tint: Float
     
     public var clarity: IC_Clarity
     public var moire: IC_Moire
     public var colorBalance: ColorBalanceSettings
+    public var hdr: IC_HDRSettings
+    public var sharpening: IC_Sharpening
+    public var levels: IC_LevelsSettings
+    public var gradationCurves: ICGradationCurves
+    public var colorCorrectionList: IC_ColorCorrectionList
+    public var dehazeAmount: Float
+    public var dehazeShadowHue: Float
     
     public init() {
         self.exposure = 0.0
@@ -234,9 +242,17 @@ public struct IC_LocalAdjustSettings {
         self.brightness = 0.0
         self.saturation = 0.0
         self.kelvin = 0.0
+        self.tint = 0.0
         self.clarity = IC_Clarity()
         self.moire = IC_Moire()
         self.colorBalance = ColorBalanceSettings()
+        self.hdr = IC_HDRSettings()
+        self.sharpening = IC_Sharpening()
+        self.levels = IC_LevelsSettings()
+        self.gradationCurves = ICGradationCurves()
+        self.colorCorrectionList = IC_ColorCorrectionList()
+        self.dehazeAmount = 0.0
+        self.dehazeShadowHue = 0.0
     }
 }
 

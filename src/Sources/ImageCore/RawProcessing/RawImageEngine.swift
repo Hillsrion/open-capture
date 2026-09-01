@@ -289,12 +289,38 @@ public class RawImageEngine {
             hasher.combine(settings.colorBalance.midtone.saturation.bitPattern)
             hasher.combine(settings.colorBalance.highlight.hue.bitPattern)
             hasher.combine(settings.colorBalance.highlight.saturation.bitPattern)
-            hasher.combine(settings.gradationCurves.curveX.points.count)
-            hasher.combine(settings.gradationCurves.curveR.points.count)
-            hasher.combine(settings.gradationCurves.curveG.points.count)
-            hasher.combine(settings.gradationCurves.curveB.points.count)
-            hasher.combine(settings.gradationCurves.curveL.points.count)
+            for curve in [
+                settings.gradationCurves.curveX,
+                settings.gradationCurves.curveR,
+                settings.gradationCurves.curveG,
+                settings.gradationCurves.curveB,
+                settings.gradationCurves.curveL
+            ] {
+                hasher.combine(curve.count)
+                for point in curve.points.prefix(Int(max(0, curve.count))) {
+                    hasher.combine(point.x.bitPattern)
+                    hasher.combine(point.y.bitPattern)
+                }
+            }
+            for levels in [
+                settings.levels.levelsRGB,
+                settings.levels.levelsR,
+                settings.levels.levelsG,
+                settings.levels.levelsB
+            ] {
+                hasher.combine(levels.shadow.bitPattern)
+                hasher.combine(levels.highlight.bitPattern)
+                hasher.combine(levels.midtone.bitPattern)
+                hasher.combine(levels.targetShadow.bitPattern)
+                hasher.combine(levels.targetHighlight.bitPattern)
+            }
             hasher.combine(settings.colorCorrectionList.count)
+            for correction in settings.colorCorrectionList.corrections.prefix(Int(settings.colorCorrectionList.count)) {
+                hasher.combine(correction.id)
+                hasher.combine(correction.hueRotation.bitPattern)
+                hasher.combine(correction.saturationChange.bitPattern)
+                hasher.combine(correction.lightnessChange.bitPattern)
+            }
             if stage == .lut { return hasher.finalize() }
             
             // local dependencies (includes lut)
@@ -306,8 +332,64 @@ public class RawImageEngine {
                 hasher.combine(layer.settings.brightness.bitPattern)
                 hasher.combine(layer.settings.saturation.bitPattern)
                 hasher.combine(layer.settings.kelvin.bitPattern)
+                hasher.combine(layer.settings.tint.bitPattern)
                 hasher.combine(layer.settings.clarity.amount.bitPattern)
+                hasher.combine(layer.settings.clarity.structureAmount.bitPattern)
+                hasher.combine(layer.settings.clarity.clarityMethod)
                 hasher.combine(layer.settings.moire.amount.bitPattern)
+                hasher.combine(layer.settings.moire.type)
+                hasher.combine(layer.settings.hdr.highlights.bitPattern)
+                hasher.combine(layer.settings.hdr.shadows.bitPattern)
+                hasher.combine(layer.settings.hdr.whites.bitPattern)
+                hasher.combine(layer.settings.hdr.blacks.bitPattern)
+                hasher.combine(layer.settings.dehazeAmount.bitPattern)
+                hasher.combine(layer.settings.dehazeShadowHue.bitPattern)
+                hasher.combine(layer.settings.sharpening.amount.bitPattern)
+                hasher.combine(layer.settings.sharpening.radius.bitPattern)
+                hasher.combine(layer.settings.sharpening.threshold.bitPattern)
+                hasher.combine(layer.settings.sharpening.haloControl.bitPattern)
+                for balance in [
+                    layer.settings.colorBalance.master,
+                    layer.settings.colorBalance.shadow,
+                    layer.settings.colorBalance.midtone,
+                    layer.settings.colorBalance.highlight
+                ] {
+                    hasher.combine(balance.hue.bitPattern)
+                    hasher.combine(balance.saturation.bitPattern)
+                    hasher.combine(balance.brightness.bitPattern)
+                }
+                for levels in [
+                    layer.settings.levels.levelsRGB,
+                    layer.settings.levels.levelsR,
+                    layer.settings.levels.levelsG,
+                    layer.settings.levels.levelsB
+                ] {
+                    hasher.combine(levels.shadow.bitPattern)
+                    hasher.combine(levels.highlight.bitPattern)
+                    hasher.combine(levels.midtone.bitPattern)
+                    hasher.combine(levels.targetShadow.bitPattern)
+                    hasher.combine(levels.targetHighlight.bitPattern)
+                }
+                for curve in [
+                    layer.settings.gradationCurves.curveX,
+                    layer.settings.gradationCurves.curveR,
+                    layer.settings.gradationCurves.curveG,
+                    layer.settings.gradationCurves.curveB,
+                    layer.settings.gradationCurves.curveL
+                ] {
+                    hasher.combine(curve.count)
+                    for point in curve.points.prefix(Int(max(0, curve.count))) {
+                        hasher.combine(point.x.bitPattern)
+                        hasher.combine(point.y.bitPattern)
+                    }
+                }
+                hasher.combine(layer.settings.colorCorrectionList.count)
+                for correction in layer.settings.colorCorrectionList.corrections.prefix(Int(layer.settings.colorCorrectionList.count)) {
+                    hasher.combine(correction.id)
+                    hasher.combine(correction.hueRotation.bitPattern)
+                    hasher.combine(correction.saturationChange.bitPattern)
+                    hasher.combine(correction.lightnessChange.bitPattern)
+                }
                 for repair in layer.repairArrows {
                     hasher.combine(repair.source.x.bitPattern)
                     hasher.combine(repair.source.y.bitPattern)
@@ -480,12 +562,6 @@ internal class ColorGradingOperation: ImageOperation {
 }
 
 internal class LocalAdjustmentsOperation: ImageOperation {
-    private let layerBlendFilter = CIFilter(name: "CIBlendWithMask")!
-    private let layerExposureFilter = CIFilter(name: "CIExposureAdjust")!
-    private let layerColorFilter = CIFilter(name: "CIColorControls")!
-    private let layerWhiteBalanceFilter = CIFilter(name: "CITemperatureAndTint")!
-    private let layerOpacityFilter = CIFilter(name: "CIColorMatrix")!
-    
     func execute(input: CIImage, settings: IC_ProcessSettings, parameters: SImageOperationAllParameters) -> CIImage {
         var output = input
         for layerCfg in settings.localAdjustments where layerCfg.isVisible && layerCfg.opacity > 0 {
@@ -510,29 +586,32 @@ internal class LocalAdjustmentsOperation: ImageOperation {
         let s = layer.settings
         
         if s.exposure != 0 {
-            layerExposureFilter.setValue(layerAdjusted, forKey: kCIInputImageKey)
-            layerExposureFilter.setValue(s.exposure, forKey: kCIInputEVKey)
-            layerAdjusted = layerExposureFilter.outputImage ?? layerAdjusted
+            layerAdjusted = layerAdjusted.applyingFilter("CIExposureAdjust", parameters: [
+                kCIInputEVKey: s.exposure
+            ])
         }
 
         if s.contrast != 0 || s.brightness != 0 || s.saturation != 0 {
-            layerColorFilter.setValue(layerAdjusted, forKey: kCIInputImageKey)
-            layerColorFilter.setValue(1 + s.contrast / 100, forKey: kCIInputContrastKey)
-            layerColorFilter.setValue(s.brightness / 100, forKey: kCIInputBrightnessKey)
-            layerColorFilter.setValue(1 + s.saturation / 100, forKey: kCIInputSaturationKey)
-            layerAdjusted = layerColorFilter.outputImage ?? layerAdjusted
+            layerAdjusted = layerAdjusted.applyingFilter("CIColorControls", parameters: [
+                kCIInputContrastKey: 1 + s.contrast / 100,
+                kCIInputBrightnessKey: s.brightness / 100,
+                kCIInputSaturationKey: 1 + s.saturation / 100
+            ])
         }
 
         if s.kelvin > 0, s.kelvin != 5_000 {
-            layerWhiteBalanceFilter.setValue(layerAdjusted, forKey: kCIInputImageKey)
-            layerWhiteBalanceFilter.setValue(CIVector(x: CGFloat(s.kelvin), y: 0), forKey: "inputNeutral")
-            layerWhiteBalanceFilter.setValue(CIVector(x: 5_000, y: 0), forKey: "inputTargetNeutral")
-            layerAdjusted = layerWhiteBalanceFilter.outputImage ?? layerAdjusted
+            layerAdjusted = layerAdjusted.applyingFilter("CITemperatureAndTint", parameters: [
+                "inputNeutral": CIVector(x: CGFloat(s.kelvin), y: CGFloat(s.tint)),
+                "inputTargetNeutral": CIVector(x: 5_000, y: 0)
+            ])
         }
 
-        // TODO: Match the original local-operation set for clarity/structure, moire,
-        // HDR, levels/curves, Color Editor and per-layer sharpening. Their values are
-        // preserved in settings but require dedicated mask-aware kernels.
+        layerAdjusted = applyHDR(s.hdr, to: layerAdjusted)
+        layerAdjusted = applyClarity(s.clarity, to: layerAdjusted)
+        layerAdjusted = applyDehaze(s.dehazeAmount, to: layerAdjusted)
+        layerAdjusted = applyMoire(s.moire, to: layerAdjusted)
+        layerAdjusted = applyColorLUT(s, to: layerAdjusted)
+        layerAdjusted = applySharpening(s.sharpening, to: layerAdjusted)
 
         guard var mask = createCIImage(
             from: realData,
@@ -543,21 +622,122 @@ internal class LocalAdjustmentsOperation: ImageOperation {
             outputExtent: currentImage.extent
         ) else { return currentImage }
         
-        layerBlendFilter.setValue(layerAdjusted, forKey: kCIInputImageKey)
-        layerBlendFilter.setValue(currentImage, forKey: kCIInputBackgroundImageKey)
-        
         if layer.opacity < 1.0 {
             let opacity = CGFloat(max(0, min(1, layer.opacity)))
-            layerOpacityFilter.setValue(mask, forKey: kCIInputImageKey)
-            layerOpacityFilter.setValue(CIVector(x: opacity, y: 0, z: 0, w: 0), forKey: "inputRVector")
-            layerOpacityFilter.setValue(CIVector(x: 0, y: opacity, z: 0, w: 0), forKey: "inputGVector")
-            layerOpacityFilter.setValue(CIVector(x: 0, y: 0, z: opacity, w: 0), forKey: "inputBVector")
-            layerOpacityFilter.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
-            mask = layerOpacityFilter.outputImage ?? mask
+            mask = mask.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: opacity, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: opacity, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: opacity, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1)
+            ])
         }
         
-        layerBlendFilter.setValue(mask, forKey: kCIInputMaskImageKey)
-        return layerBlendFilter.outputImage ?? currentImage
+        return layerAdjusted.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: currentImage,
+            kCIInputMaskImageKey: mask
+        ])
+    }
+
+    private func applyHDR(_ hdr: IC_HDRSettings, to image: CIImage) -> CIImage {
+        var output = image
+        if hdr.highlights != 0 || hdr.shadows != 0 {
+            output = output.applyingFilter("CIHighlightShadowAdjust", parameters: [
+                "inputShadowAmount": max(-1, min(1, hdr.shadows / 100)),
+                "inputHighlightAmount": max(0, min(2, 1 - hdr.highlights / 100))
+            ])
+        }
+        if hdr.whites != 0 || hdr.blacks != 0 {
+            let white = CGFloat(max(-1, min(1, hdr.whites / 100))) * 0.25
+            let black = CGFloat(max(-1, min(1, hdr.blacks / 100))) * 0.25
+            let coefficients = CIVector(x: black, y: 1 - 2 * black, z: black + white, w: 0)
+            output = output.applyingFilter("CIColorPolynomial", parameters: [
+                "inputRedCoefficients": coefficients,
+                "inputGreenCoefficients": coefficients,
+                "inputBlueCoefficients": coefficients,
+                "inputAlphaCoefficients": CIVector(x: 0, y: 1, z: 0, w: 0)
+            ])
+        }
+        return output
+    }
+
+    private func applyClarity(_ clarity: IC_Clarity, to image: CIImage) -> CIImage {
+        var output = image
+        if clarity.amount != 0 {
+            let methodScale: Float
+            switch clarity.clarityMethod {
+            case 1: methodScale = 1.25 // Punch
+            case 2: methodScale = 0.72 // Neutral
+            case 3: methodScale = 0.9  // Natural
+            default: methodScale = 1   // Classic
+            }
+            output = output.applyingFilter("CIUnsharpMask", parameters: [
+                kCIInputRadiusKey: 12,
+                kCIInputIntensityKey: max(-2, min(2, clarity.amount / 100 * methodScale))
+            ])
+        }
+        if clarity.structureAmount != 0 {
+            output = output.applyingFilter("CIUnsharpMask", parameters: [
+                kCIInputRadiusKey: 1.2,
+                kCIInputIntensityKey: max(-2, min(2, clarity.structureAmount / 80))
+            ])
+        }
+        return output
+    }
+
+    private func applyDehaze(_ amount: Float, to image: CIImage) -> CIImage {
+        guard amount != 0 else { return image }
+        let normalized = max(-1, min(1, amount / 100))
+        // The original estimates atmospheric light from the RAW image. Local layers
+        // retain that calculated color in ModelCore; this contrast/saturation path is
+        // deterministic until the per-layer atmospheric-light kernel is reconstructed.
+        return image.applyingFilter("CIColorControls", parameters: [
+            kCIInputContrastKey: 1 + normalized * 0.45,
+            kCIInputSaturationKey: 1 + normalized * 0.18
+        ])
+    }
+
+    private func applyMoire(_ moire: IC_Moire, to image: CIImage) -> CIImage {
+        guard moire.amount > 0 else { return image }
+        return image.applyingFilter("CINoiseReduction", parameters: [
+            "inputNoiseLevel": max(0, min(0.1, moire.amount / 1_000)),
+            "inputSharpness": max(0, min(1, 0.55 - moire.amount / 400))
+        ])
+    }
+
+    private func applyColorLUT(_ settings: IC_LocalAdjustSettings, to image: CIImage) -> CIImage {
+        guard settings.colorBalance != ColorBalanceSettings()
+                || !levelsAreNeutral(settings.levels)
+                || settings.gradationCurves.curveX.count > 1
+                || settings.gradationCurves.curveL.count > 1
+                || settings.gradationCurves.curveR.count > 1
+                || settings.gradationCurves.curveG.count > 1
+                || settings.gradationCurves.curveB.count > 1
+                || settings.colorCorrectionList.count > 0 else {
+            return image
+        }
+        var processSettings = IC_ProcessSettings()
+        processSettings.colorBalance = settings.colorBalance
+        processSettings.levels = settings.levels
+        processSettings.gradationCurves = settings.gradationCurves
+        processSettings.colorCorrectionList = settings.colorCorrectionList
+        let lut = LocalColorLUTCache.shared.lut(for: processSettings)
+        return image.applyingFilter("CIColorCube", parameters: [
+            "inputCubeDimension": lut.dimension,
+            "inputCubeData": lut.data
+        ])
+    }
+
+    private func applySharpening(_ sharpening: IC_Sharpening, to image: CIImage) -> CIImage {
+        guard sharpening.amount != 0 else { return image }
+        let radius = max(0.1, min(10, sharpening.radius))
+        let intensity = max(-2, min(2, sharpening.amount / 100))
+        // TODO(original parity): reproduce the threshold and halo-control stages from
+        // ICS_ApplySharpening/ICS_ApplyHaloControl; Core Image's unsharp mask covers
+        // the observed amount/radius behavior but exposes neither control directly.
+        return image.applyingFilter("CIUnsharpMask", parameters: [
+            kCIInputRadiusKey: radius,
+            kCIInputIntensityKey: intensity
+        ])
     }
     
     private func createCIImage(
@@ -776,6 +956,7 @@ internal final class OperationChainBuilder {
         if settings.gradationCurves.curveR.count > 1 { return true }
         if settings.gradationCurves.curveG.count > 1 { return true }
         if settings.gradationCurves.curveB.count > 1 { return true }
+        if !levelsAreNeutral(settings.levels) { return true }
         return false
     }
     
@@ -819,7 +1000,20 @@ internal final class OperationChainBuilder {
             if layer.settings.saturation != 0 { return true }
             if layer.settings.kelvin != 0 { return true }
             if layer.settings.clarity.amount != 0 { return true }
+            if layer.settings.clarity.structureAmount != 0 { return true }
             if layer.settings.moire.amount != 0 { return true }
+            if layer.settings.hdr.highlights != 0 || layer.settings.hdr.shadows != 0
+                || layer.settings.hdr.whites != 0 || layer.settings.hdr.blacks != 0 { return true }
+            if layer.settings.dehazeAmount != 0 { return true }
+            if layer.settings.sharpening.amount != 0 { return true }
+            if layer.settings.colorBalance != ColorBalanceSettings() { return true }
+            if !levelsAreNeutral(layer.settings.levels) { return true }
+            if layer.settings.gradationCurves.curveX.count > 1
+                || layer.settings.gradationCurves.curveL.count > 1
+                || layer.settings.gradationCurves.curveR.count > 1
+                || layer.settings.gradationCurves.curveG.count > 1
+                || layer.settings.gradationCurves.curveB.count > 1 { return true }
+            if layer.settings.colorCorrectionList.count > 0 { return true }
             return false
         }
     }

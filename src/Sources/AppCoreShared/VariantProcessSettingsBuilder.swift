@@ -94,18 +94,7 @@ public enum VariantProcessSettingsBuilder {
         settings.inputProfileID = source.string("ZICC_PROFILE")
         settings.toneCurveID = source.string("ZTONE_CURVE") ?? "Auto"
 
-        if let data = source.value("ZCOLOR_CORRECTIONS") as? Data,
-           let corrections = try? JSONDecoder().decode([IC_ColorCorrection].self, from: data) {
-            settings.colorCorrectionList.count = UInt32(min(corrections.count, 35))
-            for (index, correction) in corrections.prefix(35).enumerated() {
-                settings.colorCorrectionList.corrections[index] = correction
-            }
-        } else if let corrections = source.value("ZCOLOR_CORRECTIONS") as? [IC_ColorCorrection] {
-            settings.colorCorrectionList.count = UInt32(min(corrections.count, 35))
-            for (index, correction) in corrections.prefix(35).enumerated() {
-                settings.colorCorrectionList.corrections[index] = correction
-            }
-        }
+        settings.colorCorrectionList = colorCorrections(source)
 
         for (targetIndex, layer) in variant.layers.filter({ $0.type != .background }).prefix(16).enumerated() {
             settings.localAdjustments[targetIndex] = localAdjustment(
@@ -146,13 +135,56 @@ public enum VariantProcessSettingsBuilder {
         config.settings.brightness = source.float("ZBRIGHTNESS")
         config.settings.saturation = source.float("ZSATURATION")
         config.settings.kelvin = source.float("ZKELVIN")
-        config.settings.clarity.amount = source.float("ZCLARITY_AMOUNT")
-        config.settings.clarity.structureAmount = source.float("ZSTRUCTURE_AMOUNT")
-        config.settings.clarity.clarityMethod = source.int32("ZCLARITY_METHOD")
-        config.settings.moire.amount = source.float("ZMOIRE_AMOUNT")
+        config.settings.tint = source.float("ZTINT")
+        config.settings.clarity.amount = source.float(["ZCLARITY_AMOUNT", "ZCLARITY"])
+        config.settings.clarity.structureAmount = source.float(["ZSTRUCTURE_AMOUNT", "ZCLARITYSTRUCTURE"])
+        config.settings.clarity.clarityMethod = source.int32(["ZCLARITY_METHOD", "ZCLARITYMETHOD"])
+        config.settings.moire.amount = source.float(["ZMOIRE_AMOUNT", "ZMOIRE"])
         config.settings.moire.type = source.int32("ZMOIRE_PATTERN")
         config.settings.colorBalance = ColorBalanceStorage.settings(from: layer.mcLayer)
+        config.settings.hdr.highlights = source.float(["ZHIGHLIGHTS", "ZHIGHLIGHTRECOVERY"])
+        config.settings.hdr.shadows = source.float(["ZSHADOWS", "ZSHADOWRECOVERY"])
+        config.settings.hdr.whites = source.float(["ZWHITES", "ZWHITERECOVERY"])
+        config.settings.hdr.blacks = source.float(["ZBLACKS", "ZBLACKRECOVERY"])
+        config.settings.dehazeAmount = source.float(["ZDEHAZE_AMOUNT", "ZDEHAZEAMOUNT"])
+        config.settings.dehazeShadowHue = source.float("ZDEHAZE_SHADOW_HUE")
+        config.settings.sharpening.amount = source.float("ZSHARP_AMOUNT")
+        config.settings.sharpening.radius = source.float("ZSHARP_RADIUS", default: 0.8)
+        config.settings.sharpening.threshold = source.float("ZSHARP_THRESHOLD", default: 1)
+        config.settings.sharpening.haloControl = source.float("ZSHARP_HALO")
+        config.settings.levels.levelsRGB = levels(source, suffix: "RGB")
+        config.settings.levels.levelsR = levels(source, suffix: "R")
+        config.settings.levels.levelsG = levels(source, suffix: "G")
+        config.settings.levels.levelsB = levels(source, suffix: "B")
+        config.settings.gradationCurves.curveX = curve(source.points("ZCURVE_POINTS_RGB"))
+        config.settings.gradationCurves.curveL = curve(source.points("ZCURVE_POINTS_LUMA"))
+        config.settings.gradationCurves.curveR = curve(source.points("ZCURVE_POINTS_RED"))
+        config.settings.gradationCurves.curveG = curve(source.points("ZCURVE_POINTS_GREEN"))
+        config.settings.gradationCurves.curveB = curve(source.points("ZCURVE_POINTS_BLUE"))
+        config.settings.colorCorrectionList = colorCorrections(source)
+        // TODO(original parity): older .cosessiondb schemas pack levels and curves in
+        // ZLEVELS* / ZGRADATIONCURVE blobs. Runtime/UI keys above are fully rendered;
+        // decode those opaque legacy payloads once their channel layout is verified.
         return config
+    }
+
+    private static func colorCorrections(_ source: PropertySource) -> IC_ColorCorrectionList {
+        var list = IC_ColorCorrectionList()
+        let encoded = source.value("ZCOLOR_CORRECTIONS") ?? source.value("ZCOLORCORRECTIONS")
+        let corrections: [IC_ColorCorrection]
+        if let data = encoded as? Data,
+           let decoded = try? JSONDecoder().decode([IC_ColorCorrection].self, from: data) {
+            corrections = decoded
+        } else if let decoded = encoded as? [IC_ColorCorrection] {
+            corrections = decoded
+        } else {
+            return list
+        }
+        list.count = UInt32(min(corrections.count, 35))
+        for (index, correction) in corrections.prefix(35).enumerated() {
+            list.corrections[index] = correction
+        }
+        return list
     }
 
     private static func levels(_ source: PropertySource, suffix: String) -> IC_Levels {
@@ -191,6 +223,13 @@ private struct PropertySource {
         return defaultValue
     }
 
+    func float(_ keys: [String], default defaultValue: Float = 0) -> Float {
+        for key in keys where value(key) != nil {
+            return float(key, default: defaultValue)
+        }
+        return defaultValue
+    }
+
     func double(_ key: String, default defaultValue: Double = 0) -> Double {
         if let value = value(key) as? NSNumber { return value.doubleValue }
         if let value = value(key) as? String, let number = Double(value) { return number }
@@ -200,6 +239,13 @@ private struct PropertySource {
     func int32(_ key: String, default defaultValue: Int32 = 0) -> Int32 {
         if let value = value(key) as? NSNumber { return value.int32Value }
         if let value = value(key) as? String, let number = Int32(value) { return number }
+        return defaultValue
+    }
+
+    func int32(_ keys: [String], default defaultValue: Int32 = 0) -> Int32 {
+        for key in keys where value(key) != nil {
+            return int32(key, default: defaultValue)
+        }
         return defaultValue
     }
 

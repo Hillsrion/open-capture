@@ -22,7 +22,30 @@ final class ViewerProcessSettingsTests: XCTestCase {
         local.opacity = 0.42
         local.isVisible = false
         local.setMask([0, 1, 1, 0], width: 4, height: 1)
-        local.mcLayer = MCAdjLayer(dictionary: ["ZEXPOSURE": 2.0, "ZCLARITY_AMOUNT": 17.0])
+        var localCorrection = IC_ColorCorrection()
+        localCorrection.hueRotation = 12
+        let encodedCorrection = try! JSONEncoder().encode([localCorrection])
+        local.mcLayer = MCAdjLayer(dictionary: [
+            "ZEXPOSURE": 2.0,
+            "ZCLARITY_AMOUNT": 17.0,
+            "ZSTRUCTURE_AMOUNT": 9.0,
+            "ZTINT": 4.0,
+            "ZHIGHLIGHTS": 31.0,
+            "ZSHADOWS": 22.0,
+            "ZWHITES": 13.0,
+            "ZBLACKS": -8.0,
+            "ZDEHAZE_AMOUNT": 16.0,
+            "ZMOIRE_AMOUNT": 11.0,
+            "ZSHARP_AMOUNT": 75.0,
+            "ZSHARP_RADIUS": 1.2,
+            "ZLEVELS_MIDTONE_RGB": 0.82,
+            "ZCURVE_POINTS_RGB": [
+                CGPoint(x: 0, y: 0),
+                CGPoint(x: 0.5, y: 0.64),
+                CGPoint(x: 1, y: 1)
+            ],
+            "ZCOLOR_CORRECTIONS": encodedCorrection
+        ])
         local.repairArrows = [RepairArrow(
             source: CGPoint(x: 0.2, y: 0.3),
             destination: CGPoint(x: 0.6, y: 0.7),
@@ -58,6 +81,23 @@ final class ViewerProcessSettingsTests: XCTestCase {
 
         XCTAssertEqual(settings.localAdjustments[0].settings.exposure, 2)
         XCTAssertEqual(settings.localAdjustments[0].settings.clarity.amount, 17)
+        XCTAssertEqual(settings.localAdjustments[0].settings.clarity.structureAmount, 9)
+        XCTAssertEqual(settings.localAdjustments[0].settings.tint, 4)
+        XCTAssertEqual(settings.localAdjustments[0].settings.hdr.highlights, 31)
+        XCTAssertEqual(settings.localAdjustments[0].settings.hdr.shadows, 22)
+        XCTAssertEqual(settings.localAdjustments[0].settings.hdr.whites, 13)
+        XCTAssertEqual(settings.localAdjustments[0].settings.hdr.blacks, -8)
+        XCTAssertEqual(settings.localAdjustments[0].settings.dehazeAmount, 16)
+        XCTAssertEqual(settings.localAdjustments[0].settings.moire.amount, 11)
+        XCTAssertEqual(settings.localAdjustments[0].settings.sharpening.amount, 75)
+        XCTAssertEqual(settings.localAdjustments[0].settings.sharpening.radius, 1.2)
+        XCTAssertEqual(settings.localAdjustments[0].settings.levels.levelsRGB.midtone, 0.82)
+        XCTAssertEqual(settings.localAdjustments[0].settings.gradationCurves.curveX.count, 3)
+        XCTAssertEqual(settings.localAdjustments[0].settings.colorCorrectionList.count, 1)
+        XCTAssertEqual(
+            settings.localAdjustments[0].settings.colorCorrectionList.corrections[0].hueRotation,
+            12
+        )
         XCTAssertEqual(settings.localAdjustments[0].opacity, 0.42)
         XCTAssertFalse(settings.localAdjustments[0].isVisible)
         XCTAssertEqual(settings.localAdjustments[0].maskData ?? [], [0, 1, 1, 0])
@@ -102,6 +142,37 @@ final class ViewerProcessSettingsTests: XCTestCase {
         XCTAssertEqual(settings.filmGrain.size, 71)
         XCTAssertEqual(settings.filmGrain.granularity, 38)
         XCTAssertEqual(settings.filmGrain.type, IC_FilmGrainType.silverRich.rawValue)
+    }
+
+    func testBuilderAcceptsOriginalDatabaseAliasesForLocalAdjustments() {
+        let variant = makeVariant(properties: [:])
+        let local = LayerBase(uuid: "legacy-local", name: "Legacy Local", type: .adjustment, context: nil)
+        local.setMask([1], width: 1, height: 1)
+        local.mcLayer = MCAdjLayer(dictionary: [
+            "ZCLARITY": 23.0,
+            "ZCLARITYSTRUCTURE": 14.0,
+            "ZCLARITYMETHOD": 3,
+            "ZHIGHLIGHTRECOVERY": 35.0,
+            "ZSHADOWRECOVERY": 26.0,
+            "ZWHITERECOVERY": 17.0,
+            "ZBLACKRECOVERY": -9.0,
+            "ZDEHAZEAMOUNT": 12.0,
+            "ZMOIRE": 8.0
+        ])
+        variant.layers.append(local)
+
+        let settings = VariantProcessSettingsBuilder.makeSettings(for: variant)
+        let adjustment = settings.localAdjustments[0].settings
+
+        XCTAssertEqual(adjustment.clarity.amount, 23)
+        XCTAssertEqual(adjustment.clarity.structureAmount, 14)
+        XCTAssertEqual(adjustment.clarity.clarityMethod, 3)
+        XCTAssertEqual(adjustment.hdr.highlights, 35)
+        XCTAssertEqual(adjustment.hdr.shadows, 26)
+        XCTAssertEqual(adjustment.hdr.whites, 17)
+        XCTAssertEqual(adjustment.hdr.blacks, -9)
+        XCTAssertEqual(adjustment.dehazeAmount, 12)
+        XCTAssertEqual(adjustment.moire.amount, 8)
     }
 
     func testBuilderUsesToolDefaultsWhenLegacyVariantOmitsDetailKeys() {
