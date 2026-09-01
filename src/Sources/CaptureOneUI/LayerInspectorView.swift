@@ -64,7 +64,8 @@ public struct LayerInspectorView: View {
                         let layer = variant.layers[index]
                         LayerRow(
                             layer: layer,
-                            isSelected: variant.activeLayerIndex == index
+                            isSelected: variant.activeLayerIndex == index,
+                            onToggleVisibility: { toggleVisibility(layer) }
                         )
                         .onTapGesture {
                             variant.activeLayerIndex = index
@@ -87,7 +88,7 @@ public struct LayerInspectorView: View {
                                 Button("Feather Mask...") { /* TODO: hook feather mask dialog */ }
                                 Divider()
                                 Button("Delete Layer", role: .destructive) {
-                                    removeLayer()
+                                    removeLayer(layer)
                                 }
                             } else {
                                 Button("Clear Mask") { clearMask(layer) }
@@ -124,7 +125,7 @@ public struct LayerInspectorView: View {
                             .font(.system(size: 12, weight: .bold))
                     }
                     
-                    Button(action: removeLayer) {
+                    Button(action: removeActiveLayer) {
                         Image(systemName: "minus")
                             .font(.system(size: 12, weight: .bold))
                     }
@@ -153,7 +154,13 @@ public struct LayerInspectorView: View {
                             Slider(value: Binding(
                                 get: { Double(activeLayer.opacity) },
                                 set: { activeLayer.opacity = Float($0); variant.isModified = true }
-                            ), in: 0...1)
+                            ), in: 0...1, onEditingChanged: { isEditing in
+                                if isEditing {
+                                    COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Change Layer Opacity")
+                                } else {
+                                    COUndoRedoManager.shared.endGrouping(for: variant)
+                                }
+                            })
                             .accentColor(CaptureOneTheme.Colors.activeHighlight)
                             .frame(width: 60)
                         }
@@ -167,41 +174,71 @@ public struct LayerInspectorView: View {
     }
     
     private func addLayer() {
-        _ = COLayerManager.shared.createLayer(for: variant, name: "New Layer \(variant.layers.count)", type: .adjustment)
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Add Layer") {
+            _ = COLayerManager.shared.createLayer(
+                for: variant,
+                name: "New Layer \(variant.layers.count)",
+                type: .adjustment
+            )
+        }
         controller.refreshToolValues()
     }
     
-    private func removeLayer() {
-        guard variant.activeLayerIndex < variant.layers.count else { return }
-        variant.layers.remove(at: variant.activeLayerIndex)
-        variant.activeLayerIndex = max(0, variant.activeLayerIndex - 1)
-        variant.isModified = true
+    private func removeActiveLayer() {
+        guard let layer = variant.activeLayer else { return }
+        removeLayer(layer)
+    }
+
+    private func removeLayer(_ layer: LayerBase) {
+        guard layer.type != .background,
+              let index = variant.layers.firstIndex(where: { $0.id == layer.id }) else { return }
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Delete Layer") {
+            variant.layers.remove(at: index)
+            variant.activeLayerIndex = variant.layers.isEmpty
+                ? 0
+                : min(max(0, index - 1), variant.layers.count - 1)
+            variant.isModified = true
+        }
         controller.refreshToolValues()
         controller.notifyMaskUpdated()
     }
     
     private func clearMask(_ layer: LayerBase) {
-        layer.mask = nil
-        layer.objectWillChange.send()
-        variant.isModified = true
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Clear Mask") {
+            layer.mask = nil
+            layer.objectWillChange.send()
+            variant.isModified = true
+        }
         controller.notifyMaskUpdated()
     }
     
     private func fillMask(_ layer: LayerBase) {
         let count = maskSampleCount(for: layer)
         guard count > 0 else { return }
-        layer.mask = [Float](repeating: 1.0, count: count)
-        layer.objectWillChange.send()
-        variant.isModified = true
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Fill Mask") {
+            layer.mask = [Float](repeating: 1.0, count: count)
+            layer.objectWillChange.send()
+            variant.isModified = true
+        }
         controller.notifyMaskUpdated()
     }
     
     private func invertMask(_ layer: LayerBase) {
         guard let mask = layer.mask else { return }
-        layer.mask = mask.map { 1.0 - $0 }
-        layer.objectWillChange.send()
-        variant.isModified = true
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Invert Mask") {
+            layer.mask = mask.map { 1.0 - $0 }
+            layer.objectWillChange.send()
+            variant.isModified = true
+        }
         controller.notifyMaskUpdated()
+    }
+
+    private func toggleVisibility(_ layer: LayerBase) {
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Toggle Layer Visibility") {
+            layer.isVisible.toggle()
+            layer.objectWillChange.send()
+            variant.isModified = true
+        }
     }
     
     private func maskSampleCount(for layer: LayerBase) -> Int {
@@ -214,13 +251,14 @@ public struct LayerInspectorView: View {
 private struct LayerRow: View {
     @ObservedObject var layer: LayerBase
     let isSelected: Bool
+    let onToggleVisibility: () -> Void
     
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: layer.isVisible ? "eye.fill" : "eye.slash.fill")
                 .font(.system(size: 10))
                 .foregroundColor(layer.isVisible ? .white : .gray)
-                .onTapGesture { layer.isVisible.toggle() }
+                .onTapGesture(perform: onToggleVisibility)
             
             Image(systemName: iconForType(layer.type))
                 .font(.system(size: 10))
@@ -371,18 +409,19 @@ struct CombineMasksModal: View {
         
         let targetLayerName = "Combined Mask"
         
-        if createNewLayer {
-            let newLayer = COLayerManager.shared.createLayer(for: variant, name: targetLayerName, type: .adjustment)
-            newLayer.mask = resultingMask
-            print("[Masks] Created new layer: \(targetLayerName)")
-        } else {
-            if let firstID = selectedLayerIDs.first {
-                if let layer = variant.layers.first(where: { $0.id == firstID }) {
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Combine Masks") {
+            if createNewLayer {
+                let newLayer = COLayerManager.shared.createLayer(for: variant, name: targetLayerName, type: .adjustment)
+                newLayer.mask = resultingMask
+                print("[Masks] Created new layer: \(targetLayerName)")
+            } else if let firstID = selectedLayerIDs.first,
+                      let layer = variant.layers.first(where: { $0.id == firstID }) {
                     layer.mask = resultingMask
+                    layer.objectWillChange.send()
                     variant.isModified = true
                     print("[Masks] Applied combination directly to layer: \(layer.name)")
-                }
             }
         }
+        AdjustmentToolController.shared.notifyMaskUpdated()
     }
 }

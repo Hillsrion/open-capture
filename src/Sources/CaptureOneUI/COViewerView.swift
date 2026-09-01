@@ -334,8 +334,11 @@ public struct COViewerView: View {
                         if let g = adjustmentController.currentRadialGradient { adjustmentController.commitRadialGradient(g) }
                     }
                     if ["FocusPicker", "DehazePicker"].contains(tool) { commands.selectedCursorToolID = "Select" }
-                    if tool == "Heal" { adjustmentController.addRepairArrow(at: gesture.location, type: .heal) }
-                    else if tool == "Clone" { adjustmentController.addRepairArrow(at: gesture.location, type: .clone) }
+                    if tool == "Heal" {
+                        CORetouchBrushController.shared.handleMouseUp(at: gesture.location, mode: .heal)
+                    } else if tool == "Clone" {
+                        CORetouchBrushController.shared.handleMouseUp(at: gesture.location, mode: .clone)
+                    }
                 }
             }
     }

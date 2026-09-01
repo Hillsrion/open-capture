@@ -148,6 +148,41 @@ final class UndoRedoTests: XCTestCase {
         XCTAssertFalse(manager.canUndo)
     }
 
+    func testMagicBrushLayerSubtypeAndSettingsSurviveUndoRedo() throws {
+        let variant = makeVariant()
+        let magicLayer = VariantMagicBrushLayer(
+            uuid: "magic-layer",
+            name: "Magic Brush",
+            type: .adjustment,
+            context: variant.managedObjectContext
+        )
+        magicLayer.magicBrushSettings.tolerance = 34
+        magicLayer.magicBrushSettings.sampleEntirePhoto = true
+        magicLayer.magicBrushSettings.sampledColor = [0.1, 0.2, 0.3]
+        variant.layers.append(magicLayer)
+        variant.activeLayerIndex = 1
+
+        let manager = COUndoRedoManager.shared
+        manager.clearHistory(for: variant)
+        manager.performGrouped(for: variant, actionName: "Magic Brush") {
+            magicLayer.mask = [0, 1, 0, 1]
+            magicLayer.magicBrushSettings.tolerance = 80
+            variant.isModified = true
+        }
+
+        manager.undo(for: variant)
+        let restored = try XCTUnwrap(variant.layers[1] as? VariantMagicBrushLayer)
+        XCTAssertNil(restored.mask)
+        XCTAssertEqual(restored.magicBrushSettings.tolerance, 34)
+        XCTAssertTrue(restored.magicBrushSettings.sampleEntirePhoto)
+        XCTAssertEqual(restored.magicBrushSettings.sampledColor ?? [], [0.1, 0.2, 0.3])
+
+        manager.redo(for: variant)
+        let redone = try XCTUnwrap(variant.layers[1] as? VariantMagicBrushLayer)
+        XCTAssertEqual(redone.mask ?? [], [0, 1, 0, 1])
+        XCTAssertEqual(redone.magicBrushSettings.tolerance, 80)
+    }
+
     private func makeVariant() -> VariantBase {
         let variant = VariantBase(
             variantUUID: "undo-\(UUID().uuidString)",

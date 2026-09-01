@@ -83,6 +83,8 @@ private struct LayerSnapshot {
     let radialGradient: Data?
     let modelProperties: [String: Any]?
     let modelLayerKey: String?
+    let magicBrushSettings: MagicBrushSettingsSnapshot?
+    let magicEraserSettings: MagicBrushSettingsSnapshot?
 
     init(layer: LayerBase) {
         uuid = layer.uuid
@@ -96,10 +98,25 @@ private struct LayerSnapshot {
         radialGradient = layer.radialGradient.flatMap(encodeHistory)
         modelProperties = layer.mcLayer?.properties
         modelLayerKey = layer.mcLayer?.layerKey
+        if let magicLayer = layer as? VariantMagicBrushLayer {
+            magicBrushSettings = MagicBrushSettingsSnapshot(settings: magicLayer.magicBrushSettings)
+            magicEraserSettings = MagicBrushSettingsSnapshot(settings: magicLayer.magicEraserSettings)
+        } else {
+            magicBrushSettings = nil
+            magicEraserSettings = nil
+        }
     }
 
     func makeLayer(context: ObjectContext?) -> LayerBase {
-        let layer = LayerBase(uuid: uuid, name: name, type: type, context: context)
+        let layer: LayerBase
+        if magicBrushSettings != nil || magicEraserSettings != nil {
+            let magicLayer = VariantMagicBrushLayer(uuid: uuid, name: name, type: type, context: context)
+            magicBrushSettings?.apply(to: magicLayer.magicBrushSettings)
+            magicEraserSettings?.apply(to: magicLayer.magicEraserSettings)
+            layer = magicLayer
+        } else {
+            layer = LayerBase(uuid: uuid, name: name, type: type, context: context)
+        }
         layer.opacity = opacity
         layer.isVisible = isVisible
         layer.mask = mask
@@ -125,6 +142,38 @@ private struct LayerSnapshot {
             && radialGradient == other.radialGradient
             && optionalDictionariesEqual(modelProperties, other.modelProperties)
             && modelLayerKey == other.modelLayerKey
+            && magicBrushSettings == other.magicBrushSettings
+            && magicEraserSettings == other.magicEraserSettings
+    }
+}
+
+private struct MagicBrushSettingsSnapshot: Equatable {
+    let size: Double
+    let tolerance: Double
+    let refineEdge: Double
+    let opacity: Double
+    let flow: Double
+    let sampleEntirePhoto: Bool
+    let sampledColor: [Float]?
+
+    init(settings: MagicBrushSettings) {
+        size = settings.size
+        tolerance = settings.tolerance
+        refineEdge = settings.refineEdge
+        opacity = settings.opacity
+        flow = settings.flow
+        sampleEntirePhoto = settings.sampleEntirePhoto
+        sampledColor = settings.sampledColor
+    }
+
+    func apply(to settings: MagicBrushSettings) {
+        settings.size = size
+        settings.tolerance = tolerance
+        settings.refineEdge = refineEdge
+        settings.opacity = opacity
+        settings.flow = flow
+        settings.sampleEntirePhoto = sampleEntirePhoto
+        settings.sampledColor = sampledColor
     }
 }
 

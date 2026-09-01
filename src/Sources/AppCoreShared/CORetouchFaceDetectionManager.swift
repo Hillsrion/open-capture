@@ -56,44 +56,48 @@ public class CORetouchFaceDetectionManager {
             }
             
             print("[CORetouchFaceDetectionManager] Retouching \(faces.count) faces.")
-            
-            // 1. Create a "Heal" layer for blemishes using COLayerManager
-            let healLayer = COLayerManager.shared.createLayer(for: variant, name: "AI Blemish Removal", type: .heal)
-            
-            // 2. Automatically pick sources for each blemish and add repair arrows
-            for blemish in face.blemishes {
-                let source = RetouchEngine.shared.autoPickSource(for: blemish, in: variant.image as Any)
-                let arrow = RepairArrow(source: source, destination: blemish, type: .heal)
-                healLayer.repairArrows.append(arrow)
-            }
-            
-            // 3. Create an adjustment layer for eye sharpening using COLayerManager
-            let eyeLayer = COLayerManager.shared.createLayer(for: variant, name: "AI Eye Sharpening", type: .adjustment)
-            
-            // Simulation: Eye sharpening mask (small circles around eyes)
-            var eyeMask = [Float](repeating: 0.0, count: 512 * 512)
-            // Fill eye areas (simulated)
-            for y in 0..<512 {
-                for x in 0..<512 {
-                    let px = CGFloat(x) / 512.0
-                    let py = CGFloat(y) / 512.0
-                    let distL = sqrt(pow(px - face.leftEye.x, 2) + pow(py - face.leftEye.y, 2))
-                    let distR = sqrt(pow(px - face.rightEye.x, 2) + pow(py - face.rightEye.y, 2))
-                    if distL < 0.02 || distR < 0.02 {
-                        eyeMask[y * 512 + x] = 1.0
+
+            COUndoRedoManager.shared.performGrouped(for: variant, actionName: "AI Portrait Retouch") {
+                let healLayer = COLayerManager.shared.createLayer(
+                    for: variant,
+                    name: "AI Blemish Removal",
+                    type: .heal
+                )
+
+                for blemish in face.blemishes {
+                    let source = RetouchEngine.shared.autoPickSource(for: blemish, in: variant.image as Any)
+                    let arrow = RepairArrow(source: source, destination: blemish, type: .heal)
+                    healLayer.repairArrows.append(arrow)
+                }
+
+                let eyeLayer = COLayerManager.shared.createLayer(
+                    for: variant,
+                    name: "AI Eye Sharpening",
+                    type: .adjustment
+                )
+
+                var eyeMask = [Float](repeating: 0.0, count: 512 * 512)
+                for y in 0..<512 {
+                    for x in 0..<512 {
+                        let px = CGFloat(x) / 512.0
+                        let py = CGFloat(y) / 512.0
+                        let distL = sqrt(pow(px - face.leftEye.x, 2) + pow(py - face.leftEye.y, 2))
+                        let distR = sqrt(pow(px - face.rightEye.x, 2) + pow(py - face.rightEye.y, 2))
+                        if distL < 0.02 || distR < 0.02 {
+                            eyeMask[y * 512 + x] = 1.0
+                        }
                     }
                 }
+                eyeLayer.mask = eyeMask
+
+                if eyeLayer.mcLayer == nil { eyeLayer.mcLayer = MCAdjLayer(dictionary: [:]) }
+                if let mcLayer = eyeLayer.mcLayer {
+                    mcLayer.setObject(100.0, forKey: "ZSHARP_AMOUNT")
+                    mcLayer.setObject(1.2, forKey: "ZSHARP_RADIUS")
+                }
+
+                variant.isModified = true
             }
-            eyeLayer.mask = eyeMask
-            
-            // Apply sharpening adjustments consistently via mcLayer
-            if eyeLayer.mcLayer == nil { eyeLayer.mcLayer = MCAdjLayer(dictionary: [:]) }
-            if let mcLayer = eyeLayer.mcLayer {
-                mcLayer.setObject(100.0, forKey: "ZSHARP_AMOUNT")
-                mcLayer.setObject(1.2, forKey: "ZSHARP_RADIUS")
-            }
-            
-            variant.isModified = true
             print("[CORetouchFaceDetectionManager] AI Portrait Retouch completed.")
         }
     }

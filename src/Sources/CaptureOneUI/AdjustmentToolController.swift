@@ -718,18 +718,19 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     public func applyCOStyleToNewLayer(_ style: COStyle) {
         guard let variant = currentVariant else { return }
         print("[AdjustmentToolController] Applying COStyle \(style.name) to New Layer")
-        
-        let newLayer = LayerBase(
-            uuid: UUID().uuidString,
-            name: style.name,
-            type: .adjustment,
-            context: variant.managedObjectContext
-        )
-        variant.layers.append(newLayer)
-        variant.activeLayerIndex = variant.layers.count - 1
-        variant.isModified = true
-        
-        // In original, this creates an IC_ColorCorrection layer or sets adjustment values on the layer
+
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Apply Style to New Layer") {
+            let newLayer = COLayerManager.shared.createLayer(
+                for: variant,
+                name: style.name,
+                type: .adjustment
+            )
+            if newLayer.mcLayer == nil { newLayer.mcLayer = MCAdjLayer(dictionary: [:]) }
+            for (key, adjustment) in style.adjustments {
+                newLayer.mcLayer?.setObject(adjustment.value, forKey: key)
+            }
+            variant.isModified = true
+        }
     }
     
     /// Permanently applies a style to the current variant.
@@ -881,19 +882,26 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         
         print("[AI] Requesting Subject Mask for layer: \(activeLayer.name)")
         
-        SubjectMaskingEngine.shared.selectSubject(for: image) { [weak self] mask in
-            guard let self = self, let mask = mask else { return }
-            
-            // 1. Store the mask in the layer
-            activeLayer.mask = mask
-            activeLayer.objectWillChange.send()
+        let targetLayerID = activeLayer.id
+        SubjectMaskingEngine.shared.selectSubject(for: image) { [weak self, weak variant] mask in
+            guard let self,
+                  let variant,
+                  variant.isAlive,
+                  let mask,
+                  let targetLayer = variant.layers.first(where: { $0.id == targetLayerID }) else { return }
+
+            COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Select Subject") {
+                targetLayer.mask = mask
+                targetLayer.objectWillChange.send()
+                variant.isModified = true
+            }
             self.notifyMaskUpdated()
             
             // 2. Trigger UI Refresh
             DispatchQueue.main.async {
                 self.objectWillChange.send()
                 self.refreshToolValues() // Re-develop with new mask
-                print("[AI] Subject Mask applied to layer: \(activeLayer.name)")
+                print("[AI] Subject Mask applied to layer: \(targetLayer.name)")
             }
         }
     }
@@ -1674,16 +1682,25 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         }
         
         let source = RetouchEngine.shared.autoPickSource(for: destination, in: image)
-        let arrow = RepairArrow(source: source, destination: destination, type: type)
-        activeLayer.repairArrows.append(arrow)
-        variant.isModified = true
+        COUndoRedoManager.shared.performGrouped(
+            for: variant,
+            actionName: type == .heal ? "Heal Retouch" : "Clone Retouch"
+        ) {
+            let arrow = RepairArrow(source: source, destination: destination, type: type)
+            activeLayer.repairArrows.append(arrow)
+            activeLayer.objectWillChange.send()
+            variant.isModified = true
+        }
         print("[AdjustmentToolController] Added \(type) repair arrow to \(activeLayer.name)")
     }
     
     public func resetRetouching() {
         guard let variant = currentVariant, let activeLayer = variant.activeLayer else { return }
-        activeLayer.repairArrows.removeAll()
-        variant.isModified = true
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Reset Retouching") {
+            activeLayer.repairArrows.removeAll()
+            activeLayer.objectWillChange.send()
+            variant.isModified = true
+        }
         print("[AdjustmentToolController] Reset retouching for \(activeLayer.name)")
     }
 
@@ -1732,16 +1749,22 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
 
     public func commitLinearGradient(_ gradient: LinearGradientMask) {
         guard let variant = currentVariant, let activeLayer = variant.activeLayer else { return }
-        activeLayer.linearGradient = gradient
-        variant.isModified = true
-        self.commitChanges(to: variant)
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Linear Gradient Mask") {
+            activeLayer.linearGradient = gradient
+            activeLayer.objectWillChange.send()
+            variant.isModified = true
+            self.commitChanges(to: variant)
+        }
     }
 
     public func commitRadialGradient(_ gradient: RadialGradientMask) {
         guard let variant = currentVariant, let activeLayer = variant.activeLayer else { return }
-        activeLayer.radialGradient = gradient
-        variant.isModified = true
-        self.commitChanges(to: variant)
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Radial Gradient Mask") {
+            activeLayer.radialGradient = gradient
+            activeLayer.objectWillChange.send()
+            variant.isModified = true
+            self.commitChanges(to: variant)
+        }
     }
 
     // MARK: - Hardware Controllers (INT-005)

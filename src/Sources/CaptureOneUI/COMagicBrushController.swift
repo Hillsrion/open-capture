@@ -14,6 +14,7 @@ public class COMagicBrushController: ObservableObject {
     
     private var selectionService = COSmartSelectionService.shared
     private var cancellables = Set<AnyCancellable>()
+    private weak var interactionVariant: VariantBase?
     
     private init() {
         // Observer for tolerance changes during interaction
@@ -28,6 +29,10 @@ public class COMagicBrushController: ObservableObject {
     
     /// Handle the initial mouse click.
     public func handleMouseDown(at point: CGPoint, in image: ImageBase) {
+        guard let variant = AdjustmentToolController.shared.currentVariant else { return }
+        finishInteractionHistoryIfNeeded()
+        COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Magic Brush")
+        interactionVariant = variant
         ensureMagicBrushLayer()
         beginMaskOverlayIfNeeded()
         self.isInteracting = true
@@ -43,25 +48,33 @@ public class COMagicBrushController: ObservableObject {
     
     /// Handle mouse up to finalize the mask.
     public func handleMouseUp(to variant: VariantBase, isErasing: Bool) {
-        guard isInteracting, let preview = currentSelectionPreview else { return }
+        let targetVariant = interactionVariant ?? variant
+        guard isInteracting else {
+            finishInteractionHistoryIfNeeded()
+            return
+        }
+        defer {
+            isInteracting = false
+            currentSelectionPreview = nil
+            endMaskOverlayIfNeeded()
+            finishInteractionHistoryIfNeeded()
+        }
+        guard let preview = currentSelectionPreview else { return }
         
-        print("[MagicBrush] Finalizing mask for variant: \(variant.variantUUID)")
+        print("[MagicBrush] Finalizing mask for variant: \(targetVariant.variantUUID)")
         
         // Finalize the mask and apply to the variant's active layer
-        if let activeLayer = variant.activeLayer as? VariantMagicBrushLayer {
+        if let activeLayer = targetVariant.activeLayer as? VariantMagicBrushLayer {
             if isErasing, let existing = activeLayer.mask {
                 activeLayer.mask = COMaskCompositionEngine.combine(mask1: existing, mask2: preview, operation: .subtract)
             } else {
                 activeLayer.mask = preview
             }
             activeLayer.objectWillChange.send()
+            targetVariant.isModified = true
             AdjustmentToolController.shared.notifyMaskUpdated()
             print("[MagicBrush] Applying mask buffer to layer \(activeLayer.name)")
         }
-        
-        self.isInteracting = false
-        self.currentSelectionPreview = nil
-        endMaskOverlayIfNeeded()
     }
     
     private func updateSelection(at point: CGPoint, in image: ImageBase) {
@@ -94,6 +107,7 @@ public class COMagicBrushController: ObservableObject {
                                            context: variant.managedObjectContext)
         variant.layers.append(layer)
         variant.activeLayerIndex = variant.layers.count - 1
+        variant.isModified = true
     }
     
     private func beginMaskOverlayIfNeeded() {
@@ -108,5 +122,11 @@ public class COMagicBrushController: ObservableObject {
         if controller.maskVisibilityMode == 2 {
             controller.showMaskOverlay = false
         }
+    }
+
+    private func finishInteractionHistoryIfNeeded() {
+        guard let interactionVariant else { return }
+        COUndoRedoManager.shared.endGrouping(for: interactionVariant)
+        self.interactionVariant = nil
     }
 }

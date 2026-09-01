@@ -37,7 +37,8 @@ public class COAdjustmentResetService {
     
     private func resetAll(_ mc: MCVariant) {
         mc.properties.removeAll()
-        // Reset layers too?
+        // TODO(original parity): Confirm from the 16.7 binary whether Reset All removes local
+        // layers or only clears their adjustments while preserving masks and layer identity.
         mc.layers.removeAll()
     }
     

@@ -36,18 +36,16 @@ public class COStyleBrushBrowserController: ObservableObject {
         if let existingIndex = variant.layers.firstIndex(where: { $0.name == targetLayerName }) {
             variant.activeLayerIndex = existingIndex
         } else {
-            // Create a new adjustment layer
-            _ = layerManager.createLayer(for: variant, name: targetLayerName, type: .adjustment)
-            
-            // Note: In a full implementation, we would also apply the brush's adjustments 
-            // to this new layer here. For this reconstruction, we'll assume the layer 
-            // is now ready to receive the adjustments defined in the model.
-            applyAdjustments(brush.adjustments, to: variant.activeLayer)
+            COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Select Style Brush") {
+                _ = layerManager.createLayer(for: variant, name: targetLayerName, type: .adjustment)
+                applyAdjustments(brush.adjustments, to: variant.activeLayer)
+                variant.isModified = true
+            }
         }
         
         // 4. Set the cursor tool to Draw Mask
-        // This is typically handled via AppCommandCenter but we can trigger it here
-        // if we have access to it, or let the View handle the tool selection.
+        // TODO(original parity): Route cursor selection through the shared command center once
+        // AppCoreShared can depend on that command surface without creating a module cycle.
     }
     
     private func applyAdjustments(_ adjustments: [String: Any], to layer: LayerBase?) {

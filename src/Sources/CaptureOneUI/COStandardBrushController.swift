@@ -6,15 +6,27 @@ import DataCore
 @MainActor
 public class COStandardBrushController: ObservableObject {
     public static let shared = COStandardBrushController()
+
+    private weak var strokeVariant: VariantBase?
     
     private init() {}
     
     public func handleMouseDown(at point: CGPoint, in image: ImageBase, canvasSize: CGSize, mode: BrushMode) {
         guard let variant = AdjustmentToolController.shared.currentVariant else { return }
+        finishOpenStrokeIfNeeded()
+        COUndoRedoManager.shared.beginGrouping(
+            for: variant,
+            actionName: mode == .draw ? "Draw Mask" : "Erase Mask"
+        )
+        strokeVariant = variant
+
         let manager = BrushSettingsManager.shared
         manager.activeVariant = variant
         let tool: CursorToolType = mode == .draw ? .drawMask : .eraseMask
-        guard let layer = manager.appropriateLayerForCursorTool(tool) else { return }
+        guard let layer = manager.appropriateLayerForCursorTool(tool) else {
+            finishOpenStrokeIfNeeded()
+            return
+        }
         
         beginMaskOverlayIfNeeded()
         applyBrush(at: point, canvasSize: canvasSize, mode: mode, layer: layer, variant: variant)
@@ -22,17 +34,19 @@ public class COStandardBrushController: ObservableObject {
     }
     
     public func handleMouseDrag(at point: CGPoint, in image: ImageBase, canvasSize: CGSize, mode: BrushMode) {
-        guard let variant = AdjustmentToolController.shared.currentVariant else { return }
+        guard let variant = strokeVariant ?? AdjustmentToolController.shared.currentVariant else { return }
         guard let layer = variant.activeLayer else { return }
         applyBrush(at: point, canvasSize: canvasSize, mode: mode, layer: layer, variant: variant)
     }
     
     public func handleMouseUp(to variant: VariantBase) {
+        let targetVariant = strokeVariant ?? variant
         print("[Brush] Mouse Up")
         endMaskOverlayIfNeeded()
-        variant.isModified = true
+        targetVariant.isModified = true
         AdjustmentToolController.shared.notifyMaskUpdated()
         AdjustmentToolController.shared.refreshToolValues()
+        finishOpenStrokeIfNeeded()
     }
     
     public enum BrushMode {
@@ -52,6 +66,12 @@ public class COStandardBrushController: ObservableObject {
         if controller.maskVisibilityMode == 2 {
             controller.showMaskOverlay = false
         }
+    }
+
+    private func finishOpenStrokeIfNeeded() {
+        guard let strokeVariant else { return }
+        COUndoRedoManager.shared.endGrouping(for: strokeVariant)
+        self.strokeVariant = nil
     }
     
     private func applyBrush(at point: CGPoint,

@@ -38,8 +38,11 @@ public class COLayerManager {
             }
             
             DispatchQueue.main.async {
-                let layer = COLayerManager.shared.createLayer(for: variant, name: "Subject", type: .adjustment)
-                layer.mask = mask
+                var layer: LayerBase?
+                COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Select Subject") {
+                    layer = COLayerManager.shared.createLayer(for: variant, name: "Subject", type: .adjustment)
+                    layer?.mask = mask
+                }
                 completion(layer)
             }
         }
@@ -61,8 +64,11 @@ public class COLayerManager {
             }
             
             DispatchQueue.main.async {
-                let layer = COLayerManager.shared.createLayer(for: variant, name: "Background", type: .adjustment)
-                layer.mask = mask
+                var layer: LayerBase?
+                COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Select Background") {
+                    layer = COLayerManager.shared.createLayer(for: variant, name: "Background", type: .adjustment)
+                    layer?.mask = mask
+                }
                 completion(layer)
             }
         }
@@ -84,8 +90,11 @@ public class COLayerManager {
             }
             
             DispatchQueue.main.async {
-                let layer = COLayerManager.shared.createLayer(for: variant, name: "Skin", type: .adjustment)
-                layer.mask = mask
+                var layer: LayerBase?
+                COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Select Skin") {
+                    layer = COLayerManager.shared.createLayer(for: variant, name: "Skin", type: .adjustment)
+                    layer?.mask = mask
+                }
                 completion(layer)
             }
         }
