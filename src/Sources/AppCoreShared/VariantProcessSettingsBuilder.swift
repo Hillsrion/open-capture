@@ -29,13 +29,13 @@ public enum VariantProcessSettingsBuilder {
         settings.dehazeAmount = source.float("ZDEHAZE_AMOUNT")
         settings.dehazeShadowHue = source.float("ZDEHAZE_SHADOW_HUE")
 
-        settings.sharpening.amount = source.float("ZSHARP_AMOUNT")
-        settings.sharpening.radius = source.float("ZSHARP_RADIUS")
-        settings.sharpening.threshold = source.float("ZSHARP_THRESHOLD")
+        settings.sharpening.amount = source.float("ZSHARP_AMOUNT", default: 100)
+        settings.sharpening.radius = source.float("ZSHARP_RADIUS", default: 0.8)
+        settings.sharpening.threshold = source.float("ZSHARP_THRESHOLD", default: 1)
         settings.sharpening.haloControl = source.float("ZSHARP_HALO")
-        settings.noiseReduction.luminance = source.float("ZNR_LUMINANCE")
-        settings.noiseReduction.details = source.float("ZNR_DETAILS")
-        settings.noiseReduction.color = source.float("ZNR_COLOR")
+        settings.noiseReduction.luminance = source.float("ZNR_LUMINANCE", default: 50)
+        settings.noiseReduction.details = source.float("ZNR_DETAILS", default: 50)
+        settings.noiseReduction.color = source.float("ZNR_COLOR", default: 50)
         settings.noiseReduction.singlePixel = source.float("ZNR_SINGLE_PIXEL")
 
         settings.lensCorrection.distortion = source.float("ZLENS_DISTORTION")
@@ -85,7 +85,10 @@ public enum VariantProcessSettingsBuilder {
         settings.negativeFilm.isEnabled = source.bool("ZNEGATIVE_FILM_ENABLED")
         settings.negativeFilm.filmType = source.int32("ZNEGATIVE_FILM_TYPE")
         settings.filmGrain.amount = source.float("ZFILM_GRAIN_AMOUNT")
-        settings.filmGrain.size = source.float("ZFILM_GRAIN_SIZE")
+        settings.filmGrain.size = source.float(
+            "ZFILM_GRAIN_DENSITY",
+            default: source.float("ZFILM_GRAIN_SIZE", default: 50)
+        )
         settings.filmGrain.granularity = source.float("ZFILM_GRAIN_GRANULARITY")
         settings.filmGrain.type = source.int32("ZFILM_GRAIN_TYPE")
         settings.inputProfileID = source.string("ZICC_PROFILE")

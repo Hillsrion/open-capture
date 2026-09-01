@@ -19,6 +19,10 @@ public struct SpotItem: Identifiable, Codable {
     }
 }
 
+extension Notification.Name {
+    static let COVariantProcessSettingsDidChange = Notification.Name("COVariantProcessSettingsDidChange")
+}
+
 // Composition State (UI-204)
 public struct GuideItem: Identifiable, Codable {
     public let id: UUID
@@ -581,6 +585,14 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             observe($sharpRadius.map { _ in }.eraseToAnyPublisher()),
             observe($sharpThreshold.map { _ in }.eraseToAnyPublisher()),
             observe($sharpHalo.map { _ in }.eraseToAnyPublisher()),
+            observe($iccProfile.map { _ in }.eraseToAnyPublisher()),
+            observe($toneCurve.map { _ in }.eraseToAnyPublisher()),
+            observe($flipHorizontal.map { _ in }.eraseToAnyPublisher()),
+            observe($flipVertical.map { _ in }.eraseToAnyPublisher()),
+            observe($filmGrainAmount.map { _ in }.eraseToAnyPublisher()),
+            observe($filmGrainDensity.map { _ in }.eraseToAnyPublisher()),
+            observe($filmGrainGranularity.map { _ in }.eraseToAnyPublisher()),
+            observe($filmGrainType.map { _ in }.eraseToAnyPublisher()),
             observe($stackCOStyles.map { _ in }.eraseToAnyPublisher()),
             observe($blackAndWhiteEnabled.map { _ in }.eraseToAnyPublisher()),
             observe($bwRed.map { _ in }.eraseToAnyPublisher()),
@@ -927,74 +939,14 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     /// Converts the current UI adjustment state into a low-level IC_ProcessSettings object.
     /// This is the "Bridge" between the UI and the RAW rendering engine.
     public func toProcessSettings() -> IC_ProcessSettings {
-        var settings = IC_ProcessSettings()
-        
-        // Global Adjustments
-        settings.exposure = self.exposure
-        settings.contrast = self.contrast
-        settings.brightness = self.brightness
-        settings.saturation = self.saturation
-        settings.kelvin = self.kelvin
-        settings.tint = self.tint
-        settings.highlight = self.highlights
-        settings.shadow = self.shadows
-        settings.white = self.whites
-        settings.black = self.blacks
-        
-        // Color Balance (IMG-004)
-        settings.colorBalance = ColorBalanceStorage.settings(from: currentVariant?.mcVariant)
-        
-        // Geometry
-        settings.keystone.vertical = Float(self.keystoneVertical)
-        settings.keystone.horizontal = Float(self.keystoneHorizontal)
-        settings.flipHorizontal = self.flipHorizontal
-        settings.flipVertical = self.flipVertical
-        
-        // Color management
-        settings.outputProfileID = self.iccProfile
-        settings.toneCurveID = self.toneCurve
-        
-        // Black & White (UI-202)
-        settings.blackAndWhite.enabled = self.blackAndWhiteEnabled
-        settings.blackAndWhite.red = Float(self.bwRed)
-        settings.blackAndWhite.orange = Float(self.bwOrange)
-        settings.blackAndWhite.yellow = Float(self.bwYellow)
-        settings.blackAndWhite.green = Float(self.bwGreen)
-        settings.blackAndWhite.blue = Float(self.bwBlue)
-        settings.blackAndWhite.magenta = Float(self.bwMagenta)
-        settings.blackAndWhite.splitToneHighlightHue = Float(self.bwSplitToneHighlightHue)
-        settings.blackAndWhite.splitToneHighlightSaturation = Float(self.bwSplitToneHighlightSaturation)
-        settings.blackAndWhite.splitToneShadowHue = Float(self.bwSplitToneShadowHue)
-        settings.blackAndWhite.splitToneShadowSaturation = Float(self.bwSplitToneShadowSaturation)
-        
-        // Details
-        settings.sharpeningAmount = 100.0 // Default
-        settings.denoise.amount = 50.0 // Default
-        
-        // Layers (Local Adjustments)
-        if let variant = currentVariant {
-            for (index, layer) in variant.layers.enumerated() {
-                if index < 16 {
-                    var localCfg = IC_LocalAdjustCfg(layerId: UInt32(index))
-                    localCfg.opacity = Float(layer.opacity / 100.0)
-                    localCfg.isVisible = true // In original, checked via ZVISIBLE
-                    localCfg.maskData = layer.mask // NEW: Pass the AI mask
-                    
-                    if let mcLayer = layer.mcLayer {
-                        localCfg.settings.exposure = (mcLayer.objectForKey("ZEXPOSURE") as? Float) ?? 0.0
-                        localCfg.settings.contrast = (mcLayer.objectForKey("ZCONTRAST") as? Float) ?? 0.0
-                        localCfg.settings.brightness = (mcLayer.objectForKey("ZBRIGHTNESS") as? Float) ?? 0.0
-                        localCfg.settings.saturation = (mcLayer.objectForKey("ZSATURATION") as? Float) ?? 0.0
-                        localCfg.settings.clarity.amount = (mcLayer.objectForKey("ZCLARITY_AMOUNT") as? Float) ?? 0.0
-                        localCfg.settings.clarity.structureAmount = (mcLayer.objectForKey("ZSTRUCTURE_AMOUNT") as? Float) ?? 0.0
-                        localCfg.settings.clarity.clarityMethod = Int32((mcLayer.objectForKey("ZCLARITY_METHOD") as? Int) ?? 0)
-                    }
-                    
-                    settings.localAdjustments[index] = localCfg
-                }
-            }
+        guard let currentVariant else { return IC_ProcessSettings() }
+        var settings = VariantProcessSettingsBuilder.makeSettings(for: currentVariant)
+        settings.isSoftProofingEnabled = isSoftProofingEnabled
+        settings.proofingProfileID = proofingProfileID
+        settings.showGamutWarning = showGamutWarning
+        if isSoftProofingEnabled {
+            settings.outputProfileID = proofingProfileID
         }
-        
         return settings
     }
     
@@ -1132,6 +1084,18 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         updateIfChanged(&sharpRadius, getDouble("ZSHARP_RADIUS", 0.8))
         updateIfChanged(&sharpThreshold, getDouble("ZSHARP_THRESHOLD", 1.0))
         updateIfChanged(&sharpHalo, getDouble("ZSHARP_HALO", 0.0))
+
+        updateIfChanged(&iccProfile, (mc.objectForKey("ZICC_PROFILE") as? String) ?? "Generic RGB")
+        updateIfChanged(&toneCurve, (mc.objectForKey("ZTONE_CURVE") as? String) ?? "Auto")
+        updateIfChanged(&flipHorizontal, (mc.objectForKey("ZFLIP_HORIZONTAL") as? Bool) ?? false)
+        updateIfChanged(&flipVertical, (mc.objectForKey("ZFLIP_VERTICAL") as? Bool) ?? false)
+        updateIfChanged(&negativeFilmEnabled, (mc.objectForKey("ZNEGATIVE_FILM_ENABLED") as? Bool) ?? false)
+        updateIfChanged(&negativeFilmType, Int(getDouble("ZNEGATIVE_FILM_TYPE", 0)))
+        updateIfChanged(&filmGrainAmount, getDouble("ZFILM_GRAIN_AMOUNT", 0))
+        updateIfChanged(&filmGrainDensity, getDouble("ZFILM_GRAIN_DENSITY", 50))
+        updateIfChanged(&filmGrainGranularity, getDouble("ZFILM_GRAIN_GRANULARITY", 50))
+        let storedFilmGrainType = Int32(getDouble("ZFILM_GRAIN_TYPE", 0))
+        updateIfChanged(&filmGrainType, IC_FilmGrainType(rawValue: storedFilmGrainType) ?? .fine)
         
         // Levels (RGB)
         updateIfChanged(&levelsBlackPointRGB, getFloat("ZLEVELS_BLACK_RGB", 0.0))
@@ -1383,6 +1347,17 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         mc.setObject(lccLightFalloffAmount, forKey: "ZLCC_LIGHTFALLOFF_AMOUNT")
         mc.setObject(lccDustRemovalEnabled, forKey: "ZLCC_DUSTREMOVAL_ENABLED")
         mc.setObject(lccUniformityEnabled, forKey: "ZLCC_UNIFORMITY_ENABLED")
+
+        mc.setObject(iccProfile, forKey: "ZICC_PROFILE")
+        mc.setObject(toneCurve, forKey: "ZTONE_CURVE")
+        mc.setObject(flipHorizontal, forKey: "ZFLIP_HORIZONTAL")
+        mc.setObject(flipVertical, forKey: "ZFLIP_VERTICAL")
+        mc.setObject(negativeFilmEnabled, forKey: "ZNEGATIVE_FILM_ENABLED")
+        mc.setObject(negativeFilmType, forKey: "ZNEGATIVE_FILM_TYPE")
+        mc.setObject(filmGrainAmount, forKey: "ZFILM_GRAIN_AMOUNT")
+        mc.setObject(filmGrainDensity, forKey: "ZFILM_GRAIN_DENSITY")
+        mc.setObject(filmGrainGranularity, forKey: "ZFILM_GRAIN_GRANULARITY")
+        mc.setObject(filmGrainType.rawValue, forKey: "ZFILM_GRAIN_TYPE")
         
         mc.setObject(keystoneTiltX, forKey: "ZKEYSTONE_TILTX")
         mc.setObject(keystoneTiltY, forKey: "ZKEYSTONE_TILTY")
@@ -1483,105 +1458,15 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         mc.setObject(rating, forKey: "ZRATING")
         mc.setObject(colorTag.rawValue, forKey: "ZCOLOR_TAG")
         
-        // 3. Map to ImageCore settings
-        var settings = IC_ProcessSettings()
-        settings.exposure = self.exposure
-        settings.contrast = self.contrast
-        settings.brightness = self.brightness
-        settings.saturation = self.saturation
-        settings.highlight = self.highlights
-        settings.shadow = self.shadows
-        settings.white = self.whites
-        settings.black = self.blacks
-        settings.whiteBalanceTemperature = Double(kelvin)
-        settings.whiteBalanceTint = Double(tint)
-        settings.colorBalance = ColorBalanceStorage.settings(from: mc)
-        
-        settings.lensCorrection.distortion = Float(lensDistortion)
-        settings.lensCorrection.lightFalloff = Float(lensLightFalloff)
-        settings.lensCorrection.sharpnessFalloff = Float(lensSharpnessFalloff)
-        settings.lensCorrection.chromaticAberration = chromaticAberration
-        settings.lensCorrection.diffraction = diffraction
-        settings.lensCorrection.lccProfileUUID = lccProfileUUID
-        settings.lensCorrection.lccLightFalloffEnabled = lccLightFalloffEnabled
-        settings.lensCorrection.lccLightFalloffAmount = Float(lccLightFalloffAmount)
-        settings.lensCorrection.lccDustRemovalEnabled = lccDustRemovalEnabled
-        settings.lensCorrection.lccUniformityEnabled = lccUniformityEnabled
-        
-        settings.noiseReduction.luminance = Float(nrLuminance)
-        settings.noiseReduction.details = Float(nrDetails)
-        settings.noiseReduction.color = Float(nrColor)
-        settings.noiseReduction.singlePixel = Float(nrSinglePixel)
-        
-        settings.sharpening.amount = Float(sharpAmount)
-        settings.sharpening.radius = Float(sharpRadius)
-        settings.sharpening.threshold = Float(sharpThreshold)
-        settings.sharpening.haloControl = Float(sharpHalo)
-        
-        settings.geometry.cropRect = self.cropRect
-        settings.geometry.rotation = self.rotationAngle
-        settings.geometry.keystoneTiltX = Float(keystoneTiltX)
-        settings.geometry.keystoneTiltY = Float(keystoneTiltY)
-        settings.geometry.keystoneAmount = Float(keystoneAmount)
-        settings.geometry.keystoneAspect = Float(keystoneAspect)
-        settings.geometry.keystoneSkew = Float(keystoneSkew)
-        settings.geometry.keystoneFocalLength = Float(keystoneFocalLength)
-        
-        // Map all 4 levels channels
-        settings.levels.levelsRGB = mapLevels(black: levelsBlackPointRGB, white: levelsWhitePointRGB, midtone: levelsMidtoneRGB, tBlack: levelsTargetBlackRGB, tWhite: levelsTargetWhiteRGB)
-        settings.levels.levelsR = mapLevels(black: levelsBlackPointR, white: levelsWhitePointR, midtone: levelsMidtoneR, tBlack: levelsTargetBlackR, tWhite: levelsTargetWhiteR)
-        settings.levels.levelsG = mapLevels(black: levelsBlackPointG, white: levelsWhitePointG, midtone: levelsMidtoneG, tBlack: levelsTargetBlackG, tWhite: levelsTargetWhiteG)
-        settings.levels.levelsB = mapLevels(black: levelsBlackPointB, white: levelsWhitePointB, midtone: levelsMidtoneB, tBlack: levelsTargetBlackB, tWhite: levelsTargetWhiteB)
-        
-        // Map all 5 curves
-        settings.gradationCurves.curveX = mapCurve(curvesPointsRGB)
-        settings.gradationCurves.curveL = mapCurve(curvesPointsLuma)
-        settings.gradationCurves.curveR = mapCurve(curvesPointsRed)
-        settings.gradationCurves.curveG = mapCurve(curvesPointsGreen)
-        settings.gradationCurves.curveB = mapCurve(curvesPointsBlue)
-        
-        settings.clarity.amount = clarityAmount
-        settings.clarity.structureAmount = structureAmount
-        settings.clarity.clarityMethod = Int32(clarityMethod)
-        
-        settings.colorCorrectionList.count = UInt32(colorCorrections.count)
-        for (index, cc) in colorCorrections.enumerated() {
-            if index < 35 {
-                settings.colorCorrectionList.corrections[index] = cc
-            }
-        }
-        
-        // Soft Proofing
-        settings.isSoftProofingEnabled = isSoftProofingEnabled
-        settings.proofingProfileID = proofingProfileID
-        settings.showGamutWarning = showGamutWarning
-        
-        // 4. Map Local Adjustments (Layers)
-        for (index, layer) in variant.layers.enumerated() where layer.type != .background {
-            var localCfg = IC_LocalAdjustCfg(layerId: UInt32(index))
-            localCfg.opacity = Float(layer.opacity / 100.0)
-            localCfg.isVisible = true
-            
-            localCfg.settings.exposure = (layer.mcLayer?.objectForKey("ZEXPOSURE") as? Float) ?? 0.0
-            localCfg.settings.contrast = (layer.mcLayer?.objectForKey("ZCONTRAST") as? Float) ?? 0.0
-            localCfg.settings.brightness = (layer.mcLayer?.objectForKey("ZBRIGHTNESS") as? Float) ?? 0.0
-            localCfg.settings.saturation = (layer.mcLayer?.objectForKey("ZSATURATION") as? Float) ?? 0.0
-            localCfg.settings.clarity.amount = (layer.mcLayer?.objectForKey("ZCLARITY_AMOUNT") as? Float) ?? 0.0
-            localCfg.settings.clarity.structureAmount = (layer.mcLayer?.objectForKey("ZSTRUCTURE_AMOUNT") as? Float) ?? 0.0
-            localCfg.settings.clarity.clarityMethod = Int32((layer.mcLayer?.objectForKey("ZCLARITY_METHOD") as? Int) ?? 0)
-            
-            if index < 16 {
-                settings.localAdjustments[index] = localCfg
-            }
-        }
-        
-        // 5. Trigger pipeline execution (Simulation)
+        let settings = toProcessSettings()
         if let image = variant.image {
-            _ = ImageCorePipeline(mode: .cpu_simd)
-            // Note: In a real app, we'd render to a persistent preview buffer
-            // For now, we simulate the trigger.
-            print("[Adjustment] Triggering render for \(variant.variantUUID) at path \(image.path) with exposure: \(settings.exposure)")
+            print("[Adjustment] Invalidating render for \(variant.variantUUID) at \(image.path) with exposure: \(settings.exposure)")
         }
+
+        NotificationCenter.default.post(
+            name: .COVariantProcessSettingsDidChange,
+            object: variant
+        )
 
         print("[Adjustment] Committing changes for \(variant.variantUUID)")
         

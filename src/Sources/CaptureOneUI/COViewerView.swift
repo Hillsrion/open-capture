@@ -24,6 +24,7 @@ public struct COViewerView: View {
     @State private var sourceImage: NSImage?
     @State private var maskImage: NSImage?
     @State private var lastLoadedURL: URL? = nil
+    @State private var renderGeneration: UInt64 = 0
     
     @State private var dragStartOrigin: CGPoint? = nil
     @State private var activeCropZone: CropRectHitboxCalculator.InteractionZone = .none
@@ -75,6 +76,11 @@ public struct COViewerView: View {
         .onReceive(adjustmentController.$showMaskOverlay) { _ in updateMaskPreview() }
         .onReceive(adjustmentController.$currentVariant) { _ in updateMaskPreview() }
         .onReceive(adjustmentController.$maskOverlayVersion) { _ in updateMaskPreview() }
+        .onReceive(NotificationCenter.default.publisher(for: .COVariantProcessSettingsDidChange)) { notification in
+            guard let changedVariant = notification.object as? VariantBase,
+                  changedVariant.variantUUID == adjustmentController.currentVariant?.variantUUID else { return }
+            requestCoalescedRender(forceQuality: nil)
+        }
         .onReceive(adjustmentController.objectWillChange) { _ in
             DispatchQueue.main.async {
                 requestCoalescedRender(forceQuality: nil)
@@ -542,69 +548,90 @@ public struct COViewerView: View {
 
     private func requestCoalescedRender(forceQuality: IC_ProcessQuality?) {
         guard let image = image else {
+            renderGeneration &+= 1
             renderedImage = nil; renderedCIImage = nil; sourceImage = nil; lastLoadedURL = nil; return
         }
+        renderGeneration &+= 1
+        let generation = renderGeneration
         let url = URL(fileURLWithPath: image.path)
         let imagePath = image.path
         let viewport = adjustmentController.viewportRect
+        let settings = adjustmentController.toProcessSettings()
         let isInteracting = dragStartOrigin != nil
             || activeCropZone != .none
             || (commands.selectedCursorToolID.contains("Draw") && adjustmentController.currentLinearGradient != nil)
             || (adjustmentController.isInteracting == true)
         
-        let renderBlock: (IC_ProcessQuality) -> Void = { quality in
+        let renderBlock: (IC_ProcessSettings, IC_ProcessQuality) -> Void = { settings, quality in
             self.performRender(url: url,
                                imagePath: imagePath,
+                               settings: settings,
                                quality: quality,
-                               viewport: viewport)
+                               viewport: viewport,
+                               generation: generation)
         }
         
         if let forced = forceQuality {
-            renderBlock(forced)
+            renderBlock(settings, forced)
         } else {
-            renderCoalescer.submit(settings: IC_ProcessSettings(),
+            renderCoalescer.submit(settings: settings,
                                    viewport: viewport,
                                    isInteracting: isInteracting,
-                                   render: { _, quality in renderBlock(quality) })
+                                   render: renderBlock)
         }
     }
     
     private func performRender(url: URL,
                                imagePath: String,
+                               settings: IC_ProcessSettings,
                                quality: IC_ProcessQuality,
-                               viewport: CGRect) {
+                               viewport: CGRect,
+                               generation: UInt64) {
+        guard generation == renderGeneration else { return }
         let isLiveDrag = quality == .display
         let supportsMetal = COMTRView.supportsMetal
         
         if sourceImage == nil || lastLoadedURL != url {
             ThumbnailManager.shared.requestThumbnail(for: imagePath, size: CGSize(width: 2000, height: 2000)) { thumb in
+                guard generation == self.renderGeneration else { return }
                 guard let thumb = thumb else {
                     self.sourceImage = nil; self.renderedImage = nil; self.renderedCIImage = nil; return
                 }
                 self.sourceImage = thumb
                 self.lastLoadedURL = url
                 
-                let currentSettings = self.adjustmentController.toProcessSettings()
                 if let developedCIImage = RawImageEngine.shared.developImage(at: url,
-                                                                             with: currentSettings,
+                                                                             with: settings,
                                                                              isLiveDrag: isLiveDrag,
                                                                              viewport: viewport) {
                     if supportsMetal {
-                        DispatchQueue.main.async { self.renderedCIImage = developedCIImage; self.renderedImage = nil }
+                        DispatchQueue.main.async {
+                            guard generation == self.renderGeneration else { return }
+                            self.renderedCIImage = developedCIImage
+                            self.renderedImage = nil
+                        }
                     } else {
                         // Use static context for consistent rendering
                         let fallback = COViewerView.sharedContext.createCGImage(developedCIImage, from: developedCIImage.extent).map { NSImage(cgImage: $0, size: developedCIImage.extent.size) }
-                        DispatchQueue.main.async { self.renderedImage = fallback ?? thumb; self.renderedCIImage = nil }
+                        DispatchQueue.main.async {
+                            guard generation == self.renderGeneration else { return }
+                            self.renderedImage = fallback ?? thumb
+                            self.renderedCIImage = nil
+                        }
                     }
                 } else {
-                    DispatchQueue.main.async { self.renderedImage = thumb; self.renderedCIImage = nil }
+                    DispatchQueue.main.async {
+                        guard generation == self.renderGeneration else { return }
+                        self.renderedImage = thumb
+                        self.renderedCIImage = nil
+                    }
                 }
             }
         } else {
             DispatchQueue.main.async {
-                let currentSettings = self.adjustmentController.toProcessSettings()
+                guard generation == self.renderGeneration else { return }
                 if let developedCIImage = RawImageEngine.shared.developImage(at: url,
-                                                                             with: currentSettings,
+                                                                             with: settings,
                                                                              isLiveDrag: isLiveDrag,
                                                                              viewport: viewport) {
                     if supportsMetal {
