@@ -285,11 +285,13 @@ public struct COViewerView: View {
                     }
                 } else if tool == "DrawMask" || tool == "EraseMask" {
                     if let img = image {
+                        let eventPressure = Float(NSApp.currentEvent?.pressure ?? 0)
+                        let pressure = eventPressure > 0 ? eventPressure : 1
                         if dragStartOrigin == nil {
                             dragStartOrigin = gesture.startLocation
-                            COStandardBrushController.shared.handleMouseDown(at: gesture.startLocation, in: img, canvasSize: size, mode: tool == "DrawMask" ? .draw : .erase)
+                            COStandardBrushController.shared.handleMouseDown(at: gesture.startLocation, in: img, canvasSize: size, mode: tool == "DrawMask" ? .draw : .erase, pressure: pressure)
                         } else {
-                            COStandardBrushController.shared.handleMouseDrag(at: gesture.location, in: img, canvasSize: size, mode: tool == "DrawMask" ? .draw : .erase)
+                            COStandardBrushController.shared.handleMouseDrag(at: gesture.location, in: img, canvasSize: size, mode: tool == "DrawMask" ? .draw : .erase, pressure: pressure)
                         }
                     }
                 } else if tool == "Heal" || tool == "Clone" {

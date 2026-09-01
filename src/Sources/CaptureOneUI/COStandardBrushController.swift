@@ -8,10 +8,20 @@ public class COStandardBrushController: ObservableObject {
     public static let shared = COStandardBrushController()
 
     private weak var strokeVariant: VariantBase?
+    private var strokeInitialMask: [Float]?
+    private var strokeLayerID: String?
+    private var lastCanvasPoint: CGPoint?
+    private var strokeDidChange = false
     
     private init() {}
     
-    public func handleMouseDown(at point: CGPoint, in image: ImageBase, canvasSize: CGSize, mode: BrushMode) {
+    public func handleMouseDown(
+        at point: CGPoint,
+        in image: ImageBase,
+        canvasSize: CGSize,
+        mode: BrushMode,
+        pressure: Float = 1
+    ) {
         guard let variant = AdjustmentToolController.shared.currentVariant else { return }
         finishOpenStrokeIfNeeded()
         COUndoRedoManager.shared.beginGrouping(
@@ -29,23 +39,47 @@ public class COStandardBrushController: ObservableObject {
         }
         
         beginMaskOverlayIfNeeded()
-        applyBrush(at: point, canvasSize: canvasSize, mode: mode, layer: layer, variant: variant)
+        applyBrush(
+            at: point,
+            image: image,
+            canvasSize: canvasSize,
+            mode: mode,
+            pressure: pressure,
+            layer: layer,
+            variant: variant
+        )
         print("[Brush] Mouse Down at \(point) in mode \(mode)")
     }
     
-    public func handleMouseDrag(at point: CGPoint, in image: ImageBase, canvasSize: CGSize, mode: BrushMode) {
+    public func handleMouseDrag(
+        at point: CGPoint,
+        in image: ImageBase,
+        canvasSize: CGSize,
+        mode: BrushMode,
+        pressure: Float = 1
+    ) {
         guard let variant = strokeVariant ?? AdjustmentToolController.shared.currentVariant else { return }
         guard let layer = variant.activeLayer else { return }
-        applyBrush(at: point, canvasSize: canvasSize, mode: mode, layer: layer, variant: variant)
+        applyBrush(
+            at: point,
+            image: image,
+            canvasSize: canvasSize,
+            mode: mode,
+            pressure: pressure,
+            layer: layer,
+            variant: variant
+        )
     }
     
     public func handleMouseUp(to variant: VariantBase) {
         let targetVariant = strokeVariant ?? variant
         print("[Brush] Mouse Up")
         endMaskOverlayIfNeeded()
-        targetVariant.isModified = true
-        AdjustmentToolController.shared.notifyMaskUpdated()
-        AdjustmentToolController.shared.refreshToolValues()
+        if strokeDidChange {
+            targetVariant.isModified = true
+            AdjustmentToolController.shared.notifyMaskUpdated()
+            AdjustmentToolController.shared.refreshToolValues()
+        }
         finishOpenStrokeIfNeeded()
     }
     
@@ -72,13 +106,21 @@ public class COStandardBrushController: ObservableObject {
         guard let strokeVariant else { return }
         COUndoRedoManager.shared.endGrouping(for: strokeVariant)
         self.strokeVariant = nil
+        strokeInitialMask = nil
+        strokeLayerID = nil
+        lastCanvasPoint = nil
+        strokeDidChange = false
     }
     
-    private func applyBrush(at point: CGPoint,
-                            canvasSize: CGSize,
-                            mode: BrushMode,
-                            layer: LayerBase,
-                            variant: VariantBase) {
+    private func applyBrush(
+        at point: CGPoint,
+        image: ImageBase,
+        canvasSize: CGSize,
+        mode: BrushMode,
+        pressure: Float,
+        layer: LayerBase,
+        variant: VariantBase
+    ) {
         guard canvasSize.width > 0, canvasSize.height > 0 else { return }
         let manager = BrushSettingsManager.shared
         let settings = (mode == .draw) ? manager.drawBrushSettings : manager.eraseBrushSettings
@@ -88,47 +130,187 @@ public class COStandardBrushController: ObservableObject {
         let height = dimensions.height
         guard width > 0, height > 0 else { return }
         
-        let normalizedX = max(0.0, min(1.0, point.x / canvasSize.width))
-        let normalizedY = max(0.0, min(1.0, point.y / canvasSize.height))
-        let centerX = Int(normalizedX * CGFloat(width - 1))
-        let centerY = Int(normalizedY * CGFloat(height - 1))
-        
-        let maxCanvas = max(canvasSize.width, canvasSize.height)
-        let diameter = CGFloat(settings.size)
-        let radiusX = max(1, Int((diameter / maxCanvas) * CGFloat(width) * 0.5))
-        let radiusY = max(1, Int((diameter / maxCanvas) * CGFloat(height) * 0.5))
-        let strength = max(0.05, min(1.0, settings.opacity / 100.0))
-        
         var mask = layer.mask ?? [Float](repeating: 0.0, count: width * height)
         if mask.count != width * height {
             mask = [Float](repeating: 0.0, count: width * height)
         }
-        
-        // TODO: Replace with full-resolution GPU brush with hardness/flow/pressure + crop/rotation mapping.
-        let minX = max(0, centerX - radiusX)
-        let maxX = min(width - 1, centerX + radiusX)
-        let minY = max(0, centerY - radiusY)
-        let maxY = min(height - 1, centerY + radiusY)
-        
-        for y in minY...maxY {
-            for x in minX...maxX {
-                let dx = Float(x - centerX) / Float(radiusX)
-                let dy = Float(y - centerY) / Float(radiusY)
-                if dx * dx + dy * dy > 1 { continue }
-                let index = y * width + x
-                switch mode {
-                case .draw:
-                    mask[index] = min(1.0, mask[index] + strength)
-                case .erase:
-                    mask[index] = max(0.0, mask[index] - strength)
-                }
-            }
+
+        if strokeLayerID != layer.id || strokeInitialMask?.count != mask.count {
+            strokeLayerID = layer.id
+            strokeInitialMask = mask
+            lastCanvasPoint = nil
         }
+        let initialMask = strokeInitialMask ?? mask
+        let effectivePressure = settings.penPressureEnabled
+            ? max(0.05, min(1, pressure))
+            : 1
+        let diameter = max(1, CGFloat(settings.size) * CGFloat(effectivePressure))
+        let spacing = max(1, diameter * 0.2)
+        let samples = interpolatedPoints(from: lastCanvasPoint, to: point, spacing: spacing)
+        let display = displayGeometry(for: image, canvasSize: canvasSize)
+        var didApply = false
+
+        for sample in samples {
+            guard let normalized = normalizedImagePoint(
+                from: sample,
+                display: display,
+                canvasSize: canvasSize,
+                variant: variant
+            ) else { continue }
+            didApply = stamp(
+                normalizedPoint: normalized,
+                display: display,
+                diameter: diameter,
+                pressure: effectivePressure,
+                settings: settings,
+                mode: mode,
+                width: width,
+                height: height,
+                initialMask: initialMask,
+                mask: &mask
+            ) || didApply
+        }
+        lastCanvasPoint = point
+        guard didApply else { return }
+        strokeDidChange = true
         
         layer.setMask(mask, width: width, height: height)
         layer.objectWillChange.send()
         variant.isModified = true
         AdjustmentToolController.shared.notifyMaskUpdated()
+    }
+
+    private struct DisplayGeometry {
+        let rect: CGRect
+        let zoom: CGFloat
+        let offset: CGPoint
+    }
+
+    private func displayGeometry(for image: ImageBase, canvasSize: CGSize) -> DisplayGeometry {
+        let imageSize = image.size.width > 0 && image.size.height > 0 ? image.size : canvasSize
+        let fitScale = min(canvasSize.width / imageSize.width, canvasSize.height / imageSize.height)
+        let fittedSize = CGSize(width: imageSize.width * fitScale, height: imageSize.height * fitScale)
+        let rect = CGRect(
+            x: (canvasSize.width - fittedSize.width) * 0.5,
+            y: (canvasSize.height - fittedSize.height) * 0.5,
+            width: fittedSize.width,
+            height: fittedSize.height
+        )
+        let controller = AdjustmentToolController.shared
+        let zoom = max(0.01, CGFloat(controller.zoomLevel))
+        let viewport = controller.viewportRect
+        return DisplayGeometry(
+            rect: rect,
+            zoom: zoom,
+            offset: CGPoint(
+                x: (0.5 - (viewport.origin.x + viewport.width / 2)) * canvasSize.width * zoom,
+                y: (0.5 - (viewport.origin.y + viewport.height / 2)) * canvasSize.height * zoom
+            )
+        )
+    }
+
+    private func normalizedImagePoint(
+        from canvasPoint: CGPoint,
+        display: DisplayGeometry,
+        canvasSize: CGSize,
+        variant: VariantBase
+    ) -> CGPoint? {
+        let center = CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5)
+        let unscaled = CGPoint(
+            x: center.x + (canvasPoint.x - display.offset.x - center.x) / display.zoom,
+            y: center.y + (canvasPoint.y - display.offset.y - center.y) / display.zoom
+        )
+        guard display.rect.contains(unscaled), display.rect.width > 0, display.rect.height > 0 else {
+            return nil
+        }
+        var normalized = CGPoint(
+            x: (unscaled.x - display.rect.minX) / display.rect.width,
+            y: (unscaled.y - display.rect.minY) / display.rect.height
+        )
+        if variant.mcVariant?.objectForKey("ZFLIP_HORIZONTAL") as? Bool == true {
+            normalized.x = 1 - normalized.x
+        }
+        if variant.mcVariant?.objectForKey("ZFLIP_VERTICAL") as? Bool == true {
+            normalized.y = 1 - normalized.y
+        }
+        // TODO(original parity): once GeometryOperation renders crop and arbitrary
+        // rotation, apply the same inverse transform here. Mapping it before the
+        // viewer renders that geometry would currently move strokes off the image.
+        return normalized
+    }
+
+    private func interpolatedPoints(from start: CGPoint?, to end: CGPoint, spacing: CGFloat) -> [CGPoint] {
+        guard let start else { return [end] }
+        let distance = hypot(end.x - start.x, end.y - start.y)
+        let count = max(1, Int(ceil(distance / spacing)))
+        return (1...count).map { index in
+            let progress = CGFloat(index) / CGFloat(count)
+            return CGPoint(
+                x: start.x + (end.x - start.x) * progress,
+                y: start.y + (end.y - start.y) * progress
+            )
+        }
+    }
+
+    private func stamp(
+        normalizedPoint: CGPoint,
+        display: DisplayGeometry,
+        diameter: CGFloat,
+        pressure: Float,
+        settings: BrushSettings,
+        mode: BrushMode,
+        width: Int,
+        height: Int,
+        initialMask: [Float],
+        mask: inout [Float]
+    ) -> Bool {
+        let centerX = normalizedPoint.x * CGFloat(width - 1)
+        let centerY = normalizedPoint.y * CGFloat(height - 1)
+        let displayedWidth = max(1, display.rect.width * display.zoom)
+        let displayedHeight = max(1, display.rect.height * display.zoom)
+        let radiusX = max(0.5, diameter / displayedWidth * CGFloat(width) * 0.5)
+        let radiusY = max(0.5, diameter / displayedHeight * CGFloat(height) * 0.5)
+        let hardness = max(0, min(1, settings.hardness / 100))
+        let flow = max(0, min(1, settings.flow / 100)) * pressure
+        let opacity = max(0, min(1, settings.opacity / 100)) * pressure
+        guard flow > 0, opacity > 0 else { return false }
+        let minX = max(0, Int(floor(centerX - radiusX)))
+        let maxX = min(width - 1, Int(ceil(centerX + radiusX)))
+        let minY = max(0, Int(floor(centerY - radiusY)))
+        let maxY = min(height - 1, Int(ceil(centerY + radiusY)))
+
+        var didApply = false
+        for y in minY...maxY {
+            for x in minX...maxX {
+                let dx = Float((CGFloat(x) - centerX) / radiusX)
+                let dy = Float((CGFloat(y) - centerY) / radiusY)
+                let distance = sqrt(dx * dx + dy * dy)
+                guard distance <= 1 else { continue }
+                let falloff: Float
+                if hardness >= 0.999 || distance <= hardness {
+                    falloff = 1
+                } else {
+                    let edge = (distance - hardness) / max(0.001, 1 - hardness)
+                    falloff = 1 - edge * edge * (3 - 2 * edge)
+                }
+                let alpha = max(0, min(1, flow * falloff))
+                guard alpha > 0 else { continue }
+                let index = y * width + x
+                switch mode {
+                case .draw:
+                    let cap = initialMask[index] + (1 - initialMask[index]) * opacity
+                    mask[index] += (cap - mask[index]) * alpha
+                case .erase:
+                    let floorValue = initialMask[index] * (1 - opacity)
+                    mask[index] += (floorValue - mask[index]) * alpha
+                }
+                mask[index] = max(0, min(1, mask[index]))
+                didApply = true
+            }
+        }
+        // TODO(original parity): Auto Mask uses ImageCore's edge-aware color sampler;
+        // keep the flag preserved but do not fake that proprietary segmentation path.
+        return didApply
     }
     
     private func maskDimensions(
