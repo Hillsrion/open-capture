@@ -62,6 +62,14 @@ public struct AdjustmentsClipboardToolView: View {
                         get: { clipboardController.state.crop },
                         set: { clipboardController.state.crop = $0 }
                     )).font(.system(size: 11))
+                    Toggle("Metadata", isOn: Binding(
+                        get: { clipboardController.state.metadata },
+                        set: { clipboardController.state.metadata = $0 }
+                    )).font(.system(size: 11))
+                    Toggle("Annotations", isOn: Binding(
+                        get: { clipboardController.state.annotations },
+                        set: { clipboardController.state.annotations = $0 }
+                    )).font(.system(size: 11))
                 }
                 
                 HStack {

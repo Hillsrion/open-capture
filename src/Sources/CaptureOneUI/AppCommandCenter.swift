@@ -803,7 +803,7 @@ public final class AppCommandCenter: ObservableObject {
 
     public func applyCopiedAdjustments() {
         let clipboard = COAdjustmentsClipboardController.shared
-        guard let sourceVariant = clipboard.copiedVariant else {
+        guard let snapshot = clipboard.copiedSnapshot else {
             notice = AppNotice(
                 title: "Clipboard Empty",
                 message: "Copy adjustments before trying to apply them."
@@ -824,7 +824,7 @@ public final class AppCommandCenter: ObservableObject {
             return
         }
 
-        COAdjustmentApplicationService.shared.apply(from: sourceVariant, to: targets, state: clipboard.state)
+        COAdjustmentApplicationService.shared.apply(snapshot: snapshot, to: targets, state: clipboard.state)
         
         // Update the UI for the currently selected variant
         adjustmentController.refreshToolValues()

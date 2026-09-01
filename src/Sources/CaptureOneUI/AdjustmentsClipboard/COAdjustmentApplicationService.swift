@@ -1,44 +1,123 @@
 import Foundation
 import AppCoreShared
 
-public class COAdjustmentApplicationService {
+public final class COAdjustmentApplicationService {
     public static let shared = COAdjustmentApplicationService()
-    
+
     public init() {}
-    
-    public func apply(from sourceVariant: VariantBase, to targetVariants: [VariantBase], state: COToolCheckboxState) {
-        guard let sourceMc = sourceVariant.mcVariant else { return }
-        
+
+    /// Compatibility entry point for callers that have not yet adopted immutable clipboard payloads.
+    public func apply(
+        from sourceVariant: VariantBase,
+        to targetVariants: [VariantBase],
+        state: COToolCheckboxState
+    ) {
+        apply(
+            snapshot: COVariantHistorySnapshot(variant: sourceVariant),
+            to: targetVariants,
+            state: state
+        )
+    }
+
+    public func apply(
+        snapshot: COVariantHistorySnapshot,
+        to targetVariants: [VariantBase],
+        state: COToolCheckboxState
+    ) {
+        let selectedGlobalKeys = selectedKeys(for: state)
+
         for target in targetVariants {
-            guard let targetMc = target.mcVariant else { continue }
-            
-            // TODO: Capture One groups multi-tool apply per target in history, and also respects
-            // layer/metadata checkboxes. Extend this to include layers + metadata scopes.
             COUndoRedoManager.shared.performGrouped(for: target, actionName: "Apply Adjustments") {
-                if state.exposure {
-                    if let exp = sourceMc.objectForKey("ZEXPOSURE") { targetMc.setObject(exp, forKey: "ZEXPOSURE") }
-                    if let con = sourceMc.objectForKey("ZCONTRAST") { targetMc.setObject(con, forKey: "ZCONTRAST") }
-                    if let bri = sourceMc.objectForKey("ZBRIGHTNESS") { targetMc.setObject(bri, forKey: "ZBRIGHTNESS") }
+                if target.mcVariant == nil {
+                    target.mcVariant = MCVariant(dictionary: [:])
                 }
-                
-                if state.color {
-                    if let sat = sourceMc.objectForKey("ZSATURATION") { targetMc.setObject(sat, forKey: "ZSATURATION") }
-                    if let kel = sourceMc.objectForKey("ZKELVIN") { targetMc.setObject(kel, forKey: "ZKELVIN") }
-                    if let tin = sourceMc.objectForKey("ZTINT") { targetMc.setObject(tin, forKey: "ZTINT") }
+                guard let targetModel = target.mcVariant else { return }
+
+                apply(
+                    keys: selectedGlobalKeys,
+                    source: snapshot.properties,
+                    destination: targetModel
+                )
+
+                if state.layers {
+                    replaceLayers(on: target, with: snapshot)
+                } else if !selectedGlobalKeys.isEmpty,
+                          let sourceDefaultLayer = snapshot.modelLayerProperties(at: 0) {
+                    if targetModel.layers.isEmpty {
+                        targetModel.layers = [MCAdjLayer(dictionary: [:])]
+                    }
+                    apply(
+                        keys: selectedGlobalKeys,
+                        source: sourceDefaultLayer,
+                        destination: targetModel.layers[0]
+                    )
                 }
-                
-                if state.crop {
-                    if let cropX = sourceMc.objectForKey("ZCROP_X") { targetMc.setObject(cropX, forKey: "ZCROP_X") }
-                    if let cropY = sourceMc.objectForKey("ZCROP_Y") { targetMc.setObject(cropY, forKey: "ZCROP_Y") }
-                    if let cropW = sourceMc.objectForKey("ZCROP_W") { targetMc.setObject(cropW, forKey: "ZCROP_W") }
-                    if let cropH = sourceMc.objectForKey("ZCROP_H") { targetMc.setObject(cropH, forKey: "ZCROP_H") }
+
+                if state.annotations {
+                    target.annotations = snapshot.makeAnnotationsCopy()
                 }
-                
-                // Not mocking details and layers fully, but this represents the architecture.
-                
-                // Mark as modified
+
                 target.isModified = true
+                target.objectWillChange.send()
+            }
+
+            if state.metadata {
+                NotificationCenter.default.post(
+                    name: .DCVariantIPTCMetadataDidChange,
+                    object: target,
+                    userInfo: ["uuid": target.variantUUID]
+                )
             }
         }
+    }
+
+    private func selectedKeys(for state: COToolCheckboxState) -> Set<String> {
+        var keys: Set<String> = []
+        if state.exposure { keys.formUnion(COAdjustmentClipboardKeys.exposure) }
+        if state.color { keys.formUnion(COAdjustmentClipboardKeys.color) }
+        if state.details { keys.formUnion(COAdjustmentClipboardKeys.details) }
+        if state.crop { keys.formUnion(COAdjustmentClipboardKeys.crop) }
+        if state.metadata { keys.formUnion(COAdjustmentClipboardKeys.metadata) }
+        return keys
+    }
+
+    private func apply(
+        keys: Set<String>,
+        source: [String: Any],
+        destination: MCVariant
+    ) {
+        for key in keys {
+            destination.setObject(source[key], forKey: key)
+        }
+    }
+
+    private func apply(
+        keys: Set<String>,
+        source: [String: Any],
+        destination: MCAdjLayer
+    ) {
+        for key in keys {
+            destination.setObject(source[key], forKey: key)
+        }
+    }
+
+    private func replaceLayers(on target: VariantBase, with snapshot: COVariantHistorySnapshot) {
+        let sourceRuntimeLayers = snapshot.makeLayerCopies(
+            context: target.managedObjectContext,
+            regeneratingIdentifiers: true
+        )
+        let targetBackground = target.layers.first(where: { $0.type == .background })
+            ?? LayerBase(
+                uuid: UUID().uuidString,
+                name: "Background",
+                type: .background,
+                context: target.managedObjectContext
+            )
+        let copiedLocalLayers = sourceRuntimeLayers.filter { $0.type != .background }
+        target.layers = [targetBackground] + copiedLocalLayers
+        target.activeLayerIndex = copiedLocalLayers.isEmpty ? 0 : target.layers.count - 1
+
+        // Capture One clones mask/layer objects; database identities are never shared by targets.
+        target.mcVariant?.layers = snapshot.makeModelLayerCopies(regeneratingKeys: true)
     }
 }

@@ -9,6 +9,46 @@ public struct COVariantHistorySnapshot {
     fileprivate let isModified: Bool
     fileprivate let annotations: Data?
 
+    /// Recreates the persisted adjustment-layer graph captured with this snapshot.
+    public func makeModelLayerCopies(regeneratingKeys: Bool = false) -> [MCAdjLayer] {
+        modelLayers.map { snapshot in
+            let layer = MCAdjLayer(dictionary: snapshot.properties)
+            if regeneratingKeys, snapshot.layerKey != nil {
+                layer.layerKey = UUID().uuidString
+            } else {
+                layer.layerKey = snapshot.layerKey
+            }
+            return layer
+        }
+    }
+
+    /// Recreates detached runtime layers for clipboard/style application.
+    public func makeLayerCopies(
+        context: ObjectContext?,
+        regeneratingIdentifiers: Bool = false
+    ) -> [LayerBase] {
+        layers.map {
+            $0.makeLayer(
+                context: context,
+                uuid: regeneratingIdentifiers ? UUID().uuidString : nil
+            )
+        }
+    }
+
+    /// Returns a detached copy of a persisted layer's settings for selective clipboard groups.
+    public func modelLayerProperties(at index: Int) -> [String: Any]? {
+        guard modelLayers.indices.contains(index) else { return nil }
+        return modelLayers[index].properties
+    }
+
+    public func makeAnnotationsCopy() -> MCAnnotations {
+        guard let annotations,
+              let decoded = try? JSONDecoder().decode(MCAnnotations.self, from: annotations) else {
+            return MCAnnotations()
+        }
+        return decoded
+    }
+
     public init(variant: VariantBase) {
         properties = variant.mcVariant?.properties ?? [:]
         modelLayers = variant.mcVariant?.layers.map(ModelLayerSnapshot.init) ?? []
@@ -107,25 +147,44 @@ private struct LayerSnapshot {
         }
     }
 
-    func makeLayer(context: ObjectContext?) -> LayerBase {
+    func makeLayer(context: ObjectContext?, uuid replacementUUID: String? = nil) -> LayerBase {
+        let restoredUUID = replacementUUID ?? uuid
         let layer: LayerBase
         if magicBrushSettings != nil || magicEraserSettings != nil {
-            let magicLayer = VariantMagicBrushLayer(uuid: uuid, name: name, type: type, context: context)
+            let magicLayer = VariantMagicBrushLayer(
+                uuid: restoredUUID,
+                name: name,
+                type: type,
+                context: context
+            )
             magicBrushSettings?.apply(to: magicLayer.magicBrushSettings)
             magicEraserSettings?.apply(to: magicLayer.magicEraserSettings)
             layer = magicLayer
         } else {
-            layer = LayerBase(uuid: uuid, name: name, type: type, context: context)
+            layer = LayerBase(uuid: restoredUUID, name: name, type: type, context: context)
         }
         layer.opacity = opacity
         layer.isVisible = isVisible
         layer.mask = mask
-        layer.repairArrows = repairArrows.flatMap { try? JSONDecoder().decode([RepairArrow].self, from: $0) } ?? []
+        let restoredRepairArrows = repairArrows.flatMap {
+            try? JSONDecoder().decode([RepairArrow].self, from: $0)
+        } ?? []
+        layer.repairArrows = replacementUUID == nil
+            ? restoredRepairArrows
+            : restoredRepairArrows.map {
+                RepairArrow(
+                    source: $0.sourcePoint,
+                    destination: $0.destinationPoint,
+                    type: $0.type
+                )
+            }
         layer.linearGradient = linearGradient.flatMap { try? JSONDecoder().decode(LinearGradientMask.self, from: $0) }
         layer.radialGradient = radialGradient.flatMap { try? JSONDecoder().decode(RadialGradientMask.self, from: $0) }
         if let modelProperties {
             layer.mcLayer = MCAdjLayer(dictionary: modelProperties)
-            layer.mcLayer?.layerKey = modelLayerKey
+            layer.mcLayer?.layerKey = replacementUUID != nil && modelLayerKey != nil
+                ? UUID().uuidString
+                : modelLayerKey
         }
         return layer
     }
