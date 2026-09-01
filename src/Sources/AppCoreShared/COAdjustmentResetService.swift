@@ -16,23 +16,21 @@ public class COAdjustmentResetService {
     
     public func reset(_ variant: VariantBase, mode: ResetMode) {
         guard let mc = variant.mcVariant else { return }
-        
-        // Push state to undo manager BEFORE reset
-        COUndoRedoManager.shared.pushState(for: variant, actionName: "Reset")
-        
-        switch mode {
-        case .all:
-            resetAll(mc)
-        case .crop:
-            resetCrop(mc)
-        case .exceptGeometry:
-            resetExceptGeometry(mc)
-        case .tool(let id):
-            resetTool(mc, toolID: id)
+
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Reset") {
+            switch mode {
+            case .all:
+                resetAll(mc)
+            case .crop:
+                resetCrop(mc)
+            case .exceptGeometry:
+                resetExceptGeometry(mc)
+            case .tool(let id):
+                resetTool(mc, toolID: id)
+            }
+            variant.isModified = true
         }
-        
-        variant.isModified = true
-        
+
         // Notify of changes
         NotificationCenter.default.post(name: .COVariantAdjustmentsDidReset, object: variant)
     }

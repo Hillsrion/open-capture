@@ -15,8 +15,6 @@ public class COAdjustmentApplicationService {
             // TODO: Capture One groups multi-tool apply per target in history, and also respects
             // layer/metadata checkboxes. Extend this to include layers + metadata scopes.
             COUndoRedoManager.shared.performGrouped(for: target, actionName: "Apply Adjustments") {
-                COUndoRedoManager.shared.pushState(for: target, actionName: "Apply Adjustments")
-            
                 if state.exposure {
                     if let exp = sourceMc.objectForKey("ZEXPOSURE") { targetMc.setObject(exp, forKey: "ZEXPOSURE") }
                     if let con = sourceMc.objectForKey("ZCONTRAST") { targetMc.setObject(con, forKey: "ZCONTRAST") }

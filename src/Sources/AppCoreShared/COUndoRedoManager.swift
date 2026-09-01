@@ -1,119 +1,111 @@
-import Foundation
 import Combine
+import Foundation
 
-/// Manager for Global and Local Adjustment History (UI-013).
-/// TODO: Match Capture One undo parity:
-/// - Named transactions per tool (e.g. "Exposure", "Heal Stroke") and grouped layer/mask edits.
-/// - Cross-variant batch grouping for multi-image edits and clipboard apply.
-public class COUndoRedoManager: ObservableObject {
+/// Per-variant transactional history matching Capture One's snapshot-based undo model.
+public final class COUndoRedoManager: ObservableObject {
     public static let shared = COUndoRedoManager()
-    
-    @Published public private(set) var canUndo: Bool = false
-    @Published public private(set) var canRedo: Bool = false
-    
-    // Per-variant history stacks
+
+    @Published public private(set) var canUndo = false
+    @Published public private(set) var canRedo = false
+
     private var historyStacks: [String: COHistoryStack] = [:]
     private struct GroupingContext {
         var depth: Int
         var actionName: String
-        var pendingPush: Bool
     }
     private var groupingContexts: [String: GroupingContext] = [:]
-    
+
     private init() {}
-    
+
     public func stack(for variant: VariantBase) -> COHistoryStack {
-        if let stack = historyStacks[variant.variantUUID] {
-            return stack
-        }
+        if let stack = historyStacks[variant.variantUUID] { return stack }
         let stack = COHistoryStack()
         historyStacks[variant.variantUUID] = stack
         return stack
     }
-    
-    public func pushState(for variant: VariantBase, actionName: String) {
-        pushState(for: variant, actionName: actionName, bypassGrouping: false)
-    }
-    
-    private func pushState(for variant: VariantBase, actionName: String, bypassGrouping: Bool) {
-        if !bypassGrouping, var grouping = groupingContexts[variant.variantUUID], grouping.depth > 0 {
-            grouping.pendingPush = true
-            groupingContexts[variant.variantUUID] = grouping
-            return
+
+    /// Seeds the untouched state when a variant becomes active, making its first edit undoable.
+    public func prepareHistory(for variant: VariantBase) {
+        let stack = stack(for: variant)
+        if stack.isEmpty {
+            stack.push(item: COHistoryItem(name: "Initial State", variant: variant))
         }
-        guard let mc = variant.mcVariant else { return }
-        
-        let item = COHistoryItem(name: actionName, properties: mc.properties)
-        let stack = self.stack(for: variant)
-        stack.push(item: item)
-        
         updateState(for: variant)
     }
-    
+
+    /// Records the current post-operation state. Continuous controls call this after debouncing.
+    public func pushState(for variant: VariantBase, actionName: String) {
+        if let grouping = groupingContexts[variant.variantUUID], grouping.depth > 0 { return }
+        let stack = stack(for: variant)
+        if stack.isEmpty {
+            // Atomic callers should use `performGrouped`, which captures both sides even when
+            // this variant has never been selected in the UI.
+            stack.push(item: COHistoryItem(name: "Initial State", variant: variant))
+        } else {
+            stack.push(item: COHistoryItem(name: actionName, variant: variant))
+        }
+        updateState(for: variant)
+    }
+
     public func beginGrouping(for variant: VariantBase, actionName: String) {
-        var grouping = groupingContexts[variant.variantUUID] ?? GroupingContext(depth: 0, actionName: actionName, pendingPush: false)
+        var grouping = groupingContexts[variant.variantUUID]
+            ?? GroupingContext(depth: 0, actionName: actionName)
         if grouping.depth == 0 {
             grouping.actionName = actionName
-            grouping.pendingPush = false
+            synchronizeCurrentState(for: variant, actionName: "Before \(actionName)")
         }
         grouping.depth += 1
         groupingContexts[variant.variantUUID] = grouping
     }
-    
+
     public func endGrouping(for variant: VariantBase) {
         guard var grouping = groupingContexts[variant.variantUUID] else { return }
         grouping.depth = max(0, grouping.depth - 1)
         if grouping.depth == 0 {
-            if grouping.pendingPush {
-                pushState(for: variant, actionName: grouping.actionName, bypassGrouping: true)
-            }
+            stack(for: variant).push(item: COHistoryItem(name: grouping.actionName, variant: variant))
             groupingContexts.removeValue(forKey: variant.variantUUID)
+            updateState(for: variant)
         } else {
             groupingContexts[variant.variantUUID] = grouping
         }
     }
-    
+
     public func performGrouped(for variant: VariantBase, actionName: String, _ actions: () -> Void) {
         beginGrouping(for: variant, actionName: actionName)
+        defer { endGrouping(for: variant) }
         actions()
-        endGrouping(for: variant)
     }
-    
+
     public func undo(for variant: VariantBase) {
-        let stack = self.stack(for: variant)
-        if let item = stack.undo() {
-            applyState(item, to: variant)
-        }
+        if let item = stack(for: variant).undo() { applyState(item, to: variant) }
         updateState(for: variant)
     }
-    
+
     public func redo(for variant: VariantBase) {
-        let stack = self.stack(for: variant)
-        if let item = stack.redo() {
-            applyState(item, to: variant)
-        }
+        if let item = stack(for: variant).redo() { applyState(item, to: variant) }
         updateState(for: variant)
     }
-    
+
+    public func clearHistory(for variant: VariantBase) {
+        stack(for: variant).clear()
+        groupingContexts.removeValue(forKey: variant.variantUUID)
+        prepareHistory(for: variant)
+    }
+
+    private func synchronizeCurrentState(for variant: VariantBase, actionName: String) {
+        let stack = stack(for: variant)
+        stack.push(item: COHistoryItem(name: stack.isEmpty ? "Initial State" : actionName, variant: variant))
+    }
+
     private func applyState(_ item: COHistoryItem, to variant: VariantBase) {
-        guard let mc = variant.mcVariant else { return }
-        
-        mc.properties = item.properties
-        variant.isModified = true
-        
-        // Post notification for UI refresh
+        item.snapshot.apply(to: variant)
         NotificationCenter.default.post(name: .COUndoRedoDidUpdate, object: variant)
     }
-    
-    private func updateState(for variant: VariantBase?) {
-        // Global state based on whatever is active, or we could just use observers.
-        // For simplicity, we trigger the Published properties change.
-        if let variant = variant {
-            let stack = self.stack(for: variant)
-            canUndo = stack.canUndo
-            canRedo = stack.canRedo
-        }
-        objectWillChange.send()
+
+    private func updateState(for variant: VariantBase) {
+        let stack = stack(for: variant)
+        canUndo = stack.canUndo
+        canRedo = stack.canRedo
     }
 }
 

@@ -1,69 +1,215 @@
 import Foundation
+import ImageCore
 
-/// Represents a single state in the history stack.
-public struct COHistoryItem: Identifiable, Equatable {
-    public let id = UUID()
-    public let timestamp: Date
-    public let name: String
+public struct COVariantHistorySnapshot {
     public let properties: [String: Any]
-    
-    public init(name: String, properties: [String: Any]) {
-        self.name = name
-        self.properties = properties
-        self.timestamp = Date()
+    fileprivate let modelLayers: [ModelLayerSnapshot]
+    fileprivate let layers: [LayerSnapshot]
+    fileprivate let activeLayerIndex: Int
+    fileprivate let isModified: Bool
+    fileprivate let annotations: Data?
+
+    public init(variant: VariantBase) {
+        properties = variant.mcVariant?.properties ?? [:]
+        modelLayers = variant.mcVariant?.layers.map(ModelLayerSnapshot.init) ?? []
+        layers = variant.layers.map(LayerSnapshot.init)
+        activeLayerIndex = variant.activeLayerIndex
+        isModified = variant.isModified
+        annotations = encodeHistory(variant.annotations)
     }
-    
-    public static func == (lhs: COHistoryItem, rhs: COHistoryItem) -> Bool {
-        lhs.id == rhs.id
+
+    fileprivate init(properties: [String: Any]) {
+        self.properties = properties
+        modelLayers = []
+        layers = []
+        activeLayerIndex = 0
+        isModified = true
+        annotations = nil
+    }
+
+    func apply(to variant: VariantBase) {
+        if variant.mcVariant == nil { variant.mcVariant = MCVariant(dictionary: [:]) }
+        variant.mcVariant?.properties = properties
+        variant.mcVariant?.layers = modelLayers.map { snapshot in
+            let layer = MCAdjLayer(dictionary: snapshot.properties)
+            layer.layerKey = snapshot.layerKey
+            return layer
+        }
+        variant.layers = layers.map { $0.makeLayer(context: variant.managedObjectContext) }
+        variant.activeLayerIndex = variant.layers.isEmpty
+            ? 0
+            : min(max(activeLayerIndex, 0), variant.layers.count - 1)
+        variant.isModified = isModified
+        if let annotations,
+           let decoded = try? JSONDecoder().decode(MCAnnotations.self, from: annotations) {
+            variant.annotations = decoded
+        }
+        variant.objectWillChange.send()
+    }
+
+    fileprivate func isEquivalent(to other: COVariantHistorySnapshot) -> Bool {
+        dictionariesEqual(properties, other.properties)
+            && modelLayers.elementsEqual(other.modelLayers, by: { $0.isEquivalent(to: $1) })
+            && layers.elementsEqual(other.layers, by: { $0.isEquivalent(to: $1) })
+            && activeLayerIndex == other.activeLayerIndex
+            && isModified == other.isModified
+            && annotations == other.annotations
     }
 }
 
-/// Reconstructed history stack for non-destructive adjustments (UI-013).
-public class COHistoryStack {
+private struct ModelLayerSnapshot {
+    let properties: [String: Any]
+    let layerKey: String?
+
+    init(layer: MCAdjLayer) {
+        properties = layer.properties
+        layerKey = layer.layerKey
+    }
+
+    func isEquivalent(to other: ModelLayerSnapshot) -> Bool {
+        layerKey == other.layerKey && dictionariesEqual(properties, other.properties)
+    }
+}
+
+private struct LayerSnapshot {
+    let uuid: String
+    let name: String
+    let opacity: Float
+    let isVisible: Bool
+    let type: LayerBase.LayerType
+    let mask: [Float]?
+    let repairArrows: Data?
+    let linearGradient: Data?
+    let radialGradient: Data?
+    let modelProperties: [String: Any]?
+    let modelLayerKey: String?
+
+    init(layer: LayerBase) {
+        uuid = layer.uuid
+        name = layer.name
+        opacity = layer.opacity
+        isVisible = layer.isVisible
+        type = layer.type
+        mask = layer.mask
+        repairArrows = encodeHistory(layer.repairArrows)
+        linearGradient = layer.linearGradient.flatMap(encodeHistory)
+        radialGradient = layer.radialGradient.flatMap(encodeHistory)
+        modelProperties = layer.mcLayer?.properties
+        modelLayerKey = layer.mcLayer?.layerKey
+    }
+
+    func makeLayer(context: ObjectContext?) -> LayerBase {
+        let layer = LayerBase(uuid: uuid, name: name, type: type, context: context)
+        layer.opacity = opacity
+        layer.isVisible = isVisible
+        layer.mask = mask
+        layer.repairArrows = repairArrows.flatMap { try? JSONDecoder().decode([RepairArrow].self, from: $0) } ?? []
+        layer.linearGradient = linearGradient.flatMap { try? JSONDecoder().decode(LinearGradientMask.self, from: $0) }
+        layer.radialGradient = radialGradient.flatMap { try? JSONDecoder().decode(RadialGradientMask.self, from: $0) }
+        if let modelProperties {
+            layer.mcLayer = MCAdjLayer(dictionary: modelProperties)
+            layer.mcLayer?.layerKey = modelLayerKey
+        }
+        return layer
+    }
+
+    func isEquivalent(to other: LayerSnapshot) -> Bool {
+        uuid == other.uuid
+            && name == other.name
+            && opacity == other.opacity
+            && isVisible == other.isVisible
+            && type == other.type
+            && mask == other.mask
+            && repairArrows == other.repairArrows
+            && linearGradient == other.linearGradient
+            && radialGradient == other.radialGradient
+            && optionalDictionariesEqual(modelProperties, other.modelProperties)
+            && modelLayerKey == other.modelLayerKey
+    }
+}
+
+/// Represents one complete variant state in the history stack.
+public struct COHistoryItem: Identifiable {
+    public let id = UUID()
+    public let timestamp: Date
+    public let name: String
+    public let snapshot: COVariantHistorySnapshot
+    public var properties: [String: Any] { snapshot.properties }
+
+    public init(name: String, variant: VariantBase) {
+        self.name = name
+        snapshot = COVariantHistorySnapshot(variant: variant)
+        timestamp = Date()
+    }
+
+    public init(name: String, properties: [String: Any]) {
+        self.name = name
+        snapshot = COVariantHistorySnapshot(properties: properties)
+        timestamp = Date()
+    }
+}
+
+public final class COHistoryStack {
     private var stack: [COHistoryItem] = []
-    private var currentIndex: Int = -1
-    private let maxDepth: Int = 100
-    
-    public var canUndo: Bool {
-        currentIndex > 0
+    private var currentIndex = -1
+    private let maxDepth: Int
+
+    public var canUndo: Bool { currentIndex > 0 }
+    public var canRedo: Bool { currentIndex >= 0 && currentIndex < stack.count - 1 }
+    public var isEmpty: Bool { stack.isEmpty }
+    public var currentItem: COHistoryItem? {
+        guard stack.indices.contains(currentIndex) else { return nil }
+        return stack[currentIndex]
     }
-    
-    public var canRedo: Bool {
-        currentIndex < stack.count - 1
+
+    public init(maxDepth: Int = 100) {
+        self.maxDepth = max(2, maxDepth)
     }
-    
-    public init() {}
-    
-    public func push(item: COHistoryItem) {
-        // If we are not at the end of the stack, remove all items after currentIndex
+
+    @discardableResult
+    public func push(item: COHistoryItem) -> Bool {
+        if let currentItem, currentItem.snapshot.isEquivalent(to: item.snapshot) { return false }
         if currentIndex < stack.count - 1 {
             stack.removeSubrange((currentIndex + 1)..<stack.count)
         }
-        
         stack.append(item)
-        
-        // Enforce max depth
-        if stack.count > maxDepth {
-            stack.removeFirst()
-        }
-        
+        if stack.count > maxDepth { stack.removeFirst(stack.count - maxDepth) }
         currentIndex = stack.count - 1
+        return true
     }
-    
+
     public func undo() -> COHistoryItem? {
         guard canUndo else { return nil }
         currentIndex -= 1
         return stack[currentIndex]
     }
-    
+
     public func redo() -> COHistoryItem? {
         guard canRedo else { return nil }
         currentIndex += 1
         return stack[currentIndex]
     }
-    
+
     public func clear() {
         stack.removeAll()
         currentIndex = -1
     }
+}
+
+private func dictionariesEqual(_ lhs: [String: Any], _ rhs: [String: Any]) -> Bool {
+    NSDictionary(dictionary: lhs).isEqual(to: rhs)
+}
+
+private func optionalDictionariesEqual(_ lhs: [String: Any]?, _ rhs: [String: Any]?) -> Bool {
+    switch (lhs, rhs) {
+    case (nil, nil): return true
+    case let (lhs?, rhs?): return dictionariesEqual(lhs, rhs)
+    default: return false
+    }
+}
+
+private func encodeHistory<T: Encodable>(_ value: T) -> Data? {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    return try? encoder.encode(value)
 }

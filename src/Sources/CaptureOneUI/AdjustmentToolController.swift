@@ -40,6 +40,9 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     @Published public var currentVariant: VariantBase? {
         didSet {
             BrushSettingsManager.shared.activeVariant = currentVariant
+            if let currentVariant {
+                COUndoRedoManager.shared.prepareHistory(for: currentVariant)
+            }
             refreshToolValues()
             _ = BrushSettingsManager.shared.appropriateLayerForCursorTool(
                 BrushSettingsManager.shared.activeBrushTool
