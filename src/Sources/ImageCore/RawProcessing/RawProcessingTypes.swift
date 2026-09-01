@@ -243,6 +243,36 @@ public struct IC_LocalAdjustSettings {
 /// Compatibility name exposed by the original ImageCore headers.
 public typealias IC_LocalAdjustmentSettings = IC_LocalAdjustSettings
 
+public struct IC_RepairArrow {
+    public enum Kind: Int32 {
+        case heal = 0
+        case clone = 1
+    }
+
+    public var source: CGPoint
+    public var destination: CGPoint
+    public var kind: Kind
+    public var radius: CGFloat
+    public var hardness: Float
+    public var opacity: Float
+
+    public init(
+        source: CGPoint,
+        destination: CGPoint,
+        kind: Kind,
+        radius: CGFloat,
+        hardness: Float,
+        opacity: Float
+    ) {
+        self.source = source
+        self.destination = destination
+        self.kind = kind
+        self.radius = radius
+        self.hardness = hardness
+        self.opacity = opacity
+    }
+}
+
 /// Configuration for a single Local Adjustment Layer.
 public struct IC_LocalAdjustCfg {
     public var layerId: UInt32
@@ -252,6 +282,7 @@ public struct IC_LocalAdjustCfg {
     public var maskData: [Float]? // Reconstructed: Pointer/Buffer to the actual mask
     public var maskWidth: Int
     public var maskHeight: Int
+    public var repairArrows: [IC_RepairArrow]
     
     // Compatibility for pipeline
     public var exposure: Float { settings.exposure }
@@ -265,6 +296,7 @@ public struct IC_LocalAdjustCfg {
         self.maskData = nil
         self.maskWidth = 0
         self.maskHeight = 0
+        self.repairArrows = []
     }
 }
 

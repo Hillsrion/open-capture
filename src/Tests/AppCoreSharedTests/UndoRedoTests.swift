@@ -54,7 +54,10 @@ final class UndoRedoTests: XCTestCase {
             id: "repair-1",
             source: CGPoint(x: 0.1, y: 0.2),
             destination: CGPoint(x: 0.3, y: 0.4),
-            type: .heal
+            type: .heal,
+            radius: 0.08,
+            hardness: 0.7,
+            opacity: 0.9
         )]
         local.linearGradient = LinearGradientMask(
             start: CGPoint(x: 0, y: 0),
@@ -100,6 +103,9 @@ final class UndoRedoTests: XCTestCase {
         XCTAssertEqual(restored.maskSize, CGSize(width: 3, height: 1))
         XCTAssertEqual(restored.mcLayer?.objectForKey("ZEXPOSURE") as? Double, -0.25)
         XCTAssertEqual(restored.repairArrows.map(\.id), ["repair-1"])
+        XCTAssertEqual(restored.repairArrows.first?.radius, 0.08)
+        XCTAssertEqual(restored.repairArrows.first?.hardness, 0.7)
+        XCTAssertEqual(restored.repairArrows.first?.opacity, 0.9)
         XCTAssertNotNil(restored.linearGradient)
         XCTAssertNil(restored.radialGradient)
         XCTAssertEqual(variant.annotations.lines.map(\.id), ["line-1"])

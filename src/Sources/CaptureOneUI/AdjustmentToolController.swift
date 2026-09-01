@@ -48,9 +48,6 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
                 COUndoRedoManager.shared.prepareHistory(for: currentVariant)
             }
             refreshToolValues()
-            _ = BrushSettingsManager.shared.appropriateLayerForCursorTool(
-                BrushSettingsManager.shared.activeBrushTool
-            )
         }
     }
     private var cancellables = Set<AnyCancellable>()
@@ -1592,8 +1589,16 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     }
 
     // MARK: - Retouching (ENG-005)
-    
-    public func addRepairArrow(at destination: CGPoint, type: RepairArrow.ArrowType) {
+
+    private weak var repairEditingVariant: VariantBase?
+
+    public func addRepairArrow(
+        at destination: CGPoint,
+        type: RepairArrow.ArrowType,
+        radius: CGFloat = 0.02,
+        hardness: Float = 0.5,
+        opacity: Float = 1
+    ) {
         guard let variant = currentVariant, let image = variant.image else { return }
         guard let activeLayer = variant.activeLayer, (activeLayer.type == .heal || activeLayer.type == .clone) else {
             print("[AdjustmentToolController] Cannot add repair arrow to non-retouch layer")
@@ -1605,11 +1610,19 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             for: variant,
             actionName: type == .heal ? "Heal Retouch" : "Clone Retouch"
         ) {
-            let arrow = RepairArrow(source: source, destination: destination, type: type)
+            let arrow = RepairArrow(
+                source: source,
+                destination: destination,
+                type: type,
+                radius: max(0.001, radius),
+                hardness: max(0, min(1, hardness)),
+                opacity: max(0, min(1, opacity))
+            )
             activeLayer.repairArrows.append(arrow)
             activeLayer.objectWillChange.send()
             variant.isModified = true
         }
+        NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
         print("[AdjustmentToolController] Added \(type) repair arrow to \(activeLayer.name)")
     }
     
@@ -1620,7 +1633,40 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             activeLayer.objectWillChange.send()
             variant.isModified = true
         }
+        NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
         print("[AdjustmentToolController] Reset retouching for \(activeLayer.name)")
+    }
+
+    public func autoPickSource(for arrow: RepairArrow) {
+        guard let variant = currentVariant,
+              let image = variant.image,
+              variant.activeLayer?.repairArrows.contains(where: { $0.id == arrow.id }) == true else { return }
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Auto-Pick Repair Source") {
+            arrow.sourcePoint = RetouchEngine.shared.autoPickSource(for: arrow.destinationPoint, in: image)
+            variant.activeLayer?.objectWillChange.send()
+            variant.isModified = true
+        }
+        NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
+    }
+
+    public func beginRepairArrowEditing() {
+        guard let variant = currentVariant else { return }
+        endRepairArrowEditing()
+        repairEditingVariant = variant
+        COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Move Repair Arrow")
+    }
+
+    public func repairArrowDidChange() {
+        guard let variant = repairEditingVariant, variant.isAlive else { return }
+        variant.activeLayer?.objectWillChange.send()
+        variant.isModified = true
+        NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
+    }
+
+    public func endRepairArrowEditing() {
+        guard let variant = repairEditingVariant else { return }
+        COUndoRedoManager.shared.endGrouping(for: variant)
+        repairEditingVariant = nil
     }
 
     public func resetCrop() {

@@ -219,6 +219,9 @@ public class ImageCorePipeline {
 
     /// Reconstructed logic for applying retouching (Heal/Clone).
     public func applyRepair(to buffer: UnsafeMutablePointer<Float>, layer: ICMaskableLayer, mask: [Float]) {
+        // TODO: This compatibility signature from the early reconstruction does not
+        // expose source pixels or repair-arrow geometry. Production rendering now uses
+        // RawImageEngine.RepairOperation; remove this shim when callers migrate.
         Swift.print("[ImageCore] Applying repairs for \(layer.name)")
     }
     

@@ -195,7 +195,7 @@ public class RawImageEngine {
                     $0 is HDROperation 
                 }
             case .local:
-                return chain.filter { $0 is LocalAdjustmentsOperation }
+                return chain.filter { $0 is RepairOperation || $0 is LocalAdjustmentsOperation }
             case .nr:
                 return chain.filter { 
                     $0 is NoiseReductionOperation || 
@@ -209,7 +209,10 @@ public class RawImageEngine {
             // Re-enabling tiling ONLY for very large renders (Export). 
             // For display/render quality in the viewer, we bypass tiling to avoid coordinate mismatch bugs
             // that cause "colored squares" (IMG-009).
-            return quality == .export
+            let hasRepairs = settings.localAdjustments.contains { !$0.repairArrows.isEmpty }
+            // Original export tiling carries a pre-clone source cache across tiles.
+            // Until that cache is reconstructed, full-frame processing prevents seams.
+            return quality == .export && !hasRepairs
         }
 
         private func transformForTile(rect: CGRect, extent: CGSize, settings: IC_ProcessSettings) -> CGAffineTransform {
@@ -305,6 +308,16 @@ public class RawImageEngine {
                 hasher.combine(layer.settings.kelvin.bitPattern)
                 hasher.combine(layer.settings.clarity.amount.bitPattern)
                 hasher.combine(layer.settings.moire.amount.bitPattern)
+                for repair in layer.repairArrows {
+                    hasher.combine(repair.source.x.bitPattern)
+                    hasher.combine(repair.source.y.bitPattern)
+                    hasher.combine(repair.destination.x.bitPattern)
+                    hasher.combine(repair.destination.y.bitPattern)
+                    hasher.combine(repair.kind.rawValue)
+                    hasher.combine(repair.radius.bitPattern)
+                    hasher.combine(repair.hardness.bitPattern)
+                    hasher.combine(repair.opacity.bitPattern)
+                }
                 if let mask = layer.maskData {
                     hasher.combine(mask.count)
                     hasher.combine(layer.maskWidth)
@@ -586,6 +599,112 @@ internal class LocalAdjustmentsOperation: ImageOperation {
     }
 }
 
+internal final class RepairOperation: ImageOperation {
+    func execute(
+        input: CIImage,
+        settings: IC_ProcessSettings,
+        parameters: SImageOperationAllParameters
+    ) -> CIImage {
+        let immutableSource = input
+        var output = input
+        for layer in settings.localAdjustments where layer.isVisible && layer.opacity > 0 {
+            for arrow in layer.repairArrows where arrow.opacity > 0 && arrow.radius > 0 {
+                output = apply(
+                    arrow,
+                    layerOpacity: layer.opacity,
+                    sourceImage: immutableSource,
+                    destinationImage: output
+                )
+            }
+        }
+        return output
+    }
+
+    private func apply(
+        _ arrow: IC_RepairArrow,
+        layerOpacity: Float,
+        sourceImage: CIImage,
+        destinationImage: CIImage
+    ) -> CIImage {
+        let extent = destinationImage.extent
+        guard !extent.isEmpty else { return destinationImage }
+        let source = imagePoint(arrow.source, extent: extent)
+        let destination = imagePoint(arrow.destination, extent: extent)
+        let radius = max(1, arrow.radius * max(extent.width, extent.height))
+        let translatedSource = sourceImage
+            .transformed(by: CGAffineTransform(
+                translationX: destination.x - source.x,
+                y: destination.y - source.y
+            ))
+            .cropped(to: extent)
+
+        let repairedPatch: CIImage
+        switch arrow.kind {
+        case .clone:
+            repairedPatch = translatedSource
+        case .heal:
+            let blurRadius = max(1, radius * 0.35)
+            let sourceBlur = translatedSource
+                .clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: blurRadius])
+                .cropped(to: extent)
+            let destinationBlur = destinationImage
+                .clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: blurRadius])
+                .cropped(to: extent)
+            let negativeSourceBlur = sourceBlur.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: -1, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: -1, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: -1, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0)
+            ])
+            let sourceDetail = translatedSource.applyingFilter("CIAdditionCompositing", parameters: [
+                kCIInputBackgroundImageKey: negativeSourceBlur
+            ])
+            repairedPatch = sourceDetail
+                .applyingFilter("CIAdditionCompositing", parameters: [
+                    kCIInputBackgroundImageKey: destinationBlur
+                ])
+                .applyingFilter("CIColorMatrix", parameters: [
+                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                    "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 1)
+                ])
+                .applyingFilter("CIColorClamp")
+                .cropped(to: extent)
+        }
+
+        guard var mask = CIFilter(name: "CIRadialGradient", parameters: [
+            "inputCenter": CIVector(cgPoint: destination),
+            "inputRadius0": radius * CGFloat(max(0, min(1, arrow.hardness))),
+            "inputRadius1": radius,
+            "inputColor0": CIColor.white,
+            "inputColor1": CIColor.black
+        ])?.outputImage?.cropped(to: extent) else { return destinationImage }
+
+        let opacity = CGFloat(max(0, min(1, arrow.opacity * layerOpacity)))
+        if opacity < 1 {
+            mask = mask.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: opacity, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: opacity, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: opacity, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1)
+            ])
+        }
+
+        return repairedPatch.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: destinationImage,
+            kCIInputMaskImageKey: mask
+        ]).cropped(to: extent)
+    }
+
+    private func imagePoint(_ normalizedPoint: CGPoint, extent: CGRect) -> CGPoint {
+        CGPoint(
+            x: extent.minX + max(0, min(1, normalizedPoint.x)) * extent.width,
+            y: extent.minY + (1 - max(0, min(1, normalizedPoint.y))) * extent.height
+        )
+    }
+}
+
 // MARK: - Dynamic OperationChain Builder
 
 internal final class OperationChainBuilder {
@@ -600,6 +719,7 @@ internal final class OperationChainBuilder {
     private let hdrOperation = HDROperation()
     private let noiseReduction = NoiseReductionOperation()
     private let sharpen = SharpenOperation()
+    private let repairs = RepairOperation()
     private let localAdjustments = LocalAdjustmentsOperation()
     private let iccOutput = ICCOutputOperation()
     
@@ -616,6 +736,7 @@ internal final class OperationChainBuilder {
         if shouldApplyHDR(settings) { chain.append(hdrOperation) }
         if shouldApplyColorGrading(settings) { chain.append(colorGrading) }
         if shouldApplyColorLUT(settings) { chain.append(colorLUT) }
+        if shouldApplyRepairs(settings) { chain.append(repairs) }
         if shouldApplyLocalAdjustments(settings) { chain.append(localAdjustments) }
         
         if parameters.quality != .display {
@@ -672,6 +793,12 @@ internal final class OperationChainBuilder {
     
     private func shouldApplyHDR(_ settings: IC_ProcessSettings) -> Bool {
         settings.hdr.highlights != 0 || settings.hdr.shadows != 0 || settings.hdr.whites != 0 || settings.hdr.blacks != 0
+    }
+
+    private func shouldApplyRepairs(_ settings: IC_ProcessSettings) -> Bool {
+        settings.localAdjustments.contains {
+            $0.isVisible && $0.opacity > 0 && !$0.repairArrows.isEmpty
+        }
     }
     
     private func shouldApplyNoiseReduction(_ settings: IC_ProcessSettings) -> Bool {

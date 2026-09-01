@@ -63,7 +63,10 @@ final class AdjustmentsClipboardTests: XCTestCase {
             id: "source-arrow",
             source: CGPoint(x: 0.1, y: 0.2),
             destination: CGPoint(x: 0.3, y: 0.4),
-            type: .heal
+            type: .heal,
+            radius: 0.07,
+            hardness: 0.65,
+            opacity: 0.8
         )]
         sourceLayer.mcLayer = MCAdjLayer(dictionary: ["ZEXPOSURE": 0.75])
         sourceLayer.mcLayer?.layerKey = "source-model-layer"
@@ -82,6 +85,9 @@ final class AdjustmentsClipboardTests: XCTestCase {
         XCTAssertNotEqual(copied.uuid, sourceLayer.uuid)
         XCTAssertEqual(copied.mask ?? [], sourceLayer.mask ?? [])
         XCTAssertNotEqual(copied.repairArrows.first?.id, sourceLayer.repairArrows.first?.id)
+        XCTAssertEqual(copied.repairArrows.first?.radius, 0.07)
+        XCTAssertEqual(copied.repairArrows.first?.hardness, 0.65)
+        XCTAssertEqual(copied.repairArrows.first?.opacity, 0.8)
         XCTAssertNotEqual(copied.mcLayer?.layerKey, sourceLayer.mcLayer?.layerKey)
         XCTAssertEqual(copied.mcLayer?.objectForKey("ZEXPOSURE") as? Double, 0.75)
         XCTAssertFalse(target.layers.contains(where: { $0.uuid == oldTargetLayer.uuid }))

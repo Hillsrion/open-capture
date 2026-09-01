@@ -183,7 +183,10 @@ private struct LayerSnapshot {
                 RepairArrow(
                     source: $0.sourcePoint,
                     destination: $0.destinationPoint,
-                    type: $0.type
+                    type: $0.type,
+                    radius: $0.radius,
+                    hardness: $0.hardness,
+                    opacity: $0.opacity
                 )
             }
         layer.linearGradient = linearGradient.flatMap { try? JSONDecoder().decode(LinearGradientMask.self, from: $0) }

@@ -131,6 +131,16 @@ public enum VariantProcessSettingsBuilder {
             config.maskWidth = Int(maskSize.width)
             config.maskHeight = Int(maskSize.height)
         }
+        config.repairArrows = layer.repairArrows.map { arrow in
+            IC_RepairArrow(
+                source: arrow.sourcePoint,
+                destination: arrow.destinationPoint,
+                kind: arrow.type == .heal ? .heal : .clone,
+                radius: arrow.radius,
+                hardness: arrow.hardness,
+                opacity: arrow.opacity
+            )
+        }
         config.settings.exposure = source.float("ZEXPOSURE")
         config.settings.contrast = source.float("ZCONTRAST")
         config.settings.brightness = source.float("ZBRIGHTNESS")

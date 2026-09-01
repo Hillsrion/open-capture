@@ -23,6 +23,14 @@ final class ViewerProcessSettingsTests: XCTestCase {
         local.isVisible = false
         local.setMask([0, 1, 1, 0], width: 4, height: 1)
         local.mcLayer = MCAdjLayer(dictionary: ["ZEXPOSURE": 2.0, "ZCLARITY_AMOUNT": 17.0])
+        local.repairArrows = [RepairArrow(
+            source: CGPoint(x: 0.2, y: 0.3),
+            destination: CGPoint(x: 0.6, y: 0.7),
+            type: .heal,
+            radius: 0.04,
+            hardness: 0.75,
+            opacity: 0.8
+        )]
         variant.layers.append(local)
         variant.activeLayerIndex = 1
         let controller = AdjustmentToolController()
@@ -55,6 +63,11 @@ final class ViewerProcessSettingsTests: XCTestCase {
         XCTAssertEqual(settings.localAdjustments[0].maskData ?? [], [0, 1, 1, 0])
         XCTAssertEqual(settings.localAdjustments[0].maskWidth, 4)
         XCTAssertEqual(settings.localAdjustments[0].maskHeight, 1)
+        XCTAssertEqual(settings.localAdjustments[0].repairArrows.count, 1)
+        XCTAssertEqual(settings.localAdjustments[0].repairArrows[0].kind, .heal)
+        XCTAssertEqual(settings.localAdjustments[0].repairArrows[0].radius, 0.04)
+        XCTAssertEqual(settings.localAdjustments[0].repairArrows[0].hardness, 0.75)
+        XCTAssertEqual(settings.localAdjustments[0].repairArrows[0].opacity, 0.8)
     }
 
     func testBaseCharacteristicsFilmGrainNegativeAndFlipPersistIntoBuilder() {

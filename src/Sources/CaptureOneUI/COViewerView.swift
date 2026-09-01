@@ -170,7 +170,13 @@ public struct COViewerView: View {
             
             if let active = adjustmentController.currentVariant?.activeLayer {
                 ForEach(active.repairArrows) { arrow in
-                    RepairArrowView(arrow: arrow)
+                    RepairArrowView(
+                        arrow: arrow,
+                        viewerSize: size,
+                        onBeginEditing: { adjustmentController.beginRepairArrowEditing() },
+                        onChange: { adjustmentController.repairArrowDidChange() },
+                        onEndEditing: { adjustmentController.endRepairArrowEditing() }
+                    )
                 }
             }
             
@@ -242,8 +248,10 @@ public struct COViewerView: View {
     private var viewerContextMenu: some View {
         if commands.selectedCursorToolID == "Heal" || commands.selectedCursorToolID == "Clone" {
             Button("Auto-Pick Source") {
-                if let arrow = adjustmentController.currentVariant?.activeLayer?.repairArrows.first, let image = image {
-                    _ = RetouchEngine.shared.autoPickSource(for: arrow.destinationPoint, in: image)
+                // TODO: Route this to the original selectedRepairArrowID once repair
+                // arrow selection state is reconstructed; first is the current fallback.
+                if let arrow = adjustmentController.currentVariant?.activeLayer?.repairArrows.first {
+                    adjustmentController.autoPickSource(for: arrow)
                 }
             }
             Button("Reset Retouching") { adjustmentController.resetRetouching() }
@@ -287,7 +295,11 @@ public struct COViewerView: View {
                 } else if tool == "Heal" || tool == "Clone" {
                     if dragStartOrigin == nil {
                         dragStartOrigin = gesture.startLocation
-                        CORetouchBrushController.shared.handleMouseDown(at: gesture.startLocation, mode: tool == "Heal" ? .heal : .clone)
+                        CORetouchBrushController.shared.handleMouseDown(
+                            at: gesture.startLocation,
+                            canvasSize: size,
+                            mode: tool == "Heal" ? .heal : .clone
+                        )
                     }
                 } else if tool == "Pan" {
                     handlePanDrag(gesture: gesture, size: size)
@@ -341,9 +353,19 @@ public struct COViewerView: View {
                     }
                     if ["FocusPicker", "DehazePicker"].contains(tool) { commands.selectedCursorToolID = "Select" }
                     if tool == "Heal" {
-                        CORetouchBrushController.shared.handleMouseUp(at: gesture.location, mode: .heal)
+                        CORetouchBrushController.shared.handleMouseUp(
+                            at: gesture.location,
+                            canvasSize: size,
+                            mode: .heal
+                        )
+                        dragStartOrigin = nil
                     } else if tool == "Clone" {
-                        CORetouchBrushController.shared.handleMouseUp(at: gesture.location, mode: .clone)
+                        CORetouchBrushController.shared.handleMouseUp(
+                            at: gesture.location,
+                            canvasSize: size,
+                            mode: .clone
+                        )
+                        dragStartOrigin = nil
                     }
                 }
             }

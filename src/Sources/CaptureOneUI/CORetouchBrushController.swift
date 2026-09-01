@@ -11,10 +11,11 @@ public class CORetouchBrushController: ObservableObject {
     @Published public var isCloneActive: Bool = false
 
     private weak var interactionVariant: VariantBase?
+    private var interactionCanvasSize: CGSize = .zero
 
     private init() {}
     
-    public func handleMouseDown(at point: CGPoint, mode: RetouchMode) {
+    public func handleMouseDown(at point: CGPoint, canvasSize: CGSize, mode: RetouchMode) {
         guard let variant = AdjustmentToolController.shared.currentVariant else { return }
         finishInteractionHistoryIfNeeded()
         COUndoRedoManager.shared.beginGrouping(
@@ -22,6 +23,7 @@ public class CORetouchBrushController: ObservableObject {
             actionName: mode == .heal ? "Heal Retouch" : "Clone Retouch"
         )
         interactionVariant = variant
+        interactionCanvasSize = canvasSize
         let tool: CursorToolType = mode == .heal ? .heal : .clone
         BrushSettingsManager.shared.activeVariant = variant
         _ = BrushSettingsManager.shared.appropriateLayerForCursorTool(tool)
@@ -30,14 +32,25 @@ public class CORetouchBrushController: ObservableObject {
         print("[Retouch] Adding \(mode) point at \(point)")
     }
 
-    public func handleMouseUp(at point: CGPoint, mode: RetouchMode) {
+    public func handleMouseUp(at point: CGPoint, canvasSize: CGSize, mode: RetouchMode) {
         defer { finishInteractionHistoryIfNeeded() }
         guard interactionVariant?.variantUUID == AdjustmentToolController.shared.currentVariant?.variantUUID else {
             return
         }
+        let size = interactionCanvasSize == .zero ? canvasSize : interactionCanvasSize
+        guard size.width > 0, size.height > 0 else { return }
+        let destination = CGPoint(
+            x: max(0, min(1, point.x / size.width)),
+            y: max(0, min(1, point.y / size.height))
+        )
+        let tool: CursorToolType = mode == .heal ? .heal : .clone
+        let brush = BrushSettingsManager.shared.brushSettingsForCursorTool(tool) ?? BrushSettings()
         AdjustmentToolController.shared.addRepairArrow(
-            at: point,
-            type: mode == .heal ? .heal : .clone
+            at: destination,
+            type: mode == .heal ? .heal : .clone,
+            radius: CGFloat(brush.size) / max(size.width, size.height) * 0.5,
+            hardness: brush.hardness / 100,
+            opacity: brush.opacity / 100
         )
     }
 
@@ -45,6 +58,7 @@ public class CORetouchBrushController: ObservableObject {
         guard let interactionVariant else { return }
         COUndoRedoManager.shared.endGrouping(for: interactionVariant)
         self.interactionVariant = nil
+        interactionCanvasSize = .zero
     }
     
     public enum RetouchMode {
