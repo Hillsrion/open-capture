@@ -258,7 +258,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     // Keystone State (AI-003)
     @Published public var keystoneTiltX: Double = 0.0
     @Published public var keystoneTiltY: Double = 0.0
-    @Published public var keystoneAmount: Double = 0.0
+    @Published public var keystoneAmount: Double = 100.0
     @Published public var keystoneAspect: Double = 0.0
     @Published public var keystoneSkew: Double = 0.0
     @Published public var keystoneFocalLength: Double = 35.0
@@ -1065,7 +1065,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         // Keystone
         updateIfChanged(&keystoneTiltX, getDouble("ZKEYSTONE_TILTX", 0.0))
         updateIfChanged(&keystoneTiltY, getDouble("ZKEYSTONE_TILTY", 0.0))
-        updateIfChanged(&keystoneAmount, getDouble("ZKEYSTONE_AMOUNT", 0.0))
+        updateIfChanged(&keystoneAmount, getDouble("ZKEYSTONE_AMOUNT", 100.0))
         updateIfChanged(&keystoneAspect, getDouble("ZKEYSTONE_ASPECT", 0.0))
         updateIfChanged(&keystoneSkew, getDouble("ZKEYSTONE_SKEW", 0.0))
         updateIfChanged(&keystoneFocalLength, getDouble("ZKEYSTONE_FOCALLENGTH", 35.0))
@@ -1552,19 +1552,23 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     public func autoKeystone() {
         guard let variant = currentVariant, let image = variant.image else { return }
         print("[AdjustmentToolController] Running Auto-Keystone for \(variant.variantUUID)")
-        
-        let lines = KeystoneEngine.detectGuidelines(in: image)
-        
-        // Mocking settings update since we don't have a full IC_ProcessSettings object here easily,
-        // but we can simulate the result of calculateTransform.
+        let url = URL(fileURLWithPath: image.path)
+        guard let source = NSImage(contentsOf: url) else { return }
+        var proposedRect = CGRect(origin: .zero, size: source.size)
+        guard let cgImage = source.cgImage(
+            forProposedRect: &proposedRect,
+            context: nil,
+            hints: nil
+        ) else { return }
+        let lines = KeystoneEngine.detectGuidelines(in: cgImage)
+        guard !lines.vertical.isEmpty || !lines.horizontal.isEmpty else { return }
+        var settings = toProcessSettings()
+        KeystoneEngine.calculateTransform(from: lines, settings: &settings)
+
         withAnimation {
-            if !lines.vertical.isEmpty {
-                self.keystoneTiltX = 15.0
-            }
-            if !lines.horizontal.isEmpty {
-                self.keystoneTiltY = -5.0
-            }
-            self.keystoneAmount = 100.0
+            self.keystoneTiltX = Double(settings.geometry.keystoneTiltX)
+            self.keystoneTiltY = Double(settings.geometry.keystoneTiltY)
+            self.keystoneAmount = Double(settings.geometry.keystoneAmount)
         }
     }
 

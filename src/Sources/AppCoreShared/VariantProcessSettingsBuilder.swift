@@ -53,7 +53,7 @@ public enum VariantProcessSettingsBuilder {
         settings.geometry.rotation = source.double("ZROTATION_ANGLE")
         settings.geometry.keystoneTiltX = source.float("ZKEYSTONE_TILTX")
         settings.geometry.keystoneTiltY = source.float("ZKEYSTONE_TILTY")
-        settings.geometry.keystoneAmount = source.float("ZKEYSTONE_AMOUNT")
+        settings.geometry.keystoneAmount = source.float("ZKEYSTONE_AMOUNT", default: 100)
         settings.geometry.keystoneAspect = source.float("ZKEYSTONE_ASPECT")
         settings.geometry.keystoneSkew = source.float("ZKEYSTONE_SKEW")
         settings.geometry.keystoneFocalLength = source.float("ZKEYSTONE_FOCALLENGTH", default: 35)

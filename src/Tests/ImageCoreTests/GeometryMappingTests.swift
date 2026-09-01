@@ -61,6 +61,78 @@ final class GeometryMappingTests: XCTestCase {
         XCTAssertEqual(roundTrip.y, outputPoint.y, accuracy: 0.000_001)
     }
 
+    func testKeystoneProjectionRendersAndRoundTripsViewerCoordinates() throws {
+        let input = makeImage(
+            redValues: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8],
+            width: 4,
+            height: 2
+        )
+        let mapping = ICGeometryMapping(
+            sourceSize: input.extent.size,
+            keystoneTiltX: 18,
+            keystoneTiltY: -9,
+            keystoneAmount: 80,
+            keystoneAspect: 12,
+            keystoneSkew: 6,
+            keystoneFocalLength: 35
+        )
+        let sourcePoint = CGPoint(x: 0.42, y: 0.57)
+
+        let outputPoint = try XCTUnwrap(mapping.outputNormalizedPoint(
+            fromSourceNormalizedPoint: sourcePoint
+        ))
+        let roundTrip = try XCTUnwrap(mapping.sourceNormalizedPoint(
+            fromOutputNormalizedPoint: outputPoint
+        ))
+        let output = mapping.apply(to: input)
+
+        XCTAssertEqual(roundTrip.x, sourcePoint.x, accuracy: 0.000_01)
+        XCTAssertEqual(roundTrip.y, sourcePoint.y, accuracy: 0.000_01)
+        XCTAssertEqual(output.extent.origin, .zero)
+        XCTAssertEqual(output.extent.size.width, mapping.outputSize.width, accuracy: 0.000_01)
+        XCTAssertEqual(output.extent.size.height, mapping.outputSize.height, accuracy: 0.000_01)
+        XCTAssertNotEqual(mapping.outputSize, input.extent.size)
+    }
+
+    func testZeroKeystoneAmountKeepsIdentityGeometry() {
+        let mapping = ICGeometryMapping(
+            sourceSize: CGSize(width: 600, height: 400),
+            keystoneTiltX: 25,
+            keystoneTiltY: -10,
+            keystoneAmount: 0,
+            keystoneAspect: 20,
+            keystoneSkew: 15
+        )
+
+        XCTAssertEqual(mapping.outputSize, CGSize(width: 600, height: 400))
+        XCTAssertFalse(ICGeometryMapping.hasEffectiveKeystone(
+            tiltX: 25,
+            tiltY: -10,
+            amount: 0,
+            aspect: 20,
+            skew: 15
+        ))
+    }
+
+    func testAutoKeystoneTransformUsesDetectedGuideAngles() {
+        var lines = IC_AutoKeystoneLines()
+        lines.vertical = [
+            IC_Line(start: CGPoint(x: 0.2, y: 0.1), end: CGPoint(x: 0.3, y: 0.9)),
+            IC_Line(start: CGPoint(x: 0.8, y: 0.1), end: CGPoint(x: 0.7, y: 0.9))
+        ]
+        lines.horizontal = [
+            IC_Line(start: CGPoint(x: 0.1, y: 0.2), end: CGPoint(x: 0.9, y: 0.3)),
+            IC_Line(start: CGPoint(x: 0.1, y: 0.8), end: CGPoint(x: 0.9, y: 0.7))
+        ]
+        var settings = IC_ProcessSettings()
+
+        KeystoneEngine.calculateTransform(from: lines, settings: &settings)
+
+        XCTAssertEqual(settings.geometry.keystoneTiltX, 7.125, accuracy: 0.01)
+        XCTAssertEqual(settings.geometry.keystoneTiltY, 7.125, accuracy: 0.01)
+        XCTAssertEqual(settings.geometry.keystoneAmount, 100)
+    }
+
     func testOperationChainCompositesSourceSpaceLayersBeforeGeometry() {
         var settings = IC_ProcessSettings()
         settings.localAdjustments[0].settings.exposure = 1

@@ -81,6 +81,11 @@ public struct COViewerView: View {
         .onReceive(adjustmentController.$rotationAngle) { _ in updateMaskPreview() }
         .onReceive(adjustmentController.$flipHorizontal) { _ in updateMaskPreview() }
         .onReceive(adjustmentController.$flipVertical) { _ in updateMaskPreview() }
+        .onReceive(adjustmentController.$keystoneTiltX) { _ in updateMaskPreview() }
+        .onReceive(adjustmentController.$keystoneTiltY) { _ in updateMaskPreview() }
+        .onReceive(adjustmentController.$keystoneAmount) { _ in updateMaskPreview() }
+        .onReceive(adjustmentController.$keystoneAspect) { _ in updateMaskPreview() }
+        .onReceive(adjustmentController.$keystoneSkew) { _ in updateMaskPreview() }
         .onReceive(NotificationCenter.default.publisher(for: .COVariantProcessSettingsDidChange)) { notification in
             guard let changedVariant = notification.object as? VariantBase,
                   changedVariant.variantUUID == adjustmentController.currentVariant?.variantUUID else { return }
@@ -606,7 +611,13 @@ public struct COViewerView: View {
             rotationDegrees: settings.geometry.rotation,
             cropRect: settings.geometry.cropRect,
             flipHorizontal: settings.flipHorizontal,
-            flipVertical: settings.flipVertical
+            flipVertical: settings.flipVertical,
+            keystoneTiltX: Double(settings.geometry.keystoneTiltX),
+            keystoneTiltY: Double(settings.geometry.keystoneTiltY),
+            keystoneAmount: Double(settings.geometry.keystoneAmount),
+            keystoneAspect: Double(settings.geometry.keystoneAspect),
+            keystoneSkew: Double(settings.geometry.keystoneSkew),
+            keystoneFocalLength: Double(settings.geometry.keystoneFocalLength)
         )
         let transformed = mapping.apply(to: CIImage(cgImage: cgImage))
         guard let output = Self.maskRenderContext.createCGImage(transformed, from: transformed.extent) else {
@@ -627,7 +638,13 @@ public struct COViewerView: View {
             rotationDegrees: settings.geometry.rotation,
             cropRect: settings.geometry.cropRect,
             flipHorizontal: settings.flipHorizontal,
-            flipVertical: settings.flipVertical
+            flipVertical: settings.flipVertical,
+            keystoneTiltX: Double(settings.geometry.keystoneTiltX),
+            keystoneTiltY: Double(settings.geometry.keystoneTiltY),
+            keystoneAmount: Double(settings.geometry.keystoneAmount),
+            keystoneAspect: Double(settings.geometry.keystoneAspect),
+            keystoneSkew: Double(settings.geometry.keystoneSkew),
+            keystoneFocalLength: Double(settings.geometry.keystoneFocalLength)
         )
     }
     

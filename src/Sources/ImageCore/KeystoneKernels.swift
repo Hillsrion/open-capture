@@ -1,5 +1,7 @@
 import Foundation
 import CoreGraphics
+import CoreImage
+import Vision
 
 /// Reconstructed Keystone and Perspective Correction logic (AI-003).
 /// Based on _IC_KeystoneStraighten and _ICP_GetAutoKeystoneLines.
@@ -28,43 +30,78 @@ public struct IC_Line {
 
 public class KeystoneEngine {
     
-    /// Reconstructed Auto Keystone detection (AI-003).
-    /// Simulates RANSAC-based line detection in the image.
-    public static func detectGuidelines(in image: Any) -> IC_AutoKeystoneLines {
+    /// Detects the strongest architectural rectangle and exposes its four guides.
+    public static func detectGuidelines(in image: CIImage) -> IC_AutoKeystoneLines {
+        guard let cgImage = CIContext(options: [.useSoftwareRenderer: true]).createCGImage(
+            image,
+            from: image.extent
+        ) else { return IC_AutoKeystoneLines() }
+        return detectGuidelines(in: cgImage)
+    }
+
+    public static func detectGuidelines(in cgImage: CGImage) -> IC_AutoKeystoneLines {
+        let request = VNDetectRectanglesRequest()
+        request.maximumObservations = 8
+        request.minimumConfidence = 0.35
+        request.minimumAspectRatio = 0.1
+        request.quadratureTolerance = 35
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        guard (try? handler.perform([request])) != nil,
+              let rectangle = request.results?.max(by: { $0.confidence < $1.confidence }) else {
+            return IC_AutoKeystoneLines()
+        }
+
+        func viewerPoint(_ point: CGPoint) -> CGPoint {
+            CGPoint(x: point.x, y: 1 - point.y)
+        }
+        let topLeft = viewerPoint(rectangle.topLeft)
+        let topRight = viewerPoint(rectangle.topRight)
+        let bottomLeft = viewerPoint(rectangle.bottomLeft)
+        let bottomRight = viewerPoint(rectangle.bottomRight)
+        let confidence = Double(rectangle.confidence)
         var lines = IC_AutoKeystoneLines()
-        
-        // Simulation: In the real app, this runs an edge detection filter
-        // followed by a Hough Transform or RANSAC to find dominant parallel lines.
-        
-        // Mock Vertical lines (Left and Right)
         lines.vertical = [
-            IC_Line(start: CGPoint(x: 0.2, y: 0.1), end: CGPoint(x: 0.22, y: 0.9)),
-            IC_Line(start: CGPoint(x: 0.8, y: 0.1), end: CGPoint(x: 0.78, y: 0.9))
+            IC_Line(start: topLeft, end: bottomLeft, confidence: confidence),
+            IC_Line(start: topRight, end: bottomRight, confidence: confidence)
         ]
-        
-        // Mock Horizontal lines (Top and Bottom)
         lines.horizontal = [
-            IC_Line(start: CGPoint(x: 0.1, y: 0.2), end: CGPoint(x: 0.9, y: 0.22)),
-            IC_Line(start: CGPoint(x: 0.1, y: 0.8), end: CGPoint(x: 0.9, y: 0.78))
+            IC_Line(start: topLeft, end: topRight, confidence: confidence),
+            IC_Line(start: bottomLeft, end: bottomRight, confidence: confidence)
         ]
-        
+        // TODO(original parity): ImageProcessing combines many Hough/RANSAC line
+        // candidates; Vision's strongest rectangle is the real-data fallback here.
         return lines
     }
     
     /// Reconstructed Keystone Transformation (ENG-002).
     /// Based on _IC_KeystoneSet and _IC_KeystoneStraighten.
     public static func calculateTransform(from lines: IC_AutoKeystoneLines, settings: inout IC_ProcessSettings) {
-        // Logic: Calculate Tilt X, Tilt Y based on the vanishing points
-        // defined by the detected lines.
-        
         if !lines.vertical.isEmpty {
-            settings.geometry.keystoneTiltX = 15.0 // Simulated correction
+            let angles = lines.vertical.map {
+                atan2($0.end.x - $0.start.x, $0.end.y - $0.start.y)
+            }
+            settings.geometry.keystoneTiltX = Float(
+                pairedConvergence(angles) * 180 / .pi
+            )
         }
-        
+
         if !lines.horizontal.isEmpty {
-            settings.geometry.keystoneTiltY = -5.0 // Simulated correction
+            let angles = lines.horizontal.map {
+                atan2($0.end.y - $0.start.y, $0.end.x - $0.start.x)
+            }
+            settings.geometry.keystoneTiltY = Float(
+                pairedConvergence(angles) * 180 / .pi
+            )
         }
-        
-        settings.geometry.keystoneAmount = 100.0 // Full correction
+
+        if !lines.vertical.isEmpty || !lines.horizontal.isEmpty {
+            settings.geometry.keystoneAmount = 100.0
+        }
+    }
+
+    private static func pairedConvergence(_ angles: [CGFloat]) -> CGFloat {
+        guard let first = angles.first else { return 0 }
+        guard angles.count > 1 else { return first }
+        return (first - angles[1]) * 0.5
     }
 }

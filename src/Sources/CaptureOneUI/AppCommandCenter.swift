@@ -399,6 +399,7 @@ public final class AppCommandCenter: ObservableObject {
     public func setKeystoneMode(_ mode: Int) {
         // 0: Vertical, 1: Horizontal, 2: 4-Point (Vertical and Horizontal)
         let controller = COKeystoneController.shared
+        controller.prepareForEditing(from: adjustmentController)
         switch mode {
         case 0:
             controller.mode = .vertical

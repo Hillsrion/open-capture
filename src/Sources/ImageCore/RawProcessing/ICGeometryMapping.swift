@@ -11,13 +11,23 @@ public struct ICGeometryMapping {
     private let sourceToRotated: CGAffineTransform
     private let rotatedToSource: CGAffineTransform
     private let rotatedSize: CGSize
+    private let perspective: ProjectiveTransform
+    private let inversePerspective: ProjectiveTransform
+    private let perspectiveCorners: PerspectiveCorners
+    private let appliesPerspective: Bool
 
     public init(
         sourceSize: CGSize,
         rotationDegrees: Double = 0,
         cropRect: CGRect = .zero,
         flipHorizontal: Bool = false,
-        flipVertical: Bool = false
+        flipVertical: Bool = false,
+        keystoneTiltX: Double = 0,
+        keystoneTiltY: Double = 0,
+        keystoneAmount: Double = 100,
+        keystoneAspect: Double = 0,
+        keystoneSkew: Double = 0,
+        keystoneFocalLength: Double = 35
     ) {
         let width = max(1, sourceSize.width)
         let height = max(1, sourceSize.height)
@@ -44,28 +54,58 @@ public struct ICGeometryMapping {
             ty: sine * (flipOffsetX - centerX) + cosine * (flipOffsetY - centerY) + centerY
         )
 
-        let corners = [
+        let rotatedCorners = [
             CGPoint(x: 0, y: 0),
             CGPoint(x: width, y: 0),
             CGPoint(x: 0, y: height),
             CGPoint(x: width, y: height)
         ].map { $0.applying(transform) }
-        let minX = Self.snap(corners.map(\.x).min() ?? 0)
-        let minY = Self.snap(corners.map(\.y).min() ?? 0)
-        let maxX = Self.snap(corners.map(\.x).max() ?? width)
-        let maxY = Self.snap(corners.map(\.y).max() ?? height)
+        let minX = Self.snap(rotatedCorners.map(\.x).min() ?? 0)
+        let minY = Self.snap(rotatedCorners.map(\.y).min() ?? 0)
+        let maxX = Self.snap(rotatedCorners.map(\.x).max() ?? width)
+        let maxY = Self.snap(rotatedCorners.map(\.y).max() ?? height)
         transform.tx -= minX
         transform.ty -= minY
         sourceToRotated = transform
         rotatedToSource = transform.inverted()
         rotatedSize = CGSize(width: max(1, maxX - minX), height: max(1, maxY - minY))
 
+        let corners = Self.keystoneCorners(
+            size: rotatedSize,
+            tiltX: keystoneTiltX,
+            tiltY: keystoneTiltY,
+            amount: keystoneAmount,
+            aspect: keystoneAspect,
+            skew: keystoneSkew,
+            focalLength: keystoneFocalLength
+        )
+        perspectiveCorners = corners
+        perspective = ProjectiveTransform(
+            bottomLeft: corners.bottomLeft,
+            bottomRight: corners.bottomRight,
+            topRight: corners.topRight,
+            topLeft: corners.topLeft,
+            sourceSize: rotatedSize
+        )
+        inversePerspective = perspective.inverted()
+        appliesPerspective = Self.hasEffectiveKeystone(
+            tiltX: keystoneTiltX,
+            tiltY: keystoneTiltY,
+            amount: keystoneAmount,
+            aspect: keystoneAspect,
+            skew: keystoneSkew
+        )
+
         let normalizedCrop = Self.normalizedCrop(cropRect)
+        let cropMinX = floor(normalizedCrop.minX * corners.size.width)
+        let cropMinY = floor((1 - normalizedCrop.maxY) * corners.size.height)
+        let cropMaxX = ceil(normalizedCrop.maxX * corners.size.width)
+        let cropMaxY = ceil((1 - normalizedCrop.minY) * corners.size.height)
         let pixelCrop = CGRect(
-            x: normalizedCrop.minX * rotatedSize.width,
-            y: (1 - normalizedCrop.maxY) * rotatedSize.height,
-            width: normalizedCrop.width * rotatedSize.width,
-            height: normalizedCrop.height * rotatedSize.height
+            x: cropMinX,
+            y: cropMinY,
+            width: max(1, cropMaxX - cropMinX),
+            height: max(1, cropMaxY - cropMinY)
         )
         cropPixelRect = pixelCrop
         outputSize = pixelCrop.size
@@ -79,15 +119,37 @@ public struct ICGeometryMapping {
             || abs(crop.height - 1) > 0.000_001
     }
 
+    public static func hasEffectiveKeystone(
+        tiltX: Double,
+        tiltY: Double,
+        amount: Double,
+        aspect: Double,
+        skew: Double
+    ) -> Bool {
+        guard abs(amount) > 0.000_001 else { return false }
+        return abs(tiltX) > 0.000_001
+            || abs(tiltY) > 0.000_001
+            || abs(aspect) > 0.000_001
+            || abs(skew) > 0.000_001
+    }
+
     /// Applies flips, clockwise rotation and the normalized crop, rebasing the output at zero.
     public func apply(to image: CIImage) -> CIImage {
         let normalizedInput = image.transformed(by: CGAffineTransform(
             translationX: -image.extent.minX,
             y: -image.extent.minY
         ))
-        let rotated = normalizedInput
+        var rotated = normalizedInput
             .transformed(by: sourceToRotated)
             .cropped(to: CGRect(origin: .zero, size: rotatedSize))
+        if appliesPerspective {
+            rotated = rotated.applyingFilter("CIPerspectiveTransform", parameters: [
+                "inputTopLeft": CIVector(cgPoint: perspectiveCorners.topLeft),
+                "inputTopRight": CIVector(cgPoint: perspectiveCorners.topRight),
+                "inputBottomRight": CIVector(cgPoint: perspectiveCorners.bottomRight),
+                "inputBottomLeft": CIVector(cgPoint: perspectiveCorners.bottomLeft)
+            ]).cropped(to: CGRect(origin: .zero, size: perspectiveCorners.size))
+        }
         return rotated
             .cropped(to: cropPixelRect)
             .transformed(by: CGAffineTransform(
@@ -104,7 +166,8 @@ public struct ICGeometryMapping {
             x: point.x * outputSize.width + cropPixelRect.minX,
             y: (1 - point.y) * outputSize.height + cropPixelRect.minY
         )
-        let sourcePixel = outputPixel.applying(rotatedToSource)
+        let rotatedPixel = inversePerspective.applying(to: outputPixel)
+        let sourcePixel = rotatedPixel.applying(rotatedToSource)
         let normalized = CGPoint(
             x: sourcePixel.x / sourceSize.width,
             y: 1 - sourcePixel.y / sourceSize.height
@@ -121,12 +184,13 @@ public struct ICGeometryMapping {
             y: (1 - point.y) * sourceSize.height
         )
         let rotatedPixel = sourcePixel.applying(sourceToRotated)
-        guard cropPixelRect.insetBy(dx: -0.000_001, dy: -0.000_001).contains(rotatedPixel) else {
+        let outputPixel = perspective.applying(to: rotatedPixel)
+        guard cropPixelRect.insetBy(dx: -0.000_001, dy: -0.000_001).contains(outputPixel) else {
             return nil
         }
         let normalized = CGPoint(
-            x: (rotatedPixel.x - cropPixelRect.minX) / outputSize.width,
-            y: 1 - (rotatedPixel.y - cropPixelRect.minY) / outputSize.height
+            x: (outputPixel.x - cropPixelRect.minX) / outputSize.width,
+            y: 1 - (outputPixel.y - cropPixelRect.minY) / outputSize.height
         )
         return CGPoint(x: Self.clamp(normalized.x), y: Self.clamp(normalized.y))
     }
@@ -156,5 +220,171 @@ public struct ICGeometryMapping {
     private static func snap(_ value: CGFloat) -> CGFloat {
         let rounded = value.rounded()
         return abs(value - rounded) < 0.000_000_1 ? rounded : value
+    }
+
+    private static func keystoneCorners(
+        size: CGSize,
+        tiltX: Double,
+        tiltY: Double,
+        amount: Double,
+        aspect: Double,
+        skew: Double,
+        focalLength: Double
+    ) -> PerspectiveCorners {
+        guard hasEffectiveKeystone(
+            tiltX: tiltX,
+            tiltY: tiltY,
+            amount: amount,
+            aspect: aspect,
+            skew: skew
+        ) else {
+            return PerspectiveCorners.identity(size: size)
+        }
+        let strength = CGFloat(max(-1, min(1, amount / 100)))
+        let angleX = CGFloat(tiltX * .pi / 180) * strength
+        let angleY = CGFloat(tiltY * .pi / 180) * strength
+        let cosineX = cos(angleX)
+        let sineX = sin(angleX)
+        let cosineY = cos(angleY)
+        let sineY = sin(angleY)
+        let imageAspect = size.width / max(1, size.height)
+        let focal = max(0.35, CGFloat(focalLength / 24))
+        let aspectScale = max(0.2, 1 + CGFloat(aspect / 100) * strength)
+        let skewScale = CGFloat(skew / 100) * strength
+
+        func project(x: CGFloat, y: CGFloat) -> CGPoint {
+            let planeX = x * imageAspect
+            let rotatedX = cosineY * planeX
+            let depthAfterY = -sineY * planeX
+            let rotatedY = cosineX * y - sineX * depthAfterY
+            let depth = sineX * y + cosineX * depthAfterY
+            let projection = focal / max(0.08, focal + depth)
+            let normalizedX = (rotatedX * projection / imageAspect) * aspectScale
+                + skewScale * rotatedY * projection
+            let normalizedY = rotatedY * projection
+            return CGPoint(
+                x: (normalizedX + 0.5) * size.width,
+                y: (normalizedY + 0.5) * size.height
+            )
+        }
+
+        let raw = [
+            project(x: -0.5, y: -0.5),
+            project(x: 0.5, y: -0.5),
+            project(x: 0.5, y: 0.5),
+            project(x: -0.5, y: 0.5)
+        ]
+        let minX = raw.map(\.x).min() ?? 0
+        let minY = raw.map(\.y).min() ?? 0
+        let maxX = raw.map(\.x).max() ?? size.width
+        let maxY = raw.map(\.y).max() ?? size.height
+        let exactWidth = max(1, maxX - minX)
+        let exactHeight = max(1, maxY - minY)
+        let pixelWidth = ceil(exactWidth)
+        let pixelHeight = ceil(exactHeight)
+        let paddingX = (pixelWidth - exactWidth) * 0.5
+        let paddingY = (pixelHeight - exactHeight) * 0.5
+        let rebased = raw.map {
+            CGPoint(x: $0.x - minX + paddingX, y: $0.y - minY + paddingY)
+        }
+        return PerspectiveCorners(
+            bottomLeft: rebased[0],
+            bottomRight: rebased[1],
+            topRight: rebased[2],
+            topLeft: rebased[3],
+            size: CGSize(width: pixelWidth, height: pixelHeight)
+        )
+    }
+}
+
+private struct PerspectiveCorners {
+    let bottomLeft: CGPoint
+    let bottomRight: CGPoint
+    let topRight: CGPoint
+    let topLeft: CGPoint
+    let size: CGSize
+
+    static func identity(size: CGSize) -> PerspectiveCorners {
+        PerspectiveCorners(
+            bottomLeft: .zero,
+            bottomRight: CGPoint(x: size.width, y: 0),
+            topRight: CGPoint(x: size.width, y: size.height),
+            topLeft: CGPoint(x: 0, y: size.height),
+            size: size
+        )
+    }
+}
+
+private struct ProjectiveTransform {
+    let values: [CGFloat]
+
+    init(
+        bottomLeft: CGPoint,
+        bottomRight: CGPoint,
+        topRight: CGPoint,
+        topLeft: CGPoint,
+        sourceSize: CGSize
+    ) {
+        let x0 = bottomLeft.x, y0 = bottomLeft.y
+        let x1 = bottomRight.x, y1 = bottomRight.y
+        let x2 = topRight.x, y2 = topRight.y
+        let x3 = topLeft.x, y3 = topLeft.y
+        let dx1 = x1 - x2, dx2 = x3 - x2, dx3 = x0 - x1 + x2 - x3
+        let dy1 = y1 - y2, dy2 = y3 - y2, dy3 = y0 - y1 + y2 - y3
+        let denominator = dx1 * dy2 - dx2 * dy1
+        let g: CGFloat
+        let h: CGFloat
+        if abs(denominator) < 0.000_000_1 {
+            g = 0
+            h = 0
+        } else {
+            g = (dx3 * dy2 - dx2 * dy3) / denominator
+            h = (dx1 * dy3 - dx3 * dy1) / denominator
+        }
+        let width = max(1, sourceSize.width)
+        let height = max(1, sourceSize.height)
+        values = [
+            (x1 - x0 + g * x1) / width,
+            (x3 - x0 + h * x3) / height,
+            x0,
+            (y1 - y0 + g * y1) / width,
+            (y3 - y0 + h * y3) / height,
+            y0,
+            g / width,
+            h / height,
+            1
+        ]
+    }
+
+    private init(values: [CGFloat]) {
+        self.values = values
+    }
+
+    func applying(to point: CGPoint) -> CGPoint {
+        let denominator = values[6] * point.x + values[7] * point.y + values[8]
+        guard abs(denominator) > 0.000_000_1 else { return point }
+        return CGPoint(
+            x: (values[0] * point.x + values[1] * point.y + values[2]) / denominator,
+            y: (values[3] * point.x + values[4] * point.y + values[5]) / denominator
+        )
+    }
+
+    func inverted() -> ProjectiveTransform {
+        let m = values
+        let determinant = m[0] * (m[4] * m[8] - m[5] * m[7])
+            - m[1] * (m[3] * m[8] - m[5] * m[6])
+            + m[2] * (m[3] * m[7] - m[4] * m[6])
+        guard abs(determinant) > 0.000_000_1 else { return self }
+        return ProjectiveTransform(values: [
+            (m[4] * m[8] - m[5] * m[7]) / determinant,
+            (m[2] * m[7] - m[1] * m[8]) / determinant,
+            (m[1] * m[5] - m[2] * m[4]) / determinant,
+            (m[5] * m[6] - m[3] * m[8]) / determinant,
+            (m[0] * m[8] - m[2] * m[6]) / determinant,
+            (m[2] * m[3] - m[0] * m[5]) / determinant,
+            (m[3] * m[7] - m[4] * m[6]) / determinant,
+            (m[1] * m[6] - m[0] * m[7]) / determinant,
+            (m[0] * m[4] - m[1] * m[3]) / determinant
+        ])
     }
 }

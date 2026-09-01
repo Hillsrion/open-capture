@@ -23,7 +23,14 @@ public struct KeystoneToolView: View {
                 }
                 
                 VStack(spacing: 6) {
-                    keystoneSlider(label: "Amount", value: $controller.amount, range: 0...100)
+                    keystoneSlider(
+                        label: "Amount",
+                        value: Binding(
+                            get: { adjController.keystoneAmount },
+                            set: { controller.amount = $0 }
+                        ),
+                        range: 0...100
+                    )
                     
                     Divider().background(Color.white.opacity(0.1)).padding(.vertical, 4)
                     
@@ -83,6 +90,7 @@ public struct KeystoneToolView: View {
         let toolID = mode == .vertical ? "KeystoneVertical" : (mode == .horizontal ? "KeystoneHorizontal" : "Keystone")
         
         return Button(action: {
+            controller.prepareForEditing(from: adjController)
             controller.mode = mode
             commands.selectedCursorToolID = toolID
             controller.isVisible = true

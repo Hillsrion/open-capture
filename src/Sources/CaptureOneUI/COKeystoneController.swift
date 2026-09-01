@@ -10,16 +10,17 @@ public class COKeystoneController: ObservableObject {
     
     @Published public var points: KeystonePoints {
         didSet {
-            syncWithAdjustmentController()
+            if !isLoadingVariant { syncWithAdjustmentController() }
         }
     }
     @Published public var mode: KeystoneMode = .verticalAndHorizontal
     @Published public var amount: Double = 100.0 {
         didSet {
-            syncWithAdjustmentController()
+            if !isLoadingVariant { syncWithAdjustmentController() }
         }
     }
     @Published public var isVisible: Bool = false
+    private var isLoadingVariant = false
     
     public enum KeystoneMode: Int, CaseIterable {
         case vertical = 0
@@ -55,21 +56,47 @@ public class COKeystoneController: ObservableObject {
             p3: CGPoint(x: 0.8, y: 0.8)
         )
     }
+
+    public func prepareForEditing(from adjustment: AdjustmentToolController) {
+        isLoadingVariant = true
+        if let storedPoints = adjustment.keystonePoints {
+            points = storedPoints
+        }
+        amount = adjustment.keystoneAmount
+        isLoadingVariant = false
+    }
     
     public func apply() {
         print("[COKeystoneController] Applying keystone correction based on points: \(points), Amount: \(amount)")
-        // In a real implementation, this would trigger the actual image warp.
         AdjustmentToolController.shared.applyKeystone()
     }
     
     private func syncWithAdjustmentController() {
-        // Map the quad points to tilt/skew values for the engine if needed,
-        // or just store the points if the engine supports quad-based warping.
-        AdjustmentToolController.shared.keystonePoints = self.points
-        AdjustmentToolController.shared.keystoneAmount = self.amount
-        
-        // Simulating how points affect sliders
-        let dy = points.p1.y - points.p0.y
-        AdjustmentToolController.shared.keystoneTiltX = Double(dy * 100)
+        let adjustment = AdjustmentToolController.shared
+        adjustment.keystonePoints = points
+        adjustment.keystoneAmount = amount
+
+        let leftVertical = atan2(points.p2.x - points.p0.x, points.p2.y - points.p0.y)
+        let rightVertical = atan2(points.p3.x - points.p1.x, points.p3.y - points.p1.y)
+        let topHorizontal = atan2(points.p1.y - points.p0.y, points.p1.x - points.p0.x)
+        let bottomHorizontal = atan2(points.p3.y - points.p2.y, points.p3.x - points.p2.x)
+        let radiansToDegrees = 180.0 / Double.pi
+
+        if mode != .horizontal {
+            adjustment.keystoneTiltX = max(
+                -45,
+                min(45, Double((leftVertical - rightVertical) * 0.5) * radiansToDegrees)
+            )
+        }
+        if mode != .vertical {
+            adjustment.keystoneTiltY = max(
+                -45,
+                min(45, Double((topHorizontal - bottomHorizontal) * 0.5) * radiansToDegrees)
+            )
+        }
+        adjustment.keystoneSkew = max(
+            -100,
+            min(100, Double((leftVertical + rightVertical) * 0.5) * radiansToDegrees)
+        )
     }
 }

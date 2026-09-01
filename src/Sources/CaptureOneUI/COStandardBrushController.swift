@@ -199,7 +199,13 @@ public class COStandardBrushController: ObservableObject {
             rotationDegrees: settings.geometry.rotation,
             cropRect: settings.geometry.cropRect,
             flipHorizontal: settings.flipHorizontal,
-            flipVertical: settings.flipVertical
+            flipVertical: settings.flipVertical,
+            keystoneTiltX: Double(settings.geometry.keystoneTiltX),
+            keystoneTiltY: Double(settings.geometry.keystoneTiltY),
+            keystoneAmount: Double(settings.geometry.keystoneAmount),
+            keystoneAspect: Double(settings.geometry.keystoneAspect),
+            keystoneSkew: Double(settings.geometry.keystoneSkew),
+            keystoneFocalLength: Double(settings.geometry.keystoneFocalLength)
         )
         let fitScale = min(
             canvasSize.width / mapping.outputSize.width,

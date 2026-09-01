@@ -214,6 +214,13 @@ public class RawImageEngine {
                 || settings.flipVertical
                 || abs(settings.geometry.rotation) > 0.000_001
                 || ICGeometryMapping.hasEffectiveCrop(settings.geometry.cropRect)
+                || ICGeometryMapping.hasEffectiveKeystone(
+                    tiltX: Double(settings.geometry.keystoneTiltX),
+                    tiltY: Double(settings.geometry.keystoneTiltY),
+                    amount: Double(settings.geometry.keystoneAmount),
+                    aspect: Double(settings.geometry.keystoneAspect),
+                    skew: Double(settings.geometry.keystoneSkew)
+                )
             // Original export tiling carries a pre-clone source cache across tiles.
             // Its geometry stage also maps output tiles back through crop, rotation and
             // keystone. Until that tile transform is reconstructed, use the full frame.
@@ -278,6 +285,12 @@ public class RawImageEngine {
             hasher.combine(Double(settings.geometry.cropRect.minY).bitPattern)
             hasher.combine(Double(settings.geometry.cropRect.width).bitPattern)
             hasher.combine(Double(settings.geometry.cropRect.height).bitPattern)
+            hasher.combine(settings.geometry.keystoneTiltX.bitPattern)
+            hasher.combine(settings.geometry.keystoneTiltY.bitPattern)
+            hasher.combine(settings.geometry.keystoneAmount.bitPattern)
+            hasher.combine(settings.geometry.keystoneAspect.bitPattern)
+            hasher.combine(settings.geometry.keystoneSkew.bitPattern)
+            hasher.combine(settings.geometry.keystoneFocalLength.bitPattern)
             
             // precolor dependencies
             hasher.combine(settings.exposure.bitPattern)
@@ -534,10 +547,16 @@ internal class GeometryOperation: ImageOperation {
             rotationDegrees: settings.geometry.rotation,
             cropRect: settings.geometry.cropRect,
             flipHorizontal: settings.flipHorizontal,
-            flipVertical: settings.flipVertical
+            flipVertical: settings.flipVertical,
+            keystoneTiltX: Double(settings.geometry.keystoneTiltX),
+            keystoneTiltY: Double(settings.geometry.keystoneTiltY),
+            keystoneAmount: Double(settings.geometry.keystoneAmount),
+            keystoneAspect: Double(settings.geometry.keystoneAspect),
+            keystoneSkew: Double(settings.geometry.keystoneSkew),
+            keystoneFocalLength: Double(settings.geometry.keystoneFocalLength)
         )
-        // TODO(original parity): fold keystone perspective and lens-derived auto crop
-        // into this shared mapping once the proprietary projection coefficients are known.
+        // TODO(original parity): replace the reconstructed pinhole projection constants
+        // with ImageProcessing's private IC_KeystoneRaw calibration coefficients.
         return mapping.apply(to: input)
     }
 }
@@ -953,6 +972,13 @@ internal final class OperationChainBuilder {
             || settings.flipVertical
             || abs(settings.geometry.rotation) > 0.000_001
             || ICGeometryMapping.hasEffectiveCrop(settings.geometry.cropRect)
+            || ICGeometryMapping.hasEffectiveKeystone(
+                tiltX: Double(settings.geometry.keystoneTiltX),
+                tiltY: Double(settings.geometry.keystoneTiltY),
+                amount: Double(settings.geometry.keystoneAmount),
+                aspect: Double(settings.geometry.keystoneAspect),
+                skew: Double(settings.geometry.keystoneSkew)
+            )
     }
     
     private func shouldApplyColorControls(_ settings: IC_ProcessSettings) -> Bool {
