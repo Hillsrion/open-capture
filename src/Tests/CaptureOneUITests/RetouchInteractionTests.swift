@@ -36,7 +36,7 @@ final class RetouchInteractionTests: XCTestCase {
         controller.retouchEyesBothSclera = 20
         wait(for: [committed], timeout: 1)
 
-        let model = try XCTUnwrap(layer.mcLayer)
+        let model = try XCTUnwrap(variant.mcVariant)
         XCTAssertEqual(model.objectForKey("RetouchingBlemishRemovalAmount") as? Double, 40)
         XCTAssertEqual(model.objectForKey("RetouchingDarkCirclesReductionAmount") as? Double, 30)
         XCTAssertEqual(model.objectForKey("RetouchingSkinEveningAmount") as? Double, 55)

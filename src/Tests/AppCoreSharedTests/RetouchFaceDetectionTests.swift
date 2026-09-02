@@ -1,4 +1,5 @@
 import CoreGraphics
+import ImageCore
 import XCTest
 @testable import AppCoreShared
 
@@ -51,14 +52,7 @@ final class RetouchFaceDetectionTests: XCTestCase {
     }
 
     func testEyeMaskFollowsDetectedEyeCoordinatesAndImageAspect() {
-        let face = CORetouchFaceDetectionManager.FaceLandmarks(
-            faceRect: CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.5),
-            leftEye: CGPoint(x: 0.3, y: 0.4),
-            rightEye: CGPoint(x: 0.5, y: 0.4),
-            nose: CGPoint(x: 0.4, y: 0.5),
-            mouth: CGPoint(x: 0.4, y: 0.62),
-            blemishes: []
-        )
+        let face = makeFace()
         let mask = CORetouchFaceDetectionManager.makeEyeMask(
             width: 200,
             height: 100,
@@ -69,5 +63,65 @@ final class RetouchFaceDetectionTests: XCTestCase {
         XCTAssertGreaterThan(mask[40 * 200 + 60], 0.8)
         XCTAssertGreaterThan(mask[40 * 200 + 100], 0.8)
         XCTAssertEqual(mask[80 * 200 + 100], 0, accuracy: 0.001)
+    }
+
+    func testGeneratedFeatureMasksRemainSpatiallySeparated() {
+        let face = makeFace()
+        let darkCircles = CORetouchFaceDetectionManager.makeDarkCirclesMask(
+            width: 200,
+            height: 100,
+            faces: [face]
+        )
+        let teeth = CORetouchFaceDetectionManager.makeTeethMask(
+            width: 200,
+            height: 100,
+            faces: [face]
+        )
+
+        XCTAssertGreaterThan(darkCircles[43 * 200 + 60], 0.2)
+        XCTAssertEqual(darkCircles[62 * 200 + 80], 0, accuracy: 0.001)
+        XCTAssertGreaterThan(teeth[62 * 200 + 80], 0.8)
+        XCTAssertEqual(teeth[40 * 200 + 60], 0, accuracy: 0.001)
+    }
+
+    func testInstallingFeatureLayersIsIdempotentAndCarriesRoles() {
+        let variant = VariantBase(
+            variantUUID: UUID().uuidString,
+            image: nil,
+            context: ObjectContext()
+        )
+        variant.mcVariant = MCVariant(dictionary: [:])
+        let skin = ICMaskResult(samples: [Float](repeating: 1, count: 200 * 100), width: 200, height: 100)
+
+        CORetouchFaceDetectionManager.shared.installFeatureLayers(
+            for: variant,
+            faces: [makeFace()],
+            skinResult: skin
+        )
+        CORetouchFaceDetectionManager.shared.installFeatureLayers(
+            for: variant,
+            faces: [makeFace()],
+            skinResult: skin
+        )
+
+        let featureLayers = variant.layers.filter {
+            $0.mcLayer?.objectForKey(CORetouchFaceDetectionManager.featureRoleKey) != nil
+        }
+        XCTAssertEqual(featureLayers.count, CORetouchFaceDetectionManager.FeatureRole.allCases.count)
+        XCTAssertEqual(Set(featureLayers.compactMap {
+            $0.mcLayer?.objectForKey(CORetouchFaceDetectionManager.featureRoleKey) as? String
+        }), Set(CORetouchFaceDetectionManager.FeatureRole.allCases.map(\.rawValue)))
+        XCTAssertTrue(featureLayers.allSatisfy { $0.mask?.count == 20_000 })
+    }
+
+    private func makeFace() -> CORetouchFaceDetectionManager.FaceLandmarks {
+        CORetouchFaceDetectionManager.FaceLandmarks(
+            faceRect: CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.5),
+            leftEye: CGPoint(x: 0.3, y: 0.4),
+            rightEye: CGPoint(x: 0.5, y: 0.4),
+            nose: CGPoint(x: 0.4, y: 0.5),
+            mouth: CGPoint(x: 0.4, y: 0.62),
+            blemishes: []
+        )
     }
 }

@@ -990,20 +990,16 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             return defaultVal
         }
 
-        func getDouble(_ keys: [String], _ defaultVal: Double) -> Double {
+        func getVariantDouble(_ keys: [String], _ defaultVal: Double) -> Double {
             for key in keys {
-                let value = (source as? MCVariant)?.objectForKey(key)
-                    ?? (source as? MCAdjLayer)?.objectForKey(key)
-                if let value = value as? NSNumber { return value.doubleValue }
+                if let value = mc.objectForKey(key) as? NSNumber { return value.doubleValue }
             }
             return defaultVal
         }
 
-        func getBool(_ keys: [String], _ defaultVal: Bool) -> Bool {
+        func getVariantBool(_ keys: [String], _ defaultVal: Bool) -> Bool {
             for key in keys {
-                let value = (source as? MCVariant)?.objectForKey(key)
-                    ?? (source as? MCAdjLayer)?.objectForKey(key)
-                if let value = value as? NSNumber { return value.boolValue }
+                if let value = mc.objectForKey(key) as? NSNumber { return value.boolValue }
             }
             return defaultVal
         }
@@ -1047,21 +1043,21 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         updateIfChanged(&bwSplitToneShadowHue, getDouble("ZBW_ST_SH_HUE", 0.0))
         updateIfChanged(&bwSplitToneShadowSaturation, getDouble("ZBW_ST_SH_SAT", 0.0))
         
-        updateIfChanged(&blemishAmount, getDouble(["RetouchingBlemishRemovalAmount", "ZBLEMISH_AMOUNT"], 0))
-        updateIfChanged(&includeNeckInBlemishRemoval, getBool(["RetouchingIncludeNeckInBlemishRemoval"], false))
-        updateIfChanged(&darkCirclesAmount, getDouble(["RetouchingDarkCirclesReductionAmount", "ZRETOUCH_FACE_SMOOTHING"], 0))
-        updateIfChanged(&faceSculptingContouring, getDouble(["RetouchingFaceSculptingContouring", "ZRETOUCH_FACE_UNIFORMITY"], 0))
-        updateIfChanged(&evenSkinAmount, getDouble(["RetouchingSkinEveningAmount", "ZEVEN_SKIN_AMOUNT"], 0))
-        updateIfChanged(&evenSkinTexture, getDouble(["RetouchingSkinEveningTexture", "ZEVEN_SKIN_TEXTURE"], 0))
-        updateIfChanged(&includeNeckInSkinEvening, getBool(["RetouchingIncludeNeckInSkinEvening"], false))
-        updateIfChanged(&retouchTeethBrightness, getDouble(["RetouchingTeethWhiteningBrightness", "ZRETOUCH_TEETH_IMPACT"], 0))
-        updateIfChanged(&retouchTeethDesaturation, getDouble(["RetouchingTeethWhiteningDesaturation", "ZRETOUCH_TEETH_IMPACT"], 0))
-        updateIfChanged(&retouchEyesBothIris, getDouble(["RetouchingEyeBrightBothIrisAmount"], 0))
-        updateIfChanged(&retouchEyesBothSclera, getDouble(["RetouchingEyeBrightBothScleraAmount"], 0))
-        updateIfChanged(&retouchEyesLeftIris, getDouble(["RetouchingEyeBrightLeftIrisAmount", "ZRETOUCH_EYES_L_IMPACT"], 0))
-        updateIfChanged(&retouchEyesLeftSclera, getDouble(["RetouchingEyeBrightLeftScleraAmount", "ZRETOUCH_EYES_L_IMPACT"], 0))
-        updateIfChanged(&retouchEyesRightIris, getDouble(["RetouchingEyeBrightRightIrisAmount", "ZRETOUCH_EYES_R_IMPACT"], 0))
-        updateIfChanged(&retouchEyesRightSclera, getDouble(["RetouchingEyeBrightRightScleraAmount", "ZRETOUCH_EYES_R_IMPACT"], 0))
+        updateIfChanged(&blemishAmount, getVariantDouble(["RetouchingBlemishRemovalAmount", "ZBLEMISH_AMOUNT"], 0))
+        updateIfChanged(&includeNeckInBlemishRemoval, getVariantBool(["RetouchingIncludeNeckInBlemishRemoval"], false))
+        updateIfChanged(&darkCirclesAmount, getVariantDouble(["RetouchingDarkCirclesReductionAmount", "ZRETOUCH_FACE_SMOOTHING"], 0))
+        updateIfChanged(&faceSculptingContouring, getVariantDouble(["RetouchingFaceSculptingContouring", "ZRETOUCH_FACE_UNIFORMITY"], 0))
+        updateIfChanged(&evenSkinAmount, getVariantDouble(["RetouchingSkinEveningAmount", "ZEVEN_SKIN_AMOUNT"], 0))
+        updateIfChanged(&evenSkinTexture, getVariantDouble(["RetouchingSkinEveningTexture", "ZEVEN_SKIN_TEXTURE"], 0))
+        updateIfChanged(&includeNeckInSkinEvening, getVariantBool(["RetouchingIncludeNeckInSkinEvening"], false))
+        updateIfChanged(&retouchTeethBrightness, getVariantDouble(["RetouchingTeethWhiteningBrightness", "ZRETOUCH_TEETH_IMPACT"], 0))
+        updateIfChanged(&retouchTeethDesaturation, getVariantDouble(["RetouchingTeethWhiteningDesaturation", "ZRETOUCH_TEETH_IMPACT"], 0))
+        updateIfChanged(&retouchEyesBothIris, getVariantDouble(["RetouchingEyeBrightBothIrisAmount"], 0))
+        updateIfChanged(&retouchEyesBothSclera, getVariantDouble(["RetouchingEyeBrightBothScleraAmount"], 0))
+        updateIfChanged(&retouchEyesLeftIris, getVariantDouble(["RetouchingEyeBrightLeftIrisAmount", "ZRETOUCH_EYES_L_IMPACT"], 0))
+        updateIfChanged(&retouchEyesLeftSclera, getVariantDouble(["RetouchingEyeBrightLeftScleraAmount", "ZRETOUCH_EYES_L_IMPACT"], 0))
+        updateIfChanged(&retouchEyesRightIris, getVariantDouble(["RetouchingEyeBrightRightIrisAmount", "ZRETOUCH_EYES_R_IMPACT"], 0))
+        updateIfChanged(&retouchEyesRightSclera, getVariantDouble(["RetouchingEyeBrightRightScleraAmount", "ZRETOUCH_EYES_R_IMPACT"], 0))
         
         updateIfChanged(&dehazeAmount, getDouble("ZDEHAZE_AMOUNT", 0.0))
         let loadedHue = getDouble("ZDEHAZE_SHADOW_HUE", 0.0)
@@ -1287,7 +1283,6 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             activeLayer.mcLayer?.setObject(sharpThreshold, forKey: "ZSHARP_THRESHOLD")
             activeLayer.mcLayer?.setObject(sharpHalo, forKey: "ZSHARP_HALO")
             
-            applyRetouchingValues(to: activeLayer.mcLayer)
             
         } else {
             mc.setObject(exposure, forKey: "ZEXPOSURE")
@@ -1312,9 +1307,11 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             mc.setObject(sharpThreshold, forKey: "ZSHARP_THRESHOLD")
             mc.setObject(sharpHalo, forKey: "ZSHARP_HALO")
             
-            applyRetouchingValues(to: mc)
-            
         }
+
+        // The original MOVariant owns retouching amounts; generated feature masks
+        // live in its retouching layer and are independent of the selected layer.
+        applyRetouchingValues(to: mc)
 
         // Color Balance is variant-global even while a local adjustment layer is active.
         ColorBalanceStorage.apply(colorBalanceSettings, to: mc)

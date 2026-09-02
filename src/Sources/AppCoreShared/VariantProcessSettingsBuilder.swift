@@ -95,12 +95,18 @@ public enum VariantProcessSettingsBuilder {
         settings.toneCurveID = source.string("ZTONE_CURVE") ?? "Auto"
 
         settings.colorCorrectionList = colorCorrections(source)
+        let globalRetouching = retouching(source)
+        let hasGeneratedRetouchLayers = variant.layers.contains {
+            $0.mcLayer?.objectForKey(CORetouchFaceDetectionManager.featureRoleKey) != nil
+        }
 
         for (targetIndex, layer) in variant.layers.filter({ $0.type != .background }).prefix(16).enumerated() {
             settings.localAdjustments[targetIndex] = localAdjustment(
                 for: layer,
                 index: targetIndex,
-                imageSize: variant.image?.size
+                imageSize: variant.image?.size,
+                globalRetouching: globalRetouching,
+                useGlobalRetouchingFallback: !hasGeneratedRetouchLayers && targetIndex == 0
             )
         }
         return settings
@@ -109,7 +115,9 @@ public enum VariantProcessSettingsBuilder {
     private static func localAdjustment(
         for layer: LayerBase,
         index: Int,
-        imageSize: CGSize?
+        imageSize: CGSize?,
+        globalRetouching: IC_RetouchingSettings,
+        useGlobalRetouchingFallback: Bool
     ) -> IC_LocalAdjustCfg {
         let source = PropertySource { layer.mcLayer?.objectForKey($0) }
         var config = IC_LocalAdjustCfg(layerId: UInt32(index))
@@ -162,11 +170,67 @@ public enum VariantProcessSettingsBuilder {
         config.settings.gradationCurves.curveG = curve(source.points("ZCURVE_POINTS_GREEN"))
         config.settings.gradationCurves.curveB = curve(source.points("ZCURVE_POINTS_BLUE"))
         config.settings.colorCorrectionList = colorCorrections(source)
-        config.settings.retouching = retouching(source)
+        let localRetouching = retouching(source)
+        if let roleName = source.string(CORetouchFaceDetectionManager.featureRoleKey),
+           let role = CORetouchFaceDetectionManager.FeatureRole(rawValue: roleName) {
+            config.settings.retouching = retouching(globalRetouching, for: role)
+        } else if useGlobalRetouchingFallback, localRetouching.isNeutral {
+            config.settings.retouching = globalRetouching
+        } else {
+            config.settings.retouching = localRetouching
+        }
         // TODO(original parity): older .cosessiondb schemas pack levels and curves in
         // ZLEVELS* / ZGRADATIONCURVE blobs. Runtime/UI keys above are fully rendered;
         // decode those opaque legacy payloads once their channel layout is verified.
         return config
+    }
+
+    private static func retouching(
+        _ source: IC_RetouchingSettings,
+        for role: CORetouchFaceDetectionManager.FeatureRole
+    ) -> IC_RetouchingSettings {
+        var value = IC_RetouchingSettings()
+        switch role {
+        case .faceSkin:
+            value.blemishRemovalAmount = source.blemishRemovalAmount
+            value.faceSculptingContouring = source.faceSculptingContouring
+            value.skinEveningAmount = source.skinEveningAmount
+            value.skinEveningTexture = source.skinEveningTexture
+            value.includeNeckInBlemishRemoval = source.includeNeckInBlemishRemoval
+            value.includeNeckInSkinEvening = source.includeNeckInSkinEvening
+        case .darkCircles:
+            value.darkCirclesReductionAmount = source.darkCirclesReductionAmount
+        case .teeth:
+            value.teethWhiteningBrightness = source.teethWhiteningBrightness
+            value.teethWhiteningDesaturation = source.teethWhiteningDesaturation
+        case .leftEye:
+            value.eyeBrightBothIrisAmount = max(
+                source.eyeBrightBothIrisAmount,
+                source.eyeBrightLeftIrisAmount
+            )
+            value.eyeBrightBothScleraAmount = max(
+                source.eyeBrightBothScleraAmount,
+                source.eyeBrightLeftScleraAmount
+            )
+        case .rightEye:
+            value.eyeBrightBothIrisAmount = max(
+                source.eyeBrightBothIrisAmount,
+                source.eyeBrightRightIrisAmount
+            )
+            value.eyeBrightBothScleraAmount = max(
+                source.eyeBrightBothScleraAmount,
+                source.eyeBrightRightScleraAmount
+            )
+        case .neck:
+            if source.includeNeckInBlemishRemoval {
+                value.blemishRemovalAmount = source.blemishRemovalAmount
+            }
+            if source.includeNeckInSkinEvening {
+                value.skinEveningAmount = source.skinEveningAmount
+                value.skinEveningTexture = source.skinEveningTexture
+            }
+        }
+        return value
     }
 
     private static func retouching(_ source: PropertySource) -> IC_RetouchingSettings {

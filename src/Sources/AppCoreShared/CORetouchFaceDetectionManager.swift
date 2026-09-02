@@ -8,6 +8,17 @@ import Vision
 public final class CORetouchFaceDetectionManager {
     public static let shared = CORetouchFaceDetectionManager()
 
+    public enum FeatureRole: String, CaseIterable, Sendable {
+        case faceSkin
+        case darkCircles
+        case teeth
+        case leftEye
+        case rightEye
+        case neck
+    }
+
+    public static let featureRoleKey = "ZRETOUCH_FEATURE_ROLE"
+
     private init() {}
 
     public struct FaceLandmarks: Equatable, Sendable {
@@ -81,54 +92,71 @@ public final class CORetouchFaceDetectionManager {
                 return
             }
 
-            let imageSize = variant.image?.fullImage?.size ?? .zero
-            let maskSize = Self.maskSize(for: imageSize, maximumDimension: 512)
-            let blemishes = faces.flatMap(\.blemishes)
-            let eyePoints = faces.flatMap { [$0.leftEye, $0.rightEye] }.filter { $0 != .zero }
-
-            COUndoRedoManager.shared.performGrouped(for: variant, actionName: "AI Portrait Retouch") {
-                if !blemishes.isEmpty {
-                    let healLayer = COLayerManager.shared.createLayer(
-                        for: variant,
-                        name: "AI Blemish Removal",
-                        type: .heal
-                    )
-                    for blemish in blemishes {
-                        let source = RetouchEngine.shared.autoPickSource(
-                            for: blemish,
-                            in: sourceImage
-                        )
-                        healLayer.repairArrows.append(RepairArrow(
-                            source: source,
-                            destination: blemish,
-                            type: .heal,
-                            radius: 0.008,
-                            hardness: 0.35
-                        ))
-                    }
+            SkinSegmentationEngine.shared.generateSkinMaskResult(
+                for: sourceImage,
+                options: SkinMaskingOptions(includeBodySkin: false, includeFaceSkin: true)
+            ) { [weak self, weak variant] skinResult in
+                guard let self, let variant, variant.isAlive else {
+                    completion?(0)
+                    return
                 }
-
-                if maskSize.width > 0, maskSize.height > 0, !eyePoints.isEmpty {
-                    let eyeLayer = COLayerManager.shared.createLayer(
-                        for: variant,
-                        name: "AI Eye Sharpening",
-                        type: .adjustment
-                    )
-                    let eyeMask = Self.makeEyeMask(
-                        width: maskSize.width,
-                        height: maskSize.height,
-                        faces: faces
-                    )
-                    eyeLayer.setMask(eyeMask, width: maskSize.width, height: maskSize.height)
-                    if eyeLayer.mcLayer == nil { eyeLayer.mcLayer = MCAdjLayer(dictionary: [:]) }
-                    eyeLayer.mcLayer?.setObject(100.0, forKey: "ZSHARP_AMOUNT")
-                    eyeLayer.mcLayer?.setObject(1.2, forKey: "ZSHARP_RADIUS")
-                }
-
-                variant.isModified = true
+                self.installFeatureLayers(for: variant, faces: faces, skinResult: skinResult)
+                print("[CORetouchFaceDetectionManager] Prepared \(faces.count) detected face(s).")
+                completion?(faces.count)
             }
-            print("[CORetouchFaceDetectionManager] Retouched \(faces.count) detected face(s).")
-            completion?(faces.count)
+        }
+    }
+
+    /// Materializes the generated submasks as local layers so each recovered
+    /// retouching control is rendered only on its intended facial feature.
+    public func installFeatureLayers(
+        for variant: VariantBase,
+        faces: [FaceLandmarks],
+        skinResult: ICMaskResult? = nil
+    ) {
+        guard !faces.isEmpty else { return }
+        let fallbackSize = Self.maskSize(
+            for: variant.image?.fullImage?.size ?? variant.image?.size ?? .zero,
+            maximumDimension: 512
+        )
+        let width = skinResult?.width ?? fallbackSize.width
+        let height = skinResult?.height ?? fallbackSize.height
+        guard width > 0, height > 0 else { return }
+
+        let faceMask = Self.makeFaceMask(width: width, height: height, faces: faces)
+        let detectedSkin = skinResult.flatMap { result -> [Float]? in
+            guard result.width == width, result.height == height,
+                  result.samples.count == faceMask.count else { return nil }
+            let constrained = zip(result.samples, faceMask).map { min($0.0, $0.1) }
+            return constrained.contains(where: { $0 > 0.05 }) ? constrained : nil
+        }
+        let masks: [(FeatureRole, String, [Float])] = [
+            (.faceSkin, "Retouch Face & Skin", detectedSkin ?? faceMask),
+            (.darkCircles, "Retouch Dark Circles", Self.makeDarkCirclesMask(width: width, height: height, faces: faces)),
+            (.teeth, "Retouch Teeth", Self.makeTeethMask(width: width, height: height, faces: faces)),
+            (.leftEye, "Retouch Left Eye", Self.makeEyeMask(width: width, height: height, faces: faces, side: .leftEye)),
+            (.rightEye, "Retouch Right Eye", Self.makeEyeMask(width: width, height: height, faces: faces, side: .rightEye)),
+            (.neck, "Retouch Neck", Self.makeNeckMask(width: width, height: height, faces: faces))
+        ]
+
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Detect Retouch Faces") {
+            for (role, name, mask) in masks where mask.contains(where: { $0 > 0 }) {
+                let layer = self.featureLayer(for: role, in: variant) ?? COLayerManager.shared.createLayer(
+                    for: variant,
+                    name: name,
+                    type: .adjustment
+                )
+                if layer.mcLayer == nil { layer.mcLayer = MCAdjLayer(dictionary: [:]) }
+                layer.mcLayer?.setObject(role.rawValue, forKey: Self.featureRoleKey)
+                layer.setMask(mask, width: width, height: height)
+            }
+            variant.isModified = true
+        }
+    }
+
+    private func featureLayer(for role: FeatureRole, in variant: VariantBase) -> LayerBase? {
+        variant.layers.first {
+            $0.mcLayer?.objectForKey(Self.featureRoleKey) as? String == role.rawValue
         }
     }
 
@@ -261,26 +289,108 @@ public final class CORetouchFaceDetectionManager {
     }
 
     static func makeEyeMask(width: Int, height: Int, faces: [FaceLandmarks]) -> [Float] {
-        guard width > 0, height > 0 else { return [] }
+        let left = makeEyeMask(width: width, height: height, faces: faces, side: .leftEye)
+        let right = makeEyeMask(width: width, height: height, faces: faces, side: .rightEye)
+        return zip(left, right).map { max($0.0, $0.1) }
+    }
+
+    static func makeEyeMask(
+        width: Int,
+        height: Int,
+        faces: [FaceLandmarks],
+        side: FeatureRole
+    ) -> [Float] {
+        let ellipses = faces.compactMap { face -> Ellipse? in
+            let eye = side == .leftEye ? face.leftEye : face.rightEye
+            guard eye != .zero else { return nil }
+            return Ellipse(
+                center: eye,
+                radiusX: max(0.006, face.faceRect.width * 0.09),
+                radiusY: max(0.004, face.faceRect.height * 0.045)
+            )
+        }
+        return makeSoftEllipseMask(width: width, height: height, ellipses: ellipses)
+    }
+
+    static func makeFaceMask(width: Int, height: Int, faces: [FaceLandmarks]) -> [Float] {
+        makeSoftEllipseMask(width: width, height: height, ellipses: faces.map {
+            Ellipse(
+                center: CGPoint(x: $0.faceRect.midX, y: $0.faceRect.midY),
+                radiusX: $0.faceRect.width * 0.48,
+                radiusY: $0.faceRect.height * 0.5
+            )
+        })
+    }
+
+    static func makeDarkCirclesMask(width: Int, height: Int, faces: [FaceLandmarks]) -> [Float] {
+        let ellipses = faces.flatMap { face in
+            [face.leftEye, face.rightEye].compactMap { eye -> Ellipse? in
+                guard eye != .zero else { return nil }
+                return Ellipse(
+                    center: CGPoint(x: eye.x, y: eye.y + face.faceRect.height * 0.055),
+                    radiusX: face.faceRect.width * 0.105,
+                    radiusY: face.faceRect.height * 0.04
+                )
+            }
+        }
+        return makeSoftEllipseMask(width: width, height: height, ellipses: ellipses)
+    }
+
+    static func makeTeethMask(width: Int, height: Int, faces: [FaceLandmarks]) -> [Float] {
+        makeSoftEllipseMask(width: width, height: height, ellipses: faces.compactMap { face in
+            guard face.mouth != .zero else { return nil }
+            return Ellipse(
+                center: face.mouth,
+                radiusX: face.faceRect.width * 0.105,
+                radiusY: face.faceRect.height * 0.035
+            )
+        })
+    }
+
+    static func makeNeckMask(width: Int, height: Int, faces: [FaceLandmarks]) -> [Float] {
+        makeSoftEllipseMask(width: width, height: height, ellipses: faces.map { face in
+            Ellipse(
+                center: CGPoint(
+                    x: face.faceRect.midX,
+                    y: min(0.98, face.faceRect.maxY + face.faceRect.height * 0.16)
+                ),
+                radiusX: face.faceRect.width * 0.25,
+                radiusY: face.faceRect.height * 0.22
+            )
+        })
+    }
+
+    private struct Ellipse {
+        let center: CGPoint
+        let radiusX: CGFloat
+        let radiusY: CGFloat
+    }
+
+    private static func makeSoftEllipseMask(
+        width: Int,
+        height: Int,
+        ellipses: [Ellipse]
+    ) -> [Float] {
+        guard width > 0, height > 0, !ellipses.isEmpty else {
+            return width > 0 && height > 0 ? [Float](repeating: 0, count: width * height) : []
+        }
         var mask = [Float](repeating: 0, count: width * height)
-        for face in faces {
-            let radius = max(0.006, face.faceRect.width * 0.075)
-            for eye in [face.leftEye, face.rightEye] where eye != .zero {
-                let minX = max(0, Int((eye.x - radius) * CGFloat(width)))
-                let maxX = min(width - 1, Int((eye.x + radius) * CGFloat(width)))
-                let minY = max(0, Int((eye.y - radius) * CGFloat(height)))
-                let maxY = min(height - 1, Int((eye.y + radius) * CGFloat(height)))
-                for y in minY...maxY {
-                    for x in minX...maxX {
-                        let nx = (CGFloat(x) + 0.5) / CGFloat(width)
-                        let ny = (CGFloat(y) + 0.5) / CGFloat(height)
-                        let normalizedDistance = distance(CGPoint(x: nx, y: ny), eye) / radius
-                        let value = Float(min(1, max(0, (1 - normalizedDistance) / 0.45)))
-                        mask[y * width + x] = max(mask[y * width + x], value)
-                    }
+        for y in 0..<height {
+            let normalizedY = (CGFloat(y) + 0.5) / CGFloat(height)
+            for x in 0..<width {
+                let normalizedX = (CGFloat(x) + 0.5) / CGFloat(width)
+                for ellipse in ellipses {
+                    let dx = (normalizedX - ellipse.center.x) / max(0.0001, ellipse.radiusX)
+                    let dy = (normalizedY - ellipse.center.y) / max(0.0001, ellipse.radiusY)
+                    let distance = sqrt(dx * dx + dy * dy)
+                    let value = Float(min(1, max(0, (1 - distance) / 0.18)))
+                    mask[y * width + x] = max(mask[y * width + x], value)
                 }
             }
         }
+        // TODO(original parity): C1 stores independent model-generated mask UUIDs
+        // and crops for each person/feature. These landmark masks preserve spatial
+        // isolation until the proprietary facial matting heads are recovered.
         return mask
     }
 

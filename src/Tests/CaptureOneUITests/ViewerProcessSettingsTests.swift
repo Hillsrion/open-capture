@@ -204,6 +204,41 @@ final class ViewerProcessSettingsTests: XCTestCase {
         XCTAssertEqual(settings.noiseReduction.color, 50)
     }
 
+    func testBuilderRoutesVariantRetouchingValuesToGeneratedFeatureMasks() {
+        let variant = makeVariant(properties: [
+            "RetouchingSkinEveningAmount": 60.0,
+            "RetouchingSkinEveningTexture": 40.0,
+            "RetouchingIncludeNeckInSkinEvening": true,
+            "RetouchingDarkCirclesReductionAmount": 45.0,
+            "RetouchingTeethWhiteningBrightness": 30.0,
+            "RetouchingEyeBrightBothIrisAmount": 25.0,
+            "RetouchingEyeBrightLeftIrisAmount": 55.0
+        ])
+        for role in CORetouchFaceDetectionManager.FeatureRole.allCases {
+            let layer = LayerBase(uuid: role.rawValue, name: role.rawValue, type: .adjustment, context: nil)
+            layer.setMask([1], width: 1, height: 1)
+            layer.mcLayer = MCAdjLayer(dictionary: [
+                CORetouchFaceDetectionManager.featureRoleKey: role.rawValue
+            ])
+            variant.layers.append(layer)
+        }
+
+        let settings = VariantProcessSettingsBuilder.makeSettings(for: variant)
+        let byID = Dictionary(uniqueKeysWithValues: settings.localAdjustments.prefix(6).map {
+            (Int($0.layerId), $0.settings.retouching)
+        })
+
+        XCTAssertEqual(byID[0]?.skinEveningAmount, 60)
+        XCTAssertEqual(byID[0]?.teethWhiteningBrightness, 0)
+        XCTAssertEqual(byID[1]?.darkCirclesReductionAmount, 45)
+        XCTAssertEqual(byID[2]?.teethWhiteningBrightness, 30)
+        XCTAssertEqual(byID[3]?.eyeBrightBothIrisAmount, 55)
+        XCTAssertEqual(byID[4]?.eyeBrightBothIrisAmount, 25)
+        XCTAssertEqual(byID[5]?.skinEveningAmount, 60)
+        XCTAssertEqual(byID[5]?.skinEveningTexture, 40)
+        XCTAssertEqual(byID[5]?.blemishRemovalAmount, 0)
+    }
+
     private func makeVariant(properties: [String: Any]) -> VariantBase {
         let variant = VariantBase(
             variantUUID: UUID().uuidString,
