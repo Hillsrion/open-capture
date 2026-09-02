@@ -790,20 +790,11 @@ public struct COImageBrowserCell: View {
                     BrowserOverlayView(variant: nil, image: image)
                 }
                 
-                // 4. Face Focus (Cull View AI)
-                if AppCommandCenter.shared.showFocusMask {
-                    ZStack {
-                        Circle()
-                            .stroke(Color.green, lineWidth: 1)
-                            .frame(width: size * 0.3, height: size * 0.3)
-                        Image(systemName: "person.fill.viewfinder")
-                            .font(.system(size: 8))
-                            .foregroundColor(.green)
-                            .offset(y: -size * 0.15)
-                    }
-                    .background(Color.black.opacity(0.4))
-                    .clipShape(Circle())
-                    .position(x: size * 0.8, y: size * 0.2)
+                // 4. Focus peaking uses the same threshold and color as the Viewer.
+                if AppCommandCenter.shared.showFocusMask, let thumbnail {
+                    FocusMaskOverlay(image: thumbnail)
+                        .padding(isPrimary ? 6 : 4)
+                        .blendMode(.screen)
                 }
             }
             .frame(maxWidth: useFullWidth ? .infinity : size)

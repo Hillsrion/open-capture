@@ -169,7 +169,12 @@ public struct COViewerView: View {
             }
             
             if commands.showFocusMask {
-                FocusMaskOverlay(image: renderedImage ?? sourceImage ?? NSImage())
+                FocusMaskOverlay(
+                    image: renderedImage ?? sourceImage ?? NSImage(),
+                    ciImage: renderedCIImage,
+                    zoomLevel: adjustmentController.zoomLevel,
+                    viewportRect: adjustmentController.viewportRect
+                )
                     .blendMode(.screen)
                     .allowsHitTesting(false)
             }

@@ -5,9 +5,7 @@ import AppCoreShared
 /// Highlights sharp areas in the image based on local contrast.
 public struct FocusMaskToolView: View {
     @ObservedObject var commands = AppCommandCenter.shared
-    @State private var threshold: Double = 250.0 // Raw threshold mapped to 0-100 in UI
-    @State private var opacity: Double = 50.0
-    @State private var colorIndex: Int = 0 // 0: Green, 1: Red, 2: Blue
+    @ObservedObject private var settings = COFocusMaskSettings.shared
     
     public init() {}
     
@@ -22,15 +20,15 @@ public struct FocusMaskToolView: View {
                 
                 Divider().background(Color.white.opacity(0.1))
                 
-                focusSlider(label: "Threshold", value: $threshold, range: 0...100)
-                focusSlider(label: "Opacity", value: $opacity, range: 0...100)
+                focusSlider(label: "Threshold", value: $settings.threshold, range: 1...95)
+                focusSlider(label: "Opacity", value: $settings.opacity, range: 0...100)
                 
                 HStack {
                     Text("Color")
                         .font(.system(size: 11))
                         .foregroundColor(CaptureOneTheme.Colors.textSecondary)
                     Spacer()
-                    Picker("", selection: $colorIndex) {
+                    Picker("", selection: $settings.colorIndex) {
                         Text("Green").tag(0)
                         Text("Red").tag(1)
                         Text("Blue").tag(2)
