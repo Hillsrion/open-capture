@@ -68,7 +68,7 @@ public final class CORetouchFaceDetectionManager {
     /// Creates pixel-aligned heal and eye-sharpening layers for all detected faces.
     public func runAIPortraitRetouch(for variant: VariantBase) {
         detectFaceFeatures(in: variant) { [weak variant] faces in
-            guard let variant, variant.isAlive else { return }
+            guard let variant, variant.isAlive, let sourceImage = variant.image else { return }
             guard !faces.isEmpty else {
                 print("[CORetouchFaceDetectionManager] No faces detected for retouch.")
                 return
@@ -89,7 +89,7 @@ public final class CORetouchFaceDetectionManager {
                     for blemish in blemishes {
                         let source = RetouchEngine.shared.autoPickSource(
                             for: blemish,
-                            in: variant.image as Any
+                            in: sourceImage
                         )
                         healLayer.repairArrows.append(RepairArrow(
                             source: source,
