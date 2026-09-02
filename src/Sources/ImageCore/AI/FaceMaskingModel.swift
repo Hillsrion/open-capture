@@ -57,18 +57,26 @@ public class FaceMaskingModel {
     
     public let model: MLModel
     
-    public class var urlOfModelInThisBundle: URL {
+    public class var urlOfModelInThisBundle: URL? {
         let bundle = Bundle.module
-        return bundle.url(forResource: "FaceMaskingModel", withExtension: "mlmodelc")!
+        return bundle.url(forResource: "FaceMaskingModel", withExtension: "mlmodelc")
+            ?? bundle.url(forResource: "Resources/FaceMaskingModel", withExtension: "mlmodelc")
     }
     
     public init(model: MLModel) {
-        self.model = model as! MLModel
+        self.model = model
     }
     
     public convenience init(configuration: MLModelConfiguration = AIConfiguration.default) throws {
-        let model = try MLModel(contentsOf: type(of: self).urlOfModelInThisBundle, configuration: configuration)
-        self.init(model: model as! MLModel)
+        guard let url = type(of: self).urlOfModelInThisBundle else {
+            throw NSError(
+                domain: "ImageCore.AI",
+                code: 404,
+                userInfo: [NSLocalizedDescriptionKey: "FaceMaskingModel.mlmodelc not found in bundle."]
+            )
+        }
+        let model = try MLModel(contentsOf: url, configuration: configuration)
+        self.init(model: model)
     }
     
     public func prediction(input: FaceMaskingModelInput) throws -> FaceMaskingModelOutput {

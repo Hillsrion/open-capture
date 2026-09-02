@@ -83,8 +83,8 @@ public class COLayerManager {
         
         print("[COLayerManager] Creating AI Skin Layer for \(variant.variantUUID)")
         
-        SkinSegmentationEngine.shared.generateSkinMask(for: image) { [weak variant] mask in
-            guard let variant = variant, variant.isAlive, let mask = mask else {
+        SkinSegmentationEngine.shared.generateSkinMaskResult(for: image) { [weak variant] result in
+            guard let variant = variant, variant.isAlive, let result else {
                 completion(nil)
                 return
             }
@@ -93,7 +93,7 @@ public class COLayerManager {
                 var layer: LayerBase?
                 COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Select Skin") {
                     layer = COLayerManager.shared.createLayer(for: variant, name: "Skin", type: .adjustment)
-                    layer?.setMask(mask, preferredSize: image.size)
+                    layer?.setMask(result.samples, width: result.width, height: result.height)
                 }
                 completion(layer)
             }

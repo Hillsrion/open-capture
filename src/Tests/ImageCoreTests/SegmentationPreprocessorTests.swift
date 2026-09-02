@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreML
 import XCTest
 @testable import ImageCore
 
@@ -70,6 +71,17 @@ final class SegmentationPreprocessorTests: XCTestCase {
         for (left, right) in zip(actual, expected) {
             XCTAssertEqual(left, right, accuracy: 0.001)
         }
+    }
+
+    func testRecoveredSubjectModelAcceptsRealContractShape() throws {
+        let configuration = MLModelConfiguration()
+        configuration.computeUnits = .cpuOnly
+        let model = try SubjectMaskingFP16(configuration: configuration)
+        let image = try MLMultiArray(shape: [1, 3, 320, 320], dataType: .float32)
+
+        let output = try model.prediction(input: SubjectMaskingFP16Input(input: image))
+
+        XCTAssertEqual(output.output1.shape.map(\.intValue), [1, 1, 320, 320])
     }
 
     private func makeImage(rgba: [UInt8], width: Int, height: Int) throws -> CGImage {
