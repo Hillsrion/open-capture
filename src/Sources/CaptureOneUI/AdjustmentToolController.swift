@@ -892,15 +892,15 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         print("[AI] Requesting Subject Mask for layer: \(activeLayer.name)")
         
         let targetLayerID = activeLayer.id
-        SubjectMaskingEngine.shared.selectSubject(for: image) { [weak self, weak variant] mask in
+        SubjectMaskingEngine.shared.selectSubjectResult(for: image) { [weak self, weak variant] result in
             guard let self,
                   let variant,
                   variant.isAlive,
-                  let mask,
+                  let result,
                   let targetLayer = variant.layers.first(where: { $0.id == targetLayerID }) else { return }
 
             COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Select Subject") {
-                targetLayer.setMask(mask, preferredSize: image.size)
+                targetLayer.setMask(result.samples, width: result.width, height: result.height)
                 targetLayer.objectWillChange.send()
                 variant.isModified = true
             }

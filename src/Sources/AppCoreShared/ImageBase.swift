@@ -15,6 +15,10 @@ public class ImageBase: BaseObject, ICImageMetadataProvider, SmartSelectionImage
     @Published public var imageFileName: String
     private var cachedCaptureDate: Date?
 
+    public var maskingImageURL: URL? {
+        path.isEmpty ? nil : URL(fileURLWithPath: path)
+    }
+
     public var captureDate: Date? {
         if let cached = cachedCaptureDate { return cached }
         let date = Self.extractCaptureDate(from: path)

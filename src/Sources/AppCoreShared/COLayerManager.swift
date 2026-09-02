@@ -31,8 +31,8 @@ public class COLayerManager {
         
         print("[COLayerManager] Creating AI Subject Layer for \(variant.variantUUID)")
         
-        SubjectMaskingEngine.shared.selectSubject(for: image) { [weak variant] mask in
-            guard let variant = variant, variant.isAlive, let mask = mask else {
+        SubjectMaskingEngine.shared.selectSubjectResult(for: image) { [weak variant] result in
+            guard let variant = variant, variant.isAlive, let result else {
                 completion(nil)
                 return
             }
@@ -41,7 +41,7 @@ public class COLayerManager {
                 var layer: LayerBase?
                 COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Select Subject") {
                     layer = COLayerManager.shared.createLayer(for: variant, name: "Subject", type: .adjustment)
-                    layer?.setMask(mask, preferredSize: image.size)
+                    layer?.setMask(result.samples, width: result.width, height: result.height)
                 }
                 completion(layer)
             }
@@ -57,8 +57,8 @@ public class COLayerManager {
         
         print("[COLayerManager] Creating AI Background Layer for \(variant.variantUUID)")
         
-        SubjectMaskingEngine.shared.selectBackground(for: image) { [weak variant] mask in
-            guard let variant = variant, variant.isAlive, let mask = mask else {
+        SubjectMaskingEngine.shared.selectBackgroundResult(for: image) { [weak variant] result in
+            guard let variant = variant, variant.isAlive, let result else {
                 completion(nil)
                 return
             }
@@ -67,7 +67,7 @@ public class COLayerManager {
                 var layer: LayerBase?
                 COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Select Background") {
                     layer = COLayerManager.shared.createLayer(for: variant, name: "Background", type: .adjustment)
-                    layer?.setMask(mask, preferredSize: image.size)
+                    layer?.setMask(result.samples, width: result.width, height: result.height)
                 }
                 completion(layer)
             }
