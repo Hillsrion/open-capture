@@ -38,6 +38,11 @@ final class ViewerProcessSettingsTests: XCTestCase {
             "ZMOIRE_AMOUNT": 11.0,
             "ZSHARP_AMOUNT": 75.0,
             "ZSHARP_RADIUS": 1.2,
+            "RetouchingBlemishRemovalAmount": 61.0,
+            "RetouchingSkinEveningAmount": 52.0,
+            "RetouchingSkinEveningTexture": 34.0,
+            "RetouchingTeethWhiteningBrightness": 28.0,
+            "RetouchingEyeBrightLeftIrisAmount": 43.0,
             "ZLEVELS_MIDTONE_RGB": 0.82,
             "ZCURVE_POINTS_RGB": [
                 CGPoint(x: 0, y: 0),
@@ -91,6 +96,11 @@ final class ViewerProcessSettingsTests: XCTestCase {
         XCTAssertEqual(settings.localAdjustments[0].settings.moire.amount, 11)
         XCTAssertEqual(settings.localAdjustments[0].settings.sharpening.amount, 75)
         XCTAssertEqual(settings.localAdjustments[0].settings.sharpening.radius, 1.2)
+        XCTAssertEqual(settings.localAdjustments[0].settings.retouching.blemishRemovalAmount, 61)
+        XCTAssertEqual(settings.localAdjustments[0].settings.retouching.skinEveningAmount, 52)
+        XCTAssertEqual(settings.localAdjustments[0].settings.retouching.skinEveningTexture, 34)
+        XCTAssertEqual(settings.localAdjustments[0].settings.retouching.teethWhiteningBrightness, 28)
+        XCTAssertEqual(settings.localAdjustments[0].settings.retouching.eyeBrightLeftIrisAmount, 43)
         XCTAssertEqual(settings.localAdjustments[0].settings.levels.levelsRGB.midtone, 0.82)
         XCTAssertEqual(settings.localAdjustments[0].settings.gradationCurves.curveX.count, 3)
         XCTAssertEqual(settings.localAdjustments[0].settings.colorCorrectionList.count, 1)
@@ -157,7 +167,11 @@ final class ViewerProcessSettingsTests: XCTestCase {
             "ZWHITERECOVERY": 17.0,
             "ZBLACKRECOVERY": -9.0,
             "ZDEHAZEAMOUNT": 12.0,
-            "ZMOIRE": 8.0
+            "ZMOIRE": 8.0,
+            "ZRETOUCHINGBLEMISHREMOVALAMOUNT": 47.0,
+            "ZRETOUCHINGSKINEVENINGTEXTURE": 39.0,
+            "ZRETOUCHINGTEETHWHITENINGDESATURATION": 31.0,
+            "ZRETOUCHINGINCLUDENECKINSKINEVENING": true
         ])
         variant.layers.append(local)
 
@@ -173,6 +187,10 @@ final class ViewerProcessSettingsTests: XCTestCase {
         XCTAssertEqual(adjustment.hdr.blacks, -9)
         XCTAssertEqual(adjustment.dehazeAmount, 12)
         XCTAssertEqual(adjustment.moire.amount, 8)
+        XCTAssertEqual(adjustment.retouching.blemishRemovalAmount, 47)
+        XCTAssertEqual(adjustment.retouching.skinEveningTexture, 39)
+        XCTAssertEqual(adjustment.retouching.teethWhiteningDesaturation, 31)
+        XCTAssertTrue(adjustment.retouching.includeNeckInSkinEvening)
     }
 
     func testBuilderUsesToolDefaultsWhenLegacyVariantOmitsDetailKeys() {

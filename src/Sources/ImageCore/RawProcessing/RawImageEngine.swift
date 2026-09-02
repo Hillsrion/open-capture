@@ -371,6 +371,20 @@ public class RawImageEngine {
                 hasher.combine(layer.settings.sharpening.radius.bitPattern)
                 hasher.combine(layer.settings.sharpening.threshold.bitPattern)
                 hasher.combine(layer.settings.sharpening.haloControl.bitPattern)
+                let retouching = layer.settings.retouching
+                hasher.combine(retouching.blemishRemovalAmount.bitPattern)
+                hasher.combine(retouching.darkCirclesReductionAmount.bitPattern)
+                hasher.combine(retouching.faceSculptingContouring.bitPattern)
+                hasher.combine(retouching.skinEveningAmount.bitPattern)
+                hasher.combine(retouching.skinEveningTexture.bitPattern)
+                hasher.combine(retouching.teethWhiteningBrightness.bitPattern)
+                hasher.combine(retouching.teethWhiteningDesaturation.bitPattern)
+                hasher.combine(retouching.eyeBrightLeftIrisAmount.bitPattern)
+                hasher.combine(retouching.eyeBrightLeftScleraAmount.bitPattern)
+                hasher.combine(retouching.eyeBrightRightIrisAmount.bitPattern)
+                hasher.combine(retouching.eyeBrightRightScleraAmount.bitPattern)
+                hasher.combine(retouching.eyeBrightBothIrisAmount.bitPattern)
+                hasher.combine(retouching.eyeBrightBothScleraAmount.bitPattern)
                 for balance in [
                     layer.settings.colorBalance.master,
                     layer.settings.colorBalance.shadow,
@@ -640,6 +654,7 @@ internal class LocalAdjustmentsOperation: ImageOperation {
         layerAdjusted = applyDehaze(s.dehazeAmount, to: layerAdjusted)
         layerAdjusted = applyMoire(s.moire, to: layerAdjusted)
         layerAdjusted = applyColorLUT(s, to: layerAdjusted)
+        layerAdjusted = applyRetouching(s.retouching, to: layerAdjusted)
         layerAdjusted = applySharpening(s.sharpening, to: layerAdjusted)
 
         guard var mask = createCIImage(
@@ -665,6 +680,114 @@ internal class LocalAdjustmentsOperation: ImageOperation {
             kCIInputBackgroundImageKey: currentImage,
             kCIInputMaskImageKey: mask
         ])
+    }
+
+    private func applyRetouching(_ settings: IC_RetouchingSettings, to image: CIImage) -> CIImage {
+        guard !settings.isNeutral else { return image }
+        var output = image
+
+        if settings.blemishRemovalAmount > 0 {
+            let amount = unitAmount(settings.blemishRemovalAmount)
+            let filtered = output
+                .applyingFilter("CIMedianFilter")
+                .cropped(to: output.extent)
+            output = blend(filtered, over: output, amount: amount * 0.85)
+        }
+
+        if settings.skinEveningAmount > 0 {
+            let amount = unitAmount(settings.skinEveningAmount)
+            let texture = unitAmount(settings.skinEveningTexture)
+            let centerWeight = 0.2 + 0.7 * texture
+            let surroundingWeight = (1 - centerWeight) / 8
+            let weights: [CGFloat] = [
+                surroundingWeight, surroundingWeight, surroundingWeight,
+                surroundingWeight, centerWeight, surroundingWeight,
+                surroundingWeight, surroundingWeight, surroundingWeight
+            ]
+            var filtered = output.applyingFilter("CIConvolution3X3", parameters: [
+                "inputWeights": CIVector(values: weights, count: weights.count),
+                "inputBias": 0
+            ])
+            if amount > 0.6, texture < 0.5 {
+                filtered = filtered.applyingFilter("CIConvolution3X3", parameters: [
+                    "inputWeights": CIVector(values: weights, count: weights.count),
+                    "inputBias": 0
+                ])
+            }
+            filtered = filtered.cropped(to: output.extent)
+            output = blend(filtered, over: output, amount: amount * (0.9 - 0.55 * texture))
+        }
+
+        if settings.darkCirclesReductionAmount > 0 {
+            let amount = unitAmount(settings.darkCirclesReductionAmount)
+            let filtered = output.applyingFilter("CIExposureAdjust", parameters: [
+                kCIInputEVKey: amount * 0.55
+            ])
+            output = blend(filtered, over: output, amount: amount)
+        }
+
+        if settings.faceSculptingContouring != 0 {
+            let amount = signedUnitAmount(settings.faceSculptingContouring)
+            let filtered = output.applyingFilter("CIColorControls", parameters: [
+                kCIInputContrastKey: 1 + amount * 0.22,
+                kCIInputBrightnessKey: -amount * 0.035
+            ])
+            output = blend(filtered, over: output, amount: abs(amount))
+        }
+
+        if settings.teethWhiteningBrightness > 0 || settings.teethWhiteningDesaturation > 0 {
+            let brightness = unitAmount(settings.teethWhiteningBrightness)
+            let desaturation = unitAmount(settings.teethWhiteningDesaturation)
+            let filtered = output.applyingFilter("CIColorControls", parameters: [
+                kCIInputBrightnessKey: brightness * 0.28,
+                kCIInputSaturationKey: 1 - desaturation * 0.75
+            ])
+            output = blend(filtered, over: output, amount: max(brightness, desaturation))
+        }
+
+        let iris = max(
+            unitAmount(settings.eyeBrightBothIrisAmount),
+            (unitAmount(settings.eyeBrightLeftIrisAmount) + unitAmount(settings.eyeBrightRightIrisAmount)) / 2
+        )
+        let sclera = max(
+            unitAmount(settings.eyeBrightBothScleraAmount),
+            (unitAmount(settings.eyeBrightLeftScleraAmount) + unitAmount(settings.eyeBrightRightScleraAmount)) / 2
+        )
+        if iris > 0 || sclera > 0 {
+            var filtered = output.applyingFilter("CIExposureAdjust", parameters: [
+                kCIInputEVKey: iris * 0.42 + sclera * 0.28
+            ])
+            if iris > 0 {
+                filtered = filtered.applyingFilter("CISharpenLuminance", parameters: [
+                    kCIInputSharpnessKey: iris * 0.7
+                ])
+            }
+            output = blend(filtered, over: output, amount: max(iris, sclera))
+        }
+
+        // TODO(original parity): 16.7 supplies independent generated masks for
+        // blemishes, cernes, sculpting, skin, teeth, each iris and each sclera.
+        // Until those mask UUID/crop records are represented by the model, this
+        // operation intentionally applies the recovered controls to the layer mask.
+        return output
+    }
+
+    private func blend(_ adjusted: CIImage, over original: CIImage, amount: CGFloat) -> CIImage {
+        let alpha = max(0, min(1, amount))
+        guard alpha > 0 else { return original }
+        guard alpha < 1 else { return adjusted }
+        let translucent = adjusted.applyingFilter("CIColorMatrix", parameters: [
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: alpha)
+        ])
+        return translucent.composited(over: original)
+    }
+
+    private func unitAmount(_ value: Float) -> CGFloat {
+        CGFloat(max(0, min(100, value))) / 100
+    }
+
+    private func signedUnitAmount(_ value: Float) -> CGFloat {
+        CGFloat(max(-100, min(100, value))) / 100
     }
 
     private func applyHDR(_ hdr: IC_HDRSettings, to image: CIImage) -> CIImage {
@@ -1047,6 +1170,7 @@ internal final class OperationChainBuilder {
                 || layer.settings.hdr.whites != 0 || layer.settings.hdr.blacks != 0 { return true }
             if layer.settings.dehazeAmount != 0 { return true }
             if layer.settings.sharpening.amount != 0 { return true }
+            if !layer.settings.retouching.isNeutral { return true }
             if layer.settings.colorBalance != ColorBalanceSettings() { return true }
             if !levelsAreNeutral(layer.settings.levels) { return true }
             if layer.settings.gradationCurves.curveX.count > 1

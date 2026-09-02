@@ -235,6 +235,7 @@ public struct IC_LocalAdjustSettings {
     public var colorCorrectionList: IC_ColorCorrectionList
     public var dehazeAmount: Float
     public var dehazeShadowHue: Float
+    public var retouching: IC_RetouchingSettings
     
     public init() {
         self.exposure = 0.0
@@ -253,6 +254,45 @@ public struct IC_LocalAdjustSettings {
         self.colorCorrectionList = IC_ColorCorrectionList()
         self.dehazeAmount = 0.0
         self.dehazeShadowHue = 0.0
+        self.retouching = IC_RetouchingSettings()
+    }
+}
+
+/// Parameters recovered from the 16.7 `IC_ProcessSettings` retouching block.
+/// Capture One stores a separate generated mask for each facial feature; the
+/// reconstructed local-adjustment layer supplies that mask to the renderer.
+public struct IC_RetouchingSettings {
+    public var blemishRemovalAmount: Float = 0
+    public var darkCirclesReductionAmount: Float = 0
+    public var faceSculptingContouring: Float = 0
+    public var skinEveningAmount: Float = 0
+    public var skinEveningTexture: Float = 0
+    public var teethWhiteningBrightness: Float = 0
+    public var teethWhiteningDesaturation: Float = 0
+    public var eyeBrightLeftIrisAmount: Float = 0
+    public var eyeBrightLeftScleraAmount: Float = 0
+    public var eyeBrightRightIrisAmount: Float = 0
+    public var eyeBrightRightScleraAmount: Float = 0
+    public var eyeBrightBothIrisAmount: Float = 0
+    public var eyeBrightBothScleraAmount: Float = 0
+    public var includeNeckInBlemishRemoval = false
+    public var includeNeckInSkinEvening = false
+
+    public init() {}
+
+    public var isNeutral: Bool {
+        blemishRemovalAmount == 0
+            && darkCirclesReductionAmount == 0
+            && faceSculptingContouring == 0
+            && skinEveningAmount == 0
+            && teethWhiteningBrightness == 0
+            && teethWhiteningDesaturation == 0
+            && eyeBrightLeftIrisAmount == 0
+            && eyeBrightLeftScleraAmount == 0
+            && eyeBrightRightIrisAmount == 0
+            && eyeBrightRightScleraAmount == 0
+            && eyeBrightBothIrisAmount == 0
+            && eyeBrightBothScleraAmount == 0
     }
 }
 

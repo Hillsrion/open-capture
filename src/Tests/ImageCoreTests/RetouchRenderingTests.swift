@@ -52,25 +52,97 @@ final class RetouchRenderingTests: XCTestCase {
         XCTAssertGreaterThan(abs(values[6] - 0.6), 0.03)
     }
 
-    private func makeImage(redValues: [Float]) -> CIImage {
+    func testSkinEveningActuallySmoothsMaskedTexture() {
+        var source = [Float](repeating: 0.2, count: 25)
+        source[12] = 1
+        let input = makeImage(redValues: source, width: 5)
+        var settings = IC_ProcessSettings()
+        settings.localAdjustments[0].maskData = [Float](repeating: 1, count: 25)
+        settings.localAdjustments[0].maskWidth = 5
+        settings.localAdjustments[0].maskHeight = 5
+        settings.localAdjustments[0].settings.retouching.skinEveningAmount = 100
+        settings.localAdjustments[0].settings.retouching.skinEveningTexture = 0
+
+        let output = LocalAdjustmentsOperation().execute(
+            input: input,
+            settings: settings,
+            parameters: SImageOperationAllParameters(
+                settings: settings,
+                quality: .render,
+                fullSize: CGSize(width: 5, height: 5)
+            )
+        )
+        let values = renderRed(output, width: 5, height: 5)
+
+        XCTAssertLessThan(values[12], 0.85)
+        XCTAssertGreaterThan(values[11], 0.2)
+    }
+
+    func testTeethWhiteningBrightensMaskedPixels() {
+        let input = makeImage(redValues: [0.35, 0.35])
+        var settings = IC_ProcessSettings()
+        settings.localAdjustments[0].maskData = [1, 1]
+        settings.localAdjustments[0].maskWidth = 2
+        settings.localAdjustments[0].maskHeight = 1
+        settings.localAdjustments[0].settings.retouching.teethWhiteningBrightness = 100
+
+        let output = LocalAdjustmentsOperation().execute(
+            input: input,
+            settings: settings,
+            parameters: SImageOperationAllParameters(
+                settings: settings,
+                quality: .render,
+                fullSize: CGSize(width: 2, height: 1)
+            )
+        )
+
+        XCTAssertGreaterThan(renderRed(output, width: 2)[0], 0.5)
+    }
+
+    func testEyeBrighteningAffectsOnlyTheLayerMask() {
+        let input = makeImage(redValues: [0.25, 0.25])
+        var settings = IC_ProcessSettings()
+        settings.localAdjustments[0].maskData = [1, 0]
+        settings.localAdjustments[0].maskWidth = 2
+        settings.localAdjustments[0].maskHeight = 1
+        settings.localAdjustments[0].settings.retouching.eyeBrightBothIrisAmount = 100
+
+        let output = LocalAdjustmentsOperation().execute(
+            input: input,
+            settings: settings,
+            parameters: SImageOperationAllParameters(
+                settings: settings,
+                quality: .render,
+                fullSize: CGSize(width: 2, height: 1)
+            )
+        )
+        let values = renderRed(output, width: 2)
+
+        XCTAssertGreaterThan(values[0], 0.28)
+        XCTAssertEqual(values[1], 0.25, accuracy: 0.03)
+    }
+
+    private func makeImage(redValues: [Float], width: Int? = nil) -> CIImage {
+        let imageWidth = width ?? redValues.count
+        precondition(redValues.count.isMultiple(of: imageWidth))
         var pixels: [Float] = []
         for red in redValues { pixels.append(contentsOf: [red, red, red, 1]) }
         return CIImage(
             bitmapData: Data(bytes: pixels, count: pixels.count * MemoryLayout<Float>.size),
-            bytesPerRow: redValues.count * 4 * MemoryLayout<Float>.size,
-            size: CGSize(width: redValues.count, height: 1),
+            bytesPerRow: imageWidth * 4 * MemoryLayout<Float>.size,
+            size: CGSize(width: imageWidth, height: redValues.count / imageWidth),
             format: .RGBAf,
             colorSpace: CGColorSpaceCreateDeviceRGB()
         )
     }
 
-    private func renderRed(_ image: CIImage, width: Int) -> [Float] {
-        var pixels = [Float](repeating: 0, count: width * 4)
+    private func renderRed(_ image: CIImage, width: Int, height: Int = 1) -> [Float] {
+        var pixels = [Float](repeating: 0, count: width * height * 4)
         context.render(
             image,
             toBitmap: &pixels,
             rowBytes: width * 4 * MemoryLayout<Float>.size,
-            bounds: CGRect(x: 0, y: 0, width: width, height: 1),
+            bounds: CGRect(x: 0, y: 0, width: width, height: height),
             format: .RGBAf,
             colorSpace: CGColorSpaceCreateDeviceRGB()
         )

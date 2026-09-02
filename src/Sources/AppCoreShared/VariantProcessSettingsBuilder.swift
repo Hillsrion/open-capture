@@ -162,10 +162,76 @@ public enum VariantProcessSettingsBuilder {
         config.settings.gradationCurves.curveG = curve(source.points("ZCURVE_POINTS_GREEN"))
         config.settings.gradationCurves.curveB = curve(source.points("ZCURVE_POINTS_BLUE"))
         config.settings.colorCorrectionList = colorCorrections(source)
+        config.settings.retouching = retouching(source)
         // TODO(original parity): older .cosessiondb schemas pack levels and curves in
         // ZLEVELS* / ZGRADATIONCURVE blobs. Runtime/UI keys above are fully rendered;
         // decode those opaque legacy payloads once their channel layout is verified.
         return config
+    }
+
+    private static func retouching(_ source: PropertySource) -> IC_RetouchingSettings {
+        var value = IC_RetouchingSettings()
+        value.blemishRemovalAmount = source.float([
+            "RetouchingBlemishRemovalAmount", "ZRETOUCHINGBLEMISHREMOVALAMOUNT",
+            "ZRETOUCHING_BLEMISH_REMOVAL_AMOUNT", "ZBLEMISH_AMOUNT"
+        ])
+        value.darkCirclesReductionAmount = source.float([
+            "RetouchingDarkCirclesReductionAmount", "ZRETOUCHINGDARKCIRCLESREDUCTIONAMOUNT",
+            "ZRETOUCHING_DARK_CIRCLES_REDUCTION_AMOUNT", "ZRETOUCH_FACE_SMOOTHING"
+        ])
+        value.faceSculptingContouring = source.float([
+            "RetouchingFaceSculptingContouring", "ZRETOUCHINGFACESCULPTINGCONTOURING",
+            "ZRETOUCHING_FACE_SCULPTING_CONTOURING", "ZRETOUCH_FACE_UNIFORMITY"
+        ])
+        value.skinEveningAmount = source.float([
+            "RetouchingSkinEveningAmount", "ZRETOUCHINGSKINEVENINGAMOUNT",
+            "ZRETOUCHING_SKIN_EVENING_AMOUNT", "ZEVEN_SKIN_AMOUNT"
+        ])
+        value.skinEveningTexture = source.float([
+            "RetouchingSkinEveningTexture", "ZRETOUCHINGSKINEVENINGTEXTURE",
+            "ZRETOUCHING_SKIN_EVENING_TEXTURE", "ZEVEN_SKIN_TEXTURE"
+        ])
+        value.teethWhiteningBrightness = source.float([
+            "RetouchingTeethWhiteningBrightness", "ZRETOUCHINGTEETHWHITENINGBRIGHTNESS",
+            "ZRETOUCHING_TEETH_WHITENING_BRIGHTNESS", "ZRETOUCH_TEETH_IMPACT"
+        ])
+        value.teethWhiteningDesaturation = source.float([
+            "RetouchingTeethWhiteningDesaturation", "ZRETOUCHINGTEETHWHITENINGDESATURATION",
+            "ZRETOUCHING_TEETH_WHITENING_DESATURATION", "ZRETOUCH_TEETH_IMPACT"
+        ])
+        value.eyeBrightLeftIrisAmount = source.float([
+            "RetouchingEyeBrightLeftIrisAmount", "ZRETOUCHINGEYEBRIGHTLEFTIRISAMOUNT",
+            "ZRETOUCHING_EYE_BRIGHT_LEFT_IRIS_AMOUNT", "ZRETOUCH_EYES_L_IMPACT"
+        ])
+        value.eyeBrightLeftScleraAmount = source.float([
+            "RetouchingEyeBrightLeftScleraAmount", "ZRETOUCHINGEYEBRIGHTLEFTSCLERAAMOUNT",
+            "ZRETOUCHING_EYE_BRIGHT_LEFT_SCLERA_AMOUNT", "ZRETOUCH_EYES_L_IMPACT"
+        ])
+        value.eyeBrightRightIrisAmount = source.float([
+            "RetouchingEyeBrightRightIrisAmount", "ZRETOUCHINGEYEBRIGHTRIGHTIRISAMOUNT",
+            "ZRETOUCHING_EYE_BRIGHT_RIGHT_IRIS_AMOUNT", "ZRETOUCH_EYES_R_IMPACT"
+        ])
+        value.eyeBrightRightScleraAmount = source.float([
+            "RetouchingEyeBrightRightScleraAmount", "ZRETOUCHINGEYEBRIGHTRIGHTSCLERAAMOUNT",
+            "ZRETOUCHING_EYE_BRIGHT_RIGHT_SCLERA_AMOUNT", "ZRETOUCH_EYES_R_IMPACT"
+        ])
+        value.eyeBrightBothIrisAmount = source.float([
+            "RetouchingEyeBrightBothIrisAmount", "ZRETOUCHINGEYEBRIGHTBOTHIRISAMOUNT",
+            "ZRETOUCHING_EYE_BRIGHT_BOTH_IRIS_AMOUNT"
+        ])
+        value.eyeBrightBothScleraAmount = source.float([
+            "RetouchingEyeBrightBothScleraAmount", "ZRETOUCHINGEYEBRIGHTBOTHSCLERAAMOUNT",
+            "ZRETOUCHING_EYE_BRIGHT_BOTH_SCLERA_AMOUNT"
+        ])
+        value.includeNeckInBlemishRemoval = source.bool([
+            "RetouchingIncludeNeckInBlemishRemoval", "ZRETOUCHINGINCLUDENECKINBLEMISHREMOVAL",
+            "ZRETOUCHING_INCLUDE_NECK_IN_BLEMISH_REMOVAL"
+        ])
+        value.includeNeckInSkinEvening = source.bool([
+            "RetouchingIncludeNeckInSkinEvening", "ZRETOUCHINGINCLUDENECKINSKINEVENING",
+            "ZRETOUCHING_INCLUDE_NECK_IN_SKIN_EVENING"
+        ])
+        return value
     }
 
     private static func colorCorrections(_ source: PropertySource) -> IC_ColorCorrectionList {
@@ -254,6 +320,13 @@ private struct PropertySource {
         if let value = value(key) as? NSNumber { return value.boolValue }
         if let value = value(key) as? String {
             return ["1", "true", "yes"].contains(value.lowercased())
+        }
+        return defaultValue
+    }
+
+    func bool(_ keys: [String], default defaultValue: Bool = false) -> Bool {
+        for key in keys where value(key) != nil {
+            return bool(key, default: defaultValue)
         }
         return defaultValue
     }
