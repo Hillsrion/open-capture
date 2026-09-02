@@ -80,6 +80,39 @@ final class SmartAdjustmentsTests: XCTestCase {
         XCTAssertEqual(first.mcVariant?.objectForKey("ZTINT") as? Double, 0)
         XCTAssertTrue(first.isModified)
     }
+
+    func testLegacyHelperMeasuresRealPixelsDeterministically() throws {
+        let url = try makeTemporaryPNG(red: 180, green: 140, blue: 100)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let image = ImageBase(imageUUID: "helper-image", path: url.path, context: nil)
+        let variant = VariantBase(variantUUID: "helper-variant", image: image, context: nil)
+
+        let first = SmartAdjustmentsHelper.analyzeVariant(variant)
+        let second = SmartAdjustmentsHelper.analyzeVariant(variant)
+        let measured = try COSmartAdjustmentManager.shared.analyzeImage(at: url)
+
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(first.faceExposure, log2(measured.luma), accuracy: 0.000_001)
+        XCTAssertEqual(first.faceKelvin, measured.kelvin, accuracy: 0.001)
+        XCTAssertEqual(first.faceTint, measured.tint, accuracy: 0.001)
+    }
+
+    func testLegacyHelperFallsBackToStoredSettingsWithoutRandomness() {
+        let variant = VariantBase(variantUUID: "missing-image", image: nil, context: nil)
+        variant.mcVariant = MCVariant(dictionary: [
+            "ZEXPOSURE": 1.25,
+            "ZKELVIN": 6_200.0,
+            "ZTINT": -4.0
+        ])
+
+        let first = SmartAdjustmentsHelper.analyzeVariant(variant)
+        let second = SmartAdjustmentsHelper.analyzeVariant(variant)
+
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(first.faceExposure, 1.25)
+        XCTAssertEqual(first.faceKelvin, 6_200)
+        XCTAssertEqual(first.faceTint, -4)
+    }
     
     func testSmartDescriptorPersistence() {
         let descriptor = SmartAdjustmentsDescriptor(exposureEnabled: true, whiteBalanceEnabled: false)

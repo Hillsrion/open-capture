@@ -106,7 +106,7 @@ public struct SmartAdjustmentsDescriptor: Codable, Hashable {
 }
 
 /// Reference data for Smart Adjustments matching.
-public struct SmartAdjustmentsReference: Codable {
+public struct SmartAdjustmentsReference: Codable, Equatable {
     public var faceExposure: Double
     public var faceKelvin: Double
     public var faceTint: Double

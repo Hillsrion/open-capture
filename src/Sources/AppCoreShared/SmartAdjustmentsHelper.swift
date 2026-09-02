@@ -1,45 +1,34 @@
 import Foundation
-import CoreML
 import ImageCore
 
 /// Reconstructed helper for Smart Adjustments (AI-002).
 /// Bridges AppCoreShared models to ImageCore engine.
 public class SmartAdjustmentsHelper {
-    
-    private static var faceDetector: FaceDetectionFP16? = {
-        return try? FaceDetectionFP16(variant: "640", configuration: AIConfiguration.default)
-    }()
-    
-    private static var lookMatcher: MatchLookModel? = {
-        return try? MatchLookModel(variant: .exposure, configuration: AIConfiguration.default)
-    }()
-    
-    /// Analyzes a variant to extract reference data using AI models.
-    /// In original, this uses FaceDetection and MatchLook models.
+    /// Analyzes the rendered preview or source pixels used by the real Smart
+    /// Adjustments manager and converts linear face luminance to exposure EV.
     public static func analyzeVariant(_ variant: VariantBase) -> SmartAdjustmentsReference {
-        // 1. Detect faces if present
-        if self.faceDetector != nil {
-            // Placeholder: Run face detection on variant thumbnail/raw
-            // Original logic extracts skin tone regions for matching
-            print("[AI] Detecting faces for Smart Adjustments reference...")
+        if let measured = COSmartAdjustmentManager.shared.analyzeVariant(variant) {
+            return SmartAdjustmentsReference(
+                exposure: log2(max(measured.luma, 0.000_001)),
+                kelvin: measured.kelvin,
+                tint: measured.tint
+            )
         }
-        
-        // 2. Extract luma/color characteristics using MatchLook
-        if self.lookMatcher != nil {
-            print("[AI] Analyzing look with MatchLookModel...")
-            // Placeholder: Perform inference to get normalized look parameters
-        }
-        
-        // Mock data fallback if models aren't present
+
+        // Keep legacy callers deterministic when their variant has no decodable
+        // image. This represents stored settings rather than measured pixels.
+        // TODO(original parity): Capture One's IC_CreateSmartAdjustmentsSession
+        // returns an explicit failure here; migrate the legacy non-optional API
+        // once every caller can surface that failure to the UI.
         let mc = variant.mcVariant
         let exp = (mc?.objectForKey("ZEXPOSURE") as? Double) ?? 0.0
         let kelvin = (mc?.objectForKey("ZKELVIN") as? Double) ?? 5000.0
         let tint = (mc?.objectForKey("ZTINT") as? Double) ?? 0.0
-        
+
         return SmartAdjustmentsReference(
-            exposure: exp + Double.random(in: -0.1...0.1),
-            kelvin: kelvin + Double.random(in: -100...100),
-            tint: tint + Double.random(in: -2...2)
+            exposure: exp,
+            kelvin: kelvin,
+            tint: tint
         )
     }
 }
