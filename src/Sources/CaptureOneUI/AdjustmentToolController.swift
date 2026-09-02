@@ -336,14 +336,22 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
 
     // AI Retouching (AI-204)
     @Published public var blemishAmount: Double = 0.0
+    @Published public var includeNeckInBlemishRemoval = false
+    @Published public var darkCirclesAmount: Double = 0.0
+    @Published public var faceSculptingContouring: Double = 0.0
     @Published public var evenSkinAmount: Double = 0.0
     @Published public var evenSkinTexture: Double = 0.0
-    @Published public var retouchFaceSmoothing: Double = 0.0
-    @Published public var retouchFaceRedness: Double = 0.0
-    @Published public var retouchFaceUniformity: Double = 0.0
-    @Published public var retouchTeethImpact: Double = 0.0
-    @Published public var retouchEyesLeftImpact: Double = 0.0
-    @Published public var retouchEyesRightImpact: Double = 0.0
+    @Published public var includeNeckInSkinEvening = false
+    @Published public var retouchTeethBrightness: Double = 0.0
+    @Published public var retouchTeethDesaturation: Double = 0.0
+    @Published public var retouchEyesBothIris: Double = 0.0
+    @Published public var retouchEyesBothSclera: Double = 0.0
+    @Published public var retouchEyesLeftIris: Double = 0.0
+    @Published public var retouchEyesLeftSclera: Double = 0.0
+    @Published public var retouchEyesRightIris: Double = 0.0
+    @Published public var retouchEyesRightSclera: Double = 0.0
+    @Published public private(set) var isDetectingRetouchFaces = false
+    @Published public private(set) var detectedRetouchFaceCount = 0
 
     @Published public var isInteracting: Bool = false
     
@@ -638,14 +646,20 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             observe($gridColorIndex.map { _ in }.eraseToAnyPublisher()),
             observe($guides.map { _ in }.eraseToAnyPublisher()),
             observe($blemishAmount.map { _ in }.eraseToAnyPublisher()),
+            observe($includeNeckInBlemishRemoval.map { _ in }.eraseToAnyPublisher()),
+            observe($darkCirclesAmount.map { _ in }.eraseToAnyPublisher()),
+            observe($faceSculptingContouring.map { _ in }.eraseToAnyPublisher()),
             observe($evenSkinAmount.map { _ in }.eraseToAnyPublisher()),
             observe($evenSkinTexture.map { _ in }.eraseToAnyPublisher()),
-            observe($retouchFaceSmoothing.map { _ in }.eraseToAnyPublisher()),
-            observe($retouchFaceRedness.map { _ in }.eraseToAnyPublisher()),
-            observe($retouchFaceUniformity.map { _ in }.eraseToAnyPublisher()),
-            observe($retouchTeethImpact.map { _ in }.eraseToAnyPublisher()),
-            observe($retouchEyesLeftImpact.map { _ in }.eraseToAnyPublisher()),
-            observe($retouchEyesRightImpact.map { _ in }.eraseToAnyPublisher())
+            observe($includeNeckInSkinEvening.map { _ in }.eraseToAnyPublisher()),
+            observe($retouchTeethBrightness.map { _ in }.eraseToAnyPublisher()),
+            observe($retouchTeethDesaturation.map { _ in }.eraseToAnyPublisher()),
+            observe($retouchEyesBothIris.map { _ in }.eraseToAnyPublisher()),
+            observe($retouchEyesBothSclera.map { _ in }.eraseToAnyPublisher()),
+            observe($retouchEyesLeftIris.map { _ in }.eraseToAnyPublisher()),
+            observe($retouchEyesLeftSclera.map { _ in }.eraseToAnyPublisher()),
+            observe($retouchEyesRightIris.map { _ in }.eraseToAnyPublisher()),
+            observe($retouchEyesRightSclera.map { _ in }.eraseToAnyPublisher())
         ]
 
         
@@ -975,6 +989,24 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             if let f = val as? Float { return Double(f) }
             return defaultVal
         }
+
+        func getDouble(_ keys: [String], _ defaultVal: Double) -> Double {
+            for key in keys {
+                let value = (source as? MCVariant)?.objectForKey(key)
+                    ?? (source as? MCAdjLayer)?.objectForKey(key)
+                if let value = value as? NSNumber { return value.doubleValue }
+            }
+            return defaultVal
+        }
+
+        func getBool(_ keys: [String], _ defaultVal: Bool) -> Bool {
+            for key in keys {
+                let value = (source as? MCVariant)?.objectForKey(key)
+                    ?? (source as? MCAdjLayer)?.objectForKey(key)
+                if let value = value as? NSNumber { return value.boolValue }
+            }
+            return defaultVal
+        }
         
         // 2. Map properties back to published floats
         updateIfChanged(&exposure, getFloat("ZEXPOSURE", 0.0))
@@ -1015,15 +1047,21 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         updateIfChanged(&bwSplitToneShadowHue, getDouble("ZBW_ST_SH_HUE", 0.0))
         updateIfChanged(&bwSplitToneShadowSaturation, getDouble("ZBW_ST_SH_SAT", 0.0))
         
-        updateIfChanged(&blemishAmount, getDouble("ZBLEMISH_AMOUNT", 0.0))
-        updateIfChanged(&evenSkinAmount, getDouble("ZEVEN_SKIN_AMOUNT", 0.0))
-        updateIfChanged(&evenSkinTexture, getDouble("ZEVEN_SKIN_TEXTURE", 0.0))
-        updateIfChanged(&retouchFaceSmoothing, getDouble("ZRETOUCH_FACE_SMOOTHING", 0.0))
-        updateIfChanged(&retouchFaceRedness, getDouble("ZRETOUCH_FACE_REDNESS", 0.0))
-        updateIfChanged(&retouchFaceUniformity, getDouble("ZRETOUCH_FACE_UNIFORMITY", 0.0))
-        updateIfChanged(&retouchTeethImpact, getDouble("ZRETOUCH_TEETH_IMPACT", 0.0))
-        updateIfChanged(&retouchEyesLeftImpact, getDouble("ZRETOUCH_EYES_L_IMPACT", 0.0))
-        updateIfChanged(&retouchEyesRightImpact, getDouble("ZRETOUCH_EYES_R_IMPACT", 0.0))
+        updateIfChanged(&blemishAmount, getDouble(["RetouchingBlemishRemovalAmount", "ZBLEMISH_AMOUNT"], 0))
+        updateIfChanged(&includeNeckInBlemishRemoval, getBool(["RetouchingIncludeNeckInBlemishRemoval"], false))
+        updateIfChanged(&darkCirclesAmount, getDouble(["RetouchingDarkCirclesReductionAmount", "ZRETOUCH_FACE_SMOOTHING"], 0))
+        updateIfChanged(&faceSculptingContouring, getDouble(["RetouchingFaceSculptingContouring", "ZRETOUCH_FACE_UNIFORMITY"], 0))
+        updateIfChanged(&evenSkinAmount, getDouble(["RetouchingSkinEveningAmount", "ZEVEN_SKIN_AMOUNT"], 0))
+        updateIfChanged(&evenSkinTexture, getDouble(["RetouchingSkinEveningTexture", "ZEVEN_SKIN_TEXTURE"], 0))
+        updateIfChanged(&includeNeckInSkinEvening, getBool(["RetouchingIncludeNeckInSkinEvening"], false))
+        updateIfChanged(&retouchTeethBrightness, getDouble(["RetouchingTeethWhiteningBrightness", "ZRETOUCH_TEETH_IMPACT"], 0))
+        updateIfChanged(&retouchTeethDesaturation, getDouble(["RetouchingTeethWhiteningDesaturation", "ZRETOUCH_TEETH_IMPACT"], 0))
+        updateIfChanged(&retouchEyesBothIris, getDouble(["RetouchingEyeBrightBothIrisAmount"], 0))
+        updateIfChanged(&retouchEyesBothSclera, getDouble(["RetouchingEyeBrightBothScleraAmount"], 0))
+        updateIfChanged(&retouchEyesLeftIris, getDouble(["RetouchingEyeBrightLeftIrisAmount", "ZRETOUCH_EYES_L_IMPACT"], 0))
+        updateIfChanged(&retouchEyesLeftSclera, getDouble(["RetouchingEyeBrightLeftScleraAmount", "ZRETOUCH_EYES_L_IMPACT"], 0))
+        updateIfChanged(&retouchEyesRightIris, getDouble(["RetouchingEyeBrightRightIrisAmount", "ZRETOUCH_EYES_R_IMPACT"], 0))
+        updateIfChanged(&retouchEyesRightSclera, getDouble(["RetouchingEyeBrightRightScleraAmount", "ZRETOUCH_EYES_R_IMPACT"], 0))
         
         updateIfChanged(&dehazeAmount, getDouble("ZDEHAZE_AMOUNT", 0.0))
         let loadedHue = getDouble("ZDEHAZE_SHADOW_HUE", 0.0)
@@ -1249,15 +1287,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             activeLayer.mcLayer?.setObject(sharpThreshold, forKey: "ZSHARP_THRESHOLD")
             activeLayer.mcLayer?.setObject(sharpHalo, forKey: "ZSHARP_HALO")
             
-            activeLayer.mcLayer?.setObject(blemishAmount, forKey: "ZBLEMISH_AMOUNT")
-            activeLayer.mcLayer?.setObject(evenSkinAmount, forKey: "ZEVEN_SKIN_AMOUNT")
-            activeLayer.mcLayer?.setObject(evenSkinTexture, forKey: "ZEVEN_SKIN_TEXTURE")
-            activeLayer.mcLayer?.setObject(retouchFaceSmoothing, forKey: "ZRETOUCH_FACE_SMOOTHING")
-            activeLayer.mcLayer?.setObject(retouchFaceRedness, forKey: "ZRETOUCH_FACE_REDNESS")
-            activeLayer.mcLayer?.setObject(retouchFaceUniformity, forKey: "ZRETOUCH_FACE_UNIFORMITY")
-            activeLayer.mcLayer?.setObject(retouchTeethImpact, forKey: "ZRETOUCH_TEETH_IMPACT")
-            activeLayer.mcLayer?.setObject(retouchEyesLeftImpact, forKey: "ZRETOUCH_EYES_L_IMPACT")
-            activeLayer.mcLayer?.setObject(retouchEyesRightImpact, forKey: "ZRETOUCH_EYES_R_IMPACT")
+            applyRetouchingValues(to: activeLayer.mcLayer)
             
         } else {
             mc.setObject(exposure, forKey: "ZEXPOSURE")
@@ -1282,15 +1312,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             mc.setObject(sharpThreshold, forKey: "ZSHARP_THRESHOLD")
             mc.setObject(sharpHalo, forKey: "ZSHARP_HALO")
             
-            mc.setObject(blemishAmount, forKey: "ZBLEMISH_AMOUNT")
-            mc.setObject(evenSkinAmount, forKey: "ZEVEN_SKIN_AMOUNT")
-            mc.setObject(evenSkinTexture, forKey: "ZEVEN_SKIN_TEXTURE")
-            mc.setObject(retouchFaceSmoothing, forKey: "ZRETOUCH_FACE_SMOOTHING")
-            mc.setObject(retouchFaceRedness, forKey: "ZRETOUCH_FACE_REDNESS")
-            mc.setObject(retouchFaceUniformity, forKey: "ZRETOUCH_FACE_UNIFORMITY")
-            mc.setObject(retouchTeethImpact, forKey: "ZRETOUCH_TEETH_IMPACT")
-            mc.setObject(retouchEyesLeftImpact, forKey: "ZRETOUCH_EYES_L_IMPACT")
-            mc.setObject(retouchEyesRightImpact, forKey: "ZRETOUCH_EYES_R_IMPACT")
+            applyRetouchingValues(to: mc)
             
         }
 
@@ -1594,7 +1616,47 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
 
     // MARK: - Retouching (ENG-005)
 
+    private var retouchingValues: [String: Any] {
+        [
+            "RetouchingBlemishRemovalAmount": blemishAmount,
+            "RetouchingIncludeNeckInBlemishRemoval": includeNeckInBlemishRemoval,
+            "RetouchingDarkCirclesReductionAmount": darkCirclesAmount,
+            "RetouchingFaceSculptingContouring": faceSculptingContouring,
+            "RetouchingSkinEveningAmount": evenSkinAmount,
+            "RetouchingSkinEveningTexture": evenSkinTexture,
+            "RetouchingIncludeNeckInSkinEvening": includeNeckInSkinEvening,
+            "RetouchingTeethWhiteningBrightness": retouchTeethBrightness,
+            "RetouchingTeethWhiteningDesaturation": retouchTeethDesaturation,
+            "RetouchingEyeBrightBothIrisAmount": retouchEyesBothIris,
+            "RetouchingEyeBrightBothScleraAmount": retouchEyesBothSclera,
+            "RetouchingEyeBrightLeftIrisAmount": retouchEyesLeftIris,
+            "RetouchingEyeBrightLeftScleraAmount": retouchEyesLeftSclera,
+            "RetouchingEyeBrightRightIrisAmount": retouchEyesRightIris,
+            "RetouchingEyeBrightRightScleraAmount": retouchEyesRightSclera
+        ]
+    }
+
+    private func applyRetouchingValues(to layer: MCAdjLayer?) {
+        for (key, value) in retouchingValues { layer?.setObject(value, forKey: key) }
+    }
+
+    private func applyRetouchingValues(to variant: MCVariant) {
+        for (key, value) in retouchingValues { variant.setObject(value, forKey: key) }
+    }
+
     private weak var repairEditingVariant: VariantBase?
+
+    public func detectAndApplyPortraitRetouch() {
+        guard let variant = currentVariant, !isDetectingRetouchFaces else { return }
+        isDetectingRetouchFaces = true
+        CORetouchFaceDetectionManager.shared.runAIPortraitRetouch(for: variant) { [weak self] count in
+            guard let self else { return }
+            self.detectedRetouchFaceCount = count
+            self.isDetectingRetouchFaces = false
+            self.refreshToolValues()
+            NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
+        }
+    }
 
     public func addRepairArrow(
         at destination: CGPoint,

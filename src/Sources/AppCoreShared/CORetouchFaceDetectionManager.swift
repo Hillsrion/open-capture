@@ -66,11 +66,18 @@ public final class CORetouchFaceDetectionManager {
     }
 
     /// Creates pixel-aligned heal and eye-sharpening layers for all detected faces.
-    public func runAIPortraitRetouch(for variant: VariantBase) {
+    public func runAIPortraitRetouch(
+        for variant: VariantBase,
+        completion: ((Int) -> Void)? = nil
+    ) {
         detectFaceFeatures(in: variant) { [weak variant] faces in
-            guard let variant, variant.isAlive, let sourceImage = variant.image else { return }
+            guard let variant, variant.isAlive, let sourceImage = variant.image else {
+                completion?(0)
+                return
+            }
             guard !faces.isEmpty else {
                 print("[CORetouchFaceDetectionManager] No faces detected for retouch.")
+                completion?(0)
                 return
             }
 
@@ -121,6 +128,7 @@ public final class CORetouchFaceDetectionManager {
                 variant.isModified = true
             }
             print("[CORetouchFaceDetectionManager] Retouched \(faces.count) detected face(s).")
+            completion?(faces.count)
         }
     }
 

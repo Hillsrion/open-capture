@@ -11,7 +11,8 @@ public struct RetouchTeethToolView: View {
     public var body: some View {
         COToolSection("Retouch Teeth", toolID: "RetouchTeeth") {
             VStack(spacing: 8) {
-                retouchSlider(label: "Impact", value: $controller.retouchTeethImpact, range: 0...100)
+                retouchSlider(label: "Brightness", value: $controller.retouchTeethBrightness, range: 0...100)
+                retouchSlider(label: "Desaturate", value: $controller.retouchTeethDesaturation, range: 0...100)
             }
             .padding(.vertical, 4)
         }

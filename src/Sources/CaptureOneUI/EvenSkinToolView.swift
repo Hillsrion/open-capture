@@ -13,6 +13,8 @@ public struct EvenSkinToolView: View {
             VStack(spacing: 8) {
                 retouchSlider(label: "Amount", value: $controller.evenSkinAmount, range: 0...100)
                 retouchSlider(label: "Texture", value: $controller.evenSkinTexture, range: 0...100)
+                Toggle("Include neck", isOn: $controller.includeNeckInSkinEvening)
+                    .font(.system(size: 11))
             }
             .padding(.vertical, 4)
         }

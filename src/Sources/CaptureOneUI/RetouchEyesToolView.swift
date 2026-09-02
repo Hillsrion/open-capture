@@ -3,7 +3,7 @@ import AppCoreShared
 
 public struct RetouchEyesToolView: View {
     @ObservedObject var controller: AdjustmentToolController
-    @State private var selectedEye: Int = 0 // 0: Left, 1: Right
+    @State private var selectedEye: Int = 0 // 0: Both, 1: Left, 2: Right
     
     public init(controller: AdjustmentToolController) {
         self.controller = controller
@@ -13,16 +13,22 @@ public struct RetouchEyesToolView: View {
         COToolSection("Retouch Eyes", toolID: "RetouchEyes") {
             VStack(alignment: .leading, spacing: 12) {
                 Picker("", selection: $selectedEye) {
-                    Text("Left").tag(0)
-                    Text("Right").tag(1)
+                    Text("Both").tag(0)
+                    Text("Left").tag(1)
+                    Text("Right").tag(2)
                 }
                 .pickerStyle(SegmentedPickerStyle())
                 .labelsHidden()
                 
                 if selectedEye == 0 {
-                    retouchSlider(label: "Impact", value: $controller.retouchEyesLeftImpact, range: 0...100)
+                    retouchSlider(label: "Iris", value: $controller.retouchEyesBothIris, range: 0...100)
+                    retouchSlider(label: "Sclera", value: $controller.retouchEyesBothSclera, range: 0...100)
+                } else if selectedEye == 1 {
+                    retouchSlider(label: "Iris", value: $controller.retouchEyesLeftIris, range: 0...100)
+                    retouchSlider(label: "Sclera", value: $controller.retouchEyesLeftSclera, range: 0...100)
                 } else {
-                    retouchSlider(label: "Impact", value: $controller.retouchEyesRightImpact, range: 0...100)
+                    retouchSlider(label: "Iris", value: $controller.retouchEyesRightIris, range: 0...100)
+                    retouchSlider(label: "Sclera", value: $controller.retouchEyesRightSclera, range: 0...100)
                 }
             }
             .padding(.vertical, 4)

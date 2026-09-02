@@ -12,9 +12,13 @@ public struct BlemishRemovalToolView: View {
         COToolSection("Blemish Removal", toolID: "BlemishRemoval") {
             VStack(alignment: .leading, spacing: 12) {
                 retouchSlider(label: "Blemishes", value: $controller.blemishAmount, range: 0...100)
+
+                Toggle("Include neck", isOn: $controller.includeNeckInBlemishRemoval)
+                    .font(.system(size: 11))
                 
                 Button(action: {
-                    // Action for marking areas to protect
+                    // TODO(original parity): persist and subtract the dedicated
+                    // RetouchingBlemishProtectionMask UUID before enabling this action.
                 }) {
                     HStack {
                         Image(systemName: "shield.fill")
@@ -28,6 +32,8 @@ public struct BlemishRemovalToolView: View {
                     .cornerRadius(4)
                 }
                 .buttonStyle(PlainButtonStyle())
+                .disabled(true)
+                .help("Protection-mask painting is not reconstructed yet")
             }
             .padding(.vertical, 4)
         }

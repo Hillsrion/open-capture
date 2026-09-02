@@ -1,8 +1,7 @@
 import SwiftUI
 import AppCoreShared
 
-/// Reconstructed high-fidelity Retouch Faces tool (AI-204).
-/// Provides AI-driven skin smoothing and redness reduction.
+/// Face detection and 16.7 facial controls recovered from AppCoreShared symbols.
 public struct RetouchFaceSkinToolView: View {
     @ObservedObject var controller: AdjustmentToolController
     
@@ -13,31 +12,35 @@ public struct RetouchFaceSkinToolView: View {
     public var body: some View {
         COToolSection("Retouch Face Skin", toolID: "RetouchFaceSkin") {
             VStack(alignment: .leading, spacing: 12) {
-                // Face Selection Stub
-                HStack {
-                    Image(systemName: "person.crop.circle.badge.plus")
-                        .font(.system(size: 14))
-                        .foregroundColor(.gray)
-                    Text("Select Face...")
-                        .font(.system(size: 11))
-                        .foregroundColor(.blue)
-                    Spacer()
+                Button(action: controller.detectAndApplyPortraitRetouch) {
+                    HStack {
+                        Image(systemName: "person.crop.circle.badge.plus")
+                            .font(.system(size: 14))
+                        Text(faceDetectionTitle)
+                            .font(.system(size: 11))
+                        Spacer()
+                        if controller.isDetectingRetouchFaces {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
                 }
+                .buttonStyle(.plain)
+                .foregroundColor(CaptureOneTheme.Colors.activeHighlight)
+                .disabled(controller.isDetectingRetouchFaces)
                 .padding(.vertical, 4)
                 
                 Divider().background(Color.white.opacity(0.1))
                 
                 VStack(spacing: 8) {
-                    retouchSlider(label: "Smoothing", value: $controller.retouchFaceSmoothing, range: 0...100)
-                    retouchSlider(label: "Redness", value: $controller.retouchFaceRedness, range: -50...50)
-                    retouchSlider(label: "Uniformity", value: $controller.retouchFaceUniformity, range: 0...100)
+                    retouchSlider(label: "Dark circles", value: $controller.darkCirclesAmount, range: 0...100)
+                    retouchSlider(label: "Contouring", value: $controller.faceSculptingContouring, range: -100...100)
                 }
                 
                 HStack {
                     Image(systemName: "face.smiling.fill")
                         .font(.system(size: 10))
                         .foregroundColor(CaptureOneTheme.Colors.activeHighlight)
-                    Text("AI face detection active")
+                    Text("Vision face landmarks and pixel masks")
                         .font(.system(size: 9))
                         .foregroundColor(CaptureOneTheme.Colors.textSecondary)
                 }
@@ -45,6 +48,14 @@ public struct RetouchFaceSkinToolView: View {
             }
             .padding(.vertical, 4)
         }
+    }
+
+    private var faceDetectionTitle: String {
+        if controller.isDetectingRetouchFaces { return "Detecting faces..." }
+        if controller.detectedRetouchFaceCount > 0 {
+            return "\(controller.detectedRetouchFaceCount) face(s) detected"
+        }
+        return "Detect and retouch faces"
     }
     
     private func retouchSlider(label: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
