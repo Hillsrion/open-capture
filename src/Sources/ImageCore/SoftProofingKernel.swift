@@ -1,56 +1,70 @@
-import Foundation
 import CoreImage
+import Foundation
 
-/// Reconstructed Soft Proofing and Gamut Warning operation (ENG-011).
-/// Based on CLKernelICCOut and CLKernelICCScreen.
-public class SoftProofingOperation: ICImageOperation {
+/// Display round-trip and gamut check reconstructed from `CLKernelICCOut`,
+/// `CLKernelICCScreen` and LittleCMS gamut-check symbols in ImageCore 16.7.
+public final class SoftProofingOperation: ICImageOperation, ImageOperation {
     public let name = "Soft Proofing"
-    
-    private var isEnabled: Bool = false
-    private var targetProfileID: String? = nil
-    private var showGamutWarning: Bool = false
-    
-    public init() {}
-    
-    public func setParameters(_ parameters: IC_ProcessSettings) {
-        self.isEnabled = parameters.isSoftProofingEnabled
-        self.targetProfileID = parameters.proofingProfileID
-        self.showGamutWarning = parameters.showGamutWarning
-    }
-    
-    public func execute(input: Any, output: Any) {
-        guard isEnabled, let ciImage = input as? CIImage else { return }
-        
-        // 1. Color Space Transformation (Proofing)
-        // In the real app, this uses Metal kernels or LCMS to transform 
-        // to the target ICC profile's space.
-        
-        var processedImage = ciImage
-        if let profileID = targetProfileID, let colorSpace = ICCManager.shared.profile(for: profileID)?.colorSpace {
-            // Simulate proofing by converting to target space and back
-            processedImage = ciImage.matchedToColorSpace(colorSpace) ?? ciImage
-        }
-        
-        // 2. Gamut Warning (Neon overlay)
-        if showGamutWarning {
-            // Mock: In the real app, this would be a custom Metal kernel
-            // identifying pixels that clip when converted to the target profile.
-            processedImage = applyGamutWarning(to: processedImage)
-        }
-        
-        // In this reconstruction, we're mostly updating the processing metadata
-        print("[Proofing] Applied \(targetProfileID ?? "None") proofing")
-    }
-    
-    private func applyGamutWarning(to image: CIImage) -> CIImage {
-        // AI-002: Simulation of neon highlight for out-of-gamut colors
-        return image // Placeholder for the actual kernel
-    }
-}
 
-extension CIImage {
-    func matchedToColorSpace(_ space: CGColorSpace) -> CIImage? {
-        // Simple mock of color matching
-        return self
+    private static let gamutWarningKernel = CIColorKernel(source: """
+        kernel vec4 markOutOfGamut(__sample source, __sample proofed) {
+            float3 difference = abs(source.rgb - proofed.rgb);
+            float transformDelta = max(difference.r, max(difference.g, difference.b));
+            float sourceOutside = max(
+                max(step(1.0001, source.r), step(source.r, -0.0001)),
+                max(
+                    max(step(1.0001, source.g), step(source.g, -0.0001)),
+                    max(step(1.0001, source.b), step(source.b, -0.0001))
+                )
+            );
+            float warning = max(sourceOutside, smoothstep(0.012, 0.045, transformDelta));
+            float3 warningColor = vec3(1.0, 0.0, 0.72);
+            return vec4(mix(proofed.rgb, warningColor, warning * 0.88), proofed.a);
+        }
+        """)
+
+    private var isEnabled = false
+    private var targetProfileID: String?
+    private var showGamutWarning = false
+
+    public init() {}
+
+    public func setParameters(_ parameters: IC_ProcessSettings) {
+        isEnabled = parameters.isSoftProofingEnabled
+        targetProfileID = parameters.proofingProfileID
+        showGamutWarning = parameters.showGamutWarning
+    }
+
+    public func execute(input: Any, output: Any) {
+        guard let image = input as? CIImage else { return }
+        _ = process(image)
+    }
+
+    func execute(
+        input: CIImage,
+        settings: IC_ProcessSettings,
+        parameters: SImageOperationAllParameters
+    ) -> CIImage {
+        setParameters(settings)
+        return process(input)
+    }
+
+    private func process(_ image: CIImage) -> CIImage {
+        guard isEnabled,
+              let profileID = targetProfileID,
+              let targetSpace = ICCManager.shared.profile(for: profileID)?.colorSpace,
+              let encoded = image.matchedFromWorkingSpace(to: targetSpace),
+              let proofed = encoded.matchedToWorkingSpace(from: targetSpace) else {
+            return image
+        }
+        guard showGamutWarning, let kernel = Self.gamutWarningKernel else { return proofed }
+        // TODO(original parity): C1 forwards the recipe rendering intent, black-point
+        // compensation and user-selected alarm color into its LittleCMS transform.
+        // Those fields are not yet represented in IC_ProcessSettings, so ColorSync's
+        // default intent and the recovered high-visibility magenta are used here.
+        return kernel.apply(
+            extent: image.extent,
+            arguments: [image, proofed]
+        )?.cropped(to: image.extent) ?? proofed
     }
 }

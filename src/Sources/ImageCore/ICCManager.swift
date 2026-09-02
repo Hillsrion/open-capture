@@ -25,6 +25,7 @@ public struct ICCProfile: Identifiable, Codable, Hashable {
         switch id {
         case "sRGB": return CGColorSpace(name: CGColorSpace.sRGB)
         case "AdobeRGB": return CGColorSpace(name: CGColorSpace.adobeRGB1998)
+        case "ProPhoto": return CGColorSpace(name: CGColorSpace.rommrgb)
         case "DisplayP3": return CGColorSpace(name: CGColorSpace.displayP3)
         default: return nil
         }
@@ -52,7 +53,12 @@ public class ICCManager {
     }
     
     public func profile(for id: String) -> ICCProfile? {
-        return cache[id]
+        if let exact = cache[id] { return exact }
+        let normalized = Self.normalizedName(id)
+        return cache.values.first {
+            Self.normalizedName($0.id) == normalized
+                || Self.normalizedName($0.name) == normalized
+        }
     }
     
     private func loadStandardProfiles() {
@@ -99,6 +105,10 @@ public class ICCManager {
     
     private func addProfile(_ profile: ICCProfile) {
         cache[profile.id] = profile
+    }
+
+    private static func normalizedName(_ value: String) -> String {
+        value.lowercased().filter(\.isLetter)
     }
 }
 

@@ -5,7 +5,7 @@ internal final class ICCInputOperation: ImageOperation {
     func execute(input: CIImage, settings: IC_ProcessSettings, parameters: SImageOperationAllParameters) -> CIImage {
         guard let profileID = settings.inputProfileID,
               let colorSpace = ICCManager.shared.profile(for: profileID)?.colorSpace else { return input }
-        return input.matchedToColorSpace(colorSpace) ?? input
+        return input.matchedToWorkingSpace(from: colorSpace) ?? input
     }
 }
 
@@ -13,7 +13,7 @@ internal final class ICCOutputOperation: ImageOperation {
     func execute(input: CIImage, settings: IC_ProcessSettings, parameters: SImageOperationAllParameters) -> CIImage {
         guard let profileID = settings.outputProfileID,
               let colorSpace = ICCManager.shared.profile(for: profileID)?.colorSpace else { return input }
-        return input.matchedToColorSpace(colorSpace) ?? input
+        return input.matchedFromWorkingSpace(to: colorSpace) ?? input
     }
 }
 

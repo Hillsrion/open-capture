@@ -200,7 +200,8 @@ public class RawImageEngine {
                 return chain.filter { 
                     $0 is NoiseReductionOperation || 
                     $0 is SharpenOperation || 
-                    $0 is ICCOutputOperation 
+                    $0 is ICCOutputOperation ||
+                    $0 is SoftProofingOperation
                 }
             }
         }
@@ -296,6 +297,8 @@ public class RawImageEngine {
             hasher.combine(settings.exposure.bitPattern)
             hasher.combine(settings.kelvin.bitPattern)
             hasher.combine(settings.tint.bitPattern)
+            hasher.combine(settings.inputProfileID)
+            hasher.combine(settings.toneCurveID)
             if stage == .precolor { return hasher.finalize() }
             
             // lut dependencies (includes precolor)
@@ -459,6 +462,10 @@ public class RawImageEngine {
             hasher.combine(settings.clarity.amount.bitPattern)
             hasher.combine(settings.filmGrain.amount.bitPattern)
             hasher.combine(settings.filmGrain.size.bitPattern)
+            hasher.combine(settings.outputProfileID)
+            hasher.combine(settings.isSoftProofingEnabled)
+            hasher.combine(settings.proofingProfileID)
+            hasher.combine(settings.showGamutWarning)
             return hasher.finalize()
         }
 
@@ -1054,6 +1061,7 @@ internal final class OperationChainBuilder {
     private let repairs = RepairOperation()
     private let localAdjustments = LocalAdjustmentsOperation()
     private let iccOutput = ICCOutputOperation()
+    private let softProofing = SoftProofingOperation()
     
     func buildChain(_ parameters: SImageOperationAllParameters) -> [ImageOperation] {
         let settings = parameters.settings
@@ -1076,8 +1084,9 @@ internal final class OperationChainBuilder {
         if parameters.quality != .display {
             if shouldApplyNoiseReduction(settings) { chain.append(noiseReduction) }
             if shouldApplySharpen(settings) { chain.append(sharpen) }
-            if shouldApplyICCOutput(settings) { chain.append(iccOutput) }
         }
+        if settings.isSoftProofingEnabled { chain.append(softProofing) }
+        else if parameters.quality != .display, shouldApplyICCOutput(settings) { chain.append(iccOutput) }
         
         return chain
     }
