@@ -967,7 +967,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         self.isUpdatingFromModel = true
         
         // Update Histogram from current variant
-        self.currentHistogram = HistogramKernels.generatePOHistogram(fromImage: variant)
+        self.currentHistogram = HistogramKernels.generatePOHistogram(fromImage: variant.image as Any)
         
         // 1. Determine active source (Layer or Global)
         let source: Any?

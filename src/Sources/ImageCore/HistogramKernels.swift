@@ -1,10 +1,16 @@
-import Foundation
 import Accelerate
+import AppKit
+import CoreImage
+import Foundation
 
 /// Reconstructed Histogram generation logic.
 /// Based on `CHistogram` and `ICHistsogramRenderer` disassembly.
 
 public struct HistogramKernels {
+    private static let renderContext = CIContext(options: [
+        .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
+        .cacheIntermediates: false
+    ])
     
     public enum ChannelType {
         case luminance
@@ -22,10 +28,6 @@ public struct HistogramKernels {
     /// - Returns: Normalized histogram counts (0.0 to 1.0)
     public static func calculateHistogram(from buffer: UnsafePointer<Float>, count: Int, binCount: Int = 256) -> [Float] {
         var histogram = [Float](repeating: 0, count: binCount)
-        
-        // Define histogram boundaries (0.0 to 1.0)
-        let lowerBound: Float = 0.0
-        let upperBound: Float = 1.0
         
         // Accelerate vDSP_vhist: Counts the number of elements in a vector that fall into specified ranges.
         // We use vDSP_vhist with linear spacing.
@@ -54,27 +56,88 @@ public struct HistogramKernels {
         return histogram
     }
     
-    /// Reconstructed POHistogram generation from image data
+    /// Generates Capture One's four display channels from actual image pixels.
     public static func generatePOHistogram(fromImage image: Any) -> POHistogram {
-        // Placeholder for real image buffer extraction
-        // In a real implementation, we would extract R, G, B, and Luma buffers
-        
-        // Mocking for now to demonstrate UI integration
-        let bins = 256
-        var luma = [Float](repeating: 0, count: bins)
-        var red = [Float](repeating: 0, count: bins)
-        var green = [Float](repeating: 0, count: bins)
-        var blue = [Float](repeating: 0, count: bins)
-        
-        // Generate some mock data that looks like a real image histogram
-        for i in 0..<bins {
-            let x = Float(i) / Float(bins - 1)
-            luma[i] = exp(-pow(x - 0.4, 2) / 0.02) * 0.8 + exp(-pow(x - 0.7, 2) / 0.01) * 0.4
-            red[i] = exp(-pow(x - 0.35, 2) / 0.015) * 0.7
-            green[i] = exp(-pow(x - 0.45, 2) / 0.02) * 0.9
-            blue[i] = exp(-pow(x - 0.6, 2) / 0.03) * 0.6
+        guard let source = ciImage(from: image), !source.extent.isEmpty else { return .empty() }
+        let maximumDimension: CGFloat = 512
+        let scale = min(1, maximumDimension / max(source.extent.width, source.extent.height))
+        let width = max(1, Int((source.extent.width * scale).rounded()))
+        let height = max(1, Int((source.extent.height * scale).rounded()))
+        let normalized = source
+            .transformed(by: CGAffineTransform(
+                translationX: -source.extent.minX,
+                y: -source.extent.minY
+            ))
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            .cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+        var pixels = [Float](repeating: 0, count: width * height * 4)
+        renderContext.render(
+            normalized,
+            toBitmap: &pixels,
+            rowBytes: width * 4 * MemoryLayout<Float>.size,
+            bounds: CGRect(x: 0, y: 0, width: width, height: height),
+            format: .RGBAf,
+            colorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)
+        )
+        return histogram(fromRGBA: pixels, binCount: 256)
+    }
+
+    static func histogram(fromRGBA pixels: [Float], binCount: Int) -> POHistogram {
+        guard binCount > 1, pixels.count.isMultiple(of: 4), !pixels.isEmpty else {
+            return .empty(binCount: max(0, binCount))
         }
-        
-        return POHistogram(luminance: luma, red: red, green: green, blue: blue)
+        var luma = [Float](repeating: 0, count: binCount)
+        var red = [Float](repeating: 0, count: binCount)
+        var green = [Float](repeating: 0, count: binCount)
+        var blue = [Float](repeating: 0, count: binCount)
+        let lastBin = Float(binCount - 1)
+
+        for offset in stride(from: 0, to: pixels.count, by: 4) where pixels[offset + 3] > 0.001 {
+            let r = clamp01(pixels[offset])
+            let g = clamp01(pixels[offset + 1])
+            let b = clamp01(pixels[offset + 2])
+            red[Int((r * lastBin).rounded())] += 1
+            green[Int((g * lastBin).rounded())] += 1
+            blue[Int((b * lastBin).rounded())] += 1
+            let luminance = clamp01(0.2126 * r + 0.7152 * g + 0.0722 * b)
+            luma[Int((luminance * lastBin).rounded())] += 1
+        }
+
+        return POHistogram(
+            luminance: nonLinearNormalize(luma),
+            red: nonLinearNormalize(red),
+            green: nonLinearNormalize(green),
+            blue: nonLinearNormalize(blue)
+        )
+    }
+
+    private static func ciImage(from value: Any) -> CIImage? {
+        if let image = value as? CIImage { return image }
+        if let image = value as? NSImage,
+           let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            return CIImage(cgImage: cgImage)
+        }
+        if let provider = value as? ICImageMetadataProvider,
+           let url = provider.maskingImageURL {
+            // TODO(original parity): the original histogram consumes the developed
+            // preview buffer. Callers currently provide the decoded source until the
+            // viewer publishes its final CIImage without forcing a second render.
+            return CIImage(contentsOf: url, options: [.applyOrientationProperty: true])
+        }
+        let mirror = Mirror(reflecting: value)
+        if mirror.displayStyle == .optional, let wrapped = mirror.children.first?.value {
+            return ciImage(from: wrapped)
+        }
+        return nil
+    }
+
+    private static func nonLinearNormalize(_ counts: [Float]) -> [Float] {
+        guard let maximum = counts.max(), maximum > 0 else { return counts }
+        let denominator = log1p(maximum)
+        return counts.map { log1p($0) / denominator }
+    }
+
+    private static func clamp01(_ value: Float) -> Float {
+        max(0, min(1, value))
     }
 }
