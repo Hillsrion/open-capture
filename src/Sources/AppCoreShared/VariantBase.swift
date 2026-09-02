@@ -39,11 +39,14 @@ public class VariantBase: BaseObject, ColorGradingTarget, Identifiable {
         didSet { didChangeValue(forKey: "isReadOnly") }
     }
 
-    /// Placeholder for luminance data used by Luma Range masking.
-    /// In a real implementation, this would be populated from the RAW engine's preview buffer.
     public var luminanceData: [Float]? {
-        // Return a mock gradient if no data exists, for demonstration purposes
-        return (0..<10000).map { Float($0) / 10000.0 }
+        guard let samples = image?.getLumaBuffer(), !samples.isEmpty else { return nil }
+        return samples
+    }
+
+    public var luminanceSize: CGSize? {
+        guard let size = image?.lumaBufferSize, size.width > 0, size.height > 0 else { return nil }
+        return size
     }
 
     public var isLoading: Bool

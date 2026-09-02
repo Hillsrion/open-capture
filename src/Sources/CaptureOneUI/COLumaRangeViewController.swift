@@ -35,7 +35,6 @@ public class COLumaRangeViewController: ObservableObject {
     public func updateLivePreview() {
         guard let controller = adjustmentController, let variant = controller.currentVariant else { return }
         
-        // 1. Get luminance data (Simulated)
         let luminance: [Float] = variant.luminanceData ?? []
         guard !luminance.isEmpty else { return }
         
@@ -50,7 +49,7 @@ public class COLumaRangeViewController: ObservableObject {
         )
         let mask = COLuminosityMaskService.generateMask(
             fromLuminance: luminance,
-            size: variant.image?.size,
+            size: variant.luminanceSize,
             settings: settings
         )
         

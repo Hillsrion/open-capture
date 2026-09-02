@@ -1545,7 +1545,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             radius: radius,
             sensitivity: sensitivity
         )
-        let size = variant.image?.size
+        let size = variant.luminanceSize
         let mask = COLuminosityMaskService.generateMask(
             fromLuminance: luminance,
             size: size,

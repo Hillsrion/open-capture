@@ -234,7 +234,7 @@ public struct LayerInspectorView: View {
         COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Fill Mask") {
             layer.setMask(
                 [Float](repeating: 1.0, count: count),
-                preferredSize: layer.maskSize ?? variant.image?.size
+                preferredSize: layer.maskSize ?? variant.luminanceSize
             )
             layer.objectWillChange.send()
             variant.isModified = true

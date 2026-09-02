@@ -14,6 +14,14 @@ public class ImageBase: BaseObject, ICImageMetadataProvider, SmartSelectionImage
     @Published public var displayName: String
     @Published public var imageFileName: String
     private var cachedCaptureDate: Date?
+    private var cachedLumaPlane: LumaPlane?
+
+    private struct LumaPlane {
+        let path: String
+        let width: Int
+        let height: Int
+        let samples: [Float]
+    }
 
     public var maskingImageURL: URL? {
         path.isEmpty ? nil : URL(fileURLWithPath: path)
@@ -148,14 +156,91 @@ public class ImageBase: BaseObject, ICImageMetadataProvider, SmartSelectionImage
     // MARK: - SmartSelectionImageProvider
     
     public var size: CGSize {
-        return CGSize(width: Double(pixelWidth), height: Double(pixelHeight))
+        if pixelWidth > 0, pixelHeight > 0 {
+            return CGSize(width: pixelWidth, height: pixelHeight)
+        }
+        guard !path.isEmpty,
+              let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
+              let height = properties[kCGImagePropertyPixelHeight] as? NSNumber else {
+            return .zero
+        }
+        return CGSize(width: width.doubleValue, height: height.doubleValue)
     }
-    
+
+    public var lumaBufferSize: CGSize {
+        guard let plane = loadLumaPlane() else { return .zero }
+        return CGSize(width: plane.width, height: plane.height)
+    }
+
     public func getLumaBuffer() -> [Float] {
-        // Return mock luma buffer for reconstruction
-        let count = Int(size.width * size.height)
-        if count <= 0 { return [] }
-        return [Float](repeating: 0.5, count: count)
+        loadLumaPlane()?.samples ?? []
+    }
+
+    private func loadLumaPlane() -> LumaPlane? {
+        if let cachedLumaPlane, cachedLumaPlane.path == path {
+            return cachedLumaPlane
+        }
+        guard !path.isEmpty,
+              let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else {
+            return nil
+        }
+
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 2_048,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        // TODO(original parity): Capture One samples the developed preview texture,
+        // including active adjustments. Until that texture is exposed here, decode
+        // the oriented source image rather than fabricating a luminance plane.
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            ?? CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            return nil
+        }
+
+        let width = image.width
+        let height = image.height
+        let bytesPerRow = width * 4
+        var rgba = [UInt8](repeating: 0, count: bytesPerRow * height)
+        let rendered = rgba.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(
+                data: bytes.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: bytesPerRow,
+                space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue
+                    | CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard rendered else { return nil }
+
+        var samples = [Float](repeating: 0, count: width * height)
+        for pixelIndex in samples.indices {
+            let offset = pixelIndex * 4
+            let alpha = Float(rgba[offset + 3]) / 255
+            guard alpha > 0 else { continue }
+            let red = linearize(Float(rgba[offset]) / 255 / alpha)
+            let green = linearize(Float(rgba[offset + 1]) / 255 / alpha)
+            let blue = linearize(Float(rgba[offset + 2]) / 255 / alpha)
+            samples[pixelIndex] = min(1, max(0, 0.2126 * red + 0.7152 * green + 0.0722 * blue))
+        }
+
+        let plane = LumaPlane(path: path, width: width, height: height, samples: samples)
+        cachedLumaPlane = plane
+        return plane
+    }
+
+    private func linearize(_ component: Float) -> Float {
+        let clamped = min(1, max(0, component))
+        if clamped <= 0.04045 { return clamped / 12.92 }
+        return pow((clamped + 0.055) / 1.055, 2.4)
     }
 
     private static func extractCaptureDate(from path: String) -> Date? {
