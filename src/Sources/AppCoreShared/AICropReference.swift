@@ -13,7 +13,7 @@ public struct AICropReference: Codable, Equatable {
     /// The normalized center of the subject in the original image.
     public var subjectCenter: CGPoint
     
-    /// The normalized size of the subject in the original image.
+    /// The subject occupancy inside the reference crop (subject size / crop size).
     public var subjectSize: CGSize
     
     /// The sizing mode for the crop calculation.

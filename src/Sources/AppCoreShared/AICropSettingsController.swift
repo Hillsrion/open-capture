@@ -37,13 +37,17 @@ public class AICropSettingsController: ObservableObject {
             
             let alignmentX = (subjectCenter - cropRect.minX) / max(0.01, cropRect.width)
             let alignmentY = (subjectCenterY - cropRect.minY) / max(0.01, cropRect.height)
+            let subjectOccupancy = CGSize(
+                width: detectedSubject.rect.width / max(0.01, cropRect.width),
+                height: detectedSubject.rect.height / max(0.01, cropRect.height)
+            )
             
             DispatchQueue.main.async {
                 self.currentReference = AICropReference(
                     alignmentX: alignmentX,
                     alignmentY: alignmentY,
                     subjectCenter: CGPoint(x: subjectCenter, y: subjectCenterY),
-                    subjectSize: detectedSubject.rect.size,
+                    subjectSize: subjectOccupancy,
                     sizingMode: 0, // Fit by default
                     aspect: aspect
                 )
