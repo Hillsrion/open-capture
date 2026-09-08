@@ -30,7 +30,7 @@ public class MatchLookModelOutput: MLFeatureProvider {
     
     /// Resulting adjustment parameters
     public var output: MLMultiArray {
-        return try! provider.featureValue(for: "output")!.multiArrayValue!
+        provider.featureValue(for: "output")!.multiArrayValue!
     }
     
     public var featureNames: Set<String> {
@@ -51,7 +51,7 @@ public class MatchLookModel {
     
     public let model: MLModel
     
-    public enum Variant: String {
+    public enum Variant: String, Hashable, Sendable {
         case exposure = "MatchLookExp"
         case brightness = "MatchLookBrightness"
         case color = "MatchLookColor"

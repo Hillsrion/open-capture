@@ -1,0 +1,102 @@
+import CoreGraphics
+import CoreML
+import XCTest
+@testable import ImageCore
+
+final class MatchLookAnalyzerTests: XCTestCase {
+    func testPreprocessorUsesRecoveredRGBNCHWNormalization() throws {
+        let image = try makeImage(
+            rgba: [
+                255, 0, 127, 255,
+                0, 255, 255, 255
+            ],
+            width: 2,
+            height: 1
+        )
+
+        let prepared = try MatchLookImagePreprocessor.prepareImage(cgImage: image, targetSize: 2)
+        let values = prepared.input.dataPointer.assumingMemoryBound(to: Float.self)
+        let planeSize = 4
+
+        XCTAssertEqual(values[0], 1, accuracy: 0.001)
+        XCTAssertEqual(values[1], -1, accuracy: 0.001)
+        XCTAssertEqual(values[planeSize], -1, accuracy: 0.001)
+        XCTAssertEqual(values[planeSize + 1], 1, accuracy: 0.001)
+        XCTAssertEqual(values[planeSize * 2], -0.003_921_569, accuracy: 0.001)
+        XCTAssertEqual(values[planeSize * 2 + 1], 1, accuracy: 0.001)
+    }
+
+    func testRecoveredOutputRangesAndColorSlices() throws {
+        let colorOutput = (0..<68).map { Float($0) / 100 }
+        let result = try MatchLookAnalyzer.decode(
+            exposureOutput: [0, 0.5, 1],
+            brightnessOutput: [0.25, 0.75],
+            colorOutput: colorOutput,
+            blackAndWhiteOutput: [0.7, 0, 0.25, 0.5, 0.75, 1, 0.4]
+        )
+
+        XCTAssertEqual(result.exposureWhiteBalance?.exposure, -4)
+        XCTAssertEqual(result.exposureWhiteBalance?.temperature, 0)
+        XCTAssertEqual(result.exposureWhiteBalance?.tint, 100)
+        XCTAssertEqual(result.brightnessContrast?.contrast, -25)
+        XCTAssertEqual(result.brightnessContrast?.brightness, 25)
+
+        let color = try XCTUnwrap(result.color)
+        XCTAssertEqual(color.unusedModelPrefix, [0, 0.01, 0.02, 0.03, 0.04])
+        XCTAssertEqual(color.highlightsShadows[0], -90, accuracy: 0.001)
+        XCTAssertEqual(color.whitesBlacks[1], -84, accuracy: 0.001)
+        XCTAssertEqual(color.levels, [0.09, 0.1, 0.61, 0.62, 0.63])
+        XCTAssertEqual(color.colorBalance[0], 0.64, accuracy: 0.001)
+        XCTAssertEqual(color.colorBalance[9], -54, accuracy: 0.001)
+        XCTAssertEqual(color.basicColorEdits.count, 8)
+        XCTAssertEqual(color.basicColorEdits[0].hue, -15.6, accuracy: 0.001)
+        XCTAssertEqual(color.basicColorEdits[0].saturation, -40, accuracy: 0.001)
+        XCTAssertEqual(color.basicColorEdits[0].lightness, -2.4, accuracy: 0.001)
+        XCTAssertEqual(color.curves, Array(colorOutput[48..<68]))
+
+        let blackAndWhite = try XCTUnwrap(result.blackAndWhite)
+        XCTAssertEqual(blackAndWhite.enabledProbability, 0.7)
+        XCTAssertEqual(blackAndWhite.colorSensitivities[0], -100)
+        XCTAssertEqual(blackAndWhite.colorSensitivities[5], -20, accuracy: 0.001)
+    }
+
+    func testDecodeRejectsChangedModelContract() {
+        XCTAssertThrowsError(try MatchLookAnalyzer.decode(exposureOutput: [0, 1])) { error in
+            guard case let MatchLookAnalyzerError.invalidOutput(model, expected, actual) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertEqual(model, .exposure)
+            XCTAssertEqual(expected, 3)
+            XCTAssertEqual(actual, 2)
+        }
+    }
+
+    func testBundledExposureModelRunsWithRecoveredInputContract() throws {
+        let configuration = MLModelConfiguration()
+        configuration.computeUnits = .cpuOnly
+        let model = try MatchLookModel(variant: .exposure, configuration: configuration)
+        let image = try MLMultiArray(shape: [1, 3, 384, 384], dataType: .float32)
+
+        let output = try model.prediction(input: MatchLookModelInput(input: image)).output
+
+        XCTAssertEqual(output.shape.map(\.intValue), [1, 3])
+        XCTAssertTrue((0..<output.count).allSatisfy { (0...1).contains(output[$0].floatValue) })
+    }
+
+    private func makeImage(rgba: [UInt8], width: Int, height: Int) throws -> CGImage {
+        let provider = try XCTUnwrap(CGDataProvider(data: Data(rgba) as CFData))
+        return try XCTUnwrap(CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        ))
+    }
+}
