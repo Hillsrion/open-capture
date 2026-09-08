@@ -22,9 +22,9 @@ public struct BlackAndWhiteToolView: View {
                 if controller.adjustmentController.blackAndWhiteEnabled {
                     VStack(spacing: 6) {
                         bwSlider(label: "Red", value: $controller.adjustmentController.bwRed, color: .red)
-                        bwSlider(label: "Orange", value: $controller.adjustmentController.bwOrange, color: .orange)
                         bwSlider(label: "Yellow", value: $controller.adjustmentController.bwYellow, color: .yellow)
                         bwSlider(label: "Green", value: $controller.adjustmentController.bwGreen, color: .green)
+                        bwSlider(label: "Cyan", value: $controller.adjustmentController.bwCyan, color: .cyan)
                         bwSlider(label: "Blue", value: $controller.adjustmentController.bwBlue, color: .blue)
                         bwSlider(label: "Magenta", value: $controller.adjustmentController.bwMagenta, color: .purple)
                     }

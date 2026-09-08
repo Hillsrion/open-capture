@@ -4,6 +4,24 @@ import XCTest
 @testable import ImageCore
 
 final class MatchLookAnalyzerTests: XCTestCase {
+    func testRecoveredAdjustmentFlagLayout() {
+        XCTAssertEqual(MatchLookAdjustmentOptions.contrast.rawValue, 0x0002)
+        XCTAssertEqual(MatchLookAdjustmentOptions.brightness.rawValue, 0x0004)
+        XCTAssertEqual(MatchLookAdjustmentOptions.saturation.rawValue, 0x0008)
+        XCTAssertEqual(MatchLookAdjustmentOptions.hdrWhiteBlack.rawValue, 0x0010)
+        XCTAssertEqual(MatchLookAdjustmentOptions.basicColorEdits.rawValue, 0x0020)
+        XCTAssertEqual(MatchLookAdjustmentOptions.lumaCurve.rawValue, 0x0040)
+        XCTAssertEqual(MatchLookAdjustmentOptions.colorChannelCurves.rawValue, 0x0080)
+        XCTAssertEqual(MatchLookAdjustmentOptions.colorBalanceHMS.rawValue, 0x0100)
+        XCTAssertEqual(MatchLookAdjustmentOptions.blackAndWhite.rawValue, 0x0200)
+        XCTAssertEqual(MatchLookAdjustmentOptions.exposure.rawValue, 0x0400)
+        XCTAssertEqual(MatchLookAdjustmentOptions.whiteBalance.rawValue, 0x0800)
+        XCTAssertEqual(MatchLookAdjustmentOptions.hdrHighlightShadow.rawValue, 0x1000)
+        XCTAssertEqual(MatchLookAdjustmentOptions.targetLevels.rawValue, 0x2000)
+        XCTAssertEqual(MatchLookAdjustmentOptions.colorBalanceMaster.rawValue, 0x4000)
+        XCTAssertEqual(MatchLookAdjustmentOptions.all.rawValue, 0x7ffe)
+    }
+
     func testPreprocessorUsesRecoveredRGBNCHWNormalization() throws {
         let image = try makeImage(
             rgba: [
@@ -38,21 +56,24 @@ final class MatchLookAnalyzerTests: XCTestCase {
         XCTAssertEqual(result.exposureWhiteBalance?.exposure, -4)
         XCTAssertEqual(result.exposureWhiteBalance?.temperature, 0)
         XCTAssertEqual(result.exposureWhiteBalance?.tint, 100)
-        XCTAssertEqual(result.brightnessContrast?.contrast, -25)
-        XCTAssertEqual(result.brightnessContrast?.brightness, 25)
+        XCTAssertEqual(result.brightnessContrast?.brightness, -25)
+        XCTAssertEqual(result.brightnessContrast?.contrast, 25)
 
         let color = try XCTUnwrap(result.color)
         XCTAssertEqual(color.unusedModelPrefix, [0, 0.01, 0.02, 0.03, 0.04])
         XCTAssertEqual(color.highlightsShadows[0], -90, accuracy: 0.001)
         XCTAssertEqual(color.whitesBlacks[1], -84, accuracy: 0.001)
-        XCTAssertEqual(color.levels, [0.09, 0.1, 0.61, 0.62, 0.63])
-        XCTAssertEqual(color.colorBalance[0], 0.64, accuracy: 0.001)
-        XCTAssertEqual(color.colorBalance[9], -54, accuracy: 0.001)
+        XCTAssertEqual(color.targetLevels, [0.09, 0.1])
+        XCTAssertEqual(color.colorBalanceMaster, [0.61, 0.62, 0.63])
+        XCTAssertEqual(color.colorBalanceHMS[0], 0.64, accuracy: 0.001)
+        XCTAssertEqual(color.colorBalanceHMS[8], 0.72, accuracy: 0.001)
+        XCTAssertEqual(color.saturation, -54, accuracy: 0.001)
         XCTAssertEqual(color.basicColorEdits.count, 8)
         XCTAssertEqual(color.basicColorEdits[0].hue, -15.6, accuracy: 0.001)
         XCTAssertEqual(color.basicColorEdits[0].saturation, -40, accuracy: 0.001)
         XCTAssertEqual(color.basicColorEdits[0].lightness, -2.4, accuracy: 0.001)
-        XCTAssertEqual(color.curves, Array(colorOutput[48..<68]))
+        XCTAssertEqual(color.lumaCurve, Array(colorOutput[48..<53]))
+        XCTAssertEqual(color.colorChannelCurves, Array(colorOutput[53..<68]))
 
         let blackAndWhite = try XCTUnwrap(result.blackAndWhite)
         XCTAssertEqual(blackAndWhite.enabledProbability, 0.7)
@@ -83,6 +104,48 @@ final class MatchLookAnalyzerTests: XCTestCase {
         XCTAssertTrue((0..<output.count).allSatisfy { (0...1).contains(output[$0].floatValue) })
     }
 
+    func testColorGradingEngineAnalyzesReferenceOnceAndEveryTarget() throws {
+        let referenceAnalysis = MatchLookAnalysis(
+            exposureWhiteBalance: .init(exposure: 1, temperature: 200, tint: 3),
+            brightnessContrast: nil,
+            color: nil,
+            blackAndWhite: nil
+        )
+        let targetAnalysis = MatchLookAnalysis(
+            exposureWhiteBalance: .init(exposure: -1, temperature: -100, tint: 1),
+            brightnessContrast: nil,
+            color: nil,
+            blackAndWhite: nil
+        )
+        let analyzer = StubMatchLookAnalyzer(results: ["reference": referenceAnalysis, "target": targetAnalysis])
+        let engine = COColorGradingEngine(
+            analyzer: analyzer,
+            queue: DispatchQueue(label: "MatchLookAnalyzerTests")
+        )
+        let expectation = expectation(description: "transfer")
+
+        engine.transferGrade(
+            from: StubColorGradingTarget(id: "reference", path: "/reference"),
+            to: [StubColorGradingTarget(id: "target", path: "/target")],
+            options: [.exposure, .whiteBalance],
+            impact: 1.5
+        ) { result in
+            do {
+                let transfers = try result.get()
+                XCTAssertEqual(transfers.count, 1)
+                XCTAssertEqual(transfers[0].referenceAnalysis, referenceAnalysis)
+                XCTAssertEqual(transfers[0].targetAnalysis, targetAnalysis)
+                XCTAssertEqual(transfers[0].impact, 1)
+                XCTAssertEqual(analyzer.analyzedPaths, ["/reference", "/target"])
+            } catch {
+                XCTFail("Unexpected transfer error: \(error)")
+            }
+            expectation.fulfill()
+        }
+
+        waitForExpectations(timeout: 1)
+    }
+
     private func makeImage(rgba: [UInt8], width: Int, height: Int) throws -> CGImage {
         let provider = try XCTUnwrap(CGDataProvider(data: Data(rgba) as CFData))
         return try XCTUnwrap(CGImage(
@@ -98,5 +161,37 @@ final class MatchLookAnalyzerTests: XCTestCase {
             shouldInterpolate: false,
             intent: .defaultIntent
         ))
+    }
+}
+
+private final class StubMatchLookAnalyzer: MatchLookAnalyzing {
+    private let results: [String: MatchLookAnalysis]
+    private(set) var analyzedPaths: [String] = []
+
+    init(results: [String: MatchLookAnalysis]) {
+        self.results = results
+    }
+
+    func analyze(imageURL: URL, options: MatchLookAdjustmentOptions) throws -> MatchLookAnalysis {
+        analyzedPaths.append(imageURL.path)
+        guard let result = results[imageURL.lastPathComponent] else {
+            throw MatchLookAnalyzerError.invalidImage
+        }
+        return result
+    }
+
+    func analyze(cgImage: CGImage, options: MatchLookAdjustmentOptions) throws -> MatchLookAnalysis {
+        throw MatchLookAnalyzerError.invalidImage
+    }
+}
+
+private struct StubColorGradingTarget: ColorGradingTarget {
+    let variantUUID: String
+    let colorGradingImage: CGImage? = nil
+    let colorGradingImageURL: URL?
+
+    init(id: String, path: String?) {
+        variantUUID = id
+        colorGradingImageURL = path.map { URL(fileURLWithPath: $0) }
     }
 }

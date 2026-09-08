@@ -52,6 +52,12 @@ public class RawImageEngine {
         // 3. Return CIImage directly to avoid CPU Readback
         return output
     }
+
+    /// Materializes a developed image for consumers such as Match Look inference.
+    public func makeCGImage(from image: CIImage) -> CGImage? {
+        guard !image.extent.isEmpty, !image.extent.isInfinite, !image.extent.isNull else { return nil }
+        return context.createCGImage(image, from: image.extent)
+    }
     
     /// Encapsulates a persistent CoreImage graph to avoid rebuilding CIFilters during 60fps drag events.
     /// Reconstructed to use a modular OperationChain architecture (C1 Secret Sauce parity).
@@ -192,6 +198,7 @@ public class RawImageEngine {
                 return chain.filter { 
                     $0 is ColorLUTOperation || 
                     $0 is ColorGradingOperation || 
+                    $0 is BlackAndWhiteOperation ||
                     $0 is HDROperation 
                 }
             case .local:
@@ -347,6 +354,13 @@ public class RawImageEngine {
                 hasher.combine(correction.saturationChange.bitPattern)
                 hasher.combine(correction.lightnessChange.bitPattern)
             }
+            hasher.combine(settings.blackAndWhite.enabled)
+            hasher.combine(settings.blackAndWhite.red.bitPattern)
+            hasher.combine(settings.blackAndWhite.yellow.bitPattern)
+            hasher.combine(settings.blackAndWhite.green.bitPattern)
+            hasher.combine(settings.blackAndWhite.cyan.bitPattern)
+            hasher.combine(settings.blackAndWhite.blue.bitPattern)
+            hasher.combine(settings.blackAndWhite.magenta.bitPattern)
             if stage == .lut { return hasher.finalize() }
             
             // local dependencies (includes lut)
@@ -608,6 +622,61 @@ internal class ColorGradingOperation: ImageOperation {
         filter.setValue(color, forKey: kCIInputColorKey)
         filter.setValue(strength, forKey: kCIInputIntensityKey)
         return filter.outputImage?.composited(over: input) ?? input
+    }
+}
+
+internal final class BlackAndWhiteOperation: ImageOperation {
+    private let kernel = CIColorKernel(source: """
+        kernel vec4 captureOneBlackAndWhite(
+            __sample pixel,
+            float red, float yellow, float green,
+            float cyan, float blue, float magenta
+        ) {
+            float maximum = max(pixel.r, max(pixel.g, pixel.b));
+            float minimum = min(pixel.r, min(pixel.g, pixel.b));
+            float chroma = maximum - minimum;
+            float hue = 0.0;
+            if (chroma > 0.00001) {
+                if (maximum == pixel.r) {
+                    hue = mod((pixel.g - pixel.b) / chroma, 6.0);
+                } else if (maximum == pixel.g) {
+                    hue = ((pixel.b - pixel.r) / chroma) + 2.0;
+                } else {
+                    hue = ((pixel.r - pixel.g) / chroma) + 4.0;
+                }
+                hue = hue / 6.0;
+                if (hue < 0.0) { hue += 1.0; }
+            }
+            float sector = hue * 6.0;
+            float sensitivity = red;
+            if (sector < 1.0) sensitivity = mix(red, yellow, sector);
+            else if (sector < 2.0) sensitivity = mix(yellow, green, sector - 1.0);
+            else if (sector < 3.0) sensitivity = mix(green, cyan, sector - 2.0);
+            else if (sector < 4.0) sensitivity = mix(cyan, blue, sector - 3.0);
+            else if (sector < 5.0) sensitivity = mix(blue, magenta, sector - 4.0);
+            else sensitivity = mix(magenta, red, sector - 5.0);
+
+            float luminance = dot(pixel.rgb, vec3(0.2126, 0.7152, 0.0722));
+            luminance = clamp(luminance * (1.0 + sensitivity / 200.0), 0.0, 1.0);
+            return vec4(vec3(luminance), pixel.a);
+        }
+        """)
+
+    func execute(input: CIImage, settings: IC_ProcessSettings, parameters: SImageOperationAllParameters) -> CIImage {
+        guard let kernel else { return input }
+        let blackAndWhite = settings.blackAndWhite
+        // TODO(original parity): the private engine applies smooth six-hue filters
+        // and split toning in its working color space. This kernel preserves the
+        // recovered channel ordering but still approximates that proprietary falloff.
+        return kernel.apply(extent: input.extent, arguments: [
+            input,
+            blackAndWhite.red,
+            blackAndWhite.yellow,
+            blackAndWhite.green,
+            blackAndWhite.cyan,
+            blackAndWhite.blue,
+            blackAndWhite.magenta
+        ]) ?? input
     }
 }
 
@@ -1054,6 +1123,7 @@ internal final class OperationChainBuilder {
     private let filmCurve = FilmCurveOperation()
     private let colorControls = ColorControlsOperation()
     private let colorGrading = ColorGradingOperation()
+    private let blackAndWhite = BlackAndWhiteOperation()
     private let colorLUT = ColorLUTOperation()
     private let hdrOperation = HDROperation()
     private let noiseReduction = NoiseReductionOperation()
@@ -1075,6 +1145,7 @@ internal final class OperationChainBuilder {
         if shouldApplyHDR(settings) { chain.append(hdrOperation) }
         if shouldApplyColorGrading(settings) { chain.append(colorGrading) }
         if shouldApplyColorLUT(settings) { chain.append(colorLUT) }
+        if settings.blackAndWhite.enabled { chain.append(blackAndWhite) }
         if shouldApplyRepairs(settings) { chain.append(repairs) }
         if shouldApplyLocalAdjustments(settings) { chain.append(localAdjustments) }
         // Masks and repair arrows are stored in source-image coordinates. Geometry is

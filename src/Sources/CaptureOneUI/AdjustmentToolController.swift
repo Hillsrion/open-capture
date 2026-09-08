@@ -200,9 +200,9 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     // Black & White (UI-202)
     @Published public var blackAndWhiteEnabled: Bool = false
     @Published public var bwRed: Double = 0.0
-    @Published public var bwOrange: Double = 0.0
     @Published public var bwYellow: Double = 0.0
     @Published public var bwGreen: Double = 0.0
+    @Published public var bwCyan: Double = 0.0
     @Published public var bwBlue: Double = 0.0
     @Published public var bwMagenta: Double = 0.0
     @Published public var bwSplitToneHighlightHue: Double = 0.0
@@ -601,9 +601,9 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             observe($stackCOStyles.map { _ in }.eraseToAnyPublisher()),
             observe($blackAndWhiteEnabled.map { _ in }.eraseToAnyPublisher()),
             observe($bwRed.map { _ in }.eraseToAnyPublisher()),
-            observe($bwOrange.map { _ in }.eraseToAnyPublisher()),
             observe($bwYellow.map { _ in }.eraseToAnyPublisher()),
             observe($bwGreen.map { _ in }.eraseToAnyPublisher()),
+            observe($bwCyan.map { _ in }.eraseToAnyPublisher()),
             observe($bwBlue.map { _ in }.eraseToAnyPublisher()),
             observe($bwMagenta.map { _ in }.eraseToAnyPublisher()),
             observe($bwSplitToneHighlightHue.map { _ in }.eraseToAnyPublisher()),
@@ -1003,6 +1003,17 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             }
             return defaultVal
         }
+
+        func getPersistedWhiteBalance() -> (kelvin: Float, tint: Float)? {
+            guard let data = mc.objectForKey("ZWHITEBALANCE") as? Data,
+                  let decoded = try? JSONSerialization.jsonObject(with: data),
+                  let object = decoded as? [String: NSNumber],
+                  let kelvin = object["kelvin"]?.floatValue,
+                  let tint = object["tint"]?.floatValue else {
+                return nil
+            }
+            return (kelvin, tint)
+        }
         
         // 2. Map properties back to published floats
         updateIfChanged(&exposure, getFloat("ZEXPOSURE", 0.0))
@@ -1023,21 +1034,22 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         updateIfChanged(&cbHighlight, colorBalanceSettings.highlight)
         
         // WB and other tools are usually global or per-layer depending on tool
-        updateIfChanged(&kelvin, getFloat("ZKELVIN", 5000.0))
-        updateIfChanged(&tint, getFloat("ZTINT", 0.0))
+        let persistedWhiteBalance = getPersistedWhiteBalance()
+        updateIfChanged(&kelvin, getFloat("ZKELVIN", persistedWhiteBalance?.kelvin ?? 5000.0))
+        updateIfChanged(&tint, getFloat("ZTINT", persistedWhiteBalance?.tint ?? 0.0))
         
         updateIfChanged(&highlights, getFloat("ZHIGHLIGHTS", 0.0))
         updateIfChanged(&shadows, getFloat("ZSHADOWS", 0.0))
         updateIfChanged(&whites, getFloat("ZWHITES", 0.0))
         updateIfChanged(&blacks, getFloat("ZBLACKS", 0.0))
         
-        updateIfChanged(&blackAndWhiteEnabled, (mc.objectForKey("ZBW_ENABLED") as? Bool) ?? false)
-        updateIfChanged(&bwRed, getDouble("ZBW_RED", 0.0))
-        updateIfChanged(&bwOrange, getDouble("ZBW_ORANGE", 0.0))
-        updateIfChanged(&bwYellow, getDouble("ZBW_YELLOW", 0.0))
-        updateIfChanged(&bwGreen, getDouble("ZBW_GREEN", 0.0))
-        updateIfChanged(&bwBlue, getDouble("ZBW_BLUE", 0.0))
-        updateIfChanged(&bwMagenta, getDouble("ZBW_MAGENTA", 0.0))
+        updateIfChanged(&blackAndWhiteEnabled, getVariantBool(["ZBW_ENABLED", "ZBWENABLED"], false))
+        updateIfChanged(&bwRed, getVariantDouble(["ZBW_RED", "ZBWRED"], 0.0))
+        updateIfChanged(&bwYellow, getVariantDouble(["ZBW_YELLOW", "ZBWYELLOW"], 0.0))
+        updateIfChanged(&bwGreen, getVariantDouble(["ZBW_GREEN", "ZBWGREEN"], 0.0))
+        updateIfChanged(&bwCyan, getVariantDouble(["ZBW_CYAN", "ZBWCYAN"], 0.0))
+        updateIfChanged(&bwBlue, getVariantDouble(["ZBW_BLUE", "ZBWBLUE"], 0.0))
+        updateIfChanged(&bwMagenta, getVariantDouble(["ZBW_MAGENTA", "ZBWMAGENTA"], 0.0))
         updateIfChanged(&bwSplitToneHighlightHue, getDouble("ZBW_ST_HL_HUE", 0.0))
         updateIfChanged(&bwSplitToneHighlightSaturation, getDouble("ZBW_ST_HL_SAT", 0.0))
         updateIfChanged(&bwSplitToneShadowHue, getDouble("ZBW_ST_SH_HUE", 0.0))
@@ -1326,9 +1338,9 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         
         mc.setObject(blackAndWhiteEnabled, forKey: "ZBW_ENABLED")
         mc.setObject(bwRed, forKey: "ZBW_RED")
-        mc.setObject(bwOrange, forKey: "ZBW_ORANGE")
         mc.setObject(bwYellow, forKey: "ZBW_YELLOW")
         mc.setObject(bwGreen, forKey: "ZBW_GREEN")
+        mc.setObject(bwCyan, forKey: "ZBW_CYAN")
         mc.setObject(bwBlue, forKey: "ZBW_BLUE")
         mc.setObject(bwMagenta, forKey: "ZBW_MAGENTA")
         mc.setObject(bwSplitToneHighlightHue, forKey: "ZBW_ST_HL_HUE")

@@ -408,9 +408,9 @@ public struct SImageOperationAllParameters {
 public struct IC_BlackAndWhiteSettings {
     public var enabled: Bool = false
     public var red: Float = 0.0
-    public var orange: Float = 0.0
     public var yellow: Float = 0.0
     public var green: Float = 0.0
+    public var cyan: Float = 0.0
     public var blue: Float = 0.0
     public var magenta: Float = 0.0
     

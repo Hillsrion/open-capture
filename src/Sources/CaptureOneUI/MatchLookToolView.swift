@@ -6,9 +6,11 @@ import AppCoreShared
 public struct MatchLookToolView: View {
     @ObservedObject var controller: COMatchLookController = .shared
     @ObservedObject var appCommands = AppCommandCenter.shared
+    @ObservedObject private var adjustmentController: AdjustmentToolController
+    @State private var showsAdjustments = false
     
     public init(controller: AdjustmentToolController) {
-        // Keeping the init signature for ToolRegistry compatibility
+        adjustmentController = controller
     }
     
     public var body: some View {
@@ -29,7 +31,7 @@ public struct MatchLookToolView: View {
                             Image(systemName: "photo.fill")
                                 .font(.system(size: 20))
                                 .foregroundColor(CaptureOneTheme.Colors.activeHighlight)
-                            Text(ref.name ?? "Reference Set")
+                            Text(ref.name)
                                 .font(.system(size: 10, weight: .bold))
                         }
                     } else {
@@ -59,16 +61,42 @@ public struct MatchLookToolView: View {
                                 .font(.system(size: 10, design: .monospaced))
                                 .frame(width: 35, alignment: .trailing)
                         }
+
+                        DisclosureGroup("Adjustments", isExpanded: $showsAdjustments) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                matchToggle("Exposure", isOn: $controller.matchExposure)
+                                matchToggle("White Balance", isOn: $controller.matchWhiteBalance)
+                                matchToggle("Contrast", isOn: $controller.matchContrast)
+                                matchToggle("Brightness", isOn: $controller.matchBrightness)
+                                matchToggle("Saturation", isOn: $controller.matchSaturation)
+                                matchToggle("HDR Highlights / Shadows", isOn: $controller.matchHDRHighlightsShadows)
+                                matchToggle("HDR Whites / Blacks", isOn: $controller.matchHDRWhitesBlacks)
+                                matchToggle("Color Balance", isOn: $controller.matchColorBalanceHMS)
+                                matchToggle("Color Balance Master", isOn: $controller.matchColorBalanceMaster)
+                                matchToggle("Basic Color Editor", isOn: $controller.matchColorEditor)
+                                matchToggle("Target Levels", isOn: $controller.matchLevels)
+                                matchToggle("Luma Curve", isOn: $controller.matchLumaCurve)
+                                matchToggle("Color Channel Curves", isOn: $controller.matchColorChannelCurves)
+                                matchToggle("Black & White", isOn: $controller.matchBlackAndWhite)
+                            }
+                            .padding(.top, 6)
+                        }
+                        .font(.system(size: 11))
+
+                        if let error = controller.lastError {
+                            Text(error)
+                                .font(.system(size: 10))
+                                .foregroundColor(.red.opacity(0.9))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         
                         HStack(spacing: 8) {
-                            Button(action: { 
-                                // Apply to current browser selection
-                                // Note: In a full implementation, we'd access the interactor's selection
-                                print("[MatchLook] Applying to selection...")
-                                controller.isProcessing = true
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                                    controller.isProcessing = false
-                                }
+                            Button(action: {
+                                let selected = appCommands.selectedVariantsForExport
+                                let targets = selected.isEmpty
+                                    ? adjustmentController.currentVariant.map { [$0] } ?? []
+                                    : selected
+                                controller.applyToSelection(targets: targets)
                             }) {
                                 if controller.isProcessing {
                                     ProgressView().controlSize(.small)
@@ -100,5 +128,11 @@ public struct MatchLookToolView: View {
             }
             .padding(.vertical, 4)
         }
+    }
+
+    private func matchToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        Toggle(title, isOn: isOn)
+            .font(.system(size: 10))
+            .toggleStyle(CheckboxToggleStyle())
     }
 }

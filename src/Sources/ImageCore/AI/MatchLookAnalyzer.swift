@@ -10,20 +10,20 @@ public struct MatchLookAdjustmentOptions: OptionSet, Sendable {
         self.rawValue = rawValue
     }
 
-    public static let brightness = Self(rawValue: 1 << 1)
-    public static let contrast = Self(rawValue: 1 << 2)
-    public static let basicColorEdits = Self(rawValue: 1 << 3)
-    public static let hdrHighlightShadow = Self(rawValue: 1 << 4)
-    public static let hdrWhiteBlack = Self(rawValue: 1 << 5)
-    public static let colorBalanceHMS = Self(rawValue: 1 << 6)
-    public static let colorBalanceMaster = Self(rawValue: 1 << 7)
-    public static let targetLevels = Self(rawValue: 1 << 8)
+    public static let contrast = Self(rawValue: 1 << 1)
+    public static let brightness = Self(rawValue: 1 << 2)
+    public static let saturation = Self(rawValue: 1 << 3)
+    public static let hdrWhiteBlack = Self(rawValue: 1 << 4)
+    public static let basicColorEdits = Self(rawValue: 1 << 5)
+    public static let lumaCurve = Self(rawValue: 1 << 6)
+    public static let colorChannelCurves = Self(rawValue: 1 << 7)
+    public static let colorBalanceHMS = Self(rawValue: 1 << 8)
     public static let blackAndWhite = Self(rawValue: 1 << 9)
     public static let exposure = Self(rawValue: 1 << 10)
     public static let whiteBalance = Self(rawValue: 1 << 11)
-    public static let colorChannelCurves = Self(rawValue: 1 << 12)
-    public static let lumaCurve = Self(rawValue: 1 << 13)
-    public static let saturation = Self(rawValue: 1 << 14)
+    public static let hdrHighlightShadow = Self(rawValue: 1 << 12)
+    public static let targetLevels = Self(rawValue: 1 << 13)
+    public static let colorBalanceMaster = Self(rawValue: 1 << 14)
 
     public static let colorModel: Self = [
         .basicColorEdits,
@@ -51,32 +51,81 @@ public struct MatchLookExposureWhiteBalance: Equatable, Sendable {
     public let exposure: Float
     public let temperature: Float
     public let tint: Float
+
+    public init(exposure: Float, temperature: Float, tint: Float) {
+        self.exposure = exposure
+        self.temperature = temperature
+        self.tint = tint
+    }
 }
 
 public struct MatchLookBrightnessContrast: Equatable, Sendable {
     public let contrast: Float
     public let brightness: Float
+
+    public init(contrast: Float, brightness: Float) {
+        self.contrast = contrast
+        self.brightness = brightness
+    }
 }
 
 public struct MatchLookBasicColorEdit: Equatable, Sendable {
     public let hue: Float
     public let saturation: Float
     public let lightness: Float
+
+    public init(hue: Float, saturation: Float, lightness: Float) {
+        self.hue = hue
+        self.saturation = saturation
+        self.lightness = lightness
+    }
 }
 
 public struct MatchLookColorAnalysis: Equatable, Sendable {
     public let unusedModelPrefix: [Float]
     public let highlightsShadows: [Float]
     public let whitesBlacks: [Float]
-    public let levels: [Float]
-    public let colorBalance: [Float]
+    public let targetLevels: [Float]
+    public let colorBalanceMaster: [Float]
+    public let colorBalanceHMS: [Float]
+    public let saturation: Float
     public let basicColorEdits: [MatchLookBasicColorEdit]
-    public let curves: [Float]
+    public let lumaCurve: [Float]
+    public let colorChannelCurves: [Float]
+
+    public init(
+        unusedModelPrefix: [Float],
+        highlightsShadows: [Float],
+        whitesBlacks: [Float],
+        targetLevels: [Float],
+        colorBalanceMaster: [Float],
+        colorBalanceHMS: [Float],
+        saturation: Float,
+        basicColorEdits: [MatchLookBasicColorEdit],
+        lumaCurve: [Float],
+        colorChannelCurves: [Float]
+    ) {
+        self.unusedModelPrefix = unusedModelPrefix
+        self.highlightsShadows = highlightsShadows
+        self.whitesBlacks = whitesBlacks
+        self.targetLevels = targetLevels
+        self.colorBalanceMaster = colorBalanceMaster
+        self.colorBalanceHMS = colorBalanceHMS
+        self.saturation = saturation
+        self.basicColorEdits = basicColorEdits
+        self.lumaCurve = lumaCurve
+        self.colorChannelCurves = colorChannelCurves
+    }
 }
 
 public struct MatchLookBlackAndWhiteAnalysis: Equatable, Sendable {
     public let enabledProbability: Float
     public let colorSensitivities: [Float]
+
+    public init(enabledProbability: Float, colorSensitivities: [Float]) {
+        self.enabledProbability = enabledProbability
+        self.colorSensitivities = colorSensitivities
+    }
 }
 
 public struct MatchLookAnalysis: Equatable, Sendable {
@@ -84,6 +133,18 @@ public struct MatchLookAnalysis: Equatable, Sendable {
     public let brightnessContrast: MatchLookBrightnessContrast?
     public let color: MatchLookColorAnalysis?
     public let blackAndWhite: MatchLookBlackAndWhiteAnalysis?
+
+    public init(
+        exposureWhiteBalance: MatchLookExposureWhiteBalance?,
+        brightnessContrast: MatchLookBrightnessContrast?,
+        color: MatchLookColorAnalysis?,
+        blackAndWhite: MatchLookBlackAndWhiteAnalysis?
+    ) {
+        self.exposureWhiteBalance = exposureWhiteBalance
+        self.brightnessContrast = brightnessContrast
+        self.color = color
+        self.blackAndWhite = blackAndWhite
+    }
 }
 
 public enum MatchLookAnalyzerError: LocalizedError {
@@ -100,8 +161,13 @@ public enum MatchLookAnalyzerError: LocalizedError {
     }
 }
 
+public protocol MatchLookAnalyzing {
+    func analyze(imageURL: URL, options: MatchLookAdjustmentOptions) throws -> MatchLookAnalysis
+    func analyze(cgImage: CGImage, options: MatchLookAdjustmentOptions) throws -> MatchLookAnalysis
+}
+
 /// Runs Capture One's bundled Match Look models using the contracts recovered from ImageCore.
-public final class MatchLookAnalyzer {
+public final class MatchLookAnalyzer: MatchLookAnalyzing {
     public static let shared = MatchLookAnalyzer()
 
     private var models: [MatchLookModel.Variant: MatchLookModel] = [:]
@@ -180,11 +246,11 @@ public final class MatchLookAnalyzer {
 
         let brightnessContrast = try brightnessOutput.map { output in
             try require(output, count: 2, model: .brightness)
-            // ImageCore's provider associates output 0 with flag 0x4 (contrast)
-            // and output 1 with flag 0x2 (brightness).
+            // The original MatchLookSettings declaration orders flag 0x2 as contrast
+            // and flag 0x4 as brightness. The provider consumes output 0 for 0x4.
             return MatchLookBrightnessContrast(
-                contrast: output[0] * 100 - 50,
-                brightness: output[1] * 100 - 50
+                contrast: output[1] * 100 - 50,
+                brightness: output[0] * 100 - 50
             )
         }
 
@@ -197,18 +263,19 @@ public final class MatchLookAnalyzer {
                     lightness: output[index + 2] * 10 - 5
                 )
             }
-            var colorBalance = Array(output[14..<24]).map { $0 + 0.5 }
-            colorBalance[colorBalance.count - 1] = output[23] * 200 - 100
             return MatchLookColorAnalysis(
                 // The original extractLook routine starts consuming this model at
                 // index 5. Keep the prefix visible until its training contract is recovered.
                 unusedModelPrefix: Array(output[0..<5]),
                 highlightsShadows: Array(output[5..<7]).map { $0 * 200 - 100 },
                 whitesBlacks: Array(output[7..<9]).map { $0 * 200 - 100 },
-                levels: [output[9], output[10], output[11] + 0.5, output[12] + 0.5, output[13] + 0.5],
-                colorBalance: colorBalance,
+                targetLevels: Array(output[9..<11]),
+                colorBalanceMaster: Array(output[11..<14]).map { $0 + 0.5 },
+                colorBalanceHMS: Array(output[14..<23]).map { $0 + 0.5 },
+                saturation: output[23] * 200 - 100,
                 basicColorEdits: edits,
-                curves: Array(output[48..<68])
+                lumaCurve: Array(output[48..<53]),
+                colorChannelCurves: Array(output[53..<68])
             )
         }
 

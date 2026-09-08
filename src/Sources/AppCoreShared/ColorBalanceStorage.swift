@@ -58,11 +58,18 @@ public enum ColorBalanceStorage {
     }
 
     public static func value(forKey key: String, from container: ColorBalanceStorageContainer?, normalizeMaster: Bool = false) -> ColorBalanceValue {
-        guard
-            let container,
-            let data = container.objectForKey(key) as? Data,
-            let decoded = try? JSONDecoder().decode(ColorBalanceValue.self, from: data)
-        else {
+        guard let container else {
+            return .neutral
+        }
+        let databaseAliases = [
+            ColorBalanceStorageKeys.master: "ZCOLORBALANCE",
+            ColorBalanceStorageKeys.shadow: "ZCOLORBALANCESHADOW",
+            ColorBalanceStorageKeys.midtone: "ZCOLORBALANCEMIDTONE",
+            ColorBalanceStorageKeys.highlight: "ZCOLORBALANCEHIGHLIGHT"
+        ]
+        let object = container.objectForKey(key) ?? databaseAliases[key].flatMap { container.objectForKey($0) }
+        guard let data = object as? Data,
+              let decoded = try? JSONDecoder().decode(ColorBalanceValue.self, from: data) else {
             return .neutral
         }
 

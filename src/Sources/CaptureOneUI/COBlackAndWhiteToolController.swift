@@ -61,9 +61,9 @@ public class COBlackAndWhiteToolController: ObservableObject {
     
     public func resetToDefaults() {
         adjustmentController.bwRed = 0
-        adjustmentController.bwOrange = 0
         adjustmentController.bwYellow = 0
         adjustmentController.bwGreen = 0
+        adjustmentController.bwCyan = 0
         adjustmentController.bwBlue = 0
         adjustmentController.bwMagenta = 0
         

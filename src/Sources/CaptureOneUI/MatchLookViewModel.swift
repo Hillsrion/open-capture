@@ -5,23 +5,22 @@ import AppCoreShared
 /// Reconstructed ViewModel for Match Look Tool (v16.5+).
 public class MatchLookViewModel: ObservableObject {
     @Published public var isMatching: Bool = false
-    private let controller = AdjustmentToolController.shared
+    private let controller = COMatchLookController.shared
     
     public var selectedReferenceVariant: VariantBase? {
         didSet {
-            controller.matchLookReferenceVariantID = selectedReferenceVariant?.variantUUID
+            controller.referenceVariant = selectedReferenceVariant
         }
     }
     
-    public init() {}
+    public init() {
+        controller.$isProcessing
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .assign(to: &$isMatching)
+    }
     
     public func matchExposureAndColor(to variants: [VariantBase]) {
-        // Implementation would use controller.matchLookImpact and controller.matchLookReferenceVariantID
-        isMatching = true
-        
-        // Simulate processing delay
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-            self.isMatching = false
-        }
+        controller.applyToSelection(targets: variants)
     }
 }

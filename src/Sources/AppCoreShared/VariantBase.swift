@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import DataCore
 import ImageCore
@@ -7,6 +8,24 @@ import ImageCore
 public class VariantBase: BaseObject, ColorGradingTarget, Identifiable {
     
     public var id: String { variantUUID }
+
+    public var colorGradingImageURL: URL? {
+        guard let path = image?.path, !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path)
+    }
+
+    public var colorGradingImage: CGImage? {
+        guard let url = colorGradingImageURL,
+              FileManager.default.fileExists(atPath: url.path),
+              let developed = RawImageEngine.shared.developImage(
+                  at: url,
+                  with: VariantProcessSettingsBuilder.makeSettings(for: self),
+                  quality: .render
+              ) else {
+            return nil
+        }
+        return RawImageEngine.shared.makeCGImage(from: developed)
+    }
     
     // MARK: - Properties (Core Identity)
     public let variantUUID: String

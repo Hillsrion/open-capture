@@ -15,12 +15,13 @@ public enum VariantProcessSettingsBuilder {
         settings.contrast = source.float("ZCONTRAST")
         settings.brightness = source.float("ZBRIGHTNESS")
         settings.saturation = source.float("ZSATURATION")
-        settings.kelvin = source.float("ZKELVIN", default: 5_000)
-        settings.tint = source.float("ZTINT")
-        settings.highlight = source.float("ZHIGHLIGHTS")
-        settings.shadow = source.float("ZSHADOWS")
-        settings.white = source.float("ZWHITES")
-        settings.black = source.float("ZBLACKS")
+        let persistedWhiteBalance = source.whiteBalance()
+        settings.kelvin = source.float("ZKELVIN", default: persistedWhiteBalance?.kelvin ?? 5_000)
+        settings.tint = source.float("ZTINT", default: persistedWhiteBalance?.tint ?? 0)
+        settings.highlight = source.float(["ZHIGHLIGHTS", "ZHIGHLIGHTRECOVERY"])
+        settings.shadow = source.float(["ZSHADOWS", "ZSHADOWRECOVERY"])
+        settings.white = source.float(["ZWHITES", "ZWHITERECOVERY"])
+        settings.black = source.float(["ZBLACKS", "ZBLACKRECOVERY"])
         settings.colorBalance = ColorBalanceStorage.settings(from: model)
 
         settings.clarity.amount = source.float("ZCLARITY_AMOUNT")
@@ -64,19 +65,19 @@ public enum VariantProcessSettingsBuilder {
         settings.levels.levelsR = levels(source, suffix: "R")
         settings.levels.levelsG = levels(source, suffix: "G")
         settings.levels.levelsB = levels(source, suffix: "B")
-        settings.gradationCurves.curveX = curve(source.points("ZCURVE_POINTS_RGB"))
-        settings.gradationCurves.curveL = curve(source.points("ZCURVE_POINTS_LUMA"))
-        settings.gradationCurves.curveR = curve(source.points("ZCURVE_POINTS_RED"))
-        settings.gradationCurves.curveG = curve(source.points("ZCURVE_POINTS_GREEN"))
-        settings.gradationCurves.curveB = curve(source.points("ZCURVE_POINTS_BLUE"))
+        settings.gradationCurves.curveX = curve(source.points(["ZCURVE_POINTS_RGB", "ZGRADATIONCURVE"]))
+        settings.gradationCurves.curveL = curve(source.points(["ZCURVE_POINTS_LUMA", "ZGRADATIONCURVEY"]))
+        settings.gradationCurves.curveR = curve(source.points(["ZCURVE_POINTS_RED", "ZGRADATIONCURVERED"]))
+        settings.gradationCurves.curveG = curve(source.points(["ZCURVE_POINTS_GREEN", "ZGRADATIONCURVEGREEN"]))
+        settings.gradationCurves.curveB = curve(source.points(["ZCURVE_POINTS_BLUE", "ZGRADATIONCURVEBLUE"]))
 
-        settings.blackAndWhite.enabled = source.bool("ZBW_ENABLED")
-        settings.blackAndWhite.red = source.float("ZBW_RED")
-        settings.blackAndWhite.orange = source.float("ZBW_ORANGE")
-        settings.blackAndWhite.yellow = source.float("ZBW_YELLOW")
-        settings.blackAndWhite.green = source.float("ZBW_GREEN")
-        settings.blackAndWhite.blue = source.float("ZBW_BLUE")
-        settings.blackAndWhite.magenta = source.float("ZBW_MAGENTA")
+        settings.blackAndWhite.enabled = source.bool(["ZBW_ENABLED", "ZBWENABLED"])
+        settings.blackAndWhite.red = source.float(["ZBW_RED", "ZBWRED"])
+        settings.blackAndWhite.yellow = source.float(["ZBW_YELLOW", "ZBWYELLOW"])
+        settings.blackAndWhite.green = source.float(["ZBW_GREEN", "ZBWGREEN"])
+        settings.blackAndWhite.cyan = source.float(["ZBW_CYAN", "ZBWCYAN"])
+        settings.blackAndWhite.blue = source.float(["ZBW_BLUE", "ZBWBLUE"])
+        settings.blackAndWhite.magenta = source.float(["ZBW_MAGENTA", "ZBWMAGENTA"])
         settings.blackAndWhite.splitToneHighlightHue = source.float("ZBW_ST_HL_HUE")
         settings.blackAndWhite.splitToneHighlightSaturation = source.float("ZBW_ST_HL_SAT")
         settings.blackAndWhite.splitToneShadowHue = source.float("ZBW_ST_SH_HUE")
@@ -301,15 +302,24 @@ public enum VariantProcessSettingsBuilder {
     private static func colorCorrections(_ source: PropertySource) -> IC_ColorCorrectionList {
         var list = IC_ColorCorrectionList()
         let encoded = source.value("ZCOLOR_CORRECTIONS") ?? source.value("ZCOLORCORRECTIONS")
-        let corrections: [IC_ColorCorrection]
+        var corrections: [IC_ColorCorrection]
         if let data = encoded as? Data,
            let decoded = try? JSONDecoder().decode([IC_ColorCorrection].self, from: data) {
             corrections = decoded
         } else if let decoded = encoded as? [IC_ColorCorrection] {
             corrections = decoded
         } else {
-            return list
+            corrections = []
         }
+
+        // The reconstructed Basic editor stores its eight sliders separately. The
+        // original serializes equivalent wedges into colorCorrectionList, so bridge
+        // them here to make both interactive edits and Match Look affect rendering.
+        corrections.append(contentsOf: BasicColorCorrectionBridge.corrections(
+            hue: BasicColorCorrectionBridge.values(source.value("ZBASIC_COLOR_HUE")),
+            saturation: BasicColorCorrectionBridge.values(source.value("ZBASIC_COLOR_SAT")),
+            lightness: BasicColorCorrectionBridge.values(source.value("ZBASIC_COLOR_LUM"))
+        ))
         list.count = UInt32(min(corrections.count, 35))
         for (index, correction) in corrections.prefix(35).enumerated() {
             list.corrections[index] = correction
@@ -319,11 +329,25 @@ public enum VariantProcessSettingsBuilder {
 
     private static func levels(_ source: PropertySource, suffix: String) -> IC_Levels {
         var value = IC_Levels()
-        value.shadow = source.float("ZLEVELS_BLACK_\(suffix)")
-        value.highlight = source.float("ZLEVELS_WHITE_\(suffix)", default: 1)
-        value.midtone = source.float("ZLEVELS_MIDTONE_\(suffix)", default: 1)
-        value.targetShadow = source.float("ZLEVELS_TBLACK_\(suffix)")
-        value.targetHighlight = source.float("ZLEVELS_TWHITE_\(suffix)", default: 1)
+        let isRGB = suffix == "RGB"
+        value.shadow = source.float(
+            isRGB ? ["ZLEVELS_BLACK_RGB", "ZLEVELSSHADOW"] : ["ZLEVELS_BLACK_\(suffix)"]
+        )
+        value.highlight = source.float(
+            isRGB ? ["ZLEVELS_WHITE_RGB", "ZLEVELSHIGHLIGHT"] : ["ZLEVELS_WHITE_\(suffix)"],
+            default: 1
+        )
+        value.midtone = source.float(
+            isRGB ? ["ZLEVELS_MIDTONE_RGB", "ZMIDTONE"] : ["ZLEVELS_MIDTONE_\(suffix)"],
+            default: 1
+        )
+        value.targetShadow = source.float(
+            isRGB ? ["ZLEVELS_TBLACK_RGB", "ZLEVELSTARGETSHADOW"] : ["ZLEVELS_TBLACK_\(suffix)"]
+        )
+        value.targetHighlight = source.float(
+            isRGB ? ["ZLEVELS_TWHITE_RGB", "ZLEVELSTARGETHIGHLIGHT"] : ["ZLEVELS_TWHITE_\(suffix)"],
+            default: 1
+        )
         return value
     }
 
@@ -413,5 +437,23 @@ private struct PropertySource {
             return points
         }
         return [CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 1)]
+    }
+
+    func points(_ keys: [String]) -> [CGPoint] {
+        for key in keys where value(key) != nil {
+            return points(key)
+        }
+        return [CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 1)]
+    }
+
+    func whiteBalance() -> (kelvin: Float, tint: Float)? {
+        guard let data = value("ZWHITEBALANCE") as? Data,
+              let decoded = try? JSONSerialization.jsonObject(with: data),
+              let object = decoded as? [String: NSNumber],
+              let kelvin = object["kelvin"]?.floatValue,
+              let tint = object["tint"]?.floatValue else {
+            return nil
+        }
+        return (kelvin, tint)
     }
 }
