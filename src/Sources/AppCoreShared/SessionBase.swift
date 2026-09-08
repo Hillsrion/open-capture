@@ -1,4 +1,5 @@
 import Foundation
+import DataCore
 
 /// Reconstructed Base class for Session/Catalog entities in AppCoreShared.
 /// Represents the primary database and project management container.
@@ -110,17 +111,24 @@ public class SessionBase: BaseObject {
         isDirty = true
     }
 
-    // MARK: - Methods (Stubs)
+    // MARK: - Document Operations
     
     public func backup(to location: URL) {
-        // Implementation logic recovery in Phase 2
+        BackupManager.shared.performBackup(for: self, to: location) { result in
+            if case .failure(let error) = result {
+                print("[Session] Backup failed: \(error.localizedDescription)")
+            }
+        }
     }
     
     public func close() {
-        // Implementation logic recovery in Phase 2
+        // TODO(original parity): coordinate dirty-document confirmation and window
+        // teardown before closing the shared DataCore connection.
+        DataCoreManager.shared.closeDatabase()
     }
     
     public func synchronizeCollections() {
-        // Implementation logic recovery in Phase 2
+        // TODO(original parity): rebuild the original ObjectContext collection graph
+        // once collection rows are hydrated instead of being folder-scan only.
     }
 }
