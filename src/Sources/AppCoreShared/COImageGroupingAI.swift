@@ -1,69 +1,241 @@
+import Combine
 import Foundation
-import CoreGraphics
+import ImageIO
+import Vision
 
-/// Reconstructed AI Image Grouping logic (AI-005).
-/// Used by COImportViewController to cluster similar photos during import.
-public class COImageGroupingAI: ObservableObject {
-    
+/// Reconstructed image grouping used by the Browser and import window.
+///
+/// Capture One 16.7 computes and compares proprietary ImageCore similarity
+/// descriptors. This implementation preserves that data flow with Vision feature
+/// prints and uses capture time as supporting burst metadata.
+public final class COImageGroupingAI: ObservableObject {
     public struct Group: Identifiable {
         public let id = UUID()
         public let name: String
         public var urls: [URL]
     }
-    
-    @Published public var groups: [Group] = []
-    
-    /// The similarity threshold (0.0 to 1.0).
-    /// Higher values require more similarity for grouping.
+
+    @Published public private(set) var groups: [Group] = []
+    @Published public private(set) var isGrouping = false
+
+    /// Higher values require stronger visual and temporal similarity.
     @Published public var similarityThreshold: Double = 0.8
-    
+
+    private struct Candidate {
+        let url: URL
+        let captureDate: Date?
+        let featurePrint: VNFeaturePrintObservation?
+    }
+
+    private let processingQueue = DispatchQueue(
+        label: "com.captureone.image-grouping",
+        qos: .userInitiated
+    )
+    private let generationLock = NSLock()
+    private var generation = 0
+
     public init() {}
-    
-    /// Groups the provided URLs based on visual similarity and metadata.
-    /// In the real app, this uses a Vision-based feature extractor.
+
+    /// Groups URLs without blocking the Browser while descriptors are generated.
     public func performGrouping(urls: [URL]) {
+        let currentGeneration = beginGeneration()
+        let threshold = min(1, max(0, similarityThreshold))
+
         guard !urls.isEmpty else {
-            self.groups = []
+            publish(groups: [], generation: currentGeneration)
             return
         }
-        
-        // Mock implementation of grouping:
-        // Groups by name prefix and timestamp proximity.
-        // Higher similarityThreshold results in more granular groups.
-        
-        var clusteredGroups: [Group] = []
-        var remainingURLs = urls.sorted { $0.lastPathComponent < $1.lastPathComponent }
-        
-        var groupIndex = 1
-        while !remainingURLs.isEmpty {
-            let baseURL = remainingURLs.removeFirst()
-            var currentGroupURLs = [baseURL]
-            
-            // Adjust mock "similarity" based on threshold
-            // If threshold is 1.0, only exact name matches (not possible here) or very few matches.
-            // If threshold is 0.0, everything might be in one group.
-            
-            let matchCount: Int
-            if similarityThreshold > 0.9 {
-                matchCount = 1 // High threshold, almost no grouping
-            } else if similarityThreshold > 0.7 {
-                matchCount = min(3, remainingURLs.count)
-            } else if similarityThreshold > 0.5 {
-                matchCount = min(10, remainingURLs.count)
-            } else {
-                matchCount = remainingURLs.count
+
+        setGrouping(true, generation: currentGeneration)
+        processingQueue.async { [weak self] in
+            guard let self else { return }
+
+            var candidates: [Candidate] = []
+            candidates.reserveCapacity(urls.count)
+            for url in urls {
+                guard self.isCurrentGeneration(currentGeneration) else { return }
+                candidates.append(Candidate(
+                    url: url,
+                    captureDate: Self.captureDate(for: url),
+                    featurePrint: Self.featurePrint(for: url)
+                ))
             }
-            
-            for _ in 0..<matchCount {
-                if !remainingURLs.isEmpty {
-                    currentGroupURLs.append(remainingURLs.removeFirst())
+            guard self.isCurrentGeneration(currentGeneration) else { return }
+
+            var dates: [URL: Date] = [:]
+            var descriptors: [URL: VNFeaturePrintObservation] = [:]
+            for candidate in candidates {
+                dates[candidate.url] = candidate.captureDate
+                descriptors[candidate.url] = candidate.featurePrint
+            }
+            let clusters = Self.clusteredURLs(
+                urls: urls,
+                captureDates: dates,
+                threshold: threshold
+            ) { first, second in
+                guard let firstPrint = descriptors[first],
+                      let secondPrint = descriptors[second] else {
+                    return nil
+                }
+                return Self.visualSimilarity(firstPrint, secondPrint)
+            }
+
+            // TODO(original parity): replace Vision's feature print and calibrated
+            // affinity with ImageCore's IC_CalculateSimilarityDescriptorV1 and
+            // IC_CompareSimilarityDescriptors once their descriptor format and
+            // exact threshold mapping have been recovered.
+            let result = clusters.enumerated().map { index, groupedURLs in
+                Group(name: "Group \(index + 1)", urls: groupedURLs)
+            }
+            self.publish(groups: result, generation: currentGeneration)
+        }
+    }
+
+    /// Invalidates in-flight work and clears all grouping state.
+    public func cancelGrouping() {
+        let currentGeneration = beginGeneration()
+        publish(groups: [], generation: currentGeneration)
+    }
+
+    private func beginGeneration() -> Int {
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        generation += 1
+        return generation
+    }
+
+    private func isCurrentGeneration(_ value: Int) -> Bool {
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        return generation == value
+    }
+
+    private func publish(groups: [Group], generation: Int) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isCurrentGeneration(generation) else { return }
+            self.groups = groups
+            self.isGrouping = false
+        }
+    }
+
+    private func setGrouping(_ value: Bool, generation: Int) {
+        let update = { [weak self] in
+            guard let self, self.isCurrentGeneration(generation) else { return }
+            self.isGrouping = value
+        }
+        if Thread.isMainThread {
+            update()
+        } else {
+            DispatchQueue.main.async(execute: update)
+        }
+    }
+
+    /// Greedy complete-link clustering keeps every image in a group above the
+    /// requested threshold, avoiding chains where only neighbouring frames match.
+    static func clusteredURLs(
+        urls: [URL],
+        captureDates: [URL: Date],
+        threshold: Double,
+        visualSimilarity: (URL, URL) -> Double?
+    ) -> [[URL]] {
+        let clampedThreshold = min(1, max(0, threshold))
+        var clusters: [[URL]] = []
+
+        for url in urls {
+            var bestClusterIndex: Int?
+            var bestClusterSimilarity = -Double.infinity
+
+            for (index, cluster) in clusters.enumerated() {
+                let scores = cluster.compactMap { member -> Double? in
+                    guard let visualScore = visualSimilarity(url, member) else { return nil }
+                    return combinedSimilarity(
+                        visual: visualScore,
+                        firstDate: captureDates[url],
+                        secondDate: captureDates[member]
+                    )
+                }
+                guard scores.count == cluster.count, let weakestMatch = scores.min() else { continue }
+                if weakestMatch >= clampedThreshold && weakestMatch > bestClusterSimilarity {
+                    bestClusterIndex = index
+                    bestClusterSimilarity = weakestMatch
                 }
             }
-            
-            clusteredGroups.append(Group(name: "Group \(groupIndex)", urls: currentGroupURLs))
-            groupIndex += 1
+
+            if let bestClusterIndex {
+                clusters[bestClusterIndex].append(url)
+            } else {
+                clusters.append([url])
+            }
         }
-        
-        self.groups = clusteredGroups
+
+        return clusters
+    }
+
+    private static func combinedSimilarity(
+        visual: Double,
+        firstDate: Date?,
+        secondDate: Date?
+    ) -> Double {
+        let visualScore = min(1, max(0, visual))
+        guard let firstDate, let secondDate else { return visualScore }
+
+        let gap = abs(firstDate.timeIntervalSince(secondDate))
+        let temporalScore = exp(-gap / 120)
+        return visualScore * 0.88 + temporalScore * 0.12
+    }
+
+    private static func featurePrint(for url: URL) -> VNFeaturePrintObservation? {
+        let request = VNGenerateImageFeaturePrintRequest()
+        let handler = VNImageRequestHandler(url: url, options: [:])
+        do {
+            try handler.perform([request])
+            return request.results?.first as? VNFeaturePrintObservation
+        } catch {
+            return nil
+        }
+    }
+
+    private static func visualSimilarity(
+        _ first: VNFeaturePrintObservation,
+        _ second: VNFeaturePrintObservation
+    ) -> Double? {
+        var distance: Float = 0
+        do {
+            try first.computeDistance(&distance, to: second)
+            // Vision distances are unbounded. This smooth mapping gives the public
+            // 0...1 threshold the same direction as ImageCore's comparison score.
+            return exp(-Double(distance) / 10)
+        } catch {
+            return nil
+        }
+    }
+
+    private static func captureDate(for url: URL) -> Date? {
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] {
+            if let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any],
+               let value = (exif[kCGImagePropertyExifDateTimeOriginal as String] as? String)
+                ?? (exif[kCGImagePropertyExifDateTimeDigitized as String] as? String),
+               let date = exifDateFormatter().date(from: value) {
+                return date
+            }
+
+            if let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any],
+               let value = tiff[kCGImagePropertyTIFFDateTime as String] as? String,
+               let date = exifDateFormatter().date(from: value) {
+                return date
+            }
+        }
+
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return (attributes?[.creationDate] as? Date) ?? (attributes?[.modificationDate] as? Date)
+    }
+
+    private static func exifDateFormatter() -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
+        return formatter
     }
 }

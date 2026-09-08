@@ -294,7 +294,7 @@ public struct COImageBrowserView: View {
             let urls = orderedImages.map { URL(fileURLWithPath: $0.path) }
             groupingAI.performGrouping(urls: urls)
         } else {
-            groupingAI.groups = []
+            groupingAI.cancelGrouping()
         }
     }
 
