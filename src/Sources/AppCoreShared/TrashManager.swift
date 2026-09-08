@@ -1,73 +1,441 @@
+import DataCore
 import Foundation
 
-/// Reconstructed Trash Management Engine (CORE-204).
-/// Handles safe deletion workflows for both Catalogs and Sessions.
-public class TrashManager {
+/// Reconstructed trash management engine (CORE-204).
+///
+/// Capture One uses a virtual trash collection for catalogs and moves originals into the
+/// document's Trash folder for sessions. The original `POSessionImageDeletionController`
+/// also retains source/destination pairs so the filesystem move can be undone.
+public final class TrashManager {
+    public enum TrashError: LocalizedError, Equatable {
+        case missingImage(String)
+        case missingTrashFolder
+        case missingRestoreLocation(String)
+        case sourceDoesNotExist(String)
+        case fileOperationFailed(source: String, destination: String, description: String)
+        case fileDeletionFailed(path: String, description: String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .missingImage(let variantUUID):
+                return "Variant \(variantUUID) has no source image."
+            case .missingTrashFolder:
+                return "Session's trash folder could not be found."
+            case .missingRestoreLocation(let imageUUID):
+                return "No original location is known for image \(imageUUID)."
+            case .sourceDoesNotExist(let path):
+                return "Source file does not exist at \(path)."
+            case .fileOperationFailed(let source, let destination, let description):
+                return "Could not move \(source) to \(destination): \(description)"
+            case .fileDeletionFailed(let path, let description):
+                return "Could not delete \(path): \(description)"
+            }
+        }
+    }
+
+    private struct MovedFile {
+        let originalURL: URL
+        let trashedURL: URL
+        let namingStyle: SidecarNamingStyle
+    }
+
+    private enum SidecarNamingStyle {
+        case primary
+        case replacesExtension
+        case appendsExtension
+    }
+
+    private struct TrashRecord {
+        let files: [MovedFile]
+    }
+
     public static let shared = TrashManager()
-    
-    private init() {}
-    
-    /// Logic to determine if an item is currently in the trash.
+
+    private let fileManager: FileManager
+    private let recordsLock = NSLock()
+    private var sessionRecords: [String: TrashRecord] = [:]
+
+    private init(fileManager: FileManager = .default) {
+        self.fileManager = fileManager
+    }
+
+    /// Returns whether the model or its current filesystem location identifies the image as trashed.
     public func isTrashed(variant: VariantBase) -> Bool {
-        // Reconstructed logic: Checks if the variant's collection is MOTrashCollection
-        // or if the physical file is inside the Session's Trash folder.
-        return false // Stub
+        guard let image = variant.image else { return false }
+        if image.isTrashed { return true }
+
+        let components = URL(fileURLWithPath: image.path).standardizedFileURL.pathComponents
+        return components.contains { component in
+            component.caseInsensitiveCompare(kDefaultTrashFolderName) == .orderedSame
+                || component == ".Trash"
+                || component == ".Trashes"
+        }
     }
-    
-    /// Moves a variant (and potentially its source image) to the Trash.
+
+    /// Compatibility entry point. Use ``moveToTrashThrowing(variants:session:)`` when the caller
+    /// needs to present a filesystem error to the user.
     public func moveToTrash(variants: [VariantBase], session: SessionBase) {
-        print("Moving \(variants.count) variants to trash...")
-        
-        for variant in variants {
-            if session.isCatalog {
-                // Catalog Logic: Move to virtual MOTrashCollection
-                // Original file remains in place until "Empty Trash"
-                print("Catalog Mode: Marked \(variant.image?.displayName ?? "Unknown") as trashed (Read-Only).")
-            } else {
-                // Session Logic: Move physical file and sidecars to the Session Trash folder
-                guard let image = variant.image else { continue }
-                let url = URL(fileURLWithPath: image.path)
-                
-                guard let trashPath = session.trashFolder else { continue }
-                let trashFolder = URL(fileURLWithPath: trashPath)
-                let destination = trashFolder.appendingPathComponent(url.lastPathComponent)
-                _ = destination // Suppress unused warning
-                
-                // Simulated move
-                // try FileManager.default.moveItem(at: url, to: destination)
-                // Move .cos, .comask, etc.
-                print("Session Mode: Moved \(url.lastPathComponent) to physical Trash folder.")
-            }
-            
-            // Mark as read-only to prevent further edits
-            variant.isReadOnly = true
+        do {
+            try moveToTrashThrowing(variants: variants, session: session)
+        } catch {
+            print("[TrashManager] Could not trash selection: \(error.localizedDescription)")
         }
     }
-    
-    /// Permanently deletes variants and their source images from disk.
+
+    /// Moves variants to the catalog's virtual trash or session's physical Trash folder.
+    public func moveToTrashThrowing(variants: [VariantBase], session: SessionBase) throws {
+        if session.isCatalog {
+            try moveCatalogVariantsToTrash(variants)
+            return
+        }
+
+        guard let trashFolder = resolvedTrashFolder(for: session) else {
+            throw TrashError.missingTrashFolder
+        }
+        try fileManager.createDirectory(at: trashFolder, withIntermediateDirectories: true)
+
+        var handledImages = Set<String>()
+        for variant in variants {
+            guard let image = variant.image else {
+                throw TrashError.missingImage(variant.variantUUID)
+            }
+
+            if handledImages.insert(image.imageUUID).inserted {
+                try moveSessionImageToTrash(image, trashFolder: trashFolder)
+            }
+            mark(image: image, variants: variantsForImage(image, selected: variants), trashed: true)
+        }
+    }
+
+    /// Compatibility entry point. Use ``deleteFromDiskThrowing(variants:)`` to observe failures.
     public func deleteFromDisk(variants: [VariantBase]) {
-        print("WARNING: Permanently deleting \(variants.count) files from disk.")
-        
-        for variant in variants {
-            guard let image = variant.image else { continue }
-            let url = URL(fileURLWithPath: image.path)
-            
-            // Simulated deletion
-            // try FileManager.default.removeItem(at: url)
-            print("Deleted file: \(url.lastPathComponent)")
-            
-            // Remove from ObjectContext
-            if let context = variant.managedObjectContext {
-                context.addToDeleted(image)
-                context.addToDeleted(variant)
-            }
+        do {
+            try deleteFromDiskThrowing(variants: variants)
+        } catch {
+            print("[TrashManager] Could not permanently delete selection: \(error.localizedDescription)")
         }
     }
-    
-    /// Restores a variant from the Trash to its original location.
+
+    /// Permanently removes originals and adjacent Capture One sidecars, then marks their models deleted.
+    public func deleteFromDiskThrowing(variants: [VariantBase]) throws {
+        var handledImages = Set<String>()
+
+        for variant in variants {
+            guard let image = variant.image else {
+                throw TrashError.missingImage(variant.variantUUID)
+            }
+            guard handledImages.insert(image.imageUUID).inserted else {
+                variant.managedObjectContext?.addToDeleted(variant)
+                continue
+            }
+
+            let sourceURL = URL(fileURLWithPath: image.path).standardizedFileURL
+            guard fileManager.fileExists(atPath: sourceURL.path) else {
+                throw TrashError.sourceDoesNotExist(sourceURL.path)
+            }
+
+            let files = companionFiles(for: sourceURL).map(\.url) + [sourceURL]
+            for fileURL in files {
+                do {
+                    try fileManager.removeItem(at: fileURL)
+                } catch {
+                    throw TrashError.fileDeletionFailed(path: fileURL.path, description: error.localizedDescription)
+                }
+            }
+
+            sessionRecord(for: image.imageUUID, set: nil)
+            let context = image.managedObjectContext ?? variant.managedObjectContext
+            context?.addToDeleted(image)
+            context?.addToDeleted(variant)
+        }
+
+        // TODO(original parity): Capture One's POFileManager removes all document-managed
+        // auxiliary files (cache/proxy/settings/mask records) and its deletion controller
+        // prunes the complete collection/object graph. Only discoverable adjacent sidecars and
+        // the reconstructed ObjectContext lifecycle can be handled with the current model.
+    }
+
+    /// Compatibility entry point. Use ``restoreThrowing(variant:session:)`` to observe failures.
     public func restore(variant: VariantBase, session: SessionBase) {
-        // Logic to move out of Trash collection or move physical file back to Capture folder
-        variant.isReadOnly = false
-        print("Restored \(variant.image?.displayName ?? "Unknown") from Trash.")
+        do {
+            try restoreThrowing(variant: variant, session: session)
+        } catch {
+            print("[TrashManager] Could not restore variant: \(error.localizedDescription)")
+        }
+    }
+
+    /// Restores a catalog item virtually, or reverses a session filesystem move.
+    public func restoreThrowing(variant: VariantBase, session: SessionBase) throws {
+        guard let image = variant.image else {
+            throw TrashError.missingImage(variant.variantUUID)
+        }
+
+        if session.isCatalog {
+            mark(image: image, variants: variantsForImage(image, selected: [variant]), trashed: false)
+            try persist(image: image)
+            return
+        }
+
+        guard let record = sessionRecord(for: image.imageUUID) else {
+            throw TrashError.missingRestoreLocation(image.imageUUID)
+        }
+
+        let primary = record.files.first { $0.namingStyle == .primary }
+        guard let primary else {
+            throw TrashError.missingRestoreLocation(image.imageUUID)
+        }
+        guard fileManager.fileExists(atPath: primary.trashedURL.path) else {
+            throw TrashError.sourceDoesNotExist(primary.trashedURL.path)
+        }
+
+        let restoredPrimaryURL = uniqueImageURL(
+            proposedURL: primary.originalURL,
+            companions: record.files.filter { $0.namingStyle != .primary }
+        )
+        let restorePairs = record.files.map { file -> (source: URL, destination: URL) in
+            let destination: URL
+            switch file.namingStyle {
+            case .primary:
+                destination = restoredPrimaryURL
+            case .replacesExtension:
+                destination = restoredPrimaryURL.deletingPathExtension()
+                    .appendingPathExtension(file.originalURL.pathExtension)
+            case .appendsExtension:
+                destination = restoredPrimaryURL.appendingPathExtension(file.originalURL.pathExtension)
+            }
+            return (file.trashedURL, destination)
+        }
+
+        let existingRestorePairs = restorePairs.filter { fileManager.fileExists(atPath: $0.source.path) }
+        try moveAtomically(existingRestorePairs)
+
+        let oldPath = image.path
+        image.path = restoredPrimaryURL.path
+        mark(image: image, variants: variantsForImage(image, selected: [variant]), trashed: false)
+        do {
+            try persist(image: image)
+            sessionRecord(for: image.imageUUID, set: nil)
+        } catch {
+            try? moveAtomically(existingRestorePairs.reversed().map { ($0.destination, $0.source) })
+            image.path = oldPath
+            mark(image: image, variants: variantsForImage(image, selected: [variant]), trashed: true)
+            throw error
+        }
+
+        // TODO(original parity): Capture One restores session moves through NSUndoManager using
+        // persisted model undo keys. This reconstruction retains source/destination pairs only
+        // for the current process, because that proprietary undo archive is not represented.
+    }
+
+    private func moveCatalogVariantsToTrash(_ variants: [VariantBase]) throws {
+        var handledImages = Set<String>()
+        for variant in variants {
+            guard let image = variant.image else {
+                throw TrashError.missingImage(variant.variantUUID)
+            }
+            let imageVariants = variantsForImage(image, selected: variants)
+            let previousReadOnlyStates = imageVariants.map(\.isReadOnly)
+            let wasTrashed = image.isTrashed
+            mark(image: image, variants: imageVariants, trashed: true)
+            if handledImages.insert(image.imageUUID).inserted {
+                do {
+                    try persist(image: image)
+                } catch {
+                    image.isTrashed = wasTrashed
+                    for (imageVariant, wasReadOnly) in zip(imageVariants, previousReadOnlyStates) {
+                        imageVariant.isReadOnly = wasReadOnly
+                    }
+                    throw error
+                }
+            }
+        }
+
+        // TODO(original parity): the original POCatalogImageDeletionController also updates the
+        // dedicated MOTrashCollection and removes membership from eligible non-smart collections.
+        // Collection links are still opaque `Any` values in the reconstructed model.
+    }
+
+    private func moveSessionImageToTrash(_ image: ImageBase, trashFolder: URL) throws {
+        let sourceURL = URL(fileURLWithPath: image.path).standardizedFileURL
+        guard fileManager.fileExists(atPath: sourceURL.path) else {
+            throw TrashError.sourceDoesNotExist(sourceURL.path)
+        }
+
+        if sourceURL.deletingLastPathComponent().standardizedFileURL == trashFolder.standardizedFileURL {
+            return
+        }
+
+        let companions = companionFiles(for: sourceURL)
+        let destinationURL = uniqueImageURL(
+            proposedURL: trashFolder.appendingPathComponent(sourceURL.lastPathComponent),
+            companions: companions.map {
+                MovedFile(originalURL: $0.url, trashedURL: $0.url, namingStyle: $0.style)
+            }
+        )
+        let movedFiles = [MovedFile(
+            originalURL: sourceURL,
+            trashedURL: destinationURL,
+            namingStyle: .primary
+        )] + companions.map { companion in
+            MovedFile(
+                originalURL: companion.url,
+                trashedURL: sidecarURL(
+                    for: destinationURL,
+                    extension: companion.url.pathExtension,
+                    style: companion.style
+                ),
+                namingStyle: companion.style
+            )
+        }
+
+        try moveAtomically(movedFiles.map { ($0.originalURL, $0.trashedURL) })
+
+        let oldPath = image.path
+        image.path = destinationURL.path
+        image.isTrashed = true
+        do {
+            try persist(image: image)
+            sessionRecord(for: image.imageUUID, set: TrashRecord(files: movedFiles))
+        } catch {
+            try? moveAtomically(movedFiles.reversed().map { ($0.trashedURL, $0.originalURL) })
+            image.path = oldPath
+            image.isTrashed = false
+            throw error
+        }
+    }
+
+    private func moveAtomically<S: Sequence>(_ pairs: S) throws where S.Element == (URL, URL) {
+        var completed: [(source: URL, destination: URL)] = []
+        var current: (source: URL, destination: URL)?
+        do {
+            for (source, destination) in pairs {
+                current = (source, destination)
+                try fileManager.createDirectory(
+                    at: destination.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try fileManager.moveItem(at: source, to: destination)
+                completed.append((source, destination))
+            }
+        } catch {
+            for pair in completed.reversed() {
+                try? fileManager.moveItem(at: pair.destination, to: pair.source)
+            }
+            throw TrashError.fileOperationFailed(
+                source: current?.source.path ?? "",
+                destination: current?.destination.path ?? "",
+                description: error.localizedDescription
+            )
+        }
+    }
+
+    private func uniqueImageURL(proposedURL: URL, companions: [MovedFile]) -> URL {
+        let directory = proposedURL.deletingLastPathComponent()
+        let basename = proposedURL.deletingPathExtension().lastPathComponent
+        let pathExtension = proposedURL.pathExtension
+        var suffix = 0
+
+        while true {
+            let candidateName = suffix == 0 ? basename : "\(basename) \(suffix)"
+            var candidate = directory.appendingPathComponent(candidateName)
+            if !pathExtension.isEmpty { candidate.appendPathExtension(pathExtension) }
+
+            let sidecarCandidates = companions.map {
+                sidecarURL(for: candidate, extension: $0.originalURL.pathExtension, style: $0.namingStyle)
+            }
+            if !fileManager.fileExists(atPath: candidate.path)
+                && sidecarCandidates.allSatisfy({ !fileManager.fileExists(atPath: $0.path) }) {
+                return candidate
+            }
+            suffix += 1
+        }
+    }
+
+    private func companionFiles(for imageURL: URL) -> [(url: URL, style: SidecarNamingStyle)] {
+        let directory = imageURL.deletingLastPathComponent()
+        let basename = imageURL.deletingPathExtension().lastPathComponent.lowercased()
+        let completeName = imageURL.lastPathComponent.lowercased()
+        let supportedExtensions: Set<String> = ["xmp", "cos", "comask", "lcc", "icc"]
+
+        guard let contents = try? fileManager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+
+        return contents.compactMap { candidate in
+            guard candidate != imageURL,
+                  supportedExtensions.contains(candidate.pathExtension.lowercased()) else { return nil }
+
+            let candidateName = candidate.lastPathComponent.lowercased()
+            if candidate.deletingPathExtension().lastPathComponent.lowercased() == basename {
+                return (candidate, .replacesExtension)
+            }
+            if candidateName.hasPrefix(completeName + ".") {
+                return (candidate, .appendsExtension)
+            }
+            return nil
+        }.sorted { $0.url.path < $1.url.path }
+    }
+
+    private func sidecarURL(for imageURL: URL, extension: String, style: SidecarNamingStyle) -> URL {
+        switch style {
+        case .primary:
+            return imageURL
+        case .replacesExtension:
+            return imageURL.deletingPathExtension().appendingPathExtension(`extension`)
+        case .appendsExtension:
+            return imageURL.appendingPathExtension(`extension`)
+        }
+    }
+
+    private func resolvedTrashFolder(for session: SessionBase) -> URL? {
+        if let path = session.trashFolder, !path.isEmpty {
+            return URL(fileURLWithPath: path).standardizedFileURL
+        }
+        guard let root = session.rootFolder, !root.isEmpty else { return nil }
+        return URL(fileURLWithPath: root)
+            .appendingPathComponent(kDefaultTrashFolderName)
+            .standardizedFileURL
+    }
+
+    private func variantsForImage(_ image: ImageBase, selected: [VariantBase]) -> [VariantBase] {
+        let allVariants = image.variants + selected.filter { $0.image === image }
+        var seen = Set<String>()
+        return allVariants.filter { seen.insert($0.variantUUID).inserted }
+    }
+
+    private func mark(image: ImageBase, variants: [VariantBase], trashed: Bool) {
+        image.isTrashed = trashed
+        for variant in variants {
+            variant.isReadOnly = trashed
+        }
+    }
+
+    private func persist(image: ImageBase) throws {
+        guard DataCoreManager.shared.db != nil else { return }
+        let path = sqlLiteral(image.path)
+        let uuid = sqlLiteral(image.imageUUID)
+        try DataCoreManager.shared.execute(query: """
+            UPDATE ZIMAGE
+            SET ZSIDECARPATH = \(path), ZISTRASHED = \(image.isTrashed ? 1 : 0)
+            WHERE ZIMAGEUUID = \(uuid);
+            """)
+    }
+
+    private func sqlLiteral(_ value: String) -> String {
+        "'\(value.replacingOccurrences(of: "'", with: "''"))'"
+    }
+
+    private func sessionRecord(for imageUUID: String) -> TrashRecord? {
+        recordsLock.lock()
+        defer { recordsLock.unlock() }
+        return sessionRecords[imageUUID]
+    }
+
+    private func sessionRecord(for imageUUID: String, set record: TrashRecord?) {
+        recordsLock.lock()
+        defer { recordsLock.unlock() }
+        sessionRecords[imageUUID] = record
     }
 }

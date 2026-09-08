@@ -1,0 +1,225 @@
+import DataCore
+import Foundation
+import SQLite3
+import XCTest
+@testable import AppCoreShared
+
+final class TrashManagerTests: XCTestCase {
+    private var rootURL: URL!
+
+    override func setUpWithError() throws {
+        DataCoreManager.shared.closeDatabase()
+        rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TrashManagerTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        DataCoreManager.shared.closeDatabase()
+        try? FileManager.default.removeItem(at: rootURL)
+    }
+
+    func testCatalogTrashIsVirtualAndRestorable() throws {
+        let sourceURL = rootURL.appendingPathComponent("catalog.nef")
+        try writeFile(at: sourceURL)
+        let (image, variant) = makeVariant(path: sourceURL.path)
+        let session = SessionBase(documentUUID: UUID().uuidString, type: 1, context: nil)
+
+        try TrashManager.shared.moveToTrashThrowing(variants: [variant], session: session)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sourceURL.path))
+        XCTAssertTrue(image.isTrashed)
+        XCTAssertTrue(variant.isReadOnly)
+        XCTAssertTrue(TrashManager.shared.isTrashed(variant: variant))
+
+        try TrashManager.shared.restoreThrowing(variant: variant, session: session)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sourceURL.path))
+        XCTAssertFalse(image.isTrashed)
+        XCTAssertFalse(variant.isReadOnly)
+        XCTAssertFalse(TrashManager.shared.isTrashed(variant: variant))
+    }
+
+    func testCatalogTrashStateIsPersistedInImageRow() throws {
+        let databaseURL = rootURL.appendingPathComponent("catalog.cocatalogdb")
+        try DataCoreManager.shared.createDatabase(at: databaseURL, for: 1)
+
+        let sourceURL = rootURL.appendingPathComponent("persisted.nef")
+        try writeFile(at: sourceURL)
+        let (image, variant) = makeVariant(path: sourceURL.path)
+        _ = try DataCoreManager.shared.writer().registerImportedImage(
+            uuid: image.imageUUID,
+            path: sourceURL.path,
+            fileName: sourceURL.lastPathComponent,
+            copyIntoCatalog: false
+        )
+        let session = SessionBase(documentUUID: UUID().uuidString, type: 1, context: nil)
+
+        try TrashManager.shared.moveToTrashThrowing(variants: [variant], session: session)
+        XCTAssertEqual(try persistedTrashState(imageUUID: image.imageUUID), 1)
+
+        try TrashManager.shared.restoreThrowing(variant: variant, session: session)
+        XCTAssertEqual(try persistedTrashState(imageUUID: image.imageUUID), 0)
+    }
+
+    func testSessionTrashMovesOriginalAndSidecarsThenRestoresThem() throws {
+        let captureURL = rootURL.appendingPathComponent("Capture", isDirectory: true)
+        let trashURL = rootURL.appendingPathComponent("Trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: captureURL, withIntermediateDirectories: true)
+
+        let sourceURL = captureURL.appendingPathComponent("portrait.nef")
+        let xmpURL = captureURL.appendingPathComponent("portrait.xmp")
+        let appendedXMPURL = captureURL.appendingPathComponent("portrait.nef.xmp")
+        try writeFile(at: sourceURL)
+        try writeFile(at: xmpURL)
+        try writeFile(at: appendedXMPURL)
+
+        let (image, variant) = makeVariant(path: sourceURL.path)
+        image.variants = [variant]
+        let session = makeSession(captureURL: captureURL, trashURL: trashURL)
+
+        try TrashManager.shared.moveToTrashThrowing(variants: [variant], session: session)
+
+        XCTAssertEqual(image.path, trashURL.appendingPathComponent("portrait.nef").path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sourceURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: trashURL.appendingPathComponent("portrait.nef").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: trashURL.appendingPathComponent("portrait.xmp").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: trashURL.appendingPathComponent("portrait.nef.xmp").path))
+        XCTAssertTrue(image.isTrashed)
+        XCTAssertTrue(variant.isReadOnly)
+
+        try TrashManager.shared.restoreThrowing(variant: variant, session: session)
+
+        XCTAssertEqual(image.path, sourceURL.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sourceURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: xmpURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: appendedXMPURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: trashURL.appendingPathComponent("portrait.nef").path))
+        XCTAssertFalse(image.isTrashed)
+        XCTAssertFalse(variant.isReadOnly)
+    }
+
+    func testSessionTrashUsesOriginalSpaceNumberCollisionConvention() throws {
+        let captureURL = rootURL.appendingPathComponent("Capture", isDirectory: true)
+        let trashURL = rootURL.appendingPathComponent("Trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: captureURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: trashURL, withIntermediateDirectories: true)
+
+        let sourceURL = captureURL.appendingPathComponent("duplicate.cr3")
+        try writeFile(at: sourceURL)
+        try writeFile(at: trashURL.appendingPathComponent("duplicate.cr3"))
+
+        let (image, variant) = makeVariant(path: sourceURL.path)
+        let session = makeSession(captureURL: captureURL, trashURL: trashURL)
+
+        try TrashManager.shared.moveToTrashThrowing(variants: [variant], session: session)
+
+        XCTAssertEqual(image.path, trashURL.appendingPathComponent("duplicate 1.cr3").path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: image.path))
+    }
+
+    func testMoveFailureLeavesModelAndSourceUnchanged() throws {
+        let missingURL = rootURL.appendingPathComponent("Capture/missing.arw")
+        let trashURL = rootURL.appendingPathComponent("Trash", isDirectory: true)
+        let (image, variant) = makeVariant(path: missingURL.path)
+        let session = makeSession(captureURL: missingURL.deletingLastPathComponent(), trashURL: trashURL)
+
+        XCTAssertThrowsError(
+            try TrashManager.shared.moveToTrashThrowing(variants: [variant], session: session)
+        ) { error in
+            XCTAssertEqual(error as? TrashManager.TrashError, .sourceDoesNotExist(missingURL.path))
+        }
+        XCTAssertEqual(image.path, missingURL.path)
+        XCTAssertFalse(image.isTrashed)
+        XCTAssertFalse(variant.isReadOnly)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: trashURL.appendingPathComponent("missing.arw").path))
+    }
+
+    func testSessionWithoutRootOrTrashFolderReportsFailure() {
+        let sourceURL = rootURL.appendingPathComponent("orphan.raf")
+        let (_, variant) = makeVariant(path: sourceURL.path)
+        let session = SessionBase(documentUUID: UUID().uuidString, type: 0, context: nil)
+
+        XCTAssertThrowsError(
+            try TrashManager.shared.moveToTrashThrowing(variants: [variant], session: session)
+        ) { error in
+            XCTAssertEqual(error as? TrashManager.TrashError, .missingTrashFolder)
+        }
+    }
+
+    func testRestoreWithoutRecordedSessionMoveReportsFailure() throws {
+        let sourceURL = rootURL.appendingPathComponent("untracked.iiq")
+        try writeFile(at: sourceURL)
+        let (_, variant) = makeVariant(path: sourceURL.path)
+        let session = makeSession(
+            captureURL: rootURL.appendingPathComponent("Capture"),
+            trashURL: rootURL.appendingPathComponent("Trash")
+        )
+
+        XCTAssertThrowsError(
+            try TrashManager.shared.restoreThrowing(variant: variant, session: session)
+        ) { error in
+            guard case .missingRestoreLocation = error as? TrashManager.TrashError else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+    }
+
+    func testPermanentDeleteRemovesOriginalAndAdjacentSidecars() throws {
+        let sourceURL = rootURL.appendingPathComponent("delete-me.dng")
+        let settingsURL = rootURL.appendingPathComponent("delete-me.cos")
+        try writeFile(at: sourceURL)
+        try writeFile(at: settingsURL)
+        let (_, variant) = makeVariant(path: sourceURL.path)
+
+        try TrashManager.shared.deleteFromDiskThrowing(variants: [variant])
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sourceURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: settingsURL.path))
+    }
+
+    func testPermanentDeleteMissingSourceReportsFailure() {
+        let sourceURL = rootURL.appendingPathComponent("already-gone.orf")
+        let (_, variant) = makeVariant(path: sourceURL.path)
+
+        XCTAssertThrowsError(try TrashManager.shared.deleteFromDiskThrowing(variants: [variant])) { error in
+            XCTAssertEqual(error as? TrashManager.TrashError, .sourceDoesNotExist(sourceURL.path))
+        }
+    }
+
+    private func makeSession(captureURL: URL, trashURL: URL) -> SessionBase {
+        let session = SessionBase(documentUUID: UUID().uuidString, type: 0, context: nil)
+        session.rootFolder = rootURL.path
+        session.captureFolder = captureURL.path
+        session.trashFolder = trashURL.path
+        return session
+    }
+
+    private func makeVariant(path: String) -> (ImageBase, VariantBase) {
+        let image = ImageBase(imageUUID: UUID().uuidString, path: path, context: nil)
+        let variant = VariantBase(variantUUID: UUID().uuidString, image: image, context: nil)
+        return (image, variant)
+    }
+
+    private func writeFile(at url: URL) throws {
+        try Data("fixture".utf8).write(to: url)
+    }
+
+    private func persistedTrashState(imageUUID: String) throws -> Int32 {
+        guard let database = DataCoreManager.shared.db else {
+            throw NSError(domain: "TrashManagerTests", code: 1)
+        }
+        var statement: OpaquePointer?
+        let query = "SELECT ZISTRASHED FROM ZIMAGE WHERE ZIMAGEUUID = ?;"
+        guard sqlite3_prepare_v2(database, query, -1, &statement, nil) == SQLITE_OK,
+              let statement else {
+            throw NSError(domain: "TrashManagerTests", code: 2)
+        }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_text(statement, 1, (imageUUID as NSString).utf8String, -1, nil)
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw NSError(domain: "TrashManagerTests", code: 3)
+        }
+        return sqlite3_column_int(statement, 0)
+    }
+}
