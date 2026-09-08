@@ -3,13 +3,26 @@ import SwiftUI
 import ImageCore
 import DataCore
 import AppCoreShared
+import Vision
 
-public class COFaceDetectionService {
+public final class COFaceDetectionService {
     public static let shared = COFaceDetectionService()
-    
+
+    private init() {}
+
     public func detectFace(in image: CGImage) -> CGRect? {
-        // Mock face detection returning a normalized rect
-        return CGRect(x: 0.4, y: 0.4, width: 0.2, height: 0.2)
+        let request = VNDetectFaceRectanglesRequest()
+        let handler = VNImageRequestHandler(cgImage: image, orientation: .up)
+        guard (try? handler.perform([request])) != nil,
+              let face = request.results?.max(by: {
+                  $0.boundingBox.width * $0.boundingBox.height
+                      < $1.boundingBox.width * $1.boundingBox.height
+              }) else { return nil }
+        return Self.topLeftRect(fromVisionRect: face.boundingBox)
+    }
+
+    static func topLeftRect(fromVisionRect rect: CGRect) -> CGRect {
+        CGRect(x: rect.minX, y: 1 - rect.maxY, width: rect.width, height: rect.height)
     }
 }
 
@@ -19,13 +32,14 @@ public struct CullGroup: Identifiable {
     public var variants: [VariantBase]
 }
 
-/// Legacy similarity grouping placeholder retained for future AI grouping parity.
+/// Legacy similarity grouping retained for callers predating TimeBasedGroupingEngine.
 public class COSimilarityGroupingEngine {
     public static let shared = COSimilarityGroupingEngine()
     
     public func group(variants: [VariantBase], similarity: Double) -> [CullGroup] {
-        // Mock implementation
-        // For demonstration, let's just group them into random groups based on the threshold
+        // TODO(original parity): replace this legacy round-robin compatibility API
+        // with SimilarityCalculator's recovered bitmap descriptor. Cull View uses
+        // the faithful metadata/time engine instead of this path.
         guard !variants.isEmpty else { return [] }
         
         let numberOfGroups = max(1, Int(Double(variants.count) * (1.0 - similarity)))

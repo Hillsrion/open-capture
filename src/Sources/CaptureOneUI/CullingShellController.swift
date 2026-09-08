@@ -53,7 +53,7 @@ fileprivate struct CullViewRootView: View {
             if cullController.showFaceFocus {
                 HStack {
                     Spacer()
-                    FaceFocusPanel()
+                    FaceFocusPanel(variant: controller.currentVariant)
                         .frame(width: 200, height: 200)
                     Spacer()
                 }
@@ -108,10 +108,7 @@ fileprivate struct CullViewRootView: View {
             cullController.groupingInterval = commands.timeBasedGroupingInterval
             cullController.showFaceFocus = commands.showCullingFaceFocus
             
-            // Mock loading variants
-            if let variant = controller.currentVariant {
-                cullController.loadVariants([variant])
-            }
+            cullController.loadVariants(commands.browser.dataSource.flatMap(\.variants))
         }
         .onChange(of: cullController.isGroupingEnabled) { newValue in
             commands.isGroupingEnabled = newValue
@@ -230,26 +227,36 @@ fileprivate struct CullViewRootView: View {
                     let variantsToDisplay = cullController.isGroupingEnabled ? (cullController.selectedGroup?.variants ?? []) : cullController.allVariants
                     
                     if variantsToDisplay.isEmpty {
-                        ForEach(0..<10, id: \.self) { _ in
-                            Rectangle()
-                                .fill(Color.white.opacity(0.05))
-                                .frame(width: 80, height: 80)
-                                .cornerRadius(4)
-                                .overlay(
-                                    Image(systemName: "photo")
-                                        .foregroundColor(.gray.opacity(0.3))
-                                )
-                        }
+                        Text("No images")
+                            .font(.system(size: 11))
+                            .foregroundColor(.gray)
+                            .frame(height: 80)
                     } else {
                         ForEach(variantsToDisplay, id: \.variantUUID) { variant in
-                            Rectangle()
-                                .fill(Color.white.opacity(0.1))
-                                .frame(width: 80, height: 80)
-                                .cornerRadius(4)
-                                .overlay(
+                            Group {
+                                if let preview = variant.image?.previewImage {
+                                    Image(nsImage: preview)
+                                        .resizable()
+                                        .scaledToFill()
+                                } else {
                                     Image(systemName: "photo")
-                                        .foregroundColor(.white)
-                                )
+                                        .foregroundColor(.gray)
+                                }
+                            }
+                            .frame(width: 80, height: 80)
+                            .background(Color.white.opacity(0.08))
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(
+                                        controller.currentVariant?.variantUUID == variant.variantUUID
+                                            ? CaptureOneTheme.Colors.activeHighlight
+                                            : Color.clear,
+                                        lineWidth: 2
+                                    )
+                            )
+                            .contentShape(Rectangle())
+                            .onTapGesture { controller.bind(to: variant) }
                         }
                     }
                 }
@@ -273,14 +280,23 @@ fileprivate struct CullViewRootView: View {
 }
 
 struct FaceFocusPanel: View {
+    let variant: VariantBase?
+    @State private var faceImage: NSImage?
+    @State private var faceRequestID = UUID()
+
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
                 Color.black
-                // Simulated zoom to face
-                Image(systemName: "person.fill")
-                    .font(.system(size: 80))
-                    .foregroundColor(.gray.opacity(0.5))
+                if let faceImage {
+                    Image(nsImage: faceImage)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Image(systemName: "person.crop.square")
+                        .font(.system(size: 64))
+                        .foregroundColor(.gray.opacity(0.45))
+                }
                 
                 VStack {
                     Spacer()
@@ -303,6 +319,44 @@ struct FaceFocusPanel: View {
             }
             .padding(6)
             .background(Color.black.opacity(0.4))
+        }
+        .onAppear(perform: updateFaceImage)
+        .onChange(of: variant?.variantUUID) { _ in updateFaceImage() }
+    }
+
+    private func updateFaceImage() {
+        let requestID = UUID()
+        faceRequestID = requestID
+        guard let source = variant?.image?.fullImage,
+              let cgImage = source.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            faceImage = nil
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let normalizedFace = COFaceDetectionService.shared.detectFace(in: cgImage) else {
+                DispatchQueue.main.async {
+                    guard faceRequestID == requestID else { return }
+                    faceImage = nil
+                }
+                return
+            }
+            let imageBounds = CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height)
+            var crop = CGRect(
+                x: normalizedFace.minX * CGFloat(cgImage.width),
+                y: normalizedFace.minY * CGFloat(cgImage.height),
+                width: normalizedFace.width * CGFloat(cgImage.width),
+                height: normalizedFace.height * CGFloat(cgImage.height)
+            )
+            crop = crop.insetBy(dx: -crop.width * 0.18, dy: -crop.height * 0.18)
+                .intersection(imageBounds)
+                .integral
+            let cropped = cgImage.cropping(to: crop).map {
+                NSImage(cgImage: $0, size: CGSize(width: $0.width, height: $0.height))
+            }
+            DispatchQueue.main.async {
+                guard faceRequestID == requestID else { return }
+                faceImage = cropped
+            }
         }
     }
 }
