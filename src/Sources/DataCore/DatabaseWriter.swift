@@ -796,7 +796,7 @@ public class DatabaseWriter {
     public func addVariantToCollection(variantUUID: String, collectionUUID: String) throws {
         let query = """
             INSERT INTO ZVARIANTINCOLLECTION (Z_ENT, ZCOLLECTION, ZVARIANT)
-            SELECT 1, 
+            SELECT 48,
                    (SELECT Z_PK FROM ZCOLLECTION WHERE ZUUID = ?),
                    (SELECT Z_PK FROM ZVARIANT WHERE ZVARIANTUUID = ?)
             WHERE NOT EXISTS (

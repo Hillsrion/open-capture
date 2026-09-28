@@ -158,6 +158,25 @@ public class DatabaseReader {
         return try fetchRows(query: "SELECT * FROM ZPATHLOCATION ORDER BY Z_PK;")
     }
 
+    public func fetchCollectionRows() throws -> [[String: Any]] {
+        try fetchRows(query: "SELECT * FROM ZCOLLECTION ORDER BY Z_PK;")
+    }
+
+    public func fetchImageCollectionRows() throws -> [[String: Any]] {
+        try fetchRowsIfTableExists("ZIMAGEINCOLLECTION")
+    }
+
+    public func fetchVariantCollectionRows() throws -> [[String: Any]] {
+        try fetchRowsIfTableExists("ZVARIANTINCOLLECTION")
+    }
+
+    private func fetchRowsIfTableExists(_ table: String) throws -> [[String: Any]] {
+        guard !((try fetchRows(query: "SELECT name FROM sqlite_master WHERE type = 'table' AND name = '\(table)';")).isEmpty) else {
+            return []
+        }
+        return try fetchRows(query: "SELECT * FROM \(table) ORDER BY Z_PK;")
+    }
+
     private func fetchRows(query: String) throws -> [[String: Any]] {
         guard let db else {
             throw NSError(domain: "DataCore", code: 3, userInfo: [NSLocalizedDescriptionKey: "No database is open."])

@@ -1,0 +1,143 @@
+import DataCore
+import Foundation
+
+public struct LoadedCollectionGraph {
+    public let albums: [CollectionBase]
+    public let favorites: [CollectionBase]
+}
+
+/// Recreates the document's collection hierarchy and membership from the C1 row graph.
+public enum CollectionGraphLoader {
+    public static func load(
+        reader: DatabaseReader,
+        databaseURL: URL,
+        context: ObjectContext?,
+        images: [ImageBase]
+    ) throws -> LoadedCollectionGraph {
+        let document = try reader.fetchSessionInfo()
+        let rows = try reader.fetchCollectionRows()
+        let byID = Dictionary(uniqueKeysWithValues: rows.compactMap { row -> (Int, [String: Any])? in
+            guard let id = row["Z_PK"] as? Int else { return nil }
+            return (id, row)
+        })
+        let rootID = (document["ZROOTCOLLECTION"] as? Int)
+            ?? rows.first(where: { ($0["ZNAME"] as? String) == "root" })?["Z_PK"] as? Int
+        let root = rootID.flatMap { byID[$0] } ?? [:]
+        let systemIDs = Set([
+            root["ZCAPTURECOLLECTION"], root["ZMOVETOCOLLECTION"],
+            root["ZPROCESSCOLLECTION"], root["ZTRASHCOLLECTION"]
+        ].compactMap { $0 as? Int })
+
+        let locationRoot = databaseURL.deletingLastPathComponent()
+        let locations = Dictionary(uniqueKeysWithValues: try reader.fetchPathLocationRows().compactMap {
+            row -> (Int, URL)? in
+            guard let id = row["Z_PK"] as? Int,
+                  let url = DatabaseImageLoader.resolveLocation(row, relativeTo: locationRoot) else { return nil }
+            return (id, url)
+        })
+        let imageIDs = Dictionary(uniqueKeysWithValues: try reader.fetchImageRows().compactMap {
+            row -> (Int, String)? in
+            guard let id = row["Z_PK"] as? Int, let uuid = row["ZIMAGEUUID"] as? String else { return nil }
+            return (id, uuid)
+        })
+        let variantIDs = Dictionary(uniqueKeysWithValues: try reader.fetchVariantRows().compactMap {
+            row -> (Int, String)? in
+            guard let id = row["Z_PK"] as? Int, let uuid = row["ZVARIANTUUID"] as? String else { return nil }
+            return (id, uuid)
+        })
+        var imagesByCollection: [Int: Set<String>] = [:]
+        for row in try reader.fetchImageCollectionRows() {
+            guard let collection = row["ZCOLLECTION"] as? Int,
+                  let imageID = row["ZIMAGE"] as? Int,
+                  let uuid = imageIDs[imageID] else { continue }
+            imagesByCollection[collection, default: []].insert(uuid)
+        }
+        var variantsByCollection: [Int: Set<String>] = [:]
+        for row in try reader.fetchVariantCollectionRows() {
+            guard let collection = row["ZCOLLECTION"] as? Int,
+                  let variantID = row["ZVARIANT"] as? Int,
+                  let uuid = variantIDs[variantID] else { continue }
+            variantsByCollection[collection, default: []].insert(uuid)
+        }
+
+        var loaded: [Int: CollectionBase] = [:]
+        let userRows = rows.filter { row in
+            guard let id = row["Z_PK"] as? Int else { return false }
+            return id != rootID && !systemIDs.contains(id)
+        }.sorted { left, right in
+            let lhs = left["ZCOLLECTIONINDEX"] as? Int ?? Int.max
+            let rhs = right["ZCOLLECTIONINDEX"] as? Int ?? Int.max
+            return lhs == rhs
+                ? (left["Z_PK"] as? Int ?? 0) < (right["Z_PK"] as? Int ?? 0)
+                : lhs < rhs
+        }
+        for row in userRows {
+            guard let id = row["Z_PK"] as? Int,
+                  let uuid = row["ZUUID"] as? String else { continue }
+            let entity = row["Z_ENT"] as? Int ?? 0
+            let collection: CollectionBase
+            if entity == 5 {
+                let smart = SmartAlbum(uuid: uuid, context: context)
+                smart.smartCriteriaXML = row["ZSMARTCRITERIA"] as? String
+                smart.predicate = CaptureOneSmartCriteriaParser.predicate(from: smart.smartCriteriaXML)
+                smart.isComplete = smart.predicate != nil
+                collection = smart
+            } else {
+                collection = CollectionBase(uuid: uuid, context: context)
+                collection.isComplete = true
+            }
+            collection.databaseRowID = Int64(id)
+            collection.name = row["ZNAME"] as? String
+            collection.collectionType = collectionType(for: entity)
+            collection.isVariantBased = entity == 2 || entity == 5 || entity == 6
+            if let locationID = row["ZFOLDERLOCATION"] as? Int {
+                collection.folderPath = locations[locationID]?.path
+            }
+            collection.memberImageUUIDs = imagesByCollection[id] ?? []
+            collection.memberVariantUUIDs = variantsByCollection[id] ?? []
+            if let smart = collection as? SmartAlbum, let predicate = smart.predicate {
+                collection.itemCount = images.filter { !$0.isTrashed && matches($0, predicate: predicate) }.count
+            } else {
+                collection.itemCount = collection.memberImageUUIDs.count + collection.memberVariantUUIDs.count
+            }
+            loaded[id] = collection
+        }
+
+        var albums: [CollectionBase] = []
+        var favorites: [CollectionBase] = []
+        for row in userRows {
+            guard let id = row["Z_PK"] as? Int, let collection = loaded[id] else { continue }
+            if collection.collectionType == 0 {
+                favorites.append(collection)
+            } else if let parentID = row["ZPARENT"] as? Int,
+                      let parent = loaded[parentID] {
+                collection.parent = parent
+                parent.children.append(collection)
+            } else {
+                albums.append(collection)
+            }
+        }
+        return LoadedCollectionGraph(albums: albums, favorites: favorites)
+    }
+
+    public static func matches(_ image: ImageBase, predicate: COFilterPredicate) -> Bool {
+        guard let variant = image.primaryVariant else { return false }
+        if let minimum = predicate.minRating, variant.rating < minimum { return false }
+        if let maximum = predicate.maxRating, variant.rating > maximum { return false }
+        if let tags = predicate.colorTags, !tags.isEmpty,
+           !tags.contains(variant.colorTag.rawValue) { return false }
+        if let text = predicate.searchText, !text.isEmpty,
+           !image.displayName.localizedCaseInsensitiveContains(text) { return false }
+        return true
+    }
+
+    private static func collectionType(for entity: Int) -> Int {
+        switch entity {
+        case 3, 4, 8, 36: return 0 // folders
+        case 5: return 2 // smart collection
+        case 7: return 3 // project
+        case 1: return 4 // generic collection container
+        default: return 1 // album and variant collection
+        }
+    }
+}

@@ -127,8 +127,28 @@ public class SessionBase: BaseObject {
         DataCoreManager.shared.closeDatabase()
     }
     
+    public func synchronizeCollections(images: [ImageBase]) throws {
+        guard let databaseURL = DataCoreManager.shared.documentURL else { return }
+        let graph = try CollectionGraphLoader.load(
+            reader: DataCoreManager.shared.reader(),
+            databaseURL: databaseURL,
+            context: managedObjectContext,
+            images: images
+        )
+        arrangedUserAlbumCollections = graph.albums
+        arrangedUserFavouriteCollections = graph.favorites
+    }
+
     public func synchronizeCollections() {
-        // TODO(original parity): rebuild the original ObjectContext collection graph
-        // once collection rows are hydrated instead of being folder-scan only.
+        guard let databaseURL = DataCoreManager.shared.documentURL else { return }
+        do {
+            let images = try DatabaseImageLoader.loadImages(
+                reader: DataCoreManager.shared.reader(), databaseURL: databaseURL,
+                context: managedObjectContext
+            )
+            try synchronizeCollections(images: images)
+        } catch {
+            print("[Session] Collection synchronization failed: \(error.localizedDescription)")
+        }
     }
 }

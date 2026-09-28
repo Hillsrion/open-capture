@@ -9,6 +9,11 @@ public class CollectionBase: BaseObject {
     public var name: String?
     public var itemCount: Int = 0
     public var folderPath: String?
+    public var databaseRowID: Int64?
+    public var memberImageUUIDs: Set<String> = []
+    public var memberVariantUUIDs: Set<String> = []
+    /// Preserved even when the original XML criteria exceed our current predicate vocabulary.
+    public var smartCriteriaXML: String?
     
     // MARK: - State & Metadata
     public var isVariantBased: Bool

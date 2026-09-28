@@ -99,7 +99,7 @@ public enum DatabaseImageLoader {
         }
     }
 
-    private static func resolveLocation(_ row: [String: Any], relativeTo root: URL) -> URL? {
+    static func resolveLocation(_ row: [String: Any], relativeTo root: URL) -> URL? {
         let relativePath = row["ZRELATIVEPATH"] as? String ?? ""
         let macRoot = row["ZMACROOT"] as? String ?? ""
         if (row["ZISRELATIVE"] as? Int ?? 0) != 0 {
