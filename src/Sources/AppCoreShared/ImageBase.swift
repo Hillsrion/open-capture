@@ -29,6 +29,15 @@ public class ImageBase: BaseObject, ICImageMetadataProvider, SmartSelectionImage
 
     public var captureDate: Date? {
         if let cached = cachedCaptureDate { return cached }
+        if let settings = mcImage?.settings {
+            for key in ["ZEXP_DATE", "ZIMPORTDATE"] {
+                if let timestamp = settings[key] as? NSNumber, timestamp.doubleValue > 0 {
+                    let date = Date(timeIntervalSince1970: timestamp.doubleValue)
+                    cachedCaptureDate = date
+                    return date
+                }
+            }
+        }
         let date = Self.extractCaptureDate(from: path)
         cachedCaptureDate = date
         return date

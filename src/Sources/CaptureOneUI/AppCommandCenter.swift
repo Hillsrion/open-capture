@@ -259,13 +259,40 @@ public final class AppCommandCenter: ObservableObject {
         let context = session.managedObjectContext ?? ObjectContext()
         let collection = MOFolderCollection(uuid: UUID().uuidString, context: context)
         collection.updateWithFolderPath(url.path, clear: true, synchronizeFS: true)
-        
-        self.browser.dataSource = collection.images
+
+        do {
+            let persisted = try loadPersistedImages()
+            let folderPath = url.standardizedFileURL.path
+            let inFolder = persisted.filter {
+                $0.isTrashed == (type == .trash)
+                    && URL(fileURLWithPath: $0.path).deletingLastPathComponent().standardizedFileURL.path == folderPath
+            }
+            let byPath = Dictionary(inFolder.map { (URL(fileURLWithPath: $0.path).standardizedFileURL.path, $0) },
+                                    uniquingKeysWith: { first, _ in first })
+            let scannedPaths = Set(collection.images.map { URL(fileURLWithPath: $0.path).standardizedFileURL.path })
+            browser.dataSource = collection.images.map {
+                byPath[URL(fileURLWithPath: $0.path).standardizedFileURL.path] ?? $0
+            } + inFolder.filter { !scannedPaths.contains(URL(fileURLWithPath: $0.path).standardizedFileURL.path) }
+        } catch {
+            notice = AppNotice(title: "Browser Error", message: error.localizedDescription)
+            browser.dataSource = collection.images
+        }
         
         // Auto-select first image if available
-        if let firstImage = collection.images.first {
+        if let firstImage = browser.dataSource.first {
             adjustmentController.currentVariant = firstImage.primaryVariant
+        } else {
+            adjustmentController.currentVariant = nil
         }
+    }
+
+    private func loadPersistedImages() throws -> [ImageBase] {
+        guard let databaseURL = DataCoreManager.shared.documentURL else { return [] }
+        return try DatabaseImageLoader.loadImages(
+            reader: DataCoreManager.shared.reader(),
+            databaseURL: databaseURL,
+            context: documentContext ?? session?.managedObjectContext
+        )
     }
 
     public func handleToolbarAction(_ itemID: String) {
@@ -634,8 +661,13 @@ public final class AppCommandCenter: ObservableObject {
 
             configure(session: loadedSession, recipeManager: OutputRecipeManager.shared, batchQueue: BatchQueue())
             // TODO(original parity): hydrate catalog collections and session variants
-            // from their database rows, not only the current Capture folder scan.
-            if !isCatalog { selectSessionFolder(type: .capture) }
+            // beyond the current session folder and catalog's all-images view.
+            if isCatalog {
+                browser.dataSource = try loadPersistedImages().filter { !$0.isTrashed }
+                adjustmentController.currentVariant = browser.dataSource.first?.primaryVariant
+            } else {
+                selectSessionFolder(type: .capture)
+            }
             CORecentDocumentManager.shared.recordOpenedDocument(name: name, path: url.path, isCatalog: isCatalog)
             COWindowManager.shared.openDocumentWindow(for: loadedSession, path: url.path)
         } catch {

@@ -133,6 +133,70 @@ public class DatabaseReader {
         try fetchDictionary(query: "SELECT * FROM ZIMAGE WHERE ZIMAGEUUID = ? LIMIT 1;", textParameter: uuid)
     }
 
+    /// Reads persisted browser rows without assuming every database uses our reconstructed schema.
+    public func fetchImageRows() throws -> [[String: Any]] {
+        try fetchRows(query: "SELECT * FROM ZIMAGE ORDER BY ZINDEX, Z_PK;")
+    }
+
+    public func fetchVariantRows() throws -> [[String: Any]] {
+        try fetchRows(query: "SELECT * FROM ZVARIANT ORDER BY ZIMAGE, ZINDEX, Z_PK;")
+    }
+
+    public func fetchPathLocationRows() throws -> [[String: Any]] {
+        guard !((try fetchRows(query: "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ZPATHLOCATION';")).isEmpty) else {
+            return []
+        }
+        return try fetchRows(query: "SELECT * FROM ZPATHLOCATION ORDER BY Z_PK;")
+    }
+
+    private func fetchRows(query: String) throws -> [[String: Any]] {
+        guard let db else {
+            throw NSError(domain: "DataCore", code: 3, userInfo: [NSLocalizedDescriptionKey: "No database is open."])
+        }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK, let statement else {
+            throw NSError(domain: "DataCore", code: 24,
+                          userInfo: [NSLocalizedDescriptionKey: String(cString: sqlite3_errmsg(db))])
+        }
+        defer { sqlite3_finalize(statement) }
+
+        var rows: [[String: Any]] = []
+        while true {
+            let result = sqlite3_step(statement)
+            if result == SQLITE_DONE { return rows }
+            guard result == SQLITE_ROW else {
+                throw NSError(domain: "DataCore", code: 24,
+                              userInfo: [NSLocalizedDescriptionKey: String(cString: sqlite3_errmsg(db))])
+            }
+            rows.append(readRow(statement))
+        }
+    }
+
+    private func readRow(_ statement: OpaquePointer) -> [String: Any] {
+        var values: [String: Any] = [:]
+        for index in 0..<sqlite3_column_count(statement) {
+            guard let rawName = sqlite3_column_name(statement, index) else { continue }
+            let name = String(cString: rawName)
+            switch sqlite3_column_type(statement, index) {
+            case SQLITE_INTEGER:
+                values[name] = Int(sqlite3_column_int64(statement, index))
+            case SQLITE_FLOAT:
+                values[name] = sqlite3_column_double(statement, index)
+            case SQLITE_TEXT:
+                if let value = sqlite3_column_text(statement, index) {
+                    values[name] = String(cString: value)
+                }
+            case SQLITE_BLOB:
+                if let bytes = sqlite3_column_blob(statement, index) {
+                    values[name] = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, index)))
+                }
+            default:
+                break
+            }
+        }
+        return values
+    }
+
     private func fetchDictionary(query: String, textParameter: String) throws -> [String: Any] {
         guard let db else {
             throw NSError(domain: "DataCore", code: 3, userInfo: [NSLocalizedDescriptionKey: "No database is open."])
@@ -159,52 +223,48 @@ public class DatabaseReader {
             )
         }
 
-        var values: [String: Any] = [:]
-        for index in 0..<sqlite3_column_count(statement) {
-            guard let rawName = sqlite3_column_name(statement, index) else { continue }
-            let name = String(cString: rawName)
-            switch sqlite3_column_type(statement, index) {
-            case SQLITE_INTEGER:
-                values[name] = Int(sqlite3_column_int64(statement, index))
-            case SQLITE_FLOAT:
-                values[name] = sqlite3_column_double(statement, index)
-            case SQLITE_TEXT:
-                if let text = sqlite3_column_text(statement, index) {
-                    values[name] = String(cString: text)
-                }
-            case SQLITE_BLOB:
-                if let bytes = sqlite3_column_blob(statement, index) {
-                    values[name] = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, index)))
-                }
-            default:
-                break
-            }
-        }
-        return values
+        return readRow(statement)
     }
     
     /// Reconstructed logic for fetching session metadata from ZDOCUMENTCONTENT.
     public func fetchSessionInfo() throws -> [String: Any] {
-        let query = "SELECT ZDOCUMENTUUID, ZDOCUMENTTYPE, ZCAPTUREFOLDER, ZSELECTSFOLDER, ZOUTPUTFOLDER, ZTRASHFOLDER FROM ZDOCUMENTCONTENT LIMIT 1;"
-        var statement: OpaquePointer?
-        var info: [String: Any] = [:]
-        
-        guard let db = db else { throw NSError(domain: "DataCore", code: 3, userInfo: nil) }
-        
-        if sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK {
-            if sqlite3_step(statement) == SQLITE_ROW {
-                if let uuid = sqlite3_column_text(statement, 0) {
-                    info["ZDOCUMENTUUID"] = String(cString: uuid)
-                }
-                info["ZDOCUMENTTYPE"] = sqlite3_column_int(statement, 1)
-                
-                if let path = sqlite3_column_text(statement, 2) { info["ZCAPTUREFOLDER"] = String(cString: path) }
-                if let path = sqlite3_column_text(statement, 3) { info["ZSELECTSFOLDER"] = String(cString: path) }
-                if let path = sqlite3_column_text(statement, 4) { info["ZOUTPUTFOLDER"] = String(cString: path) }
-                if let path = sqlite3_column_text(statement, 5) { info["ZTRASHFOLDER"] = String(cString: path) }
+        // Original 16.7 databases store folder references through ZCOLLECTION and
+        // ZPATHLOCATION rather than the direct Z*FOLDER columns in our new schema.
+        var info = try fetchRows(query: "SELECT * FROM ZDOCUMENTCONTENT LIMIT 1;").first ?? [:]
+        guard let rootID = info["ZROOTCOLLECTION"] as? Int,
+              let root = try? fetchRows(query: "SELECT * FROM ZCOLLECTION WHERE Z_PK = \(rootID) LIMIT 1;").first else {
+            return info
+        }
+        let collections = try fetchRows(query: "SELECT Z_PK, ZFOLDERLOCATION FROM ZCOLLECTION;")
+        let locations = try fetchPathLocationRows()
+        let locationByID = Dictionary(uniqueKeysWithValues: locations.compactMap { row -> (Int, [String: Any])? in
+            guard let id = row["Z_PK"] as? Int else { return nil }
+            return (id, row)
+        })
+        let collectionByID = Dictionary(uniqueKeysWithValues: collections.compactMap { row -> (Int, [String: Any])? in
+            guard let id = row["Z_PK"] as? Int else { return nil }
+            return (id, row)
+        })
+        let folderReferences = [
+            ("ZCAPTUREFOLDER", "ZCAPTURECOLLECTION"),
+            ("ZSELECTSFOLDER", "ZMOVETOCOLLECTION"),
+            ("ZOUTPUTFOLDER", "ZPROCESSCOLLECTION"),
+            ("ZTRASHFOLDER", "ZTRASHCOLLECTION")
+        ]
+        for (folderKey, collectionKey) in folderReferences where info[folderKey] == nil {
+            guard let collectionID = root[collectionKey] as? Int,
+                  let locationID = collectionByID[collectionID]?["ZFOLDERLOCATION"] as? Int,
+                  let location = locationByID[locationID] else { continue }
+            let relative = location["ZRELATIVEPATH"] as? String ?? ""
+            let macRoot = location["ZMACROOT"] as? String ?? ""
+            if (location["ZISRELATIVE"] as? Int ?? 0) != 0 {
+                info[folderKey] = relative
+            } else if !macRoot.isEmpty {
+                info[folderKey] = (macRoot as NSString).appendingPathComponent(relative)
+            } else if !relative.isEmpty {
+                info[folderKey] = relative
             }
         }
-        sqlite3_finalize(statement)
         return info
     }
     
