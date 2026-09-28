@@ -123,4 +123,39 @@ final class CollectionGraphLoaderTests: XCTestCase {
         XCTAssertTrue(CollectionGraphLoader.contains(try XCTUnwrap(images.first), in: graph.albums[0]))
         XCTAssertEqual(try reader.fetchVariantCollectionRows().first?["Z_ENT"] as? Int, 48)
     }
+
+    func testCreatedCollectionHierarchyPersistsAcrossReload() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("new-collections-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            DataCoreManager.shared.closeDatabase()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let databaseURL = root.appendingPathComponent("Catalog.cocatalogdb")
+        try DataCoreManager.shared.createDatabase(at: databaseURL, for: 1)
+        let session = SessionBase(documentUUID: "test-collections", type: 1, context: nil)
+        let project = try session.addUserCollection(name: "Project", type: 3)
+        let album = try session.addUserCollection(name: "Album", type: 1, parent: project)
+        let smart = try session.addUserCollection(name: "Smart", type: 2, parent: project)
+        let group = try session.addUserCollection(name: "Group", type: 4)
+        XCTAssertTrue(smart is SmartAlbum)
+        XCTAssertNotNil(project.databaseRowID)
+        XCTAssertNotNil(album.databaseRowID)
+        XCTAssertNotNil(group.databaseRowID)
+        try DataCoreManager.shared.writer().updateCollectionName(uuid: album.uuid, name: "Renamed")
+
+        let rows = try DataCoreManager.shared.reader().fetchCollectionRows()
+        XCTAssertEqual(rows.count, 5) // root plus four user collections
+        let info = try DataCoreManager.shared.reader().fetchSessionInfo()
+        XCTAssertNotNil(info["ZROOTCOLLECTION"])
+        let graph = try CollectionGraphLoader.load(
+            reader: DataCoreManager.shared.reader(), databaseURL: databaseURL,
+            context: nil, images: []
+        )
+        XCTAssertEqual(graph.albums.map(\.name), ["Project", "Group"])
+        XCTAssertEqual(graph.albums[0].children.map(\.name), ["Renamed", "Smart"])
+        XCTAssertTrue(graph.albums[0].children[1] is SmartAlbum)
+        XCTAssertEqual((graph.albums[0].children[1] as? SmartAlbum)?.smartCriteriaXML, "")
+    }
 }

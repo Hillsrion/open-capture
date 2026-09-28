@@ -854,4 +854,66 @@ public class DatabaseWriter {
             throw NSError(domain: "DataCore", code: 13, userInfo: [NSLocalizedDescriptionKey: "Smart Album not found in the open document."])
         }
     }
+
+    /// Creates a user collection below the document root or a persisted parent.
+    public func createUserCollection(uuid: String, name: String, entity: Int,
+                                     parentRowID: Int64?, criteriaXML: String?) throws -> Int64 {
+        try performTransaction {
+            let parentID = try parentRowID ?? ensureRootCollection()
+            let statement = try prepare(
+                "INSERT INTO ZCOLLECTION (Z_ENT, ZUUID, ZNAME, ZPARENT, ZSMARTCRITERIA, ZADDEDBYUSER, ZCOLLECTIONINDEX) "
+                    + "VALUES (?, ?, ?, ?, ?, 1, (SELECT COALESCE(MAX(ZCOLLECTIONINDEX), -1) + 1 FROM ZCOLLECTION WHERE ZPARENT = ?));",
+                code: 24
+            )
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_int(statement, 1, Int32(entity))
+            bindText(uuid, to: statement, at: 2)
+            bindText(name, to: statement, at: 3)
+            sqlite3_bind_int64(statement, 4, parentID)
+            if let criteriaXML {
+                bindText(criteriaXML, to: statement, at: 5)
+            } else {
+                sqlite3_bind_null(statement, 5)
+            }
+            sqlite3_bind_int64(statement, 6, parentID)
+            try executeDone(statement, code: 24)
+            return sqlite3_last_insert_rowid(try requireDatabase())
+        }
+    }
+
+    public func updateCollectionName(uuid: String, name: String) throws {
+        let statement = try prepare("UPDATE ZCOLLECTION SET ZNAME = ? WHERE ZUUID = ?;", code: 25)
+        defer { sqlite3_finalize(statement) }
+        bindText(name, to: statement, at: 1)
+        bindText(uuid, to: statement, at: 2)
+        try executeDone(statement, code: 25)
+        guard sqlite3_changes(try requireDatabase()) == 1 else {
+            throw NSError(domain: "DataCore", code: 25,
+                          userInfo: [NSLocalizedDescriptionKey: "Collection not found in the open document."])
+        }
+    }
+
+    private func ensureRootCollection() throws -> Int64 {
+        let database = try requireDatabase()
+        let lookup = try prepare("SELECT ZROOTCOLLECTION FROM ZDOCUMENTCONTENT LIMIT 1;", code: 24)
+        let existing: Int64?
+        if sqlite3_step(lookup) == SQLITE_ROW, sqlite3_column_type(lookup, 0) != SQLITE_NULL {
+            existing = sqlite3_column_int64(lookup, 0)
+        } else {
+            existing = nil
+        }
+        sqlite3_finalize(lookup)
+        if let existing { return existing }
+
+        let root = try prepare("INSERT INTO ZCOLLECTION (Z_ENT, ZUUID, ZNAME) VALUES (7, ?, 'root');", code: 24)
+        defer { sqlite3_finalize(root) }
+        bindText(UUID().uuidString, to: root, at: 1)
+        try executeDone(root, code: 24)
+        let rootID = sqlite3_last_insert_rowid(database)
+        let update = try prepare("UPDATE ZDOCUMENTCONTENT SET ZROOTCOLLECTION = ?;", code: 24)
+        defer { sqlite3_finalize(update) }
+        sqlite3_bind_int64(update, 1, rootID)
+        try executeDone(update, code: 24)
+        return rootID
+    }
 }

@@ -81,13 +81,51 @@ public class SessionBase: BaseObject {
     
     // MARK: - Collection Management
     
-    public func addUserAlbum(name: String, isSmart: Bool = false) {
-        let newAlbum = CollectionBase(uuid: UUID().uuidString, context: managedObjectContext)
-        newAlbum.name = name
-        newAlbum.isSmartAlbum = isSmart
-        newAlbum.isVariantBased = true
-        arrangedUserAlbumCollections.append(newAlbum)
+    @discardableResult
+    public func addUserCollection(name: String, type: Int, parent: CollectionBase? = nil) throws -> CollectionBase {
+        if parent != nil && parent?.databaseRowID == nil {
+            throw NSError(domain: "AppCoreShared", code: 26,
+                          userInfo: [NSLocalizedDescriptionKey: "Parent collection is not saved in the document."])
+        }
+        let uuid = UUID().uuidString
+        let collection: CollectionBase
+        if type == 2 {
+            let smart = SmartAlbum(uuid: uuid, context: managedObjectContext)
+            smart.predicate = COFilterPredicate()
+            smart.smartCriteriaXML = ""
+            collection = smart
+        } else {
+            collection = CollectionBase(uuid: uuid, context: managedObjectContext)
+        }
+        let entity: Int
+        switch type {
+        case 2: entity = 5 // SmartCollection
+        case 3: entity = 7 // ProjectCollection
+        case 4: entity = 1 // Collection container
+        default: entity = 2 // AlbumCollection
+        }
+        let rowID = try DataCoreManager.shared.writer().createUserCollection(
+            uuid: uuid, name: name, entity: entity,
+            parentRowID: parent?.databaseRowID, criteriaXML: collection.smartCriteriaXML
+        )
+        collection.name = name
+        collection.collectionType = type
+        collection.databaseRowID = rowID
+        collection.isVariantBased = type == 1 || type == 2
+        collection.isComplete = true
+        if let parent {
+            collection.parent = parent
+            parent.children.append(collection)
+        } else {
+            arrangedUserAlbumCollections.append(collection)
+        }
         isDirty = true
+        return collection
+    }
+
+    @discardableResult
+    public func addUserAlbum(name: String, isSmart: Bool = false) throws -> CollectionBase {
+        try addUserCollection(name: name, type: isSmart ? 2 : 1)
     }
     
     public func removeUserAlbum(uuid: String) {

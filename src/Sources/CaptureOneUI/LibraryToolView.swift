@@ -1,5 +1,6 @@
 import SwiftUI
 import AppCoreShared
+import DataCore
 
 /// Reconstructed high-fidelity Library Tool (GAP-402).
 /// Matches Capture One 16.7.4 specifications for both Sessions and Catalogs.
@@ -148,7 +149,6 @@ public struct LibraryToolView: View {
                             editedName: $editedName,
                             dropActiveUUID: $dropActiveUUID,
                             editingSmartAlbum: $editingSmartAlbum,
-                            onRename: { commitRename(for: album) },
                             onDrop: handleDrop
                         )
                     }
@@ -159,28 +159,10 @@ public struct LibraryToolView: View {
     
     private var albumAddMenu: some View {
         Menu {
-            Button("New Album") { 
-                session.addUserAlbum(name: "New Album") 
-                if let new = session.arrangedUserAlbumCollections.last { startEditing(new.uuid, currentName: "New Album") }
-            }
-            Button("New Smart Album") { 
-                session.addUserAlbum(name: "New Smart Album", isSmart: true) 
-                if let new = session.arrangedUserAlbumCollections.last { startEditing(new.uuid, currentName: "New Smart Album") }
-            }
-            Button("New Group") {
-                let group = CollectionBase(uuid: UUID().uuidString, context: session.managedObjectContext)
-                group.name = "New Group"
-                group.collectionType = 4
-                session.arrangedUserAlbumCollections.append(group)
-                startEditing(group.uuid, currentName: "New Group")
-            }
-            Button("New Project") {
-                let project = CollectionBase(uuid: UUID().uuidString, context: session.managedObjectContext)
-                project.name = "New Project"
-                project.collectionType = 3
-                session.arrangedUserAlbumCollections.append(project)
-                startEditing(project.uuid, currentName: "New Project")
-            }
+            Button("New Album") { createCollection(type: 1, name: "New Album") }
+            Button("New Smart Album") { createCollection(type: 2, name: "New Smart Album") }
+            Button("New Group") { createCollection(type: 4, name: "New Group") }
+            Button("New Project") { createCollection(type: 3, name: "New Project") }
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: 10, weight: .bold))
@@ -311,7 +293,6 @@ public struct LibraryToolView: View {
                             editedName: $editedName,
                             dropActiveUUID: $dropActiveUUID,
                             editingSmartAlbum: $editingSmartAlbum,
-                            onRename: { commitRename(for: collection) },
                             onDrop: handleDrop
                         )
                     }
@@ -382,9 +363,27 @@ public struct LibraryToolView: View {
     }
     
     private func commitRename(for collection: CollectionBase) {
+        if collection.databaseRowID != nil {
+            do {
+                try DataCoreManager.shared.writer().updateCollectionName(uuid: collection.uuid, name: editedName)
+            } catch {
+                commands.notice = AppNotice(title: "Rename Failed", message: error.localizedDescription)
+                editingUUID = nil
+                return
+            }
+        }
         collection.name = editedName
         editingUUID = nil
         session.isDirty = true
+    }
+
+    private func createCollection(type: Int, name: String) {
+        do {
+            let collection = try session.addUserCollection(name: name, type: type)
+            startEditing(collection.uuid, currentName: name)
+        } catch {
+            commands.notice = AppNotice(title: "Create Collection Failed", message: error.localizedDescription)
+        }
     }
     
     private func handleDrop(providers: [NSItemProvider], targetAlbum: CollectionBase? = nil, targetFavorite: CollectionBase? = nil, targetFolderType: SessionFolderType? = nil, targetPath: String? = nil) -> Bool {
@@ -443,7 +442,6 @@ struct CollectionNodeView: View {
     @Binding var editedName: String
     @Binding var dropActiveUUID: String?
     @Binding var editingSmartAlbum: CollectionBase?
-    var onRename: () -> Void
     var onDrop: ([NSItemProvider], CollectionBase?, CollectionBase?, SessionFolderType?, String?) -> Bool
     var indentLevel: Int = 0
     
@@ -472,7 +470,7 @@ struct CollectionNodeView: View {
                     editedName: $editedName,
                     isTargeted: dropActiveUUID == collection.uuid,
                     indentLevel: indentLevel,
-                    onCommitRename: onRename
+                    onCommitRename: commitRename
                 )
                 .onTapGesture {
                     selectedUUID = collection.uuid
@@ -520,7 +518,6 @@ struct CollectionNodeView: View {
                         editedName: $editedName,
                         dropActiveUUID: $dropActiveUUID,
                         editingSmartAlbum: $editingSmartAlbum,
-                        onRename: { child.name = editedName; editingUUID = nil; session.isDirty = true },
                         onDrop: onDrop,
                         indentLevel: indentLevel + 1
                     )
@@ -545,13 +542,24 @@ struct CollectionNodeView: View {
     }
     
     private func addChild(type: Int, name: String) {
-        let child = CollectionBase(uuid: UUID().uuidString, context: session.managedObjectContext)
-        child.name = name
-        child.collectionType = type
-        child.parent = collection
-        collection.children.append(child)
-        isExpanded = true
-        session.isDirty = true
+        do {
+            _ = try session.addUserCollection(name: name, type: type, parent: collection)
+            isExpanded = true
+        } catch {
+            AppCommandCenter.shared.notice = AppNotice(title: "Create Collection Failed", message: error.localizedDescription)
+        }
+    }
+
+    private func commitRename() {
+        do {
+            try DataCoreManager.shared.writer().updateCollectionName(uuid: collection.uuid, name: editedName)
+            collection.name = editedName
+            editingUUID = nil
+            session.isDirty = true
+        } catch {
+            AppCommandCenter.shared.notice = AppNotice(title: "Rename Failed", message: error.localizedDescription)
+            editingUUID = nil
+        }
     }
 }
 
