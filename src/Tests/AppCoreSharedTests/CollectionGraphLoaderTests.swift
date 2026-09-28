@@ -195,9 +195,21 @@ final class CollectionGraphLoaderTests: XCTestCase {
             fileName: "photo.CR3", copyIntoCatalog: false
         )
         try writer.createVariant(uuid: "delete-variant", imagePK: imagePK)
-        XCTAssertTrue(try writer.addVariantToCollection(
-            variantUUID: "delete-variant", collectionUUID: album.uuid
-        ))
+        try writer.createVariant(uuid: "delete-variant-2", imagePK: imagePK)
+        let image = ImageBase(imageUUID: "delete-image", path: root.appendingPathComponent("photo.CR3").path,
+                              context: nil)
+        let first = VariantBase(variantUUID: "delete-variant", image: image, context: nil)
+        let second = VariantBase(variantUUID: "delete-variant-2", image: image, context: nil)
+        image.variants = [first, second]
+        try SessionFolderManager.shared.addToAlbum(variant: first, album: album)
+        try SessionFolderManager.shared.addToAlbum(variant: second, album: album)
+        XCTAssertEqual(album.itemCount, 1)
+        XCTAssertEqual(project.itemCount, 1)
+        let sibling = try session.addUserCollection(name: "Sibling", type: 1, parent: project)
+        try SessionFolderManager.shared.addToAlbum(variant: second, album: sibling)
+        try SessionFolderManager.shared.addToAlbum(variant: second, album: sibling)
+        XCTAssertEqual(sibling.itemCount, 1)
+        XCTAssertEqual(project.itemCount, 1)
         try session.removeUserAlbum(uuid: project.uuid)
         XCTAssertEqual(session.arrangedUserAlbumCollections.map(\.name), ["Group"])
         XCTAssertTrue(try DataCoreManager.shared.reader().fetchVariantCollectionRows().isEmpty)

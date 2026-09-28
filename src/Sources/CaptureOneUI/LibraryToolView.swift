@@ -416,8 +416,8 @@ public struct LibraryToolView: View {
             guard let variantUUID = uuid as? String else { return }
             
             DispatchQueue.main.async {
-                guard let image = commands.browser.dataSource.first(where: { $0.primaryVariant?.variantUUID == variantUUID }),
-                      let variant = image.primaryVariant else { return }
+                guard let variant = commands.browser.dataSource
+                    .flatMap(\.variants).first(where: { $0.variantUUID == variantUUID }) else { return }
                 
                 do {
                     if let album = targetAlbum {

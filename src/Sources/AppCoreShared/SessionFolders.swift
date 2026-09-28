@@ -115,15 +115,27 @@ public class SessionFolderManager {
             variantUUID: variant.variantUUID, collectionUUID: album.uuid
         )
         if inserted {
-            let imageUUID = variant.image?.imageUUID
-            let alreadyContainsImage = (imageUUID.map { album.memberImageUUIDs.contains($0) } ?? false)
-                || album.memberVariantUUIDs.contains(variant.variantUUID)
+            var hierarchy: [CollectionBase] = [album]
+            var parent = album.parent
+            while let current = parent {
+                hierarchy.append(current)
+                parent = current.parent
+            }
             album.memberVariantUUIDs.insert(variant.variantUUID)
-            if !alreadyContainsImage {
+            if let databaseURL = DataCoreManager.shared.documentURL,
+               let images = try? DatabaseImageLoader.loadImages(
+                   reader: DataCoreManager.shared.reader(), databaseURL: databaseURL,
+                   context: album.managedObjectContext
+               ) {
+                for collection in hierarchy {
+                    collection.itemCount = images.filter {
+                        !$0.isTrashed && CollectionGraphLoader.contains($0, in: collection)
+                    }.count
+                }
+            } else {
+                // The persistent link succeeded; retain a useful count if reloading fails.
                 album.itemCount += 1
             }
-            // TODO(original parity): refresh ancestor Project/Group counts after moving
-            // variants shared by multiple descendant albums.
         }
         print("[SessionFolders] Added variant \(variant.variantUUID) to album \(album.name ?? "")")
     }
