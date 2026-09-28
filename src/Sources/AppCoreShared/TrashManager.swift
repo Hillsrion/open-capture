@@ -49,6 +49,15 @@ public final class TrashManager {
         let files: [MovedFile]
     }
 
+    private struct TrashBatchSnapshot {
+        let image: ImageBase
+        let path: String
+        let wasTrashed: Bool
+        let variants: [VariantBase]
+        let readOnlyStates: [Bool]
+        let record: TrashRecord?
+    }
+
     public static let shared = TrashManager()
 
     private let fileManager: FileManager
@@ -84,8 +93,42 @@ public final class TrashManager {
 
     /// Moves variants to the catalog's virtual trash or session's physical Trash folder.
     public func moveToTrashThrowing(variants: [VariantBase], session: SessionBase) throws {
+        if !session.isCatalog && resolvedTrashFolder(for: session) == nil {
+            throw TrashError.missingTrashFolder
+        }
+        var seenImages = Set<String>()
+        var snapshots: [TrashBatchSnapshot] = []
+        for variant in variants {
+            guard let image = variant.image else { throw TrashError.missingImage(variant.variantUUID) }
+            guard seenImages.insert(image.imageUUID).inserted else { continue }
+            if !session.isCatalog {
+                let source = URL(fileURLWithPath: image.path).standardizedFileURL
+                guard fileManager.fileExists(atPath: source.path) else {
+                    throw TrashError.sourceDoesNotExist(source.path)
+                }
+            }
+            let imageVariants = variantsForImage(image, selected: variants)
+            snapshots.append(TrashBatchSnapshot(
+                image: image, path: image.path, wasTrashed: image.isTrashed,
+                variants: imageVariants, readOnlyStates: imageVariants.map(\.isReadOnly),
+                record: sessionRecord(for: image.imageUUID)
+            ))
+        }
+        guard !snapshots.isEmpty else { return }
+        let writer = DataCoreManager.shared.db == nil ? nil : DataCoreManager.shared.writer()
+        try writer?.requireIndependentTransaction()
+
         if session.isCatalog {
-            try moveCatalogVariantsToTrash(variants)
+            do {
+                if let writer {
+                    try writer.performTransaction { try moveCatalogVariantsToTrash(variants) }
+                } else {
+                    try moveCatalogVariantsToTrash(variants)
+                }
+            } catch {
+                for snapshot in snapshots { restoreModel(from: snapshot) }
+                throw error
+            }
             return
         }
 
@@ -94,16 +137,56 @@ public final class TrashManager {
         }
         try fileManager.createDirectory(at: trashFolder, withIntermediateDirectories: true)
 
-        var handledImages = Set<String>()
-        for variant in variants {
-            guard let image = variant.image else {
-                throw TrashError.missingImage(variant.variantUUID)
+        var completed: [TrashBatchSnapshot] = []
+        do {
+            let move = {
+                for snapshot in snapshots {
+                    try self.moveSessionImageToTrash(snapshot.image, trashFolder: trashFolder)
+                    self.mark(image: snapshot.image, variants: snapshot.variants, trashed: true)
+                    completed.append(snapshot)
+                }
             }
+            if let writer {
+                try writer.performTransaction(move)
+            } else {
+                try move()
+            }
+        } catch {
+            var rollbackFailure: Error?
+            for snapshot in completed.reversed() {
+                if snapshot.image.path != snapshot.path,
+                   let record = sessionRecord(for: snapshot.image.imageUUID) {
+                    do {
+                        try moveAtomically(record.files.reversed().map { ($0.trashedURL, $0.originalURL) })
+                    } catch let moveError {
+                        rollbackFailure = rollbackFailure ?? moveError
+                        continue
+                    }
+                }
+                restoreModel(from: snapshot)
+                sessionRecord(for: snapshot.image.imageUUID, set: snapshot.record)
+            }
+            for snapshot in snapshots where !completed.contains(where: { $0.image === snapshot.image }) {
+                // A failed filesystem rollback must keep the model pointing at the remaining file.
+                if fileManager.fileExists(atPath: snapshot.path) {
+                    restoreModel(from: snapshot)
+                }
+            }
+            if let rollbackFailure {
+                throw TrashError.fileOperationFailed(
+                    source: trashFolder.path, destination: snapshots.first?.path ?? "",
+                    description: "Trash failed: \(error.localizedDescription); rollback failed: \(rollbackFailure.localizedDescription)"
+                )
+            }
+            throw error
+        }
+    }
 
-            if handledImages.insert(image.imageUUID).inserted {
-                try moveSessionImageToTrash(image, trashFolder: trashFolder)
-            }
-            mark(image: image, variants: variantsForImage(image, selected: variants), trashed: true)
+    private func restoreModel(from snapshot: TrashBatchSnapshot) {
+        snapshot.image.path = snapshot.path
+        snapshot.image.isTrashed = snapshot.wasTrashed
+        for (variant, readOnly) in zip(snapshot.variants, snapshot.readOnlyStates) {
+            variant.isReadOnly = readOnly
         }
     }
 
@@ -415,10 +498,18 @@ public final class TrashManager {
             try persist(image: image)
             sessionRecord(for: image.imageUUID, set: TrashRecord(files: movedFiles))
         } catch {
-            try? moveAtomically(movedFiles.reversed().map { ($0.trashedURL, $0.originalURL) })
+            let persistenceError = error
+            do {
+                try moveAtomically(movedFiles.reversed().map { ($0.trashedURL, $0.originalURL) })
+            } catch let rollbackError {
+                throw TrashError.fileOperationFailed(
+                    source: destinationURL.path, destination: sourceURL.path,
+                    description: "Database update failed: \(persistenceError.localizedDescription); rollback failed: \(rollbackError.localizedDescription)"
+                )
+            }
             image.path = oldPath
             image.isTrashed = false
-            throw error
+            throw persistenceError
         }
     }
 
@@ -461,13 +552,20 @@ public final class TrashManager {
                 completed.append((source, destination))
             }
         } catch {
+            var rollbackFailure: Error?
             for pair in completed.reversed() {
-                try? fileManager.moveItem(at: pair.destination, to: pair.source)
+                do {
+                    try fileManager.moveItem(at: pair.destination, to: pair.source)
+                } catch let moveError {
+                    rollbackFailure = rollbackFailure ?? moveError
+                }
             }
             throw TrashError.fileOperationFailed(
                 source: current?.source.path ?? "",
                 destination: current?.destination.path ?? "",
-                description: error.localizedDescription
+                description: rollbackFailure.map {
+                    "\(error.localizedDescription); rollback failed: \($0.localizedDescription)"
+                } ?? error.localizedDescription
             )
         }
     }

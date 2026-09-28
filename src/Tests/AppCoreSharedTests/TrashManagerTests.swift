@@ -118,6 +118,110 @@ final class TrashManagerTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: image.path))
     }
 
+    func testSessionTrashBatchRollsBackFilesModelsAndDatabaseOnLaterFailure() throws {
+        let captureURL = rootURL.appendingPathComponent("Capture", isDirectory: true)
+        let trashURL = rootURL.appendingPathComponent("Trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: captureURL, withIntermediateDirectories: true)
+        let firstURL = captureURL.appendingPathComponent("first.nef")
+        let firstSidecar = captureURL.appendingPathComponent("first.xmp")
+        let secondURL = captureURL.appendingPathComponent("second.nef")
+        for url in [firstURL, firstSidecar, secondURL] { try writeFile(at: url) }
+        try DataCoreManager.shared.createDatabase(
+            at: rootURL.appendingPathComponent("Session.cosessiondb"), for: 0
+        )
+        let (firstImage, firstVariant) = makeVariant(path: firstURL.path)
+        let (secondImage, secondVariant) = makeVariant(path: secondURL.path)
+        _ = try DataCoreManager.shared.writer().registerImportedImage(
+            uuid: firstImage.imageUUID, path: firstURL.path,
+            fileName: firstURL.lastPathComponent, copyIntoCatalog: false
+        )
+
+        XCTAssertThrowsError(try TrashManager.shared.moveToTrashThrowing(
+            variants: [firstVariant, secondVariant],
+            session: makeSession(captureURL: captureURL, trashURL: trashURL)
+        ))
+        for url in [firstURL, firstSidecar, secondURL] {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), url.path)
+        }
+        XCTAssertEqual(firstImage.path, firstURL.path)
+        XCTAssertEqual(secondImage.path, secondURL.path)
+        XCTAssertFalse(firstImage.isTrashed)
+        XCTAssertFalse(secondImage.isTrashed)
+        XCTAssertFalse(firstVariant.isReadOnly)
+        XCTAssertFalse(secondVariant.isReadOnly)
+        XCTAssertEqual(try persistedTrashState(imageUUID: firstImage.imageUUID), 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: trashURL.appendingPathComponent("first.nef").path))
+    }
+
+    func testCatalogTrashBatchRollsBackEarlierImageOnLaterFailure() throws {
+        try DataCoreManager.shared.createDatabase(
+            at: rootURL.appendingPathComponent("Catalog.cocatalogdb"), for: 1
+        )
+        let (firstImage, firstVariant) = makeVariant(path: rootURL.appendingPathComponent("first.nef").path)
+        let (secondImage, secondVariant) = makeVariant(path: rootURL.appendingPathComponent("second.nef").path)
+        _ = try DataCoreManager.shared.writer().registerImportedImage(
+            uuid: firstImage.imageUUID, path: firstImage.path,
+            fileName: "first.nef", copyIntoCatalog: false
+        )
+        let session = SessionBase(documentUUID: UUID().uuidString, type: 1, context: nil)
+
+        XCTAssertThrowsError(try TrashManager.shared.moveToTrashThrowing(
+            variants: [firstVariant, secondVariant], session: session
+        ))
+        XCTAssertFalse(firstImage.isTrashed)
+        XCTAssertFalse(secondImage.isTrashed)
+        XCTAssertFalse(firstVariant.isReadOnly)
+        XCTAssertFalse(secondVariant.isReadOnly)
+        XCTAssertEqual(try persistedTrashState(imageUUID: firstImage.imageUUID), 0)
+    }
+
+    func testSessionTrashBatchRejectsAnOuterDatabaseTransaction() throws {
+        let captureURL = rootURL.appendingPathComponent("Capture", isDirectory: true)
+        let trashURL = rootURL.appendingPathComponent("Trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: captureURL, withIntermediateDirectories: true)
+        let sourceURL = captureURL.appendingPathComponent("transaction.nef")
+        try writeFile(at: sourceURL)
+        try DataCoreManager.shared.createDatabase(
+            at: rootURL.appendingPathComponent("Session.cosessiondb"), for: 0
+        )
+        let (image, variant) = makeVariant(path: sourceURL.path)
+        _ = try DataCoreManager.shared.writer().registerImportedImage(
+            uuid: image.imageUUID, path: sourceURL.path,
+            fileName: sourceURL.lastPathComponent, copyIntoCatalog: false
+        )
+        let session = makeSession(captureURL: captureURL, trashURL: trashURL)
+        try DataCoreManager.shared.writer().performTransaction {
+            XCTAssertThrowsError(try TrashManager.shared.moveToTrashThrowing(
+                variants: [variant], session: session
+            ))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sourceURL.path))
+        XCTAssertFalse(image.isTrashed)
+        XCTAssertEqual(try persistedTrashState(imageUUID: image.imageUUID), 0)
+    }
+
+    func testSessionTrashBatchAssignsDistinctNamesForSameFilename() throws {
+        let firstFolder = rootURL.appendingPathComponent("Capture", isDirectory: true)
+        let secondFolder = rootURL.appendingPathComponent("Selects", isDirectory: true)
+        let trashFolder = rootURL.appendingPathComponent("Trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: firstFolder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: secondFolder, withIntermediateDirectories: true)
+        let firstURL = firstFolder.appendingPathComponent("same.nef")
+        let secondURL = secondFolder.appendingPathComponent("same.nef")
+        try writeFile(at: firstURL)
+        try writeFile(at: secondURL)
+        let (firstImage, firstVariant) = makeVariant(path: firstURL.path)
+        let (secondImage, secondVariant) = makeVariant(path: secondURL.path)
+        let session = makeSession(captureURL: firstFolder, trashURL: trashFolder)
+
+        try TrashManager.shared.moveToTrashThrowing(variants: [firstVariant, secondVariant], session: session)
+
+        XCTAssertEqual(firstImage.path, trashFolder.appendingPathComponent("same.nef").path)
+        XCTAssertEqual(secondImage.path, trashFolder.appendingPathComponent("same 1.nef").path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: firstImage.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: secondImage.path))
+    }
+
     func testMoveFailureLeavesModelAndSourceUnchanged() throws {
         let missingURL = rootURL.appendingPathComponent("Capture/missing.arw")
         let trashURL = rootURL.appendingPathComponent("Trash", isDirectory: true)
