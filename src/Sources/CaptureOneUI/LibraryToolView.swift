@@ -132,7 +132,13 @@ public struct LibraryToolView: View {
             HStack(spacing: 0) {
                 albumAddMenu
                 toolHeaderButton(systemName: "minus") {
-                    if let uuid = selectedCollectionUUID { session.removeUserAlbum(uuid: uuid) }
+                    guard let uuid = selectedCollectionUUID else { return }
+                    do {
+                        try session.removeUserAlbum(uuid: uuid)
+                        selectedCollectionUUID = nil
+                    } catch {
+                        commands.notice = AppNotice(title: "Delete Collection Failed", message: error.localizedDescription)
+                    }
                 }
             }
         }) {
@@ -503,7 +509,16 @@ struct CollectionNodeView: View {
                     }
                     Button("Export as Catalog...") { }
                     Divider()
-                    Button("Delete", role: .destructive) { session.removeUserAlbum(uuid: collection.uuid) }
+                    Button("Delete", role: .destructive) {
+                        do {
+                            try session.removeUserAlbum(uuid: collection.uuid)
+                            if selectedUUID == collection.uuid { selectedUUID = nil }
+                        } catch {
+                            AppCommandCenter.shared.notice = AppNotice(
+                                title: "Delete Collection Failed", message: error.localizedDescription
+                            )
+                        }
+                    }
                 }
             }
             .padding(.leading, CGFloat(indentLevel * 12))

@@ -107,7 +107,8 @@ final class CollectionGraphLoaderTests: XCTestCase {
                 VALUES (2, 3, 'album-1', 'Album', 2);
             UPDATE ZDOCUMENTCONTENT SET ZROOTCOLLECTION = 1;
             """)
-        try writer.addVariantToCollection(variantUUID: "variant-1", collectionUUID: "album-1")
+        XCTAssertTrue(try writer.addVariantToCollection(variantUUID: "variant-1", collectionUUID: "album-1"))
+        XCTAssertFalse(try writer.addVariantToCollection(variantUUID: "variant-1", collectionUUID: "album-1"))
         let reader = DataCoreManager.shared.reader()
         let images = try DatabaseImageLoader.loadImages(reader: reader, databaseURL: databaseURL, context: nil)
         let graph = try CollectionGraphLoader.load(reader: reader, databaseURL: databaseURL,
@@ -157,5 +158,23 @@ final class CollectionGraphLoaderTests: XCTestCase {
         XCTAssertEqual(graph.albums[0].children.map(\.name), ["Renamed", "Smart"])
         XCTAssertTrue(graph.albums[0].children[1] is SmartAlbum)
         XCTAssertEqual((graph.albums[0].children[1] as? SmartAlbum)?.smartCriteriaXML, "")
+
+        let writer = DataCoreManager.shared.writer()
+        let imagePK = try writer.registerImportedImage(
+            uuid: "delete-image", path: root.appendingPathComponent("photo.CR3").path,
+            fileName: "photo.CR3", copyIntoCatalog: false
+        )
+        try writer.createVariant(uuid: "delete-variant", imagePK: imagePK)
+        XCTAssertTrue(try writer.addVariantToCollection(
+            variantUUID: "delete-variant", collectionUUID: album.uuid
+        ))
+        try session.removeUserAlbum(uuid: project.uuid)
+        XCTAssertEqual(session.arrangedUserAlbumCollections.map(\.name), ["Group"])
+        XCTAssertTrue(try DataCoreManager.shared.reader().fetchVariantCollectionRows().isEmpty)
+        XCTAssertEqual(try DataCoreManager.shared.reader().fetchCollectionRows().count, 2)
+        let rootUUID = try XCTUnwrap(try DataCoreManager.shared.reader().fetchCollectionRows()
+            .first { ($0["ZNAME"] as? String) == "root" }?["ZUUID"] as? String)
+        XCTAssertThrowsError(try writer.deleteUserCollection(uuid: rootUUID))
+        XCTAssertEqual(try DataCoreManager.shared.reader().fetchCollectionRows().count, 2)
     }
 }

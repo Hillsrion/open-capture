@@ -793,7 +793,8 @@ public class DatabaseWriter {
     }
 
     /// Links a variant to a collection (ZVARIANTINCOLLECTION).
-    public func addVariantToCollection(variantUUID: String, collectionUUID: String) throws {
+    @discardableResult
+    public func addVariantToCollection(variantUUID: String, collectionUUID: String) throws -> Bool {
         let query = """
             INSERT INTO ZVARIANTINCOLLECTION (Z_ENT, ZCOLLECTION, ZVARIANT)
             SELECT 48,
@@ -805,23 +806,14 @@ public class DatabaseWriter {
                 AND ZVARIANT = (SELECT Z_PK FROM ZVARIANT WHERE ZVARIANTUUID = ?)
             );
         """
-        var statement: OpaquePointer?
-        
-        guard let db = db else { throw NSError(domain: "DataCore", code: 3, userInfo: nil) }
-        
-        if sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_text(statement, 1, (collectionUUID as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(statement, 2, (variantUUID as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(statement, 3, (collectionUUID as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(statement, 4, (variantUUID as NSString).utf8String, -1, nil)
-            
-            if sqlite3_step(statement) != SQLITE_DONE {
-                let error = String(cString: sqlite3_errmsg(db))
-                sqlite3_finalize(statement)
-                throw NSError(domain: "DataCore", code: 12, userInfo: [NSLocalizedDescriptionKey: error])
-            }
-        }
-        sqlite3_finalize(statement)
+        let statement = try prepare(query, code: 12)
+        defer { sqlite3_finalize(statement) }
+        bindText(collectionUUID, to: statement, at: 1)
+        bindText(variantUUID, to: statement, at: 2)
+        bindText(collectionUUID, to: statement, at: 3)
+        bindText(variantUUID, to: statement, at: 4)
+        try executeDone(statement, code: 12)
+        return sqlite3_changes(try requireDatabase()) > 0
     }
 
     /// Creates a keyword, optionally nested below another keyword.
@@ -890,6 +882,66 @@ public class DatabaseWriter {
         guard sqlite3_changes(try requireDatabase()) == 1 else {
             throw NSError(domain: "DataCore", code: 25,
                           userInfo: [NSLocalizedDescriptionKey: "Collection not found in the open document."])
+        }
+    }
+
+    /// Removes a user collection, its descendants and membership rows atomically.
+    public func deleteUserCollection(uuid: String) throws {
+        try performTransaction {
+            let rootLookup = try prepare("SELECT ZROOTCOLLECTION FROM ZDOCUMENTCONTENT LIMIT 1;", code: 26)
+            let rootID: Int64 = sqlite3_step(rootLookup) == SQLITE_ROW
+                ? sqlite3_column_int64(rootLookup, 0) : 0
+            sqlite3_finalize(rootLookup)
+
+            let descendants = try prepare("""
+                WITH RECURSIVE subtree(id) AS (
+                    SELECT Z_PK FROM ZCOLLECTION WHERE ZUUID = ?
+                    UNION ALL
+                    SELECT child.Z_PK FROM ZCOLLECTION child JOIN subtree ON child.ZPARENT = subtree.id
+                ) SELECT id FROM subtree;
+                """, code: 26)
+            bindText(uuid, to: descendants, at: 1)
+            var ids: [Int64] = []
+            while sqlite3_step(descendants) == SQLITE_ROW {
+                ids.append(sqlite3_column_int64(descendants, 0))
+            }
+            sqlite3_finalize(descendants)
+            guard !ids.isEmpty else {
+                throw NSError(domain: "DataCore", code: 26,
+                              userInfo: [NSLocalizedDescriptionKey: "Collection not found in the open document."])
+            }
+
+            var protectedIDs: Set<Int64> = [rootID]
+            if rootID > 0 {
+                let system = try prepare("""
+                    SELECT ZCAPTURECOLLECTION, ZMOVETOCOLLECTION, ZPROCESSCOLLECTION, ZTRASHCOLLECTION
+                    FROM ZCOLLECTION WHERE Z_PK = ?;
+                    """, code: 26)
+                sqlite3_bind_int64(system, 1, rootID)
+                if sqlite3_step(system) == SQLITE_ROW {
+                    for index in 0..<4 where sqlite3_column_type(system, Int32(index)) != SQLITE_NULL {
+                        protectedIDs.insert(sqlite3_column_int64(system, Int32(index)))
+                    }
+                }
+                sqlite3_finalize(system)
+            }
+            guard protectedIDs.isDisjoint(with: ids) else {
+                throw NSError(domain: "DataCore", code: 26,
+                              userInfo: [NSLocalizedDescriptionKey: "System collections cannot be deleted."])
+            }
+
+            for id in ids.reversed() {
+                for table in ["ZIMAGEINCOLLECTION", "ZVARIANTINCOLLECTION"] {
+                    let unlink = try prepare("DELETE FROM \(table) WHERE ZCOLLECTION = ?;", code: 26)
+                    sqlite3_bind_int64(unlink, 1, id)
+                    defer { sqlite3_finalize(unlink) }
+                    try executeDone(unlink, code: 26)
+                }
+                let remove = try prepare("DELETE FROM ZCOLLECTION WHERE Z_PK = ?;", code: 26)
+                sqlite3_bind_int64(remove, 1, id)
+                defer { sqlite3_finalize(remove) }
+                try executeDone(remove, code: 26)
+            }
         }
     }
 

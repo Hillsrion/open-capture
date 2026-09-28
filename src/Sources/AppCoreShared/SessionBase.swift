@@ -128,9 +128,26 @@ public class SessionBase: BaseObject {
         try addUserCollection(name: name, type: isSmart ? 2 : 1)
     }
     
-    public func removeUserAlbum(uuid: String) {
-        arrangedUserAlbumCollections.removeAll(where: { $0.uuid == uuid })
+    public func removeUserAlbum(uuid: String) throws {
+        guard let collection = findUserCollection(uuid: uuid) else { return }
+        try DataCoreManager.shared.writer().deleteUserCollection(uuid: uuid)
+        if let parent = collection.parent {
+            parent.children.removeAll { $0.uuid == uuid }
+        } else {
+            arrangedUserAlbumCollections.removeAll { $0.uuid == uuid }
+        }
         isDirty = true
+    }
+
+    private func findUserCollection(uuid: String) -> CollectionBase? {
+        func search(_ collections: [CollectionBase]) -> CollectionBase? {
+            for collection in collections {
+                if collection.uuid == uuid { return collection }
+                if let child = search(collection.children) { return child }
+            }
+            return nil
+        }
+        return search(arrangedUserAlbumCollections)
     }
     
     public func addUserFavourite(path: String) {

@@ -111,11 +111,19 @@ public class SessionFolderManager {
     /// Adds a variant to a user album (GAP-402).
     public func addToAlbum(variant: VariantBase, album: CollectionBase) throws {
         let writer = DataCoreManager.shared.writer()
-        try writer.addVariantToCollection(variantUUID: variant.variantUUID, collectionUUID: album.uuid)
-        
-        // Update in-memory count
-        DispatchQueue.main.async {
-            album.itemCount += 1
+        let inserted = try writer.addVariantToCollection(
+            variantUUID: variant.variantUUID, collectionUUID: album.uuid
+        )
+        if inserted {
+            let imageUUID = variant.image?.imageUUID
+            let alreadyContainsImage = (imageUUID.map { album.memberImageUUIDs.contains($0) } ?? false)
+                || album.memberVariantUUIDs.contains(variant.variantUUID)
+            album.memberVariantUUIDs.insert(variant.variantUUID)
+            if !alreadyContainsImage {
+                album.itemCount += 1
+            }
+            // TODO(original parity): refresh ancestor Project/Group counts after moving
+            // variants shared by multiple descendant albums.
         }
         print("[SessionFolders] Added variant \(variant.variantUUID) to album \(album.name ?? "")")
     }
