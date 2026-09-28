@@ -183,7 +183,13 @@ public struct LibraryToolView: View {
             HStack(spacing: 0) {
                 toolHeaderButton(systemName: "plus") { addFavoriteFolder() }
                 toolHeaderButton(systemName: "minus") {
-                    if let uuid = selectedCollectionUUID { session.removeUserFavourite(uuid: uuid) }
+                    guard let uuid = selectedCollectionUUID else { return }
+                    do {
+                        try session.removeUserFavourite(uuid: uuid)
+                        selectedCollectionUUID = nil
+                    } catch {
+                        commands.notice = AppNotice(title: "Remove Favorite Failed", message: error.localizedDescription)
+                    }
                 }
             }
         }) {
@@ -232,7 +238,14 @@ public struct LibraryToolView: View {
                 Button("Set as Session Trash Folder") { SessionFolderManager.shared.setAsSystemFolder(url: url, type: .trash, in: session) }
                 Divider()
                 Button("Rename...") { startEditing(fav.uuid, currentName: fav.name ?? "") }
-                Button("Remove from Favorites") { session.removeUserFavourite(uuid: fav.uuid) }
+                Button("Remove from Favorites") {
+                    do {
+                        try session.removeUserFavourite(uuid: fav.uuid)
+                        if selectedCollectionUUID == fav.uuid { selectedCollectionUUID = nil }
+                    } catch {
+                        commands.notice = AppNotice(title: "Remove Favorite Failed", message: error.localizedDescription)
+                    }
+                }
                 Divider()
                 Button("Show in Finder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: path) }
             }
@@ -358,7 +371,11 @@ public struct LibraryToolView: View {
         panel.allowsMultipleSelection = false
         panel.begin { response in
             if response == .OK, let url = panel.url {
-                session.addUserFavourite(path: url.path)
+                do {
+                    try session.addUserFavourite(path: url.path)
+                } catch {
+                    commands.notice = AppNotice(title: "Add Favorite Failed", message: error.localizedDescription)
+                }
             }
         }
     }

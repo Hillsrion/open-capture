@@ -873,6 +873,30 @@ public class DatabaseWriter {
         }
     }
 
+    /// Stores a Session Favorite as C1's FolderCollection -> PathLocation link.
+    public func createFolderFavorite(uuid: String, name: String, path: String) throws -> Int64 {
+        try performTransaction {
+            let location = try prepare(
+                "INSERT INTO ZPATHLOCATION (ZRELATIVEPATH, ZISRELATIVE) VALUES (?, 0);", code: 27
+            )
+            defer { sqlite3_finalize(location) }
+            bindText(path, to: location, at: 1)
+            try executeDone(location, code: 27)
+            let locationID = sqlite3_last_insert_rowid(try requireDatabase())
+            let collectionID = try createUserCollection(
+                uuid: uuid, name: name, entity: 3, parentRowID: nil, criteriaXML: nil
+            )
+            let update = try prepare(
+                "UPDATE ZCOLLECTION SET ZFOLDERLOCATION = ? WHERE Z_PK = ?;", code: 27
+            )
+            defer { sqlite3_finalize(update) }
+            sqlite3_bind_int64(update, 1, locationID)
+            sqlite3_bind_int64(update, 2, collectionID)
+            try executeDone(update, code: 27)
+            return collectionID
+        }
+    }
+
     public func updateCollectionName(uuid: String, name: String) throws {
         let statement = try prepare("UPDATE ZCOLLECTION SET ZNAME = ? WHERE ZUUID = ?;", code: 25)
         defer { sqlite3_finalize(statement) }

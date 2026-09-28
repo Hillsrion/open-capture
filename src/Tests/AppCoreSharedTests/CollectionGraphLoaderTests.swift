@@ -176,5 +176,18 @@ final class CollectionGraphLoaderTests: XCTestCase {
             .first { ($0["ZNAME"] as? String) == "root" }?["ZUUID"] as? String)
         XCTAssertThrowsError(try writer.deleteUserCollection(uuid: rootUUID))
         XCTAssertEqual(try DataCoreManager.shared.reader().fetchCollectionRows().count, 2)
+
+        let favoritePath = root.appendingPathComponent("Favorites").path
+        try session.addUserFavourite(path: favoritePath)
+        let favorite = try XCTUnwrap(session.arrangedUserFavouriteCollections.first)
+        let refreshed = try CollectionGraphLoader.load(
+            reader: DataCoreManager.shared.reader(), databaseURL: databaseURL,
+            context: nil, images: []
+        )
+        XCTAssertEqual(refreshed.favorites.map(\.folderPath), [favoritePath])
+        XCTAssertEqual(refreshed.favorites.map(\.uuid), [favorite.uuid])
+        try session.removeUserFavourite(uuid: favorite.uuid)
+        XCTAssertTrue(session.arrangedUserFavouriteCollections.isEmpty)
+        XCTAssertEqual(try DataCoreManager.shared.reader().fetchCollectionRows().count, 2)
     }
 }

@@ -150,18 +150,28 @@ public class SessionBase: BaseObject {
         return search(arrangedUserAlbumCollections)
     }
     
-    public func addUserFavourite(path: String) {
-        // Avoid duplicates
-        if arrangedUserFavouriteCollections.contains(where: { $0.folderPath == path }) { return }
-        
-        let newFav = CollectionBase(uuid: UUID().uuidString, context: managedObjectContext)
-        newFav.name = (path as NSString).lastPathComponent
-        newFav.folderPath = path
+    public func addUserFavourite(path: String) throws {
+        let normalizedPath = URL(fileURLWithPath: path).standardizedFileURL.path
+        if arrangedUserFavouriteCollections.contains(where: { $0.folderPath == normalizedPath }) { return }
+        let uuid = UUID().uuidString
+        let name = (normalizedPath as NSString).lastPathComponent
+        let rowID = try DataCoreManager.shared.writer().createFolderFavorite(
+            uuid: uuid, name: name, path: normalizedPath
+        )
+        let newFav = CollectionBase(uuid: uuid, context: managedObjectContext)
+        newFav.name = name
+        newFav.folderPath = normalizedPath
+        newFav.collectionType = 0
+        newFav.databaseRowID = rowID
         arrangedUserFavouriteCollections.append(newFav)
         isDirty = true
     }
     
-    public func removeUserFavourite(uuid: String) {
+    public func removeUserFavourite(uuid: String) throws {
+        guard arrangedUserFavouriteCollections.contains(where: { $0.uuid == uuid }) else { return }
+        try DataCoreManager.shared.writer().deleteUserCollection(uuid: uuid)
+        // TODO(original parity): reclaim orphaned ZPATHLOCATION only after checking
+        // all image and system-folder references to that location.
         arrangedUserFavouriteCollections.removeAll(where: { $0.uuid == uuid })
         isDirty = true
     }
