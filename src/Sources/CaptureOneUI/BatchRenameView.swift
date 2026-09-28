@@ -4,9 +4,10 @@ import AppCoreShared
 /// Reconstructed Batch Rename Modal/Sidebar View (UI-204).
 /// Features "pill" token visualization and real-time preview.
 public struct BatchRenameView: View {
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject var controller: COBatchRenameController
+    @State private var renameError: String?
     
-    // Selection from Browser (Reconstructed placeholder)
     var selectedVariants: [VariantBase] = []
     
     public init(controller: COBatchRenameController, selectedVariants: [VariantBase] = []) {
@@ -80,7 +81,7 @@ public struct BatchRenameView: View {
                 List {
                     ForEach(0..<min(selectedVariants.count, 5), id: \.self) { index in
                         HStack {
-                            Text(selectedVariants[index].name ?? "Untitled")
+                            Text(selectedVariants[index].image?.displayName ?? "Untitled")
                                 .foregroundColor(.gray)
                             Image(systemName: "arrow.right")
                                 .font(.system(size: 10))
@@ -107,14 +108,20 @@ public struct BatchRenameView: View {
             HStack {
                 Spacer()
                 Button("Cancel") {
-                    // Dismiss logic
+                    dismiss()
                 }
                 .buttonStyle(.plain)
                 .padding(.trailing, 10)
                 
                 Button("Rename") {
-                    controller.execute(on: selectedVariants)
+                    do {
+                        try controller.execute(on: selectedVariants)
+                        dismiss()
+                    } catch {
+                        renameError = error.localizedDescription
+                    }
                 }
+                .disabled(selectedVariants.isEmpty)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 8)
                 .background(Color.blue)
@@ -131,6 +138,13 @@ public struct BatchRenameView: View {
         .onChange(of: controller.startCounter) { _ in controller.updatePreview(for: selectedVariants) }
         .onChange(of: controller.counterStep) { _ in controller.updatePreview(for: selectedVariants) }
         .onChange(of: controller.jobName) { _ in controller.updatePreview(for: selectedVariants) }
+        .alert("Batch Rename Failed", isPresented: Binding(
+            get: { renameError != nil }, set: { if !$0 { renameError = nil } }
+        )) {
+            Button("OK", role: .cancel) { renameError = nil }
+        } message: {
+            Text(renameError ?? "")
+        }
     }
 }
 

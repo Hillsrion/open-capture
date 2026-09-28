@@ -1,46 +1,118 @@
 import Foundation
 import Combine
 
-/// Reconstructed Batch Rename Controller (LOGIC-204).
-/// Manages state and execution for variant renaming.
-public class COBatchRenameController: ObservableObject {
-    @Published public var tokens: [CaptureNamingToken] = []
-    @Published public var startCounter: Int = 1
-    @Published public var counterStep: Int = 1
-    @Published public var jobName: String = ""
-    
-    // Preview
+/// Resolves a batch rename before changing originals, sidecars, and database rows.
+public final class COBatchRenameController: ObservableObject {
+    public enum RenameError: LocalizedError {
+        case missingImage
+        case emptyFindText
+        case duplicateDestination(String)
+        case destinationExists(String)
+        case invalidName(String)
+        case sourceMissing(String)
+        case rollbackFailed(original: Error, rollback: Error)
+
+        public var errorDescription: String? {
+            switch self {
+            case .missingImage: return "A selected variant has no image."
+            case .emptyFindText: return "Enter text to find before replacing names."
+            case .duplicateDestination(let name): return "More than one image would be named \(name)."
+            case .destinationExists(let path): return "A file already exists at \(path)."
+            case .invalidName(let name): return "Invalid image name: \(name)."
+            case .sourceMissing(let path): return "Image file not found: \(path)."
+            case .rollbackFailed(let original, let rollback):
+                return "Rename failed: \(original.localizedDescription). Rollback also failed: \(rollback.localizedDescription)."
+            }
+        }
+    }
+
+    @Published public var tokens: [CaptureNamingToken]
+    @Published public var startCounter = 1
+    @Published public var counterStep = 1
+    @Published public var jobName = ""
     @Published public var previewNames: [String] = []
-    
+
     public init() {
-        // Default format: [Image Name]_[Sequence ID]
-        self.tokens = CaptureNamingFormatter.parse(formatString: "[Image Name]_")
-        // Note: [Sequence ID] is not a standard token yet, handled specially in COTokenNamingManager
-        // For simplicity let's add a "Counter" token
-        self.tokens.append(CaptureNamingToken(name: "Counter", type: .counter))
+        tokens = CaptureNamingFormatter.parse(formatString: "[Image Name]_")
+        tokens.append(CaptureNamingToken(name: "Counter", type: .counter))
     }
-    
+
     public func updatePreview(for variants: [VariantBase]) {
-        var currentCounter = startCounter
-        previewNames = variants.map { variant in
-            let name = COTokenNamingManager.shared.resolve(tokens: tokens, variant: variant, counter: currentCounter, jobName: jobName)
-            currentCounter += counterStep
-            return name
+        previewNames = names(for: variants)
+    }
+
+    public func names(for variants: [VariantBase]) -> [String] {
+        variants.enumerated().map { index, variant in
+            COTokenNamingManager.shared.resolve(
+                tokens: tokens, variant: variant,
+                counter: startCounter + index * counterStep, jobName: jobName
+            )
         }
     }
-    
-    public func execute(on variants: [VariantBase]) {
-        var currentCounter = startCounter
-        for variant in variants {
-            let newName = COTokenNamingManager.shared.resolve(tokens: tokens, variant: variant, counter: currentCounter, jobName: jobName)
-            
-            // Apply the rename
-            CaptureNamingFormatter.renameVariant(variant, tokens: tokens, counter: currentCounter) // Existing logic
-            // Note: renaming file on disk might be handled elsewhere or we should call it
-            
-            currentCounter += counterStep
+
+    public func execute(on variants: [VariantBase]) throws {
+        try execute(on: variants, names: names(for: variants))
+    }
+
+    public func executeFindReplace(on variants: [VariantBase], find: String, replace: String) throws {
+        guard !find.isEmpty else { throw RenameError.emptyFindText }
+        let names = try variants.map { variant -> String in
+            guard let image = variant.image else { throw RenameError.missingImage }
+            return image.displayName.replacingOccurrences(of: find, with: replace)
         }
-        
-        print("[BatchRename] Processed \(variants.count) items.")
+        try execute(on: variants, names: names)
+    }
+
+    public func execute(on variants: [VariantBase], names: [String]) throws {
+        guard variants.count == names.count else { throw RenameError.invalidName("Batch size mismatch") }
+        var plan: [(image: ImageBase, oldName: String, oldPath: String, newName: String)] = []
+        var destinations = Set<String>()
+        var seenImages = Set<String>()
+        for (variant, rawName) in zip(variants, names) {
+            guard let image = variant.image else { throw RenameError.missingImage }
+            guard seenImages.insert(image.imageUUID).inserted else { continue }
+            let source = URL(fileURLWithPath: image.path).standardizedFileURL
+            guard FileManager.default.fileExists(atPath: source.path) else {
+                throw RenameError.sourceMissing(source.path)
+            }
+            let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let suffix = source.pathExtension.isEmpty ? "" : ".\(source.pathExtension)"
+            let name = !suffix.isEmpty && trimmed.lowercased().hasSuffix(suffix.lowercased())
+                ? String(trimmed.dropLast(suffix.count)) : trimmed
+            guard !name.isEmpty, name != ".", name != "..", !name.contains("/"),
+                  !name.contains("\\"), !name.contains("\0") else {
+                throw RenameError.invalidName(rawName)
+            }
+            var target = source.deletingLastPathComponent().appendingPathComponent(name)
+            if !source.pathExtension.isEmpty { target.appendPathExtension(source.pathExtension) }
+            let key = target.standardizedFileURL.path.lowercased()
+            guard destinations.insert(key).inserted else {
+                throw RenameError.duplicateDestination(target.lastPathComponent)
+            }
+            if target != source && FileManager.default.fileExists(atPath: target.path) {
+                throw RenameError.destinationExists(target.path)
+            }
+            plan.append((image, source.deletingPathExtension().lastPathComponent, source.path, name))
+        }
+
+        var completed: [(image: ImageBase, oldName: String)] = []
+        do {
+            for item in plan {
+                try item.image.renameFile(to: item.newName)
+                if item.image.path != item.oldPath {
+                    completed.append((item.image, item.oldName))
+                }
+            }
+        } catch {
+            for item in completed.reversed() {
+                do {
+                    try item.image.renameFile(to: item.oldName)
+                } catch let rollbackError {
+                    throw RenameError.rollbackFailed(original: error, rollback: rollbackError)
+                }
+            }
+            throw error
+        }
+        // TODO(original parity): Capture One groups the complete batch in one NSUndoManager transaction.
     }
 }

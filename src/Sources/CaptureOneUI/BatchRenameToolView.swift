@@ -12,7 +12,7 @@ public struct BatchRenameToolView: View {
     @State private var sequenceIncrement: Int = 1
     @State private var showSequenceSettings: Bool = false
     
-    @ObservedObject var batchQueue = BatchQueue() // Simplified
+    @ObservedObject private var commands = AppCommandCenter.shared
     
     public init() {}
     
@@ -56,10 +56,11 @@ public struct BatchRenameToolView: View {
                                 .background(Color.black.opacity(0.2))
                                 .overlay(Rectangle().stroke(Color.white.opacity(0.1), lineWidth: 0.5))
                             
-                            // Compact Token Button (Fidelity FIX)
-                            Button(action: {
-                                // Open Token Selector Modal
-                            }) {
+                            Menu {
+                                ForEach(["Image Name", "Sequence ID", "Counter", "Date", "Camera", "Job Name"], id: \.self) { token in
+                                    Button(token) { formatText += "[\(token)]" }
+                                }
+                            } label: {
                                 Text("...")
                                     .font(.system(size: 12, weight: .bold))
                                     .frame(width: 24, height: 21)
@@ -67,6 +68,7 @@ public struct BatchRenameToolView: View {
                                     .overlay(Rectangle().stroke(Color.white.opacity(0.1), lineWidth: 0.5))
                             }
                             .buttonStyle(.plain)
+                            // TODO(original parity): insert picked tokens at the text cursor, not only at the end.
                         }
                     }
                 } else {
@@ -98,17 +100,25 @@ public struct BatchRenameToolView: View {
                 }
                 
                 Button(action: {
-                    let tokens = CaptureNamingFormatter.parse(formatString: formatText)
-                    let browser = AppCommandCenter.shared.browser
-                    
-                    var currentCounter = sequenceID
-                    for image in browser.dataSource {
-                        if let variant = image.primaryVariant {
-                            CaptureNamingFormatter.renameVariant(variant, tokens: tokens, counter: currentCounter)
-                            currentCounter += sequenceIncrement
+                    let variants = commands.selectedVariantsForExport
+                    do {
+                        if method == 0 {
+                            let tokens = CaptureNamingFormatter.parse(formatString: formatText)
+                            let names = variants.enumerated().map { index, variant in
+                                COTokenNamingManager.shared.resolve(
+                                    tokens: tokens, variant: variant,
+                                    counter: sequenceID + index * sequenceIncrement
+                                )
+                            }
+                            try commands.batchRenameController.execute(on: variants, names: names)
+                        } else {
+                            try commands.batchRenameController.executeFindReplace(
+                                on: variants, find: findText, replace: replaceText
+                            )
                         }
+                    } catch {
+                        commands.notice = AppNotice(title: "Batch Rename Failed", message: error.localizedDescription)
                     }
-                    print("[BatchRename] Executed rename with method \(method) on \(browser.dataSource.count) items")
                 }) {
                     Text("Rename")
                         .font(.system(size: 11, weight: .bold))
@@ -119,6 +129,7 @@ public struct BatchRenameToolView: View {
                         .cornerRadius(4)
                 }
                 .buttonStyle(.plain)
+                .disabled(commands.selectedVariantsForExport.isEmpty)
                 .padding(.top, 4)
             }
             .padding(.vertical, 4)
@@ -138,11 +149,20 @@ public struct BatchRenameToolView: View {
     }
     
     private func generateSampleName() -> String {
+        if let variant = commands.selectedVariantsForExport.first, let image = variant.image {
+            if method == 0 {
+                let name = COTokenNamingManager.shared.resolve(
+                    format: formatText, variant: variant, counter: sequenceID
+                )
+                return name + "." + URL(fileURLWithPath: image.path).pathExtension
+            }
+            return image.displayName.replacingOccurrences(of: findText, with: replaceText)
+                + "." + URL(fileURLWithPath: image.path).pathExtension
+        }
         if method == 0 {
             var sample = formatText
             sample = sample.replacingOccurrences(of: "[Image Name]", with: "DSC0042")
-            // Use current sequenceID for preview
-            let sequenceStr = String(format: "%03d", sequenceID)
+            let sequenceStr = String(format: "%04d", sequenceID)
             sample = sample.replacingOccurrences(of: "[Sequence ID]", with: sequenceStr)
             return sample + ".ARW"
         } else {

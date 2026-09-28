@@ -64,13 +64,12 @@ public class CaptureNamingFormatter {
         return result.isEmpty ? "Untitled" : result
     }
     
-    public static func renameVariant(_ variant: VariantBase, tokens: [CaptureNamingToken], counter: Int) {
-        let newName = format(tokens: tokens, counter: counter)
-        print("[Naming] Renaming \(variant.variantUUID) to \(newName)")
-        if let mc = variant.mcVariant {
-            mc.setObject(newName, forKey: "ZNAME")
+    public static func renameVariant(_ variant: VariantBase, tokens: [CaptureNamingToken], counter: Int) throws {
+        guard let image = variant.image else {
+            throw COBatchRenameController.RenameError.missingImage
         }
-        variant.isModified = true
+        let name = COTokenNamingManager.shared.resolve(tokens: tokens, variant: variant, counter: counter)
+        try image.renameFile(to: name)
     }
     
     /// Parses a string with placeholders like "[Image Name]/[Job Name]_[Counter]" into tokens.
@@ -92,7 +91,7 @@ public class CaptureNamingFormatter {
                 switch currentToken {
                 case "Camera": type = .camera
                 case "Date": type = .date
-                case "Counter", "4 Digit Counter": type = .counter
+                case "Counter", "4 Digit Counter", "Sequence ID": type = .counter
                 case "Session Name": type = .sessionName
                 case "Image Name": type = .imageName
                 case "Job Name": type = .jobName

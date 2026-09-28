@@ -28,8 +28,7 @@ public class COTokenNamingManager {
             case .sessionName:
                 result += "CaptureSession" // Placeholder for real session name
             case .imageName:
-                // Use the existing name of the variant/image
-                result += variant.name ?? "Untitled"
+                result += variant.image?.displayName ?? "Untitled"
             case .jobName:
                 result += jobName.isEmpty ? "Job" : jobName
             case .recipeName:
@@ -41,12 +40,6 @@ public class COTokenNamingManager {
             case .customText:
                 result += token.name
             }
-        }
-        
-        // Handle the specific [Sequence ID] requested by the user if it's not handled by .counter
-        // If the user literally typed [Sequence ID] and it wasn't parsed as a token:
-        if result.contains("[Sequence ID]") {
-            result = result.replacingOccurrences(of: "[Sequence ID]", with: String(format: "%03d", counter))
         }
         
         return result
