@@ -75,6 +75,8 @@ public final class AppCommandCenter: ObservableObject {
     public var batchQueue: BatchQueue = BatchQueue()
     public var session: SessionBase?
     private weak var selectedCollection: CollectionBase?
+    private var selectedFolder: (url: URL, includeTrashed: Bool)?
+    private var selectedAllImagesIncludeTrash: Bool?
     /// Retained context for the current document — prevents premature deallocation
     private var documentContext: ObjectContext?
 
@@ -181,6 +183,8 @@ public final class AppCommandCenter: ObservableObject {
     ) {
         self.session = session
         selectedCollection = nil
+        selectedFolder = nil
+        selectedAllImagesIncludeTrash = nil
         self.recipeManager = recipeManager
         self.batchQueue = batchQueue
         documentImageCount = 0
@@ -296,6 +300,8 @@ public final class AppCommandCenter: ObservableObject {
     private func selectFolder(at url: URL, includeTrashed: Bool, persistedImages: [ImageBase]?) {
         guard let session else { return }
         selectedCollection = nil
+        selectedFolder = (url, includeTrashed)
+        selectedAllImagesIncludeTrash = nil
         print("[CommandCenter] Selecting folder: \(url.path)")
         
         let context = session.managedObjectContext ?? ObjectContext()
@@ -355,6 +361,8 @@ public final class AppCommandCenter: ObservableObject {
             }
             browser.dataSource = allImages.filter { CollectionGraphLoader.contains($0, in: collection) }
             selectedCollection = collection
+            selectedFolder = nil
+            selectedAllImagesIncludeTrash = nil
             adjustmentController.currentVariant = browser.dataSource.first?.primaryVariant
         } catch {
             notice = AppNotice(title: "Browser Error", message: error.localizedDescription)
@@ -365,6 +373,8 @@ public final class AppCommandCenter: ObservableObject {
         do {
             browser.dataSource = try loadPersistedImages().filter { $0.isTrashed == includeTrash }
             selectedCollection = nil
+            selectedFolder = nil
+            selectedAllImagesIncludeTrash = includeTrash
             adjustmentController.currentVariant = browser.dataSource.first?.primaryVariant
         } catch {
             notice = AppNotice(title: "Browser Error", message: error.localizedDescription)
@@ -392,6 +402,23 @@ public final class AppCommandCenter: ObservableObject {
             adjustmentController.currentVariant = retainedVariant ?? browser.dataSource.first?.primaryVariant
         } catch {
             notice = AppNotice(title: "Collection Refresh Failed", message: error.localizedDescription)
+        }
+    }
+
+    public func refreshBrowserAfterMove() {
+        let previousVariantUUID = adjustmentController.currentVariant?.variantUUID
+        refreshCollectionsFromDocument()
+        if let selectedFolder {
+            selectFolder(at: selectedFolder.url, includeTrashed: selectedFolder.includeTrashed,
+                         persistedImages: nil)
+        } else if let selectedCollection {
+            selectCollection(selectedCollection)
+        } else if let selectedAllImagesIncludeTrash {
+            selectAllDocumentImages(includeTrash: selectedAllImagesIncludeTrash)
+        }
+        if let retained = browser.dataSource.flatMap(\.variants)
+            .first(where: { $0.variantUUID == previousVariantUUID }) {
+            adjustmentController.currentVariant = retained
         }
     }
 

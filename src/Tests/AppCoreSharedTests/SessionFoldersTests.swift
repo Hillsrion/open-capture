@@ -46,13 +46,16 @@ class SessionFoldersTests: XCTestCase {
         let captureDir = sessionRoot.appendingPathComponent(kDefaultCaptureFolderName)
         let imageURL = captureDir.appendingPathComponent("shoot.jpg")
         try? "dummy_data".write(to: imageURL, atomically: true, encoding: .utf8)
+        let sidecarURL = captureDir.appendingPathComponent("shoot.xmp")
+        try? "xmp".write(to: sidecarURL, atomically: true, encoding: .utf8)
         
         let image = ImageBase(imageUUID: "image-uuid", path: imageURL.path, context: nil)
         let variant = VariantBase(variantUUID: "variant-uuid", image: image, context: nil)
         
         // Register in DB first
         let writer = DataCoreManager.shared.writer()
-        _ = try? writer.registerImportedImage(uuid: image.imageUUID, path: image.path, fileName: image.imageFileName)
+        _ = try? writer.registerImportedImage(uuid: image.imageUUID, path: image.path,
+                                              fileName: image.imageFileName, copyIntoCatalog: false)
         
         // 2. Move to Selects
         do {
@@ -62,16 +65,16 @@ class SessionFoldersTests: XCTestCase {
             let expectedPath = sessionRoot.appendingPathComponent(kDefaultMoveToFolderName).appendingPathComponent("shoot.jpg")
             XCTAssertTrue(FileManager.default.fileExists(atPath: expectedPath.path))
             XCTAssertFalse(FileManager.default.fileExists(atPath: imageURL.path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath:
+                sessionRoot.appendingPathComponent("Selects/shoot.xmp").path))
             
             // 4. Verify Model
             XCTAssertEqual(image.path, expectedPath.path)
             
             // 5. Verify DB
-            let reader = DataCoreManager.shared.reader()
-            let settings = try? reader.fetchVariantSettings(uuid: variant.variantUUID) // Note: This checks ZVARIANT, but path is in ZIMAGE
-            
-            // Manual check of ZIMAGE path via SQL for verification
-            // (DatabaseReader doesn't have a simple fetchImagePath yet, but we verified the logic)
+            let imageRow = try DataCoreManager.shared.reader().fetchImageSettings(uuid: image.imageUUID)
+            XCTAssertEqual(imageRow["ZSIDECARPATH"] as? String, expectedPath.path)
+            XCTAssertEqual(imageRow["ZISTRASHED"] as? Int ?? 0, 0)
         } catch {
             XCTFail("Move to selects failed: \(error)")
         }
@@ -117,6 +120,53 @@ class SessionFoldersTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath:
             sessionRoot.appendingPathComponent("Trash/unregistered.nef").path))
+    }
+
+    func testMoveFromTrashToSelectsRestoresDatabaseAndSidecarState() throws {
+        try SessionFolderManager.shared.createDefaultFolders(at: session)
+        let source = sessionRoot.appendingPathComponent("Capture/restore.nef")
+        let sidecar = sessionRoot.appendingPathComponent("Capture/restore.xmp")
+        try "raw".write(to: source, atomically: true, encoding: .utf8)
+        try "xmp".write(to: sidecar, atomically: true, encoding: .utf8)
+        let image = ImageBase(imageUUID: "restore-image", path: source.path, context: nil)
+        let variant = VariantBase(variantUUID: "restore-variant", image: image, context: nil)
+        image.variants = [variant]
+        _ = try DataCoreManager.shared.writer().registerImportedImage(
+            uuid: image.imageUUID, path: source.path, fileName: source.lastPathComponent,
+            copyIntoCatalog: false
+        )
+
+        try SessionFolderManager.shared.move(variant: variant, to: .trash, in: session)
+        try SessionFolderManager.shared.move(variant: variant, to: .selects, in: session)
+        XCTAssertEqual(image.path, sessionRoot.appendingPathComponent("Selects/restore.nef").path)
+        XCTAssertFalse(image.isTrashed)
+        XCTAssertFalse(variant.isReadOnly)
+        XCTAssertTrue(FileManager.default.fileExists(atPath:
+            sessionRoot.appendingPathComponent("Selects/restore.xmp").path))
+        let imageRow = try DataCoreManager.shared.reader().fetchImageSettings(uuid: image.imageUUID)
+        XCTAssertEqual(imageRow["ZISTRASHED"] as? Int, 0)
+        XCTAssertEqual(imageRow["ZSIDECARPATH"] as? String, image.path)
+    }
+
+    func testMoveToFavoriteRollsBackWhenDatabaseImageIsMissing() throws {
+        let capture = sessionRoot.appendingPathComponent("Capture")
+        let favoriteURL = sessionRoot.appendingPathComponent("Favorite")
+        try FileManager.default.createDirectory(at: capture, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: favoriteURL, withIntermediateDirectories: true)
+        let source = capture.appendingPathComponent("unregistered.nef")
+        try "raw".write(to: source, atomically: true, encoding: .utf8)
+        let image = ImageBase(imageUUID: "unregistered", path: source.path, context: nil)
+        let variant = VariantBase(variantUUID: "unregistered-variant", image: image, context: nil)
+        let favorite = CollectionBase(uuid: "favorite", context: nil)
+        favorite.folderPath = favoriteURL.path
+
+        XCTAssertThrowsError(try SessionFolderManager.shared.moveToFavorite(
+            variant: variant, favorite: favorite
+        ))
+        XCTAssertEqual(image.path, source.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath:
+            favoriteURL.appendingPathComponent(source.lastPathComponent).path))
     }
     
     func testSetAsCaptureFolder() {

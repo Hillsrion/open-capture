@@ -440,15 +440,18 @@ public struct LibraryToolView: View {
                         }
                     } else if let favorite = targetFavorite {
                         try SessionFolderManager.shared.moveToFavorite(variant: variant, favorite: favorite)
+                        commands.refreshBrowserAfterMove()
                     } else if let type = targetFolderType {
                         try SessionFolderManager.shared.move(variant: variant, to: type, in: session)
+                        commands.refreshBrowserAfterMove()
                     } else if let path = targetPath {
                         let favorite = CollectionBase(uuid: "temp", context: nil)
                         favorite.folderPath = path
                         try SessionFolderManager.shared.moveToFavorite(variant: variant, favorite: favorite)
+                        commands.refreshBrowserAfterMove()
                     }
                 } catch {
-                    print("[Library] Drop failed: \(error.localizedDescription)")
+                    commands.notice = AppNotice(title: "Move Failed", message: error.localizedDescription)
                 }
             }
         }

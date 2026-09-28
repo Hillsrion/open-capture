@@ -140,4 +140,42 @@ final class LibraryToolViewTests: XCTestCase {
         XCTAssertEqual(colorSmart.itemCount, 1)
         XCTAssertEqual(commands.browser.dataSource.first?.primaryVariant?.variantUUID, uuid)
     }
+
+    @MainActor
+    func testBrowserFolderAndCountsRefreshAfterSessionTrashMove() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("browser-trash-\(UUID().uuidString)", isDirectory: true)
+        let capture = root.appendingPathComponent("Capture", isDirectory: true)
+        try FileManager.default.createDirectory(at: capture, withIntermediateDirectories: true)
+        defer {
+            DataCoreManager.shared.closeDatabase()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let source = capture.appendingPathComponent("photo.nef")
+        try "raw".write(to: source, atomically: true, encoding: .utf8)
+        let databaseURL = root.appendingPathComponent("Session.cosessiondb")
+        try DataCoreManager.shared.createDatabase(at: databaseURL, for: 0)
+        let imagePK = try DataCoreManager.shared.writer().registerImportedImage(
+            uuid: "browser-trash-image", path: source.path,
+            fileName: source.lastPathComponent, copyIntoCatalog: false
+        )
+        try DataCoreManager.shared.writer().createVariant(uuid: "browser-trash-variant", imagePK: imagePK)
+        let session = SessionBase(dictionary: try DataCoreManager.shared.reader().fetchSessionInfo(),
+                                  context: ObjectContext())
+        session.rootFolder = root.path
+        let commands = AppCommandCenter.shared
+        commands.configure(session: session, recipeManager: OutputRecipeManager.shared,
+                           batchQueue: BatchQueue())
+        commands.selectSessionFolder(type: .capture)
+        XCTAssertEqual(commands.browser.dataSource.map(\.imageUUID), ["browser-trash-image"])
+        let variant = try XCTUnwrap(commands.browser.dataSource.first?.primaryVariant)
+
+        try SessionFolderManager.shared.move(variant: variant, to: .trash, in: session)
+        commands.refreshBrowserAfterMove()
+        XCTAssertTrue(commands.browser.dataSource.isEmpty)
+        XCTAssertEqual(commands.documentImageCount, 0)
+        XCTAssertEqual(commands.trashImageCount, 1)
+        commands.selectSessionFolder(type: .trash)
+        XCTAssertEqual(commands.browser.dataSource.map(\.imageUUID), ["browser-trash-image"])
+    }
 }

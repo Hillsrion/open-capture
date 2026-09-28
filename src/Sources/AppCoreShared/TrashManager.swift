@@ -107,6 +107,38 @@ public final class TrashManager {
         }
     }
 
+    /// Moves an image and adjacent Capture One sidecars to a regular session folder.
+    public func moveToFolderThrowing(variant: VariantBase, folder: URL) throws {
+        guard let image = variant.image else { throw TrashError.missingImage(variant.variantUUID) }
+        let sourceURL = URL(fileURLWithPath: image.path).standardizedFileURL
+        guard fileManager.fileExists(atPath: sourceURL.path) else {
+            throw TrashError.sourceDoesNotExist(sourceURL.path)
+        }
+        let destinationFolder = folder.standardizedFileURL
+        if sourceURL.deletingLastPathComponent() == destinationFolder { return }
+
+        let movedFiles = relocationPlan(for: sourceURL, to: destinationFolder)
+        try moveAtomically(movedFiles.map { ($0.originalURL, $0.trashedURL) })
+        let oldPath = image.path
+        let wasTrashed = image.isTrashed
+        let imageVariants = variantsForImage(image, selected: [variant])
+        let oldReadOnlyStates = imageVariants.map(\.isReadOnly)
+        image.path = movedFiles[0].trashedURL.path
+        mark(image: image, variants: imageVariants, trashed: false)
+        do {
+            try persist(image: image)
+            sessionRecord(for: image.imageUUID, set: nil)
+        } catch {
+            try? moveAtomically(movedFiles.reversed().map { ($0.trashedURL, $0.originalURL) })
+            image.path = oldPath
+            image.isTrashed = wasTrashed
+            for (imageVariant, wasReadOnly) in zip(imageVariants, oldReadOnlyStates) {
+                imageVariant.isReadOnly = wasReadOnly
+            }
+            throw error
+        }
+    }
+
     /// Compatibility entry point. Use ``deleteFromDiskThrowing(variants:)`` to observe failures.
     public func deleteFromDisk(variants: [VariantBase]) {
         do {
@@ -273,28 +305,8 @@ public final class TrashManager {
             return
         }
 
-        let companions = companionFiles(for: sourceURL)
-        let destinationURL = uniqueImageURL(
-            proposedURL: trashFolder.appendingPathComponent(sourceURL.lastPathComponent),
-            companions: companions.map {
-                MovedFile(originalURL: $0.url, trashedURL: $0.url, namingStyle: $0.style)
-            }
-        )
-        let movedFiles = [MovedFile(
-            originalURL: sourceURL,
-            trashedURL: destinationURL,
-            namingStyle: .primary
-        )] + companions.map { companion in
-            MovedFile(
-                originalURL: companion.url,
-                trashedURL: sidecarURL(
-                    for: destinationURL,
-                    extension: companion.url.pathExtension,
-                    style: companion.style
-                ),
-                namingStyle: companion.style
-            )
-        }
+        let movedFiles = relocationPlan(for: sourceURL, to: trashFolder)
+        let destinationURL = movedFiles[0].trashedURL
 
         try moveAtomically(movedFiles.map { ($0.originalURL, $0.trashedURL) })
 
@@ -309,6 +321,31 @@ public final class TrashManager {
             image.path = oldPath
             image.isTrashed = false
             throw error
+        }
+    }
+
+    private func relocationPlan(for sourceURL: URL, to folder: URL) -> [MovedFile] {
+        let companions = companionFiles(for: sourceURL)
+        let destinationURL = uniqueImageURL(
+            proposedURL: folder.appendingPathComponent(sourceURL.lastPathComponent),
+            companions: companions.map {
+                MovedFile(originalURL: $0.url, trashedURL: $0.url, namingStyle: $0.style)
+            }
+        )
+        return [MovedFile(
+            originalURL: sourceURL,
+            trashedURL: destinationURL,
+            namingStyle: .primary
+        )] + companions.map { companion in
+            MovedFile(
+                originalURL: companion.url,
+                trashedURL: sidecarURL(
+                    for: destinationURL,
+                    extension: companion.url.pathExtension,
+                    style: companion.style
+                ),
+                namingStyle: companion.style
+            )
         }
     }
 

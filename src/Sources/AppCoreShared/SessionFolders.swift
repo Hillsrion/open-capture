@@ -75,32 +75,11 @@ public class SessionFolderManager {
             try TrashManager.shared.moveToTrashThrowing(variants: [variant], session: session)
             return
         }
-        guard let image = variant.image else { return }
-        guard let targetFolder = resolvePath(for: type, in: session) else { return }
-        
-        let sourceURL = URL(fileURLWithPath: image.path)
-        let destinationURL = targetFolder.appendingPathComponent(sourceURL.lastPathComponent)
-        
-        // 1. Physical Move
-        if !FileManager.default.fileExists(atPath: targetFolder.path) {
-            try FileManager.default.createDirectory(at: targetFolder, withIntermediateDirectories: true)
+        guard let targetFolder = resolvePath(for: type, in: session) else {
+            throw NSError(domain: "AppCoreShared", code: 29,
+                          userInfo: [NSLocalizedDescriptionKey: "Session folder is not configured."])
         }
-        
-        if sourceURL != destinationURL {
-            try FileManager.default.moveItem(at: sourceURL, to: destinationURL)
-        }
-        
-        // 2. Update In-Memory Model
-        image.path = destinationURL.path
-        if type == .trash {
-            image.isTrashed = true
-        }
-        
-        // 3. Update Database
-        let writer = DataCoreManager.shared.writer()
-        try writer.updateImagePath(imageUUID: image.imageUUID, newPath: destinationURL.path)
-        
-        print("[SessionFolders] Moved \(sourceURL.lastPathComponent) to \(type)")
+        try TrashManager.shared.moveToFolderThrowing(variant: variant, folder: targetFolder)
     }
     
     /// Reconstructed logic for changing a system folder (e.g. "Set as Capture Folder").
@@ -199,23 +178,12 @@ public class SessionFolderManager {
 
     /// Physically move an image to a favorite folder.
     public func moveToFavorite(variant: VariantBase, favorite: CollectionBase) throws {
-        guard let image = variant.image, let targetPath = favorite.folderPath else { return }
-        let targetFolder = URL(fileURLWithPath: targetPath)
-        
-        let sourceURL = URL(fileURLWithPath: image.path)
-        let destinationURL = targetFolder.appendingPathComponent(sourceURL.lastPathComponent)
-        
-        if sourceURL != destinationURL {
-            try FileManager.default.moveItem(at: sourceURL, to: destinationURL)
-            
-            // Update models
-            image.path = destinationURL.path
-            
-            // Update database
-            let writer = DataCoreManager.shared.writer()
-            try writer.updateImagePath(imageUUID: image.imageUUID, newPath: destinationURL.path)
-            
-            print("[SessionFolders] Moved \(sourceURL.lastPathComponent) to favorite folder \(favorite.name ?? "")")
+        guard let targetPath = favorite.folderPath else {
+            throw NSError(domain: "AppCoreShared", code: 29,
+                          userInfo: [NSLocalizedDescriptionKey: "Favorite folder has no location."])
         }
+        try TrashManager.shared.moveToFolderThrowing(
+            variant: variant, folder: URL(fileURLWithPath: targetPath)
+        )
     }
 }
