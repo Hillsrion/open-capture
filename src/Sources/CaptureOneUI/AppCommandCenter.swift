@@ -104,7 +104,17 @@ public final class AppCommandCenter: ObservableObject {
                 self?.openCullingWindow()
             }
         }
-        importObservers = [assetObserver, completionObserver]
+        let persistenceObserver = NotificationCenter.default.addObserver(
+            forName: .COLayerPersistenceDidFail,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let message = notification.userInfo?["message"] as? String else { return }
+            MainActor.assumeIsolated {
+                self?.notice = AppNotice(title: "Layer Save Error", message: message)
+            }
+        }
+        importObservers = [assetObserver, completionObserver, persistenceObserver]
     }
 
     private func appendImportedAsset(_ asset: ImportedAsset) {
@@ -119,7 +129,9 @@ public final class AppCommandCenter: ObservableObject {
         image.mcImage = MCImage(dictionary: imageProperties)
 
         let variant = VariantBase(variantUUID: asset.variantUUID, image: image, context: context)
-        var properties = (try? DataCoreManager.shared.reader().fetchDefaultLayerSettings(uuid: asset.variantUUID)) ?? [:]
+        let defaultSettings = try? DataCoreManager.shared.reader().fetchDefaultLayerSettings(uuid: asset.variantUUID)
+        variant.hasLoadedPersistedLayers = defaultSettings?.isEmpty == false
+        var properties = defaultSettings ?? [:]
         let metadata = (try? DataCoreManager.shared.reader().fetchVariantMetadata(uuid: asset.variantUUID)) ?? [:]
         properties["ZRATING"] = metadata["ZBASIC_RATING"] ?? 0
         properties["ZCOLOR_TAG"] = metadata["ZCOLOR_TAG_INDEX"] ?? 0

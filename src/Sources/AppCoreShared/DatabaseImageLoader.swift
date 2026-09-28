@@ -49,6 +49,7 @@ public enum DatabaseImageLoader {
 
                 let defaultID = variantRow["ZDEFAULTLAYER"] as? Int ?? 0
                 let defaultProperties = layersByID[defaultID] ?? [:]
+                variant.hasLoadedPersistedLayers = defaultID > 0 && layersByID[defaultID] != nil
                 var properties = defaultProperties
                 let metadata = try reader.fetchVariantMetadata(uuid: uuid)
                 properties["ZRATING"] = metadata["ZBASIC_RATING"] ?? 0

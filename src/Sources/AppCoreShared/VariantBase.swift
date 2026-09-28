@@ -80,6 +80,8 @@ public class VariantBase: BaseObject, ColorGradingTarget, Identifiable {
     // MARK: - Layers (ENG-005)
     public var layers: [LayerBase] = []
     public var activeLayerIndex: Int = 0
+    /// Prevents a partially reconstructed runtime stack from deleting database layers.
+    public var hasLoadedPersistedLayers = false
     
     public var activeLayer: LayerBase? {
         guard activeLayerIndex < layers.count else { return nil }

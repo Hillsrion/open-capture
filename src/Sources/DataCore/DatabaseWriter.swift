@@ -1,6 +1,24 @@
 import Foundation
 import SQLite3
 
+public struct LocalLayerRecord {
+    public var rowID: Int64?
+    public var index: Int
+    public var name: String
+    public var opacity: Double
+    public var isVisible: Bool
+    public var maskUUID: String?
+
+    public init(rowID: Int64?, index: Int, name: String, opacity: Double, isVisible: Bool, maskUUID: String?) {
+        self.rowID = rowID
+        self.index = index
+        self.name = name
+        self.opacity = opacity
+        self.isVisible = isVisible
+        self.maskUUID = maskUUID
+    }
+}
+
 /// Reconstructed logic for writing to Capture One databases.
 /// Implements the 'Document Writer' pattern found in disassembly.
 public class DatabaseWriter {
@@ -117,7 +135,7 @@ public class DatabaseWriter {
         ]
         let metadataKeys = supportedImageKeys.filter { imageProperties[$0] != nil }
         let columns = [
-            "ZIMAGEUUID", "ZSIDECARPATH", "ZDISPLAYNAME", "ZIMAGEFILENAME",
+            "Z_ENT", "ZIMAGEUUID", "ZSIDECARPATH", "ZDISPLAYNAME", "ZIMAGEFILENAME",
             "ZRAWMETADATAMODIFICATIONDATE"
         ] + metadataKeys
         let placeholders = Array(repeating: "?", count: columns.count).joined(separator: ", ")
@@ -126,13 +144,14 @@ public class DatabaseWriter {
         let statement = try prepare(query, code: 5)
         defer { sqlite3_finalize(statement) }
 
-        bindText(uuid, to: statement, at: 1)
-        bindText(finalPath, to: statement, at: 2)
-        bindText(fileName, to: statement, at: 3)
+        sqlite3_bind_int(statement, 1, 12)
+        bindText(uuid, to: statement, at: 2)
+        bindText(finalPath, to: statement, at: 3)
         bindText(fileName, to: statement, at: 4)
-        sqlite3_bind_double(statement, 5, Date().timeIntervalSince1970)
+        bindText(fileName, to: statement, at: 5)
+        sqlite3_bind_double(statement, 6, Date().timeIntervalSince1970)
         for (offset, key) in metadataKeys.enumerated() {
-            bindValue(imageProperties[key], to: statement, at: Int32(offset + 6))
+            bindValue(imageProperties[key], to: statement, at: Int32(offset + 7))
         }
         try executeDone(statement, code: 5)
         return Int(sqlite3_last_insert_rowid(database))
@@ -152,7 +171,7 @@ public class DatabaseWriter {
     
     /// Reconstructed logic for creating a variant for an image.
     public func createVariant(uuid: String, imagePK: Int) throws {
-        let query = "INSERT INTO ZVARIANT (ZVARIANTUUID, ZIMAGE, ZISMODIFIED) VALUES (?, ?, ?);"
+        let query = "INSERT INTO ZVARIANT (Z_ENT, ZVARIANTUUID, ZIMAGE, ZISMODIFIED) VALUES (15, ?, ?, ?);"
         let database = try requireDatabase()
         let statement = try prepare(query, code: 6)
         bindText(uuid, to: statement, at: 1)
@@ -169,9 +188,9 @@ public class DatabaseWriter {
         
         // Create default + adjustment + combined settings layers to match the C1 schema expectations.
         // TODO: Capture One seeds layer presets and canvas sizes; we only create empty layers for now.
-        let defaultLayerPK = try createVariantLayer(variantPK: variantPK)
-        let adjustmentLayerPK = try createVariantLayer(variantPK: variantPK)
-        let combinedLayerPK = try createVariantLayer(variantPK: variantPK)
+        let defaultLayerPK = try createVariantLayer(variantPK: variantPK, entityType: 18)
+        let adjustmentLayerPK = try createVariantLayer(variantPK: variantPK, entityType: 17)
+        let combinedLayerPK = try createVariantLayer(variantPK: variantPK, entityType: 20)
         
         try updateVariantLayerLinks(
             variantPK: variantPK,
@@ -179,6 +198,102 @@ public class DatabaseWriter {
             adjustmentLayerPK: adjustmentLayerPK,
             combinedLayerPK: combinedLayerPK
         )
+    }
+
+    /// Reconciles only user-visible local layers; the three technical variant layers are immutable here.
+    /// Capture One 16.7 stores local opacity on a 0...100 scale and uses Z_ENT = 23.
+    public func synchronizeLocalLayers(variantUUID: String, layers: [LocalLayerRecord], isModified: Bool) throws -> [Int64] {
+        try performTransaction {
+            let database = try requireDatabase()
+            let variantQuery = "SELECT Z_PK, ZDEFAULTLAYER, ZADJUSTMENTLAYER, ZCOMBINEDSETTINGS FROM ZVARIANT WHERE ZVARIANTUUID = ? LIMIT 1;"
+            let variantStatement = try prepare(variantQuery, code: 25)
+            bindText(variantUUID, to: variantStatement, at: 1)
+            guard sqlite3_step(variantStatement) == SQLITE_ROW else {
+                sqlite3_finalize(variantStatement)
+                throw NSError(domain: "DataCore", code: 25,
+                              userInfo: [NSLocalizedDescriptionKey: "Variant \(variantUUID) is not in the active database."])
+            }
+            let variantID = sqlite3_column_int64(variantStatement, 0)
+            let internalIDs = Set((1...3).map { sqlite3_column_int64(variantStatement, Int32($0)) })
+            sqlite3_finalize(variantStatement)
+
+            let existingStatement = try prepare("SELECT Z_PK FROM ZVARIANTLAYER WHERE ZVARIANT = ?;", code: 25)
+            sqlite3_bind_int64(existingStatement, 1, variantID)
+            var existing = Set<Int64>()
+            while true {
+                let result = sqlite3_step(existingStatement)
+                if result == SQLITE_DONE { break }
+                guard result == SQLITE_ROW else {
+                    sqlite3_finalize(existingStatement)
+                    throw sqliteError(database: database, code: 25, operation: "read local layers")
+                }
+                let rowID = sqlite3_column_int64(existingStatement, 0)
+                if !internalIDs.contains(rowID) { existing.insert(rowID) }
+            }
+            sqlite3_finalize(existingStatement)
+
+            var retained = Set<Int64>()
+            var resolvedIDs: [Int64] = []
+            for layer in layers {
+                guard layer.opacity.isFinite else {
+                    throw NSError(domain: "DataCore", code: 25,
+                                  userInfo: [NSLocalizedDescriptionKey: "Layer opacity must be finite."])
+                }
+                let opacity = min(max(layer.opacity, 0), 1) * 100
+                let rowID: Int64
+                if let requestedID = layer.rowID, existing.contains(requestedID), !retained.contains(requestedID) {
+                    let statement = try prepare("""
+                        UPDATE ZVARIANTLAYER SET ZINDEX = ?, ZNAME = ?, ZOPACITY = ?, ZENABLED = ?, ZMASKUUID = ?
+                        WHERE Z_PK = ? AND ZVARIANT = ?;
+                        """, code: 25)
+                    sqlite3_bind_int64(statement, 1, sqlite3_int64(layer.index))
+                    bindText(layer.name, to: statement, at: 2)
+                    sqlite3_bind_double(statement, 3, opacity)
+                    sqlite3_bind_int(statement, 4, layer.isVisible ? 1 : 0)
+                    bindValue(layer.maskUUID, to: statement, at: 5)
+                    sqlite3_bind_int64(statement, 6, requestedID)
+                    sqlite3_bind_int64(statement, 7, variantID)
+                    defer { sqlite3_finalize(statement) }
+                    try executeDone(statement, code: 25)
+                    rowID = requestedID
+                } else {
+                    let statement = try prepare("""
+                        INSERT INTO ZVARIANTLAYER
+                            (Z_ENT, ZVARIANT, ZINDEX, ZNAME, ZOPACITY, ZENABLED, ZMASKUUID)
+                        VALUES (23, ?, ?, ?, ?, ?, ?);
+                        """, code: 25)
+                    sqlite3_bind_int64(statement, 1, variantID)
+                    sqlite3_bind_int64(statement, 2, sqlite3_int64(layer.index))
+                    bindText(layer.name, to: statement, at: 3)
+                    sqlite3_bind_double(statement, 4, opacity)
+                    sqlite3_bind_int(statement, 5, layer.isVisible ? 1 : 0)
+                    bindValue(layer.maskUUID, to: statement, at: 6)
+                    defer { sqlite3_finalize(statement) }
+                    try executeDone(statement, code: 25)
+                    rowID = sqlite3_last_insert_rowid(database)
+                }
+                retained.insert(rowID)
+                resolvedIDs.append(rowID)
+            }
+
+            let deleteStatement = try prepare("DELETE FROM ZVARIANTLAYER WHERE Z_PK = ? AND ZVARIANT = ?;", code: 25)
+            defer { sqlite3_finalize(deleteStatement) }
+            for rowID in existing.subtracting(retained) {
+                sqlite3_reset(deleteStatement)
+                sqlite3_clear_bindings(deleteStatement)
+                sqlite3_bind_int64(deleteStatement, 1, rowID)
+                sqlite3_bind_int64(deleteStatement, 2, variantID)
+                try executeDone(deleteStatement, code: 25)
+            }
+            // TODO(original parity): release orphaned mask assets only after undo history
+            // no longer references them; the database alone does not own their payload.
+            let modifiedStatement = try prepare("UPDATE ZVARIANT SET ZISMODIFIED = ? WHERE Z_PK = ?;", code: 25)
+            defer { sqlite3_finalize(modifiedStatement) }
+            sqlite3_bind_int(modifiedStatement, 1, isModified ? 1 : 0)
+            sqlite3_bind_int64(modifiedStatement, 2, variantID)
+            try executeDone(modifiedStatement, code: 25)
+            return resolvedIDs
+        }
     }
 
     /// Applies the adjustment vocabulary currently represented by the reconstructed layer schema.
@@ -532,11 +647,12 @@ public class DatabaseWriter {
         return nil
     }
     
-    private func createVariantLayer(variantPK: Int) throws -> Int {
+    private func createVariantLayer(variantPK: Int, entityType: Int32) throws -> Int {
         let database = try requireDatabase()
-        let insertQuery = "INSERT INTO ZVARIANTLAYER (ZVARIANT) VALUES (?);"
+        let insertQuery = "INSERT INTO ZVARIANTLAYER (Z_ENT, ZVARIANT) VALUES (?, ?);"
         let statement = try prepare(insertQuery, code: 14)
-        sqlite3_bind_int64(statement, 1, sqlite3_int64(variantPK))
+        sqlite3_bind_int(statement, 1, entityType)
+        sqlite3_bind_int64(statement, 2, sqlite3_int64(variantPK))
         do {
             try executeDone(statement, code: 14)
         } catch {
@@ -553,7 +669,7 @@ public class DatabaseWriter {
     
     private func createVariantMetadata(layerPK: Int) throws -> Int {
         let database = try requireDatabase()
-        let insertQuery = "INSERT INTO ZVARIANTMETADATA (ZLAYER, ZBASIC_RATING, ZCOLOR_TAG_INDEX) VALUES (?, 0, 0);"
+        let insertQuery = "INSERT INTO ZVARIANTMETADATA (Z_ENT, ZLAYER, ZBASIC_RATING, ZCOLOR_TAG_INDEX) VALUES (13, ?, 0, 0);"
         let statement = try prepare(insertQuery, code: 15)
         sqlite3_bind_int64(statement, 1, sqlite3_int64(layerPK))
         do {

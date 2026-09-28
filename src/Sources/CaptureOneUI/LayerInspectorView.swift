@@ -11,6 +11,7 @@ public struct LayerInspectorView: View {
     @State private var isCombineMasksPresented: Bool = false
     @State private var isLumaRangePresented: Bool = false
     @State private var maskOperation: MaskOperation?
+    @State private var opacityEditSnapshot: COVariantHistorySnapshot?
     
     public init(variant: VariantBase) {
         self.variant = variant
@@ -160,16 +161,24 @@ public struct LayerInspectorView: View {
                             
                             Slider(value: Binding(
                                 get: { Double(activeLayer.opacity) },
-                                set: { activeLayer.opacity = Float($0); variant.isModified = true }
+                                set: {
+                                    activeLayer.opacity = Float($0)
+                                    activeLayer.objectWillChange.send()
+                                    variant.isModified = true
+                                }
                             ), in: 0...1, onEditingChanged: { isEditing in
                                 if isEditing {
+                                    opacityEditSnapshot = COVariantHistorySnapshot(variant: variant)
                                     COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Change Layer Opacity")
                                 } else {
+                                    if let opacityEditSnapshot { synchronizeOrRestore(opacityEditSnapshot) }
                                     COUndoRedoManager.shared.endGrouping(for: variant)
+                                    opacityEditSnapshot = nil
                                 }
                             })
                             .accentColor(CaptureOneTheme.Colors.activeHighlight)
                             .frame(width: 60)
+                            .disabled(activeLayer.type == .background)
                         }
                     }
                 }
@@ -190,14 +199,13 @@ public struct LayerInspectorView: View {
     }
     
     private func addLayer() {
-        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Add Layer") {
+        performPersistedLayerEdit("Add Layer") {
             _ = COLayerManager.shared.createLayer(
                 for: variant,
                 name: "New Layer \(variant.layers.count)",
                 type: .adjustment
             )
         }
-        controller.refreshToolValues()
     }
     
     private func removeActiveLayer() {
@@ -208,27 +216,27 @@ public struct LayerInspectorView: View {
     private func removeLayer(_ layer: LayerBase) {
         guard layer.type != .background,
               let index = variant.layers.firstIndex(where: { $0.id == layer.id }) else { return }
-        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Delete Layer") {
+        performPersistedLayerEdit("Delete Layer") {
             variant.layers.remove(at: index)
             variant.activeLayerIndex = variant.layers.isEmpty
                 ? 0
                 : min(max(0, index - 1), variant.layers.count - 1)
             variant.isModified = true
         }
-        controller.refreshToolValues()
-        controller.notifyMaskUpdated()
     }
     
     private func clearMask(_ layer: LayerBase) {
-        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Clear Mask") {
+        performPersistedLayerEdit("Clear Mask") {
             layer.setMask(nil, preferredSize: nil)
+            layer.maskUUID = nil
             layer.objectWillChange.send()
             variant.isModified = true
         }
-        controller.notifyMaskUpdated()
     }
     
     private func fillMask(_ layer: LayerBase) {
+        // TODO(original parity): serialize newly painted/filled raster masks to
+        // the sidecar asset referenced by ZMASKUUID before treating this as durable.
         let count = maskSampleCount(for: layer)
         guard count > 0 else { return }
         COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Fill Mask") {
@@ -243,6 +251,7 @@ public struct LayerInspectorView: View {
     }
     
     private func invertMask(_ layer: LayerBase) {
+        // TODO(original parity): write the inverted raster mask sidecar on commit.
         guard let mask = layer.mask else { return }
         COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Invert Mask") {
             layer.setMask(mask.map { 1.0 - $0 }, preferredSize: layer.maskSize)
@@ -253,10 +262,32 @@ public struct LayerInspectorView: View {
     }
 
     private func toggleVisibility(_ layer: LayerBase) {
-        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Toggle Layer Visibility") {
+        performPersistedLayerEdit("Toggle Layer Visibility") {
             layer.isVisible.toggle()
             layer.objectWillChange.send()
             variant.isModified = true
+        }
+    }
+
+    private func performPersistedLayerEdit(_ actionName: String, _ edit: () -> Void) {
+        let previous = COVariantHistorySnapshot(variant: variant)
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: actionName) {
+            edit()
+            synchronizeOrRestore(previous)
+        }
+        controller.refreshToolValues()
+        controller.notifyMaskUpdated()
+    }
+
+    private func synchronizeOrRestore(_ previous: COVariantHistorySnapshot) {
+        do {
+            guard try LayerStackPersistence.synchronize(variant) else {
+                throw NSError(domain: "CaptureOneUI", code: 25,
+                              userInfo: [NSLocalizedDescriptionKey: "Import this image before editing its layers."])
+            }
+        } catch {
+            previous.apply(to: variant)
+            AppCommandCenter.shared.notice = AppNotice(title: "Layer Save Error", message: error.localizedDescription)
         }
     }
     

@@ -99,6 +99,17 @@ public final class COUndoRedoManager: ObservableObject {
 
     private func applyState(_ item: COHistoryItem, to variant: VariantBase) {
         item.snapshot.apply(to: variant)
+        do {
+            _ = try LayerStackPersistence.synchronize(variant)
+        } catch {
+            // TODO(original parity): roll back the in-memory history cursor together
+            // with the SQLite transaction if a database write fails.
+            NotificationCenter.default.post(
+                name: .COLayerPersistenceDidFail,
+                object: variant,
+                userInfo: ["message": error.localizedDescription]
+            )
+        }
         NotificationCenter.default.post(name: .COUndoRedoDidUpdate, object: variant)
     }
 
@@ -111,4 +122,5 @@ public final class COUndoRedoManager: ObservableObject {
 
 extension Notification.Name {
     public static let COUndoRedoDidUpdate = Notification.Name("COUndoRedoDidUpdate")
+    public static let COLayerPersistenceDidFail = Notification.Name("COLayerPersistenceDidFail")
 }

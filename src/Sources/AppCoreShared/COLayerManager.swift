@@ -10,6 +10,8 @@ public class COLayerManager {
     
     /// Creates and adds a new layer of the specified type to the variant.
     public func createLayer(for variant: VariantBase, name: String, type: LayerBase.LayerType) -> LayerBase {
+        // TODO(original parity): AI and brush callers also need to persist their
+        // generated raster masks; the Layers inspector commits this row separately.
         let layer = LayerBase(
             uuid: UUID().uuidString,
             name: name,

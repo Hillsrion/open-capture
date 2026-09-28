@@ -67,7 +67,7 @@ public struct COVariantHistorySnapshot {
         annotations = nil
     }
 
-    func apply(to variant: VariantBase) {
+    public func apply(to variant: VariantBase) {
         if variant.mcVariant == nil { variant.mcVariant = MCVariant(dictionary: [:]) }
         variant.mcVariant?.properties = properties
         variant.mcVariant?.layers = modelLayers.map { snapshot in

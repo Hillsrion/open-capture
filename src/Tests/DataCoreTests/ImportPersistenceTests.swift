@@ -44,6 +44,7 @@ final class ImportPersistenceTests: XCTestCase {
         )
 
         XCTAssertGreaterThan(imagePK, 0)
+        XCTAssertEqual(try scalarInt("SELECT Z_ENT FROM ZIMAGE WHERE Z_PK = \(imagePK);"), 12)
         let row = try querySingleRow(
             "SELECT ZIMAGEUUID, ZSIDECARPATH, ZDISPLAYNAME, ZIMAGEFILENAME, "
                 + "ZRAWMETADATAMODIFICATIONDATE, ZMULTISHOT_SEQUENCEID, ZMULTISHOT_TYPE, "
@@ -85,9 +86,12 @@ final class ImportPersistenceTests: XCTestCase {
         let layerPKs = [variant.int(at: 3), variant.int(at: 4), variant.int(at: 5)]
 
         XCTAssertGreaterThan(variantPK, 0)
+        XCTAssertEqual(try scalarInt("SELECT Z_ENT FROM ZVARIANT WHERE Z_PK = \(variantPK);"), 15)
         XCTAssertEqual(variant.int(at: 1), imagePK)
         XCTAssertEqual(variant.int(at: 2), 0)
         XCTAssertEqual(Set(layerPKs).count, 3)
+        XCTAssertEqual(try layerPKs.map { try scalarInt("SELECT Z_ENT FROM ZVARIANTLAYER WHERE Z_PK = \($0);") },
+                       [18, 17, 20])
         XCTAssertTrue(layerPKs.allSatisfy { $0 > 0 })
         XCTAssertEqual(try scalarInt("SELECT COUNT(*) FROM ZVARIANTLAYER WHERE ZVARIANT = \(variantPK);"), 3)
 
@@ -268,6 +272,20 @@ final class ImportPersistenceTests: XCTestCase {
         XCTAssertEqual(layer["ZSTYLEUUID"] as? String, "style-id")
         XCTAssertEqual(metadata["ZBASIC_RATING"] as? Int, 5)
         XCTAssertEqual(metadata["ZCOLOR_TAG_INDEX"] as? Int, 3)
+    }
+
+    func testLocalLayerSynchronizationRollsBackOnInvalidOpacity() throws {
+        let (writer, variantUUID) = try makeVariant()
+        let valid = LocalLayerRecord(rowID: nil, index: 0, name: "Valid", opacity: 0.5,
+                                     isVisible: true, maskUUID: nil)
+        let invalid = LocalLayerRecord(rowID: nil, index: 1, name: "Invalid", opacity: .nan,
+                                       isVisible: true, maskUUID: nil)
+
+        XCTAssertThrowsError(try writer.synchronizeLocalLayers(
+            variantUUID: variantUUID, layers: [valid, invalid], isModified: true
+        ))
+        XCTAssertEqual(try scalarInt("SELECT COUNT(*) FROM ZVARIANTLAYER;"), 3)
+        XCTAssertEqual(try scalarInt("SELECT ZISMODIFIED FROM ZVARIANT WHERE ZVARIANTUUID = '\(variantUUID)';"), 0)
     }
 
     private func makeVariant() throws -> (DatabaseWriter, String) {

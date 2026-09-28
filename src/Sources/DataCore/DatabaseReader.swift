@@ -142,6 +142,11 @@ public class DatabaseReader {
         try fetchRows(query: "SELECT * FROM ZVARIANT ORDER BY ZIMAGE, ZINDEX, Z_PK;")
     }
 
+    public func containsVariant(uuid: String) throws -> Bool {
+        !((try fetchDictionary(query: "SELECT Z_PK FROM ZVARIANT WHERE ZVARIANTUUID = ? LIMIT 1;",
+                               textParameter: uuid)).isEmpty)
+    }
+
     public func fetchVariantLayerRows() throws -> [[String: Any]] {
         try fetchRows(query: "SELECT * FROM ZVARIANTLAYER ORDER BY ZVARIANT, ZINDEX, Z_PK;")
     }
