@@ -59,40 +59,31 @@ public class ImageBase: BaseObject, ICImageMetadataProvider, SmartSelectionImage
     
     // MARK: - Methods
 
-    /// Physically rename the file on disk and update internal paths.
-    public func renameFile(to newName: String) {
-        guard !newName.isEmpty && newName != displayName else { return }
-
+    /// Renames the original, adjacent sidecars, database row, and model as one operation.
+    public func renameFile(to newName: String) throws {
         let oldURL = URL(fileURLWithPath: path)
-        let directory = oldURL.deletingLastPathComponent()
-        let extension_ = oldURL.pathExtension
-
-        let newFileName = extension_.isEmpty ? newName : "\(newName).\(extension_)"
-        let newURL = directory.appendingPathComponent(newFileName)
-
-        do {
-            try FileManager.default.moveItem(at: oldURL, to: newURL)
-
-            // Update properties
-            DispatchQueue.main.async {
-                self.path = newURL.path
-                self.displayName = newName
-                self.imageFileName = newFileName
-                self.cachedCaptureDate = nil
-                
-                NotificationCenter.default.post(name: .DCImageNameDidChange, object: nil, userInfo: [
-                    "uuid": self.imageUUID,
-                    "displayName": newName,
-                    "fileName": newFileName,
-                    "path": newURL.path
-                ])
-            }
-
-            print("[ImageBase] Successfully renamed \(oldURL.lastPathComponent) to \(newFileName)")
-
-        } catch {
-            print("[ImageBase] Error renaming file: \(error.localizedDescription)")
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let suffix = oldURL.pathExtension.isEmpty ? "" : ".\(oldURL.pathExtension)"
+        let baseName = !suffix.isEmpty && trimmed.lowercased().hasSuffix(suffix.lowercased())
+            ? String(trimmed.dropLast(suffix.count)) : trimmed
+        guard !baseName.isEmpty, baseName != ".", baseName != "..",
+              !baseName.contains("/"), !baseName.contains("\\"), !baseName.contains("\0") else {
+            throw NSError(domain: "AppCoreShared", code: 30,
+                          userInfo: [NSLocalizedDescriptionKey: "Enter a valid image name without path separators."])
         }
+        if baseName == displayName && oldURL.lastPathComponent == imageFileName { return }
+
+        let newURL = try TrashManager.shared.renameImageThrowing(self, baseName: baseName)
+        path = newURL.path
+        displayName = baseName
+        imageFileName = newURL.lastPathComponent
+        cachedCaptureDate = nil
+        NotificationCenter.default.post(name: .DCImageNameDidPersist, object: self, userInfo: [
+            "uuid": imageUUID,
+            "displayName": baseName,
+            "fileName": newURL.lastPathComponent,
+            "path": newURL.path
+        ])
     }
     
     // MARK: - State Flags

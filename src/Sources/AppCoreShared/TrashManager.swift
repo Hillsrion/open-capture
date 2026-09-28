@@ -139,6 +139,59 @@ public final class TrashManager {
         }
     }
 
+    /// Renames an original and its adjacent sidecars, committing the database row last.
+    public func renameImageThrowing(_ image: ImageBase, baseName: String) throws -> URL {
+        let sourceURL = URL(fileURLWithPath: image.path).standardizedFileURL
+        guard fileManager.fileExists(atPath: sourceURL.path) else {
+            throw TrashError.sourceDoesNotExist(sourceURL.path)
+        }
+        var destinationURL = sourceURL.deletingLastPathComponent().appendingPathComponent(baseName)
+        if !sourceURL.pathExtension.isEmpty {
+            destinationURL.appendPathExtension(sourceURL.pathExtension)
+        }
+        let companions = companionFiles(for: sourceURL)
+        let movedFiles = [MovedFile(originalURL: sourceURL, trashedURL: destinationURL,
+                                    namingStyle: .primary)] + companions.map { companion in
+            MovedFile(
+                originalURL: companion.url,
+                trashedURL: sidecarURL(for: destinationURL,
+                                       extension: companion.url.pathExtension, style: companion.style),
+                namingStyle: companion.style
+            )
+        }
+        let changesPath = destinationURL != sourceURL
+        if changesPath {
+            guard movedFiles.allSatisfy({ !fileManager.fileExists(atPath: $0.trashedURL.path) }) else {
+                throw TrashError.fileOperationFailed(
+                    source: sourceURL.path, destination: destinationURL.path,
+                    description: "The target filename or sidecar already exists."
+                )
+            }
+            try moveAtomically(movedFiles.map { ($0.originalURL, $0.trashedURL) })
+        }
+        do {
+            if DataCoreManager.shared.db != nil {
+                try DataCoreManager.shared.writer().updateImageName(
+                    uuid: image.imageUUID, displayName: baseName,
+                    fileName: destinationURL.lastPathComponent, path: destinationURL.path
+                )
+            }
+        } catch {
+            if changesPath {
+                do {
+                    try moveAtomically(movedFiles.reversed().map { ($0.trashedURL, $0.originalURL) })
+                } catch let rollbackError {
+                    throw TrashError.fileOperationFailed(
+                        source: destinationURL.path, destination: sourceURL.path,
+                        description: "Database update failed: \(error.localizedDescription); rollback failed: \(rollbackError.localizedDescription)"
+                    )
+                }
+            }
+            throw error
+        }
+        return destinationURL
+    }
+
     /// Compatibility entry point. Use ``deleteFromDiskThrowing(variants:)`` to observe failures.
     public func deleteFromDisk(variants: [VariantBase]) {
         do {

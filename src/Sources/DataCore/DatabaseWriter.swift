@@ -198,6 +198,10 @@ public class DatabaseWriter {
         bindText(path, to: statement, at: 3)
         bindText(uuid, to: statement, at: 4)
         try executeDone(statement, code: 11)
+        guard sqlite3_changes(try requireDatabase()) == 1 else {
+            throw NSError(domain: "DataCore", code: 11,
+                          userInfo: [NSLocalizedDescriptionKey: "Image not found in the open document."])
+        }
     }
     
     /// Reconstructed logic for creating a variant for an image.

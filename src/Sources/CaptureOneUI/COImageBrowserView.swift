@@ -149,6 +149,9 @@ public struct COImageBrowserView: View {
         .onReceive(NotificationCenter.default.publisher(for: .DCVariantMetadataDidChange)) { _ in
             refreshBrowserState()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .DCImageNameDidPersist)) { _ in
+            refreshBrowserState()
+        }
         .onChange(of: interactor.selectedVariants) { newSelection in
             commands.updateSelectedVariantsForExport(from: newSelection)
         }
@@ -594,7 +597,13 @@ struct COBrowserListView: View {
                         editingImageID = image.imageUUID
                     },
                     onCommitEditing: {
-                        image.renameFile(to: editedName)
+                        do {
+                            try image.renameFile(to: editedName)
+                        } catch {
+                            AppCommandCenter.shared.notice = AppNotice(
+                                title: "Rename Failed", message: error.localizedDescription
+                            )
+                        }
                         editingImageID = nil
                     }
                 )
@@ -833,6 +842,7 @@ public struct COImageBrowserCell: View {
             }
         }
         .onAppear { loadThumbnail() }
+        .onChange(of: image.path) { _ in loadThumbnail() }
         .contextMenu {
             Button("Rename") {
                 editedName = image.displayName
@@ -890,7 +900,13 @@ struct COImageBrowserCellFooter: View {
             HStack(spacing: 4) {
                 if isEditingName {
                     TextField("", text: $editedName, onCommit: {
-                        image.renameFile(to: editedName)
+                        do {
+                            try image.renameFile(to: editedName)
+                        } catch {
+                            AppCommandCenter.shared.notice = AppNotice(
+                                title: "Rename Failed", message: error.localizedDescription
+                            )
+                        }
                         isEditingName = false
                     })
                     .textFieldStyle(.plain)

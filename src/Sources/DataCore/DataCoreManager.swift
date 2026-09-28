@@ -49,26 +49,6 @@ public class DataCoreManager {
             }
         }
         
-        // Image Naming (Renaming file)
-        NotificationCenter.default.addObserver(forName: .DCImageNameDidChange, object: nil, queue: .main) { notification in
-            guard let userInfo = notification.userInfo,
-                  let uuid = userInfo["uuid"] as? String,
-                  let displayName = userInfo["displayName"] as? String,
-                  let fileName = userInfo["fileName"] as? String,
-                  let path = userInfo["path"] as? String else { return }
-            
-            do {
-                try self.writer().updateImageName(
-                    uuid: uuid,
-                    displayName: displayName,
-                    fileName: fileName,
-                    path: path
-                )
-                print("[DataCore] Persisted name change for image \(uuid)")
-            } catch {
-                print("[DataCore] Error persisting image name: \(error.localizedDescription)")
-            }
-        }
     }
     
     // MARK: - Document Management
@@ -225,5 +205,5 @@ extension Notification.Name {
     public static let DCVariantMetadataDidChange = Notification.Name("DCVariantMetadataDidChangeNotification")
     public static let DCVariantMetadataDidPersist = Notification.Name("DCVariantMetadataDidPersistNotification")
     public static let DCVariantIPTCMetadataDidChange = Notification.Name("DCVariantIPTCMetadataDidChangeNotification")
-    public static let DCImageNameDidChange = Notification.Name("DCImageNameDidChangeNotification")
+    public static let DCImageNameDidPersist = Notification.Name("DCImageNameDidPersistNotification")
 }
