@@ -187,6 +187,111 @@ final class TrashManagerTests: XCTestCase {
         }
     }
 
+    func testPermanentDeletePrunesDatabaseGraphAndSidecars() throws {
+        try DataCoreManager.shared.createDatabase(
+            at: rootURL.appendingPathComponent("Session.cosessiondb"), for: 0
+        )
+        let sourceURL = rootURL.appendingPathComponent("graph.nef")
+        let sidecarURL = rootURL.appendingPathComponent("graph.xmp")
+        try writeFile(at: sourceURL)
+        try writeFile(at: sidecarURL)
+        let (image, variant) = makeVariant(path: sourceURL.path)
+        image.variants = [variant]
+        let imageID = try DataCoreManager.shared.writer().registerImportedImage(
+            uuid: image.imageUUID, path: sourceURL.path,
+            fileName: sourceURL.lastPathComponent, copyIntoCatalog: false
+        )
+        try DataCoreManager.shared.writer().createVariant(uuid: variant.variantUUID, imagePK: imageID)
+        let variantID = try XCTUnwrap(DataCoreManager.shared.reader().fetchVariantRows().first?["Z_PK"] as? Int)
+        try DataCoreManager.shared.execute(query: """
+            INSERT INTO ZVARIANTLAYER (Z_ENT, Z_PK, ZVARIANT) VALUES (16, 101, \(variantID));
+            INSERT INTO ZVARIANTMETADATA (Z_ENT, Z_PK, ZLAYER) VALUES (17, 102, 101);
+            INSERT INTO ZIMAGEINCOLLECTION (Z_ENT, ZCOLLECTION, ZIMAGE) VALUES (1, 1, \(imageID));
+            INSERT INTO ZVARIANTINCOLLECTION (Z_ENT, ZCOLLECTION, ZVARIANT) VALUES (1, 1, \(variantID));
+            INSERT INTO ZSIDECAR (Z_ENT, ZIMAGE, ZPATH) VALUES (1, \(imageID), 'graph.xmp');
+            INSERT INTO ZMETADATA (Z_ENT, ZIMAGE, ZVARIANT) VALUES (1, \(imageID), \(variantID));
+            """)
+
+        try TrashManager.shared.deleteFromDiskThrowing(variants: [variant])
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sourceURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sidecarURL.path))
+        for table in ["ZIMAGE", "ZVARIANT", "ZVARIANTLAYER", "ZVARIANTMETADATA",
+                      "ZIMAGEINCOLLECTION", "ZVARIANTINCOLLECTION", "ZSIDECAR", "ZMETADATA"] {
+            XCTAssertEqual(DataCoreManager.shared.reader().countEntities(in: table), 0, table)
+        }
+    }
+
+    func testPermanentDeleteDatabaseFailureRestoresWholeBatch() throws {
+        try DataCoreManager.shared.createDatabase(
+            at: rootURL.appendingPathComponent("Session.cosessiondb"), for: 0
+        )
+        let firstURL = rootURL.appendingPathComponent("first.nef")
+        let secondURL = rootURL.appendingPathComponent("second.nef")
+        try writeFile(at: firstURL)
+        try writeFile(at: secondURL)
+        let (firstImage, firstVariant) = makeVariant(path: firstURL.path)
+        let (_, secondVariant) = makeVariant(path: secondURL.path)
+        _ = try DataCoreManager.shared.writer().registerImportedImage(
+            uuid: firstImage.imageUUID, path: firstURL.path,
+            fileName: firstURL.lastPathComponent, copyIntoCatalog: false
+        )
+
+        XCTAssertThrowsError(try TrashManager.shared.deleteFromDiskThrowing(
+            variants: [firstVariant, secondVariant]
+        ))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: firstURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: secondURL.path))
+        XCTAssertEqual(DataCoreManager.shared.reader().countEntities(in: "ZIMAGE"), 1)
+    }
+
+    func testPermanentDeleteRejectsAnOuterDatabaseTransaction() throws {
+        try DataCoreManager.shared.createDatabase(
+            at: rootURL.appendingPathComponent("Session.cosessiondb"), for: 0
+        )
+        let sourceURL = rootURL.appendingPathComponent("transaction.nef")
+        try writeFile(at: sourceURL)
+        let (image, variant) = makeVariant(path: sourceURL.path)
+        _ = try DataCoreManager.shared.writer().registerImportedImage(
+            uuid: image.imageUUID, path: sourceURL.path,
+            fileName: sourceURL.lastPathComponent, copyIntoCatalog: false
+        )
+        try DataCoreManager.shared.writer().performTransaction {
+            XCTAssertThrowsError(try TrashManager.shared.deleteFromDiskThrowing(variants: [variant]))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sourceURL.path))
+        XCTAssertEqual(DataCoreManager.shared.reader().countEntities(in: "ZIMAGE"), 1)
+    }
+
+    func testPermanentDeleteWorksOnOriginalSessionSchema() throws {
+        let sourceDB = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sarah - Outdoor field studio.cosessiondb")
+        let databaseURL = rootURL.appendingPathComponent("Original.cosessiondb")
+        try FileManager.default.copyItem(at: sourceDB, to: databaseURL)
+        try DataCoreManager.shared.openDatabase(at: databaseURL)
+        let variantRow = try XCTUnwrap(DataCoreManager.shared.reader().fetchVariantRows().first)
+        let imageID = try XCTUnwrap(variantRow["ZIMAGE"] as? Int)
+        let imageRow = try XCTUnwrap(DataCoreManager.shared.reader().fetchImageRows()
+            .first { ($0["Z_PK"] as? Int) == imageID })
+        let imageUUID = try XCTUnwrap(imageRow["ZIMAGEUUID"] as? String)
+        let variantUUID = try XCTUnwrap(variantRow["ZVARIANTUUID"] as? String)
+        let sourceURL = rootURL.appendingPathComponent("original.IIQ")
+        try writeFile(at: sourceURL)
+        try DataCoreManager.shared.writer().updateImagePath(imageUUID: imageUUID, newPath: sourceURL.path)
+        let image = ImageBase(imageUUID: imageUUID, path: sourceURL.path, context: nil)
+        let variant = VariantBase(variantUUID: variantUUID, image: image, context: nil)
+
+        try TrashManager.shared.deleteFromDiskThrowing(variants: [variant])
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sourceURL.path))
+        XCTAssertFalse(try DataCoreManager.shared.reader().fetchImageRows()
+            .contains { ($0["ZIMAGEUUID"] as? String) == imageUUID })
+        XCTAssertFalse(try DataCoreManager.shared.reader().fetchVariantRows()
+            .contains { ($0["ZVARIANTUUID"] as? String) == variantUUID })
+    }
+
     private func makeSession(captureURL: URL, trashURL: URL) -> SessionBase {
         let session = SessionBase(documentUUID: UUID().uuidString, type: 0, context: nil)
         session.rootFolder = rootURL.path

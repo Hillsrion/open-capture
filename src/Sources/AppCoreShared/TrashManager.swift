@@ -203,41 +203,86 @@ public final class TrashManager {
 
     /// Permanently removes originals and adjacent Capture One sidecars, then marks their models deleted.
     public func deleteFromDiskThrowing(variants: [VariantBase]) throws {
+        if DataCoreManager.shared.db != nil {
+            try DataCoreManager.shared.writer().requireIndependentTransaction()
+        }
+        var images: [ImageBase] = []
         var handledImages = Set<String>()
-
         for variant in variants {
             guard let image = variant.image else {
                 throw TrashError.missingImage(variant.variantUUID)
             }
-            guard handledImages.insert(image.imageUUID).inserted else {
-                variant.managedObjectContext?.addToDeleted(variant)
-                continue
-            }
-
+            guard handledImages.insert(image.imageUUID).inserted else { continue }
             let sourceURL = URL(fileURLWithPath: image.path).standardizedFileURL
             guard fileManager.fileExists(atPath: sourceURL.path) else {
                 throw TrashError.sourceDoesNotExist(sourceURL.path)
             }
-
-            let files = companionFiles(for: sourceURL).map(\.url) + [sourceURL]
-            for fileURL in files {
-                do {
-                    try fileManager.removeItem(at: fileURL)
-                } catch {
-                    throw TrashError.fileDeletionFailed(path: fileURL.path, description: error.localizedDescription)
-                }
-            }
-
-            sessionRecord(for: image.imageUUID, set: nil)
-            let context = image.managedObjectContext ?? variant.managedObjectContext
-            context?.addToDeleted(image)
-            context?.addToDeleted(variant)
+            images.append(image)
         }
 
-        // TODO(original parity): Capture One's POFileManager removes all document-managed
-        // auxiliary files (cache/proxy/settings/mask records) and its deletion controller
-        // prunes the complete collection/object graph. Only discoverable adjacent sidecars and
-        // the reconstructed ObjectContext lifecycle can be handled with the current model.
+        // Same-directory staging keeps originals recoverable until the database commit succeeds.
+        // TODO(original parity): recover interrupted staging directories when reopening a document.
+        var stagedFiles: [(source: URL, staged: URL)] = []
+        var stagingDirectories: [URL] = []
+        do {
+            for image in images {
+                let sourceURL = URL(fileURLWithPath: image.path).standardizedFileURL
+                let stagingDirectory = sourceURL.deletingLastPathComponent()
+                    .appendingPathComponent(".capture-one-delete-\(UUID().uuidString)", isDirectory: true)
+                try fileManager.createDirectory(at: stagingDirectory, withIntermediateDirectories: false)
+                stagingDirectories.append(stagingDirectory)
+                let files = companionFiles(for: sourceURL).map(\.url) + [sourceURL]
+                for fileURL in files {
+                    let stagedURL = stagingDirectory.appendingPathComponent(fileURL.lastPathComponent)
+                    try fileManager.moveItem(at: fileURL, to: stagedURL)
+                    stagedFiles.append((fileURL, stagedURL))
+                }
+            }
+            if DataCoreManager.shared.db != nil {
+                let writer = DataCoreManager.shared.writer()
+                try writer.performTransaction {
+                    for image in images { try writer.deleteImageGraph(uuid: image.imageUUID) }
+                }
+            }
+        } catch {
+            do {
+                for pair in stagedFiles.reversed() {
+                    try fileManager.moveItem(at: pair.staged, to: pair.source)
+                }
+                for directory in stagingDirectories.reversed() {
+                    try fileManager.removeItem(at: directory)
+                }
+            } catch let rollbackError {
+                throw TrashError.fileOperationFailed(
+                    source: stagedFiles.last?.staged.path ?? "", destination: stagedFiles.last?.source.path ?? "",
+                    description: "Deletion failed: \(error.localizedDescription); rollback failed: \(rollbackError.localizedDescription)"
+                )
+            }
+            throw error
+        }
+
+        for image in images {
+            sessionRecord(for: image.imageUUID, set: nil)
+            let relatedVariants = variantsForImage(image, selected: variants)
+            let context = image.managedObjectContext ?? relatedVariants.first?.managedObjectContext
+            context?.addToDeleted(image)
+            for variant in relatedVariants {
+                (variant.managedObjectContext ?? context)?.addToDeleted(variant)
+            }
+        }
+        for directory in stagingDirectories {
+            do {
+                try fileManager.removeItem(at: directory)
+            } catch {
+                throw TrashError.fileDeletionFailed(
+                    path: directory.path,
+                    description: "Database deletion succeeded, but staged files remain for recovery: \(error.localizedDescription)"
+                )
+            }
+        }
+
+        // TODO(original parity): POFileManager also removes proprietary cache/proxy/mask
+        // assets and opaque selected-variant archives. Those cannot yet be located safely.
     }
 
     /// Compatibility entry point. Use ``restoreThrowing(variant:session:)`` to observe failures.

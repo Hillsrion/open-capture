@@ -79,6 +79,14 @@ public class DatabaseWriter {
         }
     }
 
+    /// Filesystem-backed operations must own the commit boundary before removing staged files.
+    public func requireIndependentTransaction() throws {
+        guard sqlite3_get_autocommit(try requireDatabase()) != 0 else {
+            throw NSError(domain: "DataCore", code: 29,
+                          userInfo: [NSLocalizedDescriptionKey: "Cannot delete files inside an existing database transaction."])
+        }
+    }
+
     private func requireDatabase() throws -> OpaquePointer {
         guard let db else {
             throw NSError(domain: "DataCore", code: 3, userInfo: [NSLocalizedDescriptionKey: "No database is open."])
@@ -202,6 +210,69 @@ public class DatabaseWriter {
             throw NSError(domain: "DataCore", code: 11,
                           userInfo: [NSLocalizedDescriptionKey: "Image not found in the open document."])
         }
+    }
+
+    /// Deletes an image's persisted variant graph and collection memberships in one transaction.
+    /// The original session schema and our reconstructed schema have different auxiliary tables.
+    public func deleteImageGraph(uuid: String) throws {
+        try performTransaction {
+            let lookup = try prepare("SELECT Z_PK FROM ZIMAGE WHERE ZIMAGEUUID = ?;", code: 29)
+            bindText(uuid, to: lookup, at: 1)
+            let step = sqlite3_step(lookup)
+            let imageID = step == SQLITE_ROW ? sqlite3_column_int64(lookup, 0) : 0
+            sqlite3_finalize(lookup)
+            guard step == SQLITE_ROW else {
+                throw NSError(domain: "DataCore", code: 29,
+                              userInfo: [NSLocalizedDescriptionKey: "Image not found in the open document."])
+            }
+
+            let variantIDs = "SELECT Z_PK FROM ZVARIANT WHERE ZIMAGE = ?"
+            let layerIDs = "SELECT Z_PK FROM ZVARIANTLAYER WHERE ZVARIANT IN (\(variantIDs))"
+            let deletes: [(table: String, columns: [String], predicate: String)] = [
+                ("ZIMAGEINCOLLECTION", ["ZIMAGE"], "ZIMAGE = ?"),
+                ("ZIMAGEINCOLLECTIONPROPERTIES", ["ZIMAGE"], "ZIMAGE = ?"),
+                ("ZVARIANTINCOLLECTION", ["ZVARIANT"], "ZVARIANT IN (\(variantIDs))"),
+                ("ZPROCESSHISTORY", ["ZVARIANT"], "ZVARIANT IN (\(variantIDs))"),
+                ("ZMETADATA", ["ZIMAGE", "ZVARIANT"], "ZIMAGE = ? OR ZVARIANT IN (\(variantIDs))"),
+                ("ZVARIANTMETADATA", ["ZLAYER"], "ZLAYER IN (\(layerIDs))"),
+                ("ZVARIANTLAYER", ["ZVARIANT"], "ZVARIANT IN (\(variantIDs))"),
+                ("ZVARIANT", ["ZIMAGE"], "ZIMAGE = ?"),
+                ("ZSIDECAR", ["ZIMAGE"], "ZIMAGE = ?"),
+            ]
+            for item in deletes {
+                let available = try tableColumns(item.table)
+                guard Set(item.columns).isSubset(of: available) else { continue }
+                let statement = try prepare("DELETE FROM \(item.table) WHERE \(item.predicate);", code: 29)
+                defer { sqlite3_finalize(statement) }
+                // Every nested query in this fixed schema is scoped to the same image row.
+                for index in 1...Int32(item.predicate.filter { $0 == "?" }.count) {
+                    sqlite3_bind_int64(statement, index, imageID)
+                }
+                try executeDone(statement, code: 29)
+            }
+            let removeImage = try prepare("DELETE FROM ZIMAGE WHERE Z_PK = ?;", code: 29)
+            defer { sqlite3_finalize(removeImage) }
+            sqlite3_bind_int64(removeImage, 1, imageID)
+            try executeDone(removeImage, code: 29)
+            guard sqlite3_changes(try requireDatabase()) == 1 else {
+                throw NSError(domain: "DataCore", code: 29,
+                              userInfo: [NSLocalizedDescriptionKey: "Image could not be deleted."])
+            }
+            // TODO(original parity): ZSELECTEDVARIANTS and proprietary cache/mask assets
+            // require decoding their opaque archive formats before they can be pruned.
+        }
+    }
+
+    private func tableColumns(_ table: String) throws -> Set<String> {
+        let statement = try prepare("PRAGMA table_info(\(table));", code: 29)
+        defer { sqlite3_finalize(statement) }
+        var columns = Set<String>()
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let name = sqlite3_column_text(statement, 1) {
+                columns.insert(String(cString: name))
+            }
+        }
+        return columns
     }
     
     /// Reconstructed logic for creating a variant for an image.
