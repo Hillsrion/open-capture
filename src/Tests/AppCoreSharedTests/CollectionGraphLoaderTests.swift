@@ -33,6 +33,8 @@ final class CollectionGraphLoaderTests: XCTestCase {
         try DataCoreManager.shared.openDatabase(at: destination)
         let original = try XCTUnwrap(DataCoreManager.shared.reader().fetchCollectionRows()
             .first { ($0["ZNAME"] as? String) == "Cinq étoiles" })
+        XCTAssertEqual(original["ZSMARTCRITERIA"] as? String,
+                       CaptureOneSmartCriteriaParser.xml(from: COFilterPredicate(minRating: 5, maxRating: 5)))
         let uuid = try XCTUnwrap(original["ZUUID"] as? String)
         let xml = try XCTUnwrap(CaptureOneSmartCriteriaParser.xml(
             from: COFilterPredicate(colorTags: [2])
@@ -50,6 +52,34 @@ final class CollectionGraphLoaderTests: XCTestCase {
         XCTAssertThrowsError(try DataCoreManager.shared.writer().updateSmartAlbumCriteria(
             uuid: "missing", name: "Missing", criteriaXML: xml
         ))
+    }
+
+    func testOriginalSessionAcceptsCreatedCollectionsAndFavorites() throws {
+        let source = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sarah - Outdoor field studio.cosessiondb")
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("original-collections-\(UUID().uuidString).cosessiondb")
+        try FileManager.default.copyItem(at: source, to: destination)
+        defer {
+            DataCoreManager.shared.closeDatabase()
+            try? FileManager.default.removeItem(at: destination)
+        }
+        try DataCoreManager.shared.openDatabase(at: destination)
+        let info = try DataCoreManager.shared.reader().fetchSessionInfo()
+        let session = SessionBase(dictionary: info, context: nil)
+        let project = try session.addUserCollection(name: "New Project", type: 3)
+        let album = try session.addUserCollection(name: "New Album", type: 1, parent: project)
+        try session.addUserFavourite(path: destination.deletingLastPathComponent().path)
+        let favorite = try XCTUnwrap(session.arrangedUserFavouriteCollections.first)
+        let rows = try DataCoreManager.shared.reader().fetchCollectionRows()
+        XCTAssertEqual(rows.first { ($0["ZUUID"] as? String) == album.uuid }?["ZPARENT"] as? Int,
+                       Int(try XCTUnwrap(project.databaseRowID)))
+        XCTAssertNotNil(rows.first { ($0["ZUUID"] as? String) == favorite.uuid }?["ZFOLDERLOCATION"])
+        try session.removeUserAlbum(uuid: project.uuid)
+        try session.removeUserFavourite(uuid: favorite.uuid)
+        XCTAssertEqual(try DataCoreManager.shared.reader().fetchCollectionRows().count, 7)
     }
 
     func testOriginalSessionRestoresSmartCollectionsAndFolderLinks() throws {
