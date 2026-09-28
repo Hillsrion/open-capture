@@ -56,7 +56,11 @@ public class SessionFolderManager {
         }
         
         if let explicitPath = path {
-            return URL(fileURLWithPath: explicitPath)
+            if (explicitPath as NSString).isAbsolutePath {
+                return URL(fileURLWithPath: explicitPath).standardizedFileURL
+            }
+            guard let root = session.rootFolder else { return nil }
+            return URL(fileURLWithPath: root).appendingPathComponent(explicitPath).standardizedFileURL
         }
         
         guard let root = session.rootFolder else { return nil }
@@ -96,18 +100,65 @@ public class SessionFolderManager {
     }
     
     /// Reconstructed logic for changing a system folder (e.g. "Set as Capture Folder").
-    public func setAsSystemFolder(url: URL, type: SessionFolderType, in session: SessionBase) {
-        // TODO(original parity): persist the selected folder through the root
-        // Z*COLLECTION reference and its ZFOLDERLOCATION in original C1 sessions.
+    public func setAsSystemFolder(url: URL, type: SessionFolderType, in session: SessionBase) throws {
+        guard !session.isCatalog else {
+            throw NSError(domain: "AppCoreShared", code: 28,
+                          userInfo: [NSLocalizedDescriptionKey: "System folders are available only in sessions."])
+        }
+        let path = url.standardizedFileURL.path
+        if resolvePath(for: type, in: session)?.standardizedFileURL.path == path { return }
+        guard FileManager.default.fileExists(atPath: path) else {
+            throw NSError(domain: "AppCoreShared", code: 28,
+                          userInfo: [NSLocalizedDescriptionKey: "The selected folder does not exist."])
+        }
+        let newUUID = UUID().uuidString
+        let existingID = try existingFolderCollectionRowID(at: path)
+        let role: DCSystemFolderRole
         switch type {
-        case .capture: session.captureFolder = url.path
-        case .selects: session.selectsFolder = url.path
-        case .output: session.outputFolder = url.path
-        case .trash: session.trashFolder = url.path
+        case .capture: role = .capture
+        case .selects: role = .selects
+        case .output: role = .output
+        case .trash: role = .trash
+        }
+        let rowID = try DataCoreManager.shared.writer().setSystemFolder(
+            role: role, path: path, existingCollectionRowID: existingID,
+            newCollectionUUID: newUUID
+        )
+        if existingID == nil {
+            let favorite = CollectionBase(uuid: newUUID, context: session.managedObjectContext)
+            favorite.name = url.lastPathComponent
+            favorite.folderPath = path
+            favorite.databaseRowID = rowID
+            favorite.collectionType = 0
+            favorite.isComplete = true
+            session.arrangedUserFavouriteCollections.append(favorite)
+        }
+        switch type {
+        case .capture: session.captureFolder = path
+        case .selects: session.selectsFolder = path
+        case .output: session.outputFolder = path
+        case .trash: session.trashFolder = path
         }
         
         session.isDirty = true
-        print("[SessionFolders] \(type) folder set to: \(url.path)")
+        print("[SessionFolders] \(type) folder set to: \(path)")
+    }
+
+    private func existingFolderCollectionRowID(at path: String) throws -> Int64? {
+        let reader = DataCoreManager.shared.reader()
+        let root = DataCoreManager.shared.documentURL?.deletingLastPathComponent()
+        guard let root else { return nil }
+        let locations = Dictionary(uniqueKeysWithValues: try reader.fetchPathLocationRows().compactMap {
+            row -> (Int, String)? in
+            guard let id = row["Z_PK"] as? Int,
+                  let location = DatabaseImageLoader.resolveLocation(row, relativeTo: root) else { return nil }
+            return (id, location.standardizedFileURL.path)
+        })
+        return try reader.fetchCollectionRows().first { row in
+            guard [3, 4, 8, 36].contains(row["Z_ENT"] as? Int ?? -1),
+                  let locationID = row["ZFOLDERLOCATION"] as? Int else { return false }
+            return locations[locationID] == path
+        }.flatMap { ($0["Z_PK"] as? Int).map(Int64.init) }
     }
 
     /// Adds a variant to a user album (GAP-402).

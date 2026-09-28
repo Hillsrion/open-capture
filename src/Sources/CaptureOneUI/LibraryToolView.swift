@@ -232,10 +232,10 @@ public struct LibraryToolView: View {
         .contextMenu {
             if let path = fav.folderPath {
                 let url = URL(fileURLWithPath: path)
-                Button("Set as Capture Folder") { SessionFolderManager.shared.setAsSystemFolder(url: url, type: .capture, in: session) }
-                Button("Set as Selects Folder") { SessionFolderManager.shared.setAsSystemFolder(url: url, type: .selects, in: session) }
-                Button("Set as Output Folder") { SessionFolderManager.shared.setAsSystemFolder(url: url, type: .output, in: session) }
-                Button("Set as Session Trash Folder") { SessionFolderManager.shared.setAsSystemFolder(url: url, type: .trash, in: session) }
+                Button("Set as Capture Folder") { assignSystemFolder(url, type: .capture) }
+                Button("Set as Selects Folder") { assignSystemFolder(url, type: .selects) }
+                Button("Set as Output Folder") { assignSystemFolder(url, type: .output) }
+                Button("Set as Session Trash Folder") { assignSystemFolder(url, type: .trash) }
                 Divider()
                 Button("Rename...") { startEditing(fav.uuid, currentName: fav.name ?? "") }
                 Button("Remove from Favorites") {
@@ -410,6 +410,14 @@ public struct LibraryToolView: View {
             startEditing(collection.uuid, currentName: name)
         } catch {
             commands.notice = AppNotice(title: "Create Collection Failed", message: error.localizedDescription)
+        }
+    }
+
+    private func assignSystemFolder(_ url: URL, type: SessionFolderType) {
+        do {
+            try SessionFolderManager.shared.setAsSystemFolder(url: url, type: type, in: session)
+        } catch {
+            commands.notice = AppNotice(title: "System Folder Failed", message: error.localizedDescription)
         }
     }
     
@@ -645,10 +653,10 @@ struct SystemFolderNodeView: View {
                     Button("Export") { }
                     Divider()
                     let url = URL(fileURLWithPath: node.path)
-                    Button("Set as Capture Folder") { SessionFolderManager.shared.setAsSystemFolder(url: url, type: .capture, in: session) }
-                    Button("Set as Selects Folder") { SessionFolderManager.shared.setAsSystemFolder(url: url, type: .selects, in: session) }
-                    Button("Set as Output Folder") { SessionFolderManager.shared.setAsSystemFolder(url: url, type: .output, in: session) }
-                    Button("Set as Session Trash Folder") { SessionFolderManager.shared.setAsSystemFolder(url: url, type: .trash, in: session) }
+                    Button("Set as Capture Folder") { assignSystemFolder(url, type: .capture) }
+                    Button("Set as Selects Folder") { assignSystemFolder(url, type: .selects) }
+                    Button("Set as Output Folder") { assignSystemFolder(url, type: .output) }
+                    Button("Set as Session Trash Folder") { assignSystemFolder(url, type: .trash) }
                     Divider()
                     Button("Show in Finder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: node.path) }
                 }
@@ -671,6 +679,14 @@ struct SystemFolderNodeView: View {
                     .padding(.leading, CGFloat((indentLevel + 1) * 12 + 16))
                     .onAppear { node.loadChildren() }
             }
+        }
+    }
+
+    private func assignSystemFolder(_ url: URL, type: SessionFolderType) {
+        do {
+            try SessionFolderManager.shared.setAsSystemFolder(url: url, type: type, in: session)
+        } catch {
+            AppCommandCenter.shared.notice = AppNotice(title: "System Folder Failed", message: error.localizedDescription)
         }
     }
 }

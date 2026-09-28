@@ -279,7 +279,7 @@ public class DatabaseReader {
             ("ZOUTPUTFOLDER", "ZPROCESSCOLLECTION"),
             ("ZTRASHFOLDER", "ZTRASHCOLLECTION")
         ]
-        for (folderKey, collectionKey) in folderReferences where info[folderKey] == nil {
+        for (folderKey, collectionKey) in folderReferences {
             guard let collectionID = root[collectionKey] as? Int,
                   let locationID = collectionByID[collectionID]?["ZFOLDERLOCATION"] as? Int,
                   let location = locationByID[locationID] else { continue }

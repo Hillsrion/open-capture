@@ -66,6 +66,11 @@ public enum CollectionGraphLoader {
         var loaded: [Int: CollectionBase] = [:]
         let userRows = rows.filter { row in
             guard let id = row["Z_PK"] as? Int else { return false }
+            if [3, 4, 8, 36].contains(row["Z_ENT"] as? Int ?? -1) {
+                // Retired system folders remain as rows after root reassignment;
+                // only user-added folders belong in Session Favorites.
+                return (row["ZADDEDBYUSER"] as? Int) == 1
+            }
             return id != rootID && !systemIDs.contains(id)
         }.sorted { left, right in
             let lhs = left["ZCOLLECTIONINDEX"] as? Int ?? Int.max

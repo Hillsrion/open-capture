@@ -19,6 +19,37 @@ public struct LocalLayerRecord {
     }
 }
 
+public enum DCSystemFolderRole {
+    case capture, selects, output, trash
+
+    var collectionColumn: String {
+        switch self {
+        case .capture: return "ZCAPTURECOLLECTION"
+        case .selects: return "ZMOVETOCOLLECTION"
+        case .output: return "ZPROCESSCOLLECTION"
+        case .trash: return "ZTRASHCOLLECTION"
+        }
+    }
+
+    var destinationColumn: String {
+        switch self {
+        case .capture: return "ZCAPTUREDESTINATIONLOCATION"
+        case .selects: return "ZSELECTSDESTINATIONLOCATION"
+        case .output: return "ZPROCESSDESTINATIONLOCATION"
+        case .trash: return "ZTRASHDESTINATIONLOCATION"
+        }
+    }
+
+    var directPathColumn: String {
+        switch self {
+        case .capture: return "ZCAPTUREFOLDER"
+        case .selects: return "ZSELECTSFOLDER"
+        case .output: return "ZOUTPUTFOLDER"
+        case .trash: return "ZTRASHFOLDER"
+        }
+    }
+}
+
 /// Reconstructed logic for writing to Capture One databases.
 /// Implements the 'Document Writer' pattern found in disassembly.
 public class DatabaseWriter {
@@ -886,6 +917,76 @@ public class DatabaseWriter {
             try executeDone(update, code: 27)
             return collectionID
         }
+    }
+
+    /// Mirrors C1's root-to-FolderCollection relation; creates a saved folder when needed.
+    public func setSystemFolder(role: DCSystemFolderRole, path: String,
+                                existingCollectionRowID: Int64?, newCollectionUUID: String) throws -> Int64 {
+        try performTransaction {
+            let rootID = try ensureRootCollection()
+            let collectionID: Int64
+            if let existingCollectionRowID {
+                collectionID = existingCollectionRowID
+            } else {
+                collectionID = try createFolderFavorite(
+                    uuid: newCollectionUUID,
+                    name: (path as NSString).lastPathComponent,
+                    path: path
+                )
+            }
+            let rows = try DatabaseReader(database: requireDatabase()).fetchCollectionRows()
+            guard let root = rows.first(where: { Int64($0["Z_PK"] as? Int ?? 0) == rootID }),
+                  let folder = rows.first(where: { Int64($0["Z_PK"] as? Int ?? 0) == collectionID }),
+                  [3, 4, 8, 36].contains(folder["Z_ENT"] as? Int ?? -1),
+                  let newLocation = folder["ZFOLDERLOCATION"] as? Int else {
+                throw NSError(domain: "DataCore", code: 28,
+                              userInfo: [NSLocalizedDescriptionKey: "System folder collection or location is missing."])
+            }
+
+            let oldCollectionID = root[role.collectionColumn] as? Int
+            let oldLocation = rows.first { ($0["Z_PK"] as? Int) == oldCollectionID }?["ZFOLDERLOCATION"] as? Int
+            let followsOldFolder = oldLocation != nil && (root[role.destinationColumn] as? Int) == oldLocation
+            let updateRoot = try prepare(
+                "UPDATE ZCOLLECTION SET \(role.collectionColumn) = ? WHERE Z_PK = ?;", code: 28
+            )
+            defer { sqlite3_finalize(updateRoot) }
+            sqlite3_bind_int64(updateRoot, 1, collectionID)
+            sqlite3_bind_int64(updateRoot, 2, rootID)
+            try executeDone(updateRoot, code: 28)
+
+            if followsOldFolder, root.keys.contains(role.destinationColumn) {
+                let destination = try prepare(
+                    "UPDATE ZCOLLECTION SET \(role.destinationColumn) = ? WHERE Z_PK = ?;", code: 28
+                )
+                defer { sqlite3_finalize(destination) }
+                sqlite3_bind_int(destination, 1, Int32(newLocation))
+                sqlite3_bind_int64(destination, 2, rootID)
+                try executeDone(destination, code: 28)
+            }
+
+            let documentColumns = try documentColumnNames()
+            if documentColumns.contains(role.directPathColumn) {
+                let direct = try prepare(
+                    "UPDATE ZDOCUMENTCONTENT SET \(role.directPathColumn) = ?;", code: 28
+                )
+                defer { sqlite3_finalize(direct) }
+                bindText(path, to: direct, at: 1)
+                try executeDone(direct, code: 28)
+            }
+            return collectionID
+        }
+    }
+
+    private func documentColumnNames() throws -> Set<String> {
+        let statement = try prepare("PRAGMA table_info(ZDOCUMENTCONTENT);", code: 28)
+        defer { sqlite3_finalize(statement) }
+        var names: Set<String> = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let name = sqlite3_column_text(statement, 1) {
+                names.insert(String(cString: name))
+            }
+        }
+        return names
     }
 
     public func updateCollectionName(uuid: String, name: String) throws {

@@ -16,8 +16,7 @@ class SessionFoldersTests: XCTestCase {
         try? FileManager.default.createDirectory(at: sessionRoot, withIntermediateDirectories: true)
         
         dbURL = sessionRoot.appendingPathComponent("test_session.cosessiondb")
-        try? DataCoreManager.shared.openDatabase(at: dbURL)
-        try? DataCoreManager.shared.execute(query: DatabaseSchema.createTablesQuery)
+        try? DataCoreManager.shared.createDatabase(at: dbURL, for: 0)
         
         session = SessionBase(documentUUID: UUID().uuidString, type: 0, context: ObjectContext())
         session.rootFolder = sessionRoot.path
@@ -82,12 +81,77 @@ class SessionFoldersTests: XCTestCase {
         let newCaptureURL = sessionRoot.appendingPathComponent("CustomCapture")
         try? FileManager.default.createDirectory(at: newCaptureURL, withIntermediateDirectories: true)
         
-        SessionFolderManager.shared.setAsSystemFolder(url: newCaptureURL, type: .capture, in: session)
+        XCTAssertNoThrow(try SessionFolderManager.shared.setAsSystemFolder(
+            url: newCaptureURL, type: .capture, in: session
+        ))
         
         XCTAssertEqual(session.captureFolder, newCaptureURL.path)
         XCTAssertTrue(session.isDirty)
         
         let resolved = SessionFolderManager.shared.resolvePath(for: .capture, in: session)
         XCTAssertEqual(resolved?.path, newCaptureURL.path)
+        let info = try? DataCoreManager.shared.reader().fetchSessionInfo()
+        XCTAssertEqual(info?["ZCAPTUREFOLDER"] as? String, newCaptureURL.path)
+        XCTAssertEqual(session.arrangedUserFavouriteCollections.first?.folderPath, newCaptureURL.path)
+    }
+
+    func testReusingSavedFavoriteDoesNotCreateAnotherFolderCollection() throws {
+        let folder = sessionRoot.appendingPathComponent("Favorite")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try session.addUserFavourite(path: folder.path)
+        let favorite = try XCTUnwrap(session.arrangedUserFavouriteCollections.first)
+        let before = try DataCoreManager.shared.reader().fetchCollectionRows().count
+        try SessionFolderManager.shared.setAsSystemFolder(url: folder, type: .output, in: session)
+        XCTAssertEqual(try DataCoreManager.shared.reader().fetchCollectionRows().count, before)
+        let rootID = try XCTUnwrap(DataCoreManager.shared.reader().fetchSessionInfo()["ZROOTCOLLECTION"] as? Int)
+        let root = try XCTUnwrap(DataCoreManager.shared.reader().fetchCollectionRows()
+            .first { ($0["Z_PK"] as? Int) == rootID })
+        XCTAssertEqual(root["ZPROCESSCOLLECTION"] as? Int, Int(try XCTUnwrap(favorite.databaseRowID)))
+    }
+
+    func testOriginalSessionSystemFolderReferenceSurvivesReload() throws {
+        let source = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sarah - Outdoor field studio.cosessiondb")
+        let originalCopy = sessionRoot.appendingPathComponent("Original.cosessiondb")
+        try FileManager.default.copyItem(at: source, to: originalCopy)
+        try DataCoreManager.shared.openDatabase(at: originalCopy)
+        let info = try DataCoreManager.shared.reader().fetchSessionInfo()
+        let loaded = SessionBase(dictionary: info, context: nil)
+        loaded.rootFolder = sessionRoot.path
+        XCTAssertEqual(SessionFolderManager.shared.resolvePath(for: .capture, in: loaded)?.path,
+                       sessionRoot.appendingPathComponent("Capture").path)
+        let custom = sessionRoot.appendingPathComponent("CustomCapture")
+        try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: true)
+        try SessionFolderManager.shared.setAsSystemFolder(url: custom, type: .capture, in: loaded)
+
+        let root = try XCTUnwrap(DataCoreManager.shared.reader().fetchCollectionRows()
+            .first { ($0["Z_PK"] as? Int) == 1 })
+        let newCollectionID = try XCTUnwrap(root["ZCAPTURECOLLECTION"] as? Int)
+        XCTAssertNotEqual(newCollectionID, 2)
+        let newCollection = try XCTUnwrap(DataCoreManager.shared.reader().fetchCollectionRows()
+            .first { ($0["Z_PK"] as? Int) == newCollectionID })
+        XCTAssertEqual(root["ZCAPTUREDESTINATIONLOCATION"] as? Int,
+                       newCollection["ZFOLDERLOCATION"] as? Int)
+        let reloadedInfo = try DataCoreManager.shared.reader().fetchSessionInfo()
+        XCTAssertEqual(reloadedInfo["ZCAPTUREFOLDER"] as? String, custom.path)
+        let images = try DatabaseImageLoader.loadImages(
+            reader: DataCoreManager.shared.reader(), databaseURL: originalCopy, context: nil
+        )
+        let graph = try CollectionGraphLoader.load(
+            reader: DataCoreManager.shared.reader(), databaseURL: originalCopy,
+            context: nil, images: images
+        )
+        XCTAssertEqual(graph.favorites.map(\.folderPath), [custom.path])
+    }
+
+    func testMissingFolderDoesNotChangeSystemAssignment() throws {
+        let missing = sessionRoot.appendingPathComponent("Absent")
+        XCTAssertThrowsError(try SessionFolderManager.shared.setAsSystemFolder(
+            url: missing, type: .capture, in: session
+        ))
+        XCTAssertNil(session.captureFolder)
+        XCTAssertNil(try DataCoreManager.shared.reader().fetchSessionInfo()["ZROOTCOLLECTION"])
     }
 }
