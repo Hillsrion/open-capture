@@ -48,6 +48,8 @@ final class UndoRedoTests: XCTestCase {
         let variant = makeVariant()
         let local = LayerBase(uuid: "local-layer", name: "Local", type: .heal, context: nil)
         local.opacity = 0.75
+        local.databaseRowID = 123
+        local.maskUUID = "persisted-mask"
         local.setMask([0, 0.5, 1], width: 3, height: 1)
         local.mcLayer = MCAdjLayer(dictionary: ["ZEXPOSURE": -0.25])
         local.repairArrows = [RepairArrow(
@@ -99,6 +101,8 @@ final class UndoRedoTests: XCTestCase {
         manager.undo(for: variant)
         let restored = try XCTUnwrap(variant.layers.first(where: { $0.uuid == "local-layer" }))
         XCTAssertEqual(restored.opacity, 0.75)
+        XCTAssertEqual(restored.databaseRowID, 123)
+        XCTAssertEqual(restored.maskUUID, "persisted-mask")
         XCTAssertEqual(restored.mask ?? [], [0, 0.5, 1])
         XCTAssertEqual(restored.maskSize, CGSize(width: 3, height: 1))
         XCTAssertEqual(restored.mcLayer?.objectForKey("ZEXPOSURE") as? Double, -0.25)

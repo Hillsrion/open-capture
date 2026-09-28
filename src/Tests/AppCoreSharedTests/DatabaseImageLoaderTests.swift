@@ -31,6 +31,9 @@ final class DatabaseImageLoaderTests: XCTestCase {
         try DataCoreManager.shared.execute(query: """
             INSERT INTO ZPATHLOCATION (Z_PK, ZRELATIVEPATH, ZISRELATIVE) VALUES (1, 'Capture', 1);
             UPDATE ZIMAGE SET ZSIDECARPATH = NULL, ZIMAGELOCATION = 1 WHERE Z_PK = \(imagePK);
+            INSERT INTO ZVARIANTLAYER (ZVARIANT, ZINDEX, ZNAME, ZMASKUUID, ZOPACITY, ZENABLED, ZEXPOSURE)
+            SELECT Z_PK, 0, 'Dodge', 'mask-test', 64.0, 1, 0.2
+            FROM ZVARIANT WHERE ZVARIANTUUID = '\(variantUUID)';
             """)
 
         let loaded = try DatabaseImageLoader.loadImages(
@@ -46,6 +49,14 @@ final class DatabaseImageLoaderTests: XCTestCase {
         XCTAssertEqual(variant.variantUUID, variantUUID)
         XCTAssertEqual(variant.mcVariant?.objectForKey("ZEXPOSURE") as? Double, 1.25)
         XCTAssertGreaterThan(variant.defaultLayerRowID, 0)
+        XCTAssertEqual(variant.layers.count, 2)
+        let local = variant.layers[1]
+        XCTAssertEqual(local.name, "Dodge")
+        XCTAssertEqual(local.maskUUID, "mask-test")
+        XCTAssertEqual(local.opacity, 0.64, accuracy: 0.001)
+        XCTAssertTrue(local.isVisible)
+        XCTAssertEqual(local.mcLayer?.objectForKey("ZEXPOSURE") as? Double, 0.2)
+        XCTAssertEqual(variant.mcVariant?.layers.count, 2)
     }
 
     func testReadsOriginalSessionDatabaseWithoutReconstructedFolderColumns() throws {
@@ -76,5 +87,13 @@ final class DatabaseImageLoaderTests: XCTestCase {
         XCTAssertNotNil(image.primaryVariant)
         XCTAssertTrue(image.isMissing)
         XCTAssertEqual(try XCTUnwrap(image.captureDate).timeIntervalSince1970, 1_748_375_480.87, accuracy: 0.01)
+        let localVariants = images.flatMap(\.variants).filter { $0.layers.count > 1 }
+        XCTAssertEqual(localVariants.count, 4)
+        let dodge = try XCTUnwrap(localVariants.first { $0.variantUUID == "AAB51AA6-B408-4129-B11C-720FB3DE2C87" })
+        XCTAssertEqual(dodge.layers.count, 2)
+        XCTAssertEqual(dodge.layers[1].name, "Dodge (brighten) 1")
+        XCTAssertEqual(dodge.layers[1].maskUUID, "84DBA332-03B1-4A76-BE08-5BD2DAF5E5D4")
+        XCTAssertEqual(dodge.layers[1].opacity, 1)
+        XCTAssertNil(dodge.layers[1].mask)
     }
 }

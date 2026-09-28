@@ -17,6 +17,12 @@ public enum DatabaseImageLoader {
 
         let variants = try reader.fetchVariantRows()
         let variantsByImage = Dictionary(grouping: variants) { $0["ZIMAGE"] as? Int ?? -1 }
+        let layerRows = try reader.fetchVariantLayerRows()
+        let layersByVariant = Dictionary(grouping: layerRows) { $0["ZVARIANT"] as? Int ?? -1 }
+        let layersByID = Dictionary(uniqueKeysWithValues: layerRows.compactMap { row -> (Int, [String: Any])? in
+            guard let id = row["Z_PK"] as? Int else { return nil }
+            return (id, row)
+        })
         return try reader.fetchImageRows().compactMap { row in
             guard let imageID = row["Z_PK"] as? Int,
                   let imageUUID = row["ZIMAGEUUID"] as? String,
@@ -41,16 +47,51 @@ public enum DatabaseImageLoader {
                 variant.combinedSettingsRowID = Int64(variantRow["ZCOMBINEDSETTINGS"] as? Int ?? 0)
                 variant.isModified = (variantRow["ZISMODIFIED"] as? Int ?? 0) != 0
 
-                var properties = try reader.fetchDefaultLayerSettings(uuid: uuid)
+                let defaultID = variantRow["ZDEFAULTLAYER"] as? Int ?? 0
+                let defaultProperties = layersByID[defaultID] ?? [:]
+                var properties = defaultProperties
                 let metadata = try reader.fetchVariantMetadata(uuid: uuid)
                 properties["ZRATING"] = metadata["ZBASIC_RATING"] ?? 0
                 properties["ZCOLOR_TAG"] = metadata["ZCOLOR_TAG_INDEX"] ?? 0
                 for (key, value) in metadata where !["Z_ENT", "Z_PK", "ZLAYER"].contains(key) {
                     properties[key] = value
                 }
-                variant.mcVariant = MCVariant(dictionary: properties)
-                // TODO(original parity): hydrate every ZVARIANTLAYER (including masks)
-                // rather than only the default layer used by the Browser and viewer.
+                let model = MCVariant(dictionary: properties)
+                let background = LayerBase(uuid: "\(uuid):\(defaultID)", name: "Background",
+                                           type: .background, context: context)
+                background.databaseRowID = defaultID > 0 ? Int64(defaultID) : nil
+                background.mcLayer = MCAdjLayer(dictionary: defaultProperties)
+                background.mcLayer?.layerKey = defaultID > 0 ? String(defaultID) : nil
+
+                let internalIDs = Set([
+                    defaultID,
+                    variantRow["ZADJUSTMENTLAYER"] as? Int ?? 0,
+                    variantRow["ZCOMBINEDSETTINGS"] as? Int ?? 0
+                ])
+                let variantID = variantRow["Z_PK"] as? Int ?? -1
+                let localRows = (layersByVariant[variantID] ?? []).filter {
+                    guard let rowID = $0["Z_PK"] as? Int else { return false }
+                    return !internalIDs.contains(rowID)
+                }
+                let localLayers = localRows.enumerated().map { index, row -> LayerBase in
+                    let rowID = row["Z_PK"] as? Int ?? 0
+                    let name = row["ZNAME"] as? String ?? "Layer \(index + 1)"
+                    let layer = LayerBase(uuid: "\(uuid):\(rowID)", name: name,
+                                          type: .adjustment, context: context)
+                    layer.databaseRowID = Int64(rowID)
+                    layer.maskUUID = row["ZMASKUUID"] as? String
+                    let storedOpacity = Float(row["ZOPACITY"] as? Double ?? 100)
+                    layer.opacity = min(max(storedOpacity > 1 ? storedOpacity / 100 : storedOpacity, 0), 1)
+                    layer.isVisible = (row["ZENABLED"] as? Int ?? 1) != 0
+                    layer.mcLayer = MCAdjLayer(dictionary: row)
+                    layer.mcLayer?.layerKey = String(rowID)
+                    // TODO(original parity): resolve ZMASKUUID's sidecar texture and
+                    // decode clone/heal spot payloads before rendering masked edits.
+                    return layer
+                }
+                variant.layers = [background] + localLayers
+                model.layers = [background.mcLayer].compactMap { $0 } + localLayers.compactMap(\.mcLayer)
+                variant.mcVariant = model
                 return variant
             }
             return image

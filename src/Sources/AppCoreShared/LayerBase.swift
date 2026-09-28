@@ -21,6 +21,9 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
     public var opacity: Float // 0.0 to 1.0
     public var isVisible: Bool
     public var type: LayerType
+    /// Database identity is separate from the mask asset's UUID.
+    public var databaseRowID: Int64?
+    public var maskUUID: String?
     
     // MARK: - Mask Data (AI-001)
     /// The grayscale mask data for this layer.

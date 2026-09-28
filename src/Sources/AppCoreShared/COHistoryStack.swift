@@ -117,6 +117,8 @@ private struct LayerSnapshot {
     let opacity: Float
     let isVisible: Bool
     let type: LayerBase.LayerType
+    let databaseRowID: Int64?
+    let maskUUID: String?
     let mask: [Float]?
     let maskWidth: Int
     let maskHeight: Int
@@ -134,6 +136,8 @@ private struct LayerSnapshot {
         opacity = layer.opacity
         isVisible = layer.isVisible
         type = layer.type
+        databaseRowID = layer.databaseRowID
+        maskUUID = layer.maskUUID
         mask = layer.mask
         maskWidth = layer.maskWidth
         maskHeight = layer.maskHeight
@@ -169,6 +173,8 @@ private struct LayerSnapshot {
         }
         layer.opacity = opacity
         layer.isVisible = isVisible
+        layer.databaseRowID = replacementUUID == nil ? databaseRowID : nil
+        layer.maskUUID = replacementUUID == nil ? maskUUID : nil
         if maskWidth > 0, maskHeight > 0 {
             layer.setMask(mask, width: maskWidth, height: maskHeight)
         } else {
@@ -206,6 +212,8 @@ private struct LayerSnapshot {
             && opacity == other.opacity
             && isVisible == other.isVisible
             && type == other.type
+            && databaseRowID == other.databaseRowID
+            && maskUUID == other.maskUUID
             && mask == other.mask
             && maskWidth == other.maskWidth
             && maskHeight == other.maskHeight

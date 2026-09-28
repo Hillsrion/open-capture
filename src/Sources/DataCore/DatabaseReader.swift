@@ -142,6 +142,10 @@ public class DatabaseReader {
         try fetchRows(query: "SELECT * FROM ZVARIANT ORDER BY ZIMAGE, ZINDEX, Z_PK;")
     }
 
+    public func fetchVariantLayerRows() throws -> [[String: Any]] {
+        try fetchRows(query: "SELECT * FROM ZVARIANTLAYER ORDER BY ZVARIANT, ZINDEX, Z_PK;")
+    }
+
     public func fetchPathLocationRows() throws -> [[String: Any]] {
         guard !((try fetchRows(query: "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ZPATHLOCATION';")).isEmpty) else {
             return []
