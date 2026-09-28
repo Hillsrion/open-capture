@@ -424,12 +424,16 @@ public final class AppCommandCenter: ObservableObject {
     }
 
     public func moveToTrash(_ variant: VariantBase) {
+        moveToTrash([variant])
+    }
+
+    public func moveToTrash(_ variants: [VariantBase]) {
         guard let session else {
             notice = AppNotice(title: "Trash Failed", message: "Open a session or catalog first.")
             return
         }
         do {
-            try TrashManager.shared.moveToTrashThrowing(variants: [variant], session: session)
+            try TrashManager.shared.moveToTrashThrowing(variants: variants, session: session)
             refreshBrowserAfterMove()
         } catch {
             notice = AppNotice(title: "Trash Failed", message: error.localizedDescription)
@@ -450,12 +454,16 @@ public final class AppCommandCenter: ObservableObject {
     }
 
     public func deletePermanently(_ variant: VariantBase) {
+        deletePermanently([variant])
+    }
+
+    public func deletePermanently(_ variants: [VariantBase]) {
         guard session != nil else {
             notice = AppNotice(title: "Delete Failed", message: "Open a session or catalog first.")
             return
         }
         do {
-            try TrashManager.shared.deleteFromDiskThrowing(variants: [variant])
+            try TrashManager.shared.deleteFromDiskThrowing(variants: variants)
             refreshBrowserAfterMove()
         } catch {
             notice = AppNotice(title: "Delete Failed", message: error.localizedDescription)

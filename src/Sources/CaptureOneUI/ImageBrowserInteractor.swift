@@ -17,6 +17,28 @@ public class ImageBrowserInteractor: ObservableObject {
     
     public func updateDataSource(with images: [ImageBase]) {
         self.allVariants = images.flatMap { $0.variants }
+        let available = Set(allVariants.map(\.variantUUID))
+        selectedVariants.formIntersection(available)
+        if let primaryVariantUUID, !available.contains(primaryVariantUUID) {
+            self.primaryVariantUUID = selectedVariants.first
+        }
+    }
+
+    /// Table selections are image UUIDs; the rest of the Browser tracks variant UUIDs.
+    public func selectImages(_ imageUUIDs: Set<String>, from images: [ImageBase]) {
+        let selected = images.filter { imageUUIDs.contains($0.imageUUID) }
+            .compactMap(\.primaryVariant)
+        selectedVariants = Set(selected.map(\.variantUUID))
+        primaryVariantUUID = selected.first?.variantUUID
+    }
+
+    /// A context action targets the selection only when the clicked image belongs to it.
+    public func actionVariants(for image: ImageBase, in images: [ImageBase]) -> [VariantBase] {
+        guard let current = image.primaryVariant else { return [] }
+        guard selectedVariants.contains(current.variantUUID) else { return [current] }
+        let selected = images.compactMap(\.primaryVariant)
+            .filter { selectedVariants.contains($0.variantUUID) }
+        return selected.isEmpty ? [current] : selected
     }
     
     /// Handles a click on a variant cell.

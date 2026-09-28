@@ -558,7 +558,11 @@ struct COBrowserFilmstripView: View {
                         showLabel: workspaceManager.activeWorkspace.chromeState.browserLabelsShown,
                         onTap: {
                             guard let variant = image.primaryVariant else { return }
-                            interactor.select(variant: variant, isMultiSelect: false, isRangeSelect: false)
+                            interactor.select(
+                                variant: variant,
+                                isMultiSelect: NSEvent.modifierFlags.contains(.command),
+                                isRangeSelect: NSEvent.modifierFlags.contains(.shift)
+                            )
                             selectedVariant = variant
                         }
                     )
@@ -583,12 +587,23 @@ struct COBrowserListView: View {
 
     var body: some View {
         Table(images, selection: Binding(
-            get: { Set(interactor.selectedVariants) },
-            set: { _ in } // Managed via interactor logic if needed
+            get: {
+                Set(images.filter { image in
+                    image.variants.contains { interactor.selectedVariants.contains($0.variantUUID) }
+                }.map(\.imageUUID))
+            },
+            set: { selectedImages in
+                interactor.selectImages(selectedImages, from: images)
+                selectedVariant = images.first {
+                    selectedImages.contains($0.imageUUID)
+                }?.primaryVariant
+            }
         )) {
             TableColumn("Name") { image in
                 COBrowserListNameCell(
                     image: image,
+                    images: images,
+                    interactor: interactor,
                     isEditing: editingImageID == image.imageUUID,
                     editedName: $editedName,
                     pickingColorImageID: $pickingColorImageID,
@@ -638,12 +653,19 @@ struct COBrowserListView: View {
 
 struct COBrowserListNameCell: View {
     @ObservedObject var image: ImageBase
+    let images: [ImageBase]
+    @ObservedObject var interactor: ImageBrowserInteractor
     let isEditing: Bool
     @Binding var editedName: String
     @Binding var pickingColorImageID: String?
     let onStartEditing: () -> Void
     let onCommitEditing: () -> Void
     @State private var showingDeleteConfirmation = false
+    @State private var pendingDeleteVariants: [VariantBase] = []
+
+    private var actionVariants: [VariantBase] {
+        interactor.actionVariants(for: image, in: images)
+    }
     
     var body: some View {
         HStack(spacing: 6) {
@@ -672,17 +694,18 @@ struct COBrowserListNameCell: View {
             Button("Rename", action: onStartEditing)
             if let variant = image.primaryVariant {
                 Divider()
-                // TODO(original parity): apply trash actions to the full Browser selection as one undoable operation.
+                // TODO(original parity): make filesystem trash operations undoable in one document transaction.
                 if image.isTrashed {
                     Button("Restore from Trash") {
                         AppCommandCenter.shared.restoreFromTrash(variant)
                     }
                     Button("Delete from Disk...", role: .destructive) {
+                        pendingDeleteVariants = actionVariants
                         showingDeleteConfirmation = true
                     }
                 } else {
-                    Button("Move to Trash") {
-                        AppCommandCenter.shared.moveToTrash(variant)
+                    Button(actionVariants.count > 1 ? "Move \(actionVariants.count) to Trash" : "Move to Trash") {
+                        AppCommandCenter.shared.moveToTrash(actionVariants)
                     }
                 }
             }
@@ -690,12 +713,11 @@ struct COBrowserListNameCell: View {
         .confirmationDialog("Delete from Disk?", isPresented: $showingDeleteConfirmation,
                             titleVisibility: .visible) {
             Button("Delete from Disk", role: .destructive) {
-                if let variant = image.primaryVariant {
-                    AppCommandCenter.shared.deletePermanently(variant)
-                }
+                AppCommandCenter.shared.deletePermanently(pendingDeleteVariants)
+                pendingDeleteVariants = []
             }
         } message: {
-            Text("This permanently deletes the original and its adjacent sidecars.")
+            Text("This permanently deletes \(pendingDeleteVariants.count) original(s) and their adjacent sidecars.")
         }
     }
 }
@@ -803,6 +825,11 @@ public struct COImageBrowserCell: View {
     @State private var editedName = ""
     @State private var showingColorPicker = false
     @State private var showingDeleteConfirmation = false
+    @State private var pendingDeleteVariants: [VariantBase] = []
+
+    private var actionVariants: [VariantBase] {
+        interactor.actionVariants(for: image, in: AppCommandCenter.shared.browser.dataSource)
+    }
     
     public var body: some View {
         VStack(spacing: 6) {
@@ -881,18 +908,7 @@ public struct COImageBrowserCell: View {
             }
             Button("Batch Rename...") {
                 let commands = AppCommandCenter.shared
-                let selectedUUIDs = interactor.selectedVariants
-                let allVariants = commands.browser.dataSource.flatMap { $0.variants }
-                let selected = allVariants.filter { selectedUUIDs.contains($0.variantUUID) }
-                
-                // If nothing is selected (unlikely in context menu, but still), 
-                // fallback to the current image's primary variant
-                if selected.isEmpty, let primary = image.primaryVariant {
-                    commands.updateSelectedVariantsForBatchRename([primary])
-                } else {
-                    commands.updateSelectedVariantsForBatchRename(selected)
-                }
-                
+                commands.updateSelectedVariantsForBatchRename(actionVariants)
                 commands.presentBatchRename()
             }
             if let variant = image.primaryVariant {
@@ -902,11 +918,12 @@ public struct COImageBrowserCell: View {
                         AppCommandCenter.shared.restoreFromTrash(variant)
                     }
                     Button("Delete from Disk...", role: .destructive) {
+                        pendingDeleteVariants = actionVariants
                         showingDeleteConfirmation = true
                     }
                 } else {
-                    Button("Move to Trash") {
-                        AppCommandCenter.shared.moveToTrash(variant)
+                    Button(actionVariants.count > 1 ? "Move \(actionVariants.count) to Trash" : "Move to Trash") {
+                        AppCommandCenter.shared.moveToTrash(actionVariants)
                     }
                 }
             }
@@ -918,12 +935,11 @@ public struct COImageBrowserCell: View {
         .confirmationDialog("Delete from Disk?", isPresented: $showingDeleteConfirmation,
                             titleVisibility: .visible) {
             Button("Delete from Disk", role: .destructive) {
-                if let variant = image.primaryVariant {
-                    AppCommandCenter.shared.deletePermanently(variant)
-                }
+                AppCommandCenter.shared.deletePermanently(pendingDeleteVariants)
+                pendingDeleteVariants = []
             }
         } message: {
-            Text("This permanently deletes the original and its adjacent sidecars.")
+            Text("This permanently deletes \(pendingDeleteVariants.count) original(s) and their adjacent sidecars.")
         }
     }
     
