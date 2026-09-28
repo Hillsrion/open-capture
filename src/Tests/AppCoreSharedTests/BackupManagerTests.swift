@@ -23,7 +23,7 @@ final class BackupManagerTests: XCTestCase {
         try DataCoreManager.shared.execute(query: "CREATE TABLE BACKUP_SENTINEL (VALUE TEXT);")
         try DataCoreManager.shared.execute(query: "INSERT INTO BACKUP_SENTINEL VALUES ('preserved');")
 
-        let session = SessionBase(documentUUID: UUID().uuidString, type: 0, context: nil)
+        let session = try makeSession(type: 0)
         session.name = "Wedding"
         let destination = rootURL.appendingPathComponent("Backups", isDirectory: true)
         let backupURL = try performBackup(session, to: destination)
@@ -41,7 +41,7 @@ final class BackupManagerTests: XCTestCase {
         let sourceURL = catalog.appendingPathComponent("Travel.cocatalogdb")
         try DataCoreManager.shared.createDatabase(at: sourceURL, for: 1)
 
-        let session = SessionBase(documentUUID: UUID().uuidString, type: 1, context: nil)
+        let session = try makeSession(type: 1)
         session.name = "Travel"
         let destination = rootURL.appendingPathComponent("Backups", isDirectory: true)
         let first = try performBackup(session, to: destination)
@@ -51,6 +51,24 @@ final class BackupManagerTests: XCTestCase {
         XCTAssertNotEqual(first, second)
         XCTAssertTrue(FileManager.default.fileExists(atPath: first.appendingPathComponent("Travel.cocatalogdb").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: second.appendingPathComponent("Travel.cocatalogdb").path))
+    }
+
+    func testBackupRejectsAnotherDocumentWithSameType() throws {
+        let sourceURL = rootURL.appendingPathComponent("Primary.cosessiondb")
+        try DataCoreManager.shared.createDatabase(at: sourceURL, for: 0)
+        let otherSession = SessionBase(documentUUID: UUID().uuidString, type: 0, context: nil)
+        let destination = rootURL.appendingPathComponent("Backups", isDirectory: true)
+
+        XCTAssertThrowsError(try performBackup(otherSession, to: destination)) { error in
+            XCTAssertEqual(error as? BackupError, .documentTypeMismatch)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+    }
+
+    private func makeSession(type: Int16) throws -> SessionBase {
+        let info = try DataCoreManager.shared.reader().fetchSessionInfo()
+        let uuid = try XCTUnwrap(info["ZDOCUMENTUUID"] as? String)
+        return SessionBase(documentUUID: uuid, type: type, context: nil)
     }
 
     private func performBackup(_ session: SessionBase, to destination: URL) throws -> URL {

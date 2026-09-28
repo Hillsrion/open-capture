@@ -30,7 +30,7 @@ public final class BackupManager: ObservableObject {
             return
         }
         guard let sourceURL = DataCoreManager.shared.documentURL,
-              let sourceDatabase = DataCoreManager.shared.db else {
+              DataCoreManager.shared.db != nil else {
             completion(.failure(BackupError.noOpenDocument))
             return
         }
@@ -43,19 +43,22 @@ public final class BackupManager: ObservableObject {
         workerQueue.async { [weak self] in
             guard let self else { return }
             let result = Result {
-                try self.verifyIntegrity(of: sourceDatabase, label: sourceURL.lastPathComponent)
-                let locations = try self.makeBackupLocations(
-                    session: session,
-                    sourceDatabaseURL: sourceURL,
-                    targetFolder: destinationURL
-                )
-                do {
-                    try self.copyDatabase(from: sourceDatabase, to: locations.database)
-                    try self.optimizeAndVerifyBackup(at: locations.database)
-                    return locations.output
-                } catch {
-                    try? FileManager.default.removeItem(at: locations.output)
-                    throw error
+                try self.withSourceDatabase(at: sourceURL) { sourceDatabase in
+                    try self.verifyDocumentIdentity(session, in: sourceDatabase)
+                    try self.verifyIntegrity(of: sourceDatabase, label: sourceURL.lastPathComponent)
+                    let locations = try self.makeBackupLocations(
+                        session: session,
+                        sourceDatabaseURL: sourceURL,
+                        targetFolder: destinationURL
+                    )
+                    do {
+                        try self.copyDatabase(from: sourceDatabase, to: locations.database)
+                        try self.optimizeAndVerifyBackup(at: locations.database)
+                        return locations.output
+                    } catch {
+                        try? FileManager.default.removeItem(at: locations.output)
+                        throw error
+                    }
                 }
             }
 
@@ -133,6 +136,33 @@ public final class BackupManager: ObservableObject {
         let finishResult = sqlite3_backup_finish(backup)
         guard stepResult == SQLITE_DONE, finishResult == SQLITE_OK else {
             throw BackupError.sqlite(String(cString: sqlite3_errmsg(destination)))
+        }
+    }
+
+    private func withSourceDatabase<T>(at url: URL, _ body: (OpaquePointer) throws -> T) throws -> T {
+        var source: OpaquePointer?
+        guard sqlite3_open_v2(url.path, &source, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
+              let source else {
+            let message = source.map { String(cString: sqlite3_errmsg($0)) } ?? "Unable to open source database."
+            if let source { sqlite3_close(source) }
+            throw BackupError.sqlite(message)
+        }
+        defer { sqlite3_close(source) }
+        return try body(source)
+    }
+
+    private func verifyDocumentIdentity(_ session: SessionBase, in database: OpaquePointer) throws {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, "SELECT ZDOCUMENTUUID, ZDOCUMENTTYPE FROM ZDOCUMENTCONTENT LIMIT 1;", -1, &statement, nil) == SQLITE_OK,
+              let statement else {
+            throw BackupError.sqlite(String(cString: sqlite3_errmsg(database)))
+        }
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW,
+              let uuid = sqlite3_column_text(statement, 0),
+              String(cString: uuid) == session.documentUUID,
+              Int16(sqlite3_column_int(statement, 1)) == session.documentType else {
+            throw BackupError.documentTypeMismatch
         }
     }
 
