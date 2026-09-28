@@ -178,4 +178,60 @@ final class LibraryToolViewTests: XCTestCase {
         commands.selectSessionFolder(type: .trash)
         XCTAssertEqual(commands.browser.dataSource.map(\.imageUUID), ["browser-trash-image"])
     }
+
+    @MainActor
+    func testBrowserTrashRestoreAndPermanentDeleteActionsRefreshCounts() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("browser-delete-\(UUID().uuidString)", isDirectory: true)
+        let capture = root.appendingPathComponent("Capture", isDirectory: true)
+        try FileManager.default.createDirectory(at: capture, withIntermediateDirectories: true)
+        defer {
+            DataCoreManager.shared.closeDatabase()
+            AppCommandCenter.shared.browser.dataSource = []
+            AppCommandCenter.shared.session = nil
+            try? FileManager.default.removeItem(at: root)
+        }
+        let source = capture.appendingPathComponent("photo.nef")
+        try "raw".write(to: source, atomically: true, encoding: .utf8)
+        try DataCoreManager.shared.createDatabase(at: root.appendingPathComponent("Session.cosessiondb"), for: 0)
+        let imageID = try DataCoreManager.shared.writer().registerImportedImage(
+            uuid: "browser-delete-image", path: source.path,
+            fileName: source.lastPathComponent, copyIntoCatalog: false
+        )
+        try DataCoreManager.shared.writer().createVariant(uuid: "browser-delete-variant", imagePK: imageID)
+        let session = SessionBase(dictionary: try DataCoreManager.shared.reader().fetchSessionInfo(),
+                                  context: ObjectContext())
+        session.rootFolder = root.path
+        let commands = AppCommandCenter.shared
+        commands.configure(session: session, recipeManager: OutputRecipeManager.shared,
+                           batchQueue: BatchQueue())
+        commands.notice = nil
+        commands.selectSessionFolder(type: .capture)
+
+        let first = try XCTUnwrap(commands.browser.dataSource.first?.primaryVariant)
+        commands.moveToTrash(first)
+        XCTAssertNil(commands.notice)
+        XCTAssertEqual(commands.documentImageCount, 0)
+        XCTAssertEqual(commands.trashImageCount, 1)
+        commands.selectSessionFolder(type: .trash)
+        let trashed = try XCTUnwrap(commands.browser.dataSource.first?.primaryVariant)
+        commands.restoreFromTrash(trashed)
+        XCTAssertNil(commands.notice)
+        XCTAssertEqual(commands.documentImageCount, 1)
+        XCTAssertEqual(commands.trashImageCount, 0)
+
+        commands.selectSessionFolder(type: .capture)
+        let restored = try XCTUnwrap(commands.browser.dataSource.first?.primaryVariant)
+        commands.moveToTrash(restored)
+        commands.selectSessionFolder(type: .trash)
+        let toDelete = try XCTUnwrap(commands.browser.dataSource.first?.primaryVariant)
+        let trashedPath = try XCTUnwrap(toDelete.image?.path)
+        commands.deletePermanently(toDelete)
+        XCTAssertNil(commands.notice)
+        XCTAssertEqual(commands.documentImageCount, 0)
+        XCTAssertEqual(commands.trashImageCount, 0)
+        XCTAssertTrue(commands.browser.dataSource.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: trashedPath))
+        XCTAssertTrue(try DataCoreManager.shared.reader().fetchImageRows().isEmpty)
+    }
 }

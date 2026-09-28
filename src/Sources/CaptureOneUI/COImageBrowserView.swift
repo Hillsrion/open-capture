@@ -643,6 +643,7 @@ struct COBrowserListNameCell: View {
     @Binding var pickingColorImageID: String?
     let onStartEditing: () -> Void
     let onCommitEditing: () -> Void
+    @State private var showingDeleteConfirmation = false
     
     var body: some View {
         HStack(spacing: 6) {
@@ -666,6 +667,35 @@ struct COBrowserListNameCell: View {
                 return NSItemProvider(object: variant.variantUUID as NSString)
             }
             return NSItemProvider()
+        }
+        .contextMenu {
+            Button("Rename", action: onStartEditing)
+            if let variant = image.primaryVariant {
+                Divider()
+                // TODO(original parity): apply trash actions to the full Browser selection as one undoable operation.
+                if image.isTrashed {
+                    Button("Restore from Trash") {
+                        AppCommandCenter.shared.restoreFromTrash(variant)
+                    }
+                    Button("Delete from Disk...", role: .destructive) {
+                        showingDeleteConfirmation = true
+                    }
+                } else {
+                    Button("Move to Trash") {
+                        AppCommandCenter.shared.moveToTrash(variant)
+                    }
+                }
+            }
+        }
+        .confirmationDialog("Delete from Disk?", isPresented: $showingDeleteConfirmation,
+                            titleVisibility: .visible) {
+            Button("Delete from Disk", role: .destructive) {
+                if let variant = image.primaryVariant {
+                    AppCommandCenter.shared.deletePermanently(variant)
+                }
+            }
+        } message: {
+            Text("This permanently deletes the original and its adjacent sidecars.")
         }
     }
 }
@@ -772,6 +802,7 @@ public struct COImageBrowserCell: View {
     @State private var isEditingName = false
     @State private var editedName = ""
     @State private var showingColorPicker = false
+    @State private var showingDeleteConfirmation = false
     
     public var body: some View {
         VStack(spacing: 6) {
@@ -864,10 +895,35 @@ public struct COImageBrowserCell: View {
                 
                 commands.presentBatchRename()
             }
+            if let variant = image.primaryVariant {
+                Divider()
+                if image.isTrashed {
+                    Button("Restore from Trash") {
+                        AppCommandCenter.shared.restoreFromTrash(variant)
+                    }
+                    Button("Delete from Disk...", role: .destructive) {
+                        showingDeleteConfirmation = true
+                    }
+                } else {
+                    Button("Move to Trash") {
+                        AppCommandCenter.shared.moveToTrash(variant)
+                    }
+                }
+            }
             Divider()
             Button("Create LCC Profile") {
                 AdjustmentToolController.shared.createLCCProfile()
             }
+        }
+        .confirmationDialog("Delete from Disk?", isPresented: $showingDeleteConfirmation,
+                            titleVisibility: .visible) {
+            Button("Delete from Disk", role: .destructive) {
+                if let variant = image.primaryVariant {
+                    AppCommandCenter.shared.deletePermanently(variant)
+                }
+            }
+        } message: {
+            Text("This permanently deletes the original and its adjacent sidecars.")
         }
     }
     

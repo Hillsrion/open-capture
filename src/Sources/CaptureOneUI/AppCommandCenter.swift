@@ -161,7 +161,8 @@ public final class AppCommandCenter: ObservableObject {
         browser.dataSource.append(image)
         documentImageCount += 1
         // Smart counts are refreshed once when the import batch completes.
-        // TODO(original parity): keep All Images/Trash counts synchronized with trash operations.
+        // TODO(original parity): direct TrashManager calls outside this command center should
+        // also publish a document-change event to refresh All Images/Trash counts.
         adjustmentController.currentVariant = variant
     }
 
@@ -419,6 +420,45 @@ public final class AppCommandCenter: ObservableObject {
         if let retained = browser.dataSource.flatMap(\.variants)
             .first(where: { $0.variantUUID == previousVariantUUID }) {
             adjustmentController.currentVariant = retained
+        }
+    }
+
+    public func moveToTrash(_ variant: VariantBase) {
+        guard let session else {
+            notice = AppNotice(title: "Trash Failed", message: "Open a session or catalog first.")
+            return
+        }
+        do {
+            try TrashManager.shared.moveToTrashThrowing(variants: [variant], session: session)
+            refreshBrowserAfterMove()
+        } catch {
+            notice = AppNotice(title: "Trash Failed", message: error.localizedDescription)
+        }
+    }
+
+    public func restoreFromTrash(_ variant: VariantBase) {
+        guard let session else {
+            notice = AppNotice(title: "Restore Failed", message: "Open a session or catalog first.")
+            return
+        }
+        do {
+            try TrashManager.shared.restoreThrowing(variant: variant, session: session)
+            refreshBrowserAfterMove()
+        } catch {
+            notice = AppNotice(title: "Restore Failed", message: error.localizedDescription)
+        }
+    }
+
+    public func deletePermanently(_ variant: VariantBase) {
+        guard session != nil else {
+            notice = AppNotice(title: "Delete Failed", message: "Open a session or catalog first.")
+            return
+        }
+        do {
+            try TrashManager.shared.deleteFromDiskThrowing(variants: [variant])
+            refreshBrowserAfterMove()
+        } catch {
+            notice = AppNotice(title: "Delete Failed", message: error.localizedDescription)
         }
     }
 
