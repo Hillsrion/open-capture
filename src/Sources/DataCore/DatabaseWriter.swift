@@ -739,22 +739,30 @@ public class DatabaseWriter {
     
     /// Reconstructed logic for updating an image's path (e.g., during move to selects/trash).
     public func updateImagePath(imageUUID: String, newPath: String) throws {
-        let query = "UPDATE ZIMAGE SET ZSIDECARPATH = ? WHERE ZIMAGEUUID = ?;"
-        var statement: OpaquePointer?
-        
-        guard let db = db else { throw NSError(domain: "DataCore", code: 3, userInfo: nil) }
-        
-        if sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_text(statement, 1, (newPath as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(statement, 2, (imageUUID as NSString).utf8String, -1, nil)
-            
-            if sqlite3_step(statement) != SQLITE_DONE {
-                let error = String(cString: sqlite3_errmsg(db))
-                sqlite3_finalize(statement)
-                throw NSError(domain: "DataCore", code: 7, userInfo: [NSLocalizedDescriptionKey: error])
-            }
+        let statement = try prepare("UPDATE ZIMAGE SET ZSIDECARPATH = ? WHERE ZIMAGEUUID = ?;", code: 7)
+        defer { sqlite3_finalize(statement) }
+        bindText(newPath, to: statement, at: 1)
+        bindText(imageUUID, to: statement, at: 2)
+        try executeDone(statement, code: 7)
+        guard sqlite3_changes(try requireDatabase()) == 1 else {
+            throw NSError(domain: "DataCore", code: 7,
+                          userInfo: [NSLocalizedDescriptionKey: "Image not found in the open document."])
         }
-        sqlite3_finalize(statement)
+    }
+
+    public func updateImageLocation(imageUUID: String, path: String, isTrashed: Bool) throws {
+        let statement = try prepare(
+            "UPDATE ZIMAGE SET ZSIDECARPATH = ?, ZISTRASHED = ? WHERE ZIMAGEUUID = ?;", code: 7
+        )
+        defer { sqlite3_finalize(statement) }
+        bindText(path, to: statement, at: 1)
+        sqlite3_bind_int(statement, 2, isTrashed ? 1 : 0)
+        bindText(imageUUID, to: statement, at: 3)
+        try executeDone(statement, code: 7)
+        guard sqlite3_changes(try requireDatabase()) == 1 else {
+            throw NSError(domain: "DataCore", code: 7,
+                          userInfo: [NSLocalizedDescriptionKey: "Image not found in the open document."])
+        }
     }
     
     /// Reconstructed logic for saving session metadata.

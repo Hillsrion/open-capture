@@ -76,6 +76,48 @@ class SessionFoldersTests: XCTestCase {
             XCTFail("Move to selects failed: \(error)")
         }
     }
+
+    func testMoveToTrashUsesAtomicSidecarAndDatabasePath() throws {
+        try SessionFolderManager.shared.createDefaultFolders(at: session)
+        let capture = sessionRoot.appendingPathComponent("Capture")
+        let source = capture.appendingPathComponent("portrait.nef")
+        let sidecar = capture.appendingPathComponent("portrait.xmp")
+        try "raw".write(to: source, atomically: true, encoding: .utf8)
+        try "metadata".write(to: sidecar, atomically: true, encoding: .utf8)
+        let image = ImageBase(imageUUID: "trash-image", path: source.path, context: nil)
+        let variant = VariantBase(variantUUID: "trash-variant", image: image, context: nil)
+        image.variants = [variant]
+        _ = try DataCoreManager.shared.writer().registerImportedImage(
+            uuid: image.imageUUID, path: source.path, fileName: source.lastPathComponent,
+            copyIntoCatalog: false
+        )
+
+        try SessionFolderManager.shared.move(variant: variant, to: .trash, in: session)
+        let trash = sessionRoot.appendingPathComponent("Trash")
+        XCTAssertEqual(image.path, trash.appendingPathComponent("portrait.nef").path)
+        XCTAssertTrue(image.isTrashed)
+        XCTAssertTrue(variant.isReadOnly)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: trash.appendingPathComponent("portrait.xmp").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+        let persisted = try DataCoreManager.shared.reader().fetchImageSettings(uuid: image.imageUUID)
+        XCTAssertEqual(persisted["ZISTRASHED"] as? Int, 1)
+        XCTAssertEqual(persisted["ZSIDECARPATH"] as? String, image.path)
+    }
+
+    func testMoveToTrashRollsBackFilesWhenImageRowIsMissing() throws {
+        try SessionFolderManager.shared.createDefaultFolders(at: session)
+        let source = sessionRoot.appendingPathComponent("Capture/unregistered.nef")
+        try "raw".write(to: source, atomically: true, encoding: .utf8)
+        let image = ImageBase(imageUUID: "missing-image", path: source.path, context: nil)
+        let variant = VariantBase(variantUUID: "missing-variant", image: image, context: nil)
+
+        XCTAssertThrowsError(try SessionFolderManager.shared.move(variant: variant, to: .trash, in: session))
+        XCTAssertEqual(image.path, source.path)
+        XCTAssertFalse(image.isTrashed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath:
+            sessionRoot.appendingPathComponent("Trash/unregistered.nef").path))
+    }
     
     func testSetAsCaptureFolder() {
         let newCaptureURL = sessionRoot.appendingPathComponent("CustomCapture")

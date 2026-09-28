@@ -71,6 +71,10 @@ public class SessionFolderManager {
     
     /// Reconstructed routing logic: Physically move file and update DB.
     public func move(variant: VariantBase, to type: SessionFolderType, in session: SessionBase) throws {
+        if type == .trash {
+            try TrashManager.shared.moveToTrashThrowing(variants: [variant], session: session)
+            return
+        }
         guard let image = variant.image else { return }
         guard let targetFolder = resolvePath(for: type, in: session) else { return }
         

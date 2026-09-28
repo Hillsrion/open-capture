@@ -262,6 +262,14 @@ public final class TrashManager {
         }
 
         if sourceURL.deletingLastPathComponent().standardizedFileURL == trashFolder.standardizedFileURL {
+            let wasTrashed = image.isTrashed
+            image.isTrashed = true
+            do {
+                try persist(image: image)
+            } catch {
+                image.isTrashed = wasTrashed
+                throw error
+            }
             return
         }
 
@@ -390,13 +398,7 @@ public final class TrashManager {
     }
 
     private func resolvedTrashFolder(for session: SessionBase) -> URL? {
-        if let path = session.trashFolder, !path.isEmpty {
-            return URL(fileURLWithPath: path).standardizedFileURL
-        }
-        guard let root = session.rootFolder, !root.isEmpty else { return nil }
-        return URL(fileURLWithPath: root)
-            .appendingPathComponent(kDefaultTrashFolderName)
-            .standardizedFileURL
+        SessionFolderManager.shared.resolvePath(for: .trash, in: session)
     }
 
     private func variantsForImage(_ image: ImageBase, selected: [VariantBase]) -> [VariantBase] {
@@ -414,17 +416,9 @@ public final class TrashManager {
 
     private func persist(image: ImageBase) throws {
         guard DataCoreManager.shared.db != nil else { return }
-        let path = sqlLiteral(image.path)
-        let uuid = sqlLiteral(image.imageUUID)
-        try DataCoreManager.shared.execute(query: """
-            UPDATE ZIMAGE
-            SET ZSIDECARPATH = \(path), ZISTRASHED = \(image.isTrashed ? 1 : 0)
-            WHERE ZIMAGEUUID = \(uuid);
-            """)
-    }
-
-    private func sqlLiteral(_ value: String) -> String {
-        "'\(value.replacingOccurrences(of: "'", with: "''"))'"
+        try DataCoreManager.shared.writer().updateImageLocation(
+            imageUUID: image.imageUUID, path: image.path, isTrashed: image.isTrashed
+        )
     }
 
     private func sessionRecord(for imageUUID: String) -> TrashRecord? {
