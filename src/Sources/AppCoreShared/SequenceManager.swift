@@ -1,47 +1,145 @@
 import Foundation
 
-/// Reconstructed Sequence Management Engine (WF-204).
-/// Tracks series of shots (Focus Stacking, Panorama, HDR) using Sequence ID and Count.
-public class SequenceManager {
+/// Reads Capture One's persisted multi-shot metadata from an image model.
+public final class SequenceManager {
     public static let shared = SequenceManager()
-    
+
     private init() {}
-    
-    /// Reconstructed logic: Detects if a variant is part of a sequence based on EXIF/MakerNote.
+
     public func detectSequence(in variant: VariantBase) -> SequenceInfo? {
-        // Mock implementation
-        // Capture One parses specific EXIF fields (e.g., Phase One MCU or DJI sequence tags)
+        guard let settings = variant.image?.mcImage?.settings else { return nil }
+        return detectSequence(in: settings)
+    }
+
+    public func detectSequence(in metadata: [String: Any]) -> SequenceInfo? {
+        guard let sequenceID = stringValue(in: metadata, aliases: Self.sequenceIDAliases),
+              !sequenceID.isEmpty,
+              let currentShot = integerValue(in: metadata, aliases: Self.countAliases),
+              let totalShots = integerValue(in: metadata, aliases: Self.totalAliases),
+              let rawType = integerValue(in: metadata, aliases: Self.typeAliases),
+              let type = SequenceType(rawValue: rawType),
+              currentShot > 0,
+              totalShots >= currentShot else {
+            return nil
+        }
+
+        return SequenceInfo(
+            sequenceID: sequenceID,
+            totalShots: totalShots,
+            currentShotNumber: currentShot,
+            type: type
+        )
+    }
+
+    /// Converts ImageIO's nested dictionaries to the four database fields used by
+    /// Capture One for multi-shot metadata.
+    public func databaseMetadata(from imageProperties: [String: Any]) -> [String: Any] {
+        guard let sequence = detectSequence(in: imageProperties) else { return [:] }
+        return [
+            "ZMULTISHOT_SEQUENCEID": sequence.sequenceID,
+            "ZMULTISHOT_TYPE": sequence.type.rawValue,
+            "ZMULTISHOT_COUNT": sequence.currentShotNumber,
+            "ZMULTISHOT_TOTAL": sequence.totalShots
+        ]
+    }
+
+    /// Prepares the original external-editor roundtrip entry point.
+    public func exportToHeliconFocus(variants: [VariantBase]) {
+        guard !variants.isEmpty else { return }
+        // TODO(original parity): stage developed TIFFs, launch Helicon Focus through
+        // its installed application URL, monitor its result, then re-import it into
+        // the owning document. The external app contract is not bundled with 16.7.
+        print("[Sequence] Helicon Focus roundtrip is unavailable for \(variants.count) variants.")
+    }
+
+    private func stringValue(in metadata: [String: Any], aliases: [String]) -> String? {
+        if let string = value(in: metadata, aliases: aliases) as? String {
+            let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
         return nil
     }
-    
-    /// Logic for exporting a sequence directly to Helicon Focus (plugin roundtrip).
-    public func exportToHeliconFocus(variants: [VariantBase]) {
-        print("Initiating Helicon Focus roundtrip for \(variants.count) variants...")
-        
-        guard !variants.isEmpty else { return }
-        
-        let sequenceID = UUID().uuidString.prefix(8)
-        print("Sequence ID: \(sequenceID) - Preparing raw files for stacking...")
-        
-        // 1. Export RAW files (or TIFFs if selected) to a temporary staging area
-        // 2. Invoke HeliconFocus.app via NSWorkspace/Process
-        // 3. Monitor the output folder for the resulting DNG/TIFF
-        // 4. Automatically re-import the stacked result into the current Session/Catalog
-        
-        print("Awaiting Helicon Focus output...")
+
+    private func integerValue(in metadata: [String: Any], aliases: [String]) -> Int? {
+        guard let value = value(in: metadata, aliases: aliases) else { return nil }
+        if let number = value as? NSNumber { return number.intValue }
+        if let string = value as? String, let parsed = Int(string) { return parsed }
+        return nil
     }
+
+    private func value(in metadata: [String: Any], aliases: [String]) -> Any? {
+        for alias in aliases {
+            if let value = metadata[alias] { return value }
+        }
+        let normalizedAliases = Set(aliases.map(normalizedKey))
+        for (key, value) in metadata where normalizedAliases.contains(normalizedKey(key)) {
+            return value
+        }
+        for nested in metadata.values {
+            if let dictionary = nested as? [String: Any],
+               let value = value(in: dictionary, aliases: aliases) {
+                return value
+            }
+        }
+        return nil
+    }
+
+    private func normalizedKey(_ key: String) -> String {
+        key.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    private static let sequenceIDAliases = [
+        "ZMULTISHOT_SEQUENCEID", "multishot_sequenceid", "IB_S_MULTISHOT_SEQUENCEID"
+    ]
+    private static let typeAliases = [
+        "ZMULTISHOT_TYPE", "multishot_type", "IB_I_MULTISHOT_TYPE"
+    ]
+    private static let countAliases = [
+        "ZMULTISHOT_COUNT", "multishot_count", "IB_I_MULTISHOT_COUNT"
+    ]
+    private static let totalAliases = [
+        "ZMULTISHOT_TOTAL", "multishot_total", "IB_I_MULTISHOT_TOTAL"
+    ]
 }
 
-public struct SequenceInfo {
+public struct SequenceInfo: Equatable, Codable {
     public let sequenceID: String
     public let totalShots: Int
     public let currentShotNumber: Int
     public let type: SequenceType
+
+    public init(sequenceID: String, totalShots: Int, currentShotNumber: Int, type: SequenceType) {
+        self.sequenceID = sequenceID
+        self.totalShots = totalShots
+        self.currentShotNumber = currentShotNumber
+        self.type = type
+    }
+
+    public var isComplete: Bool { currentShotNumber == totalShots }
+    public var progressDescription: String { "\(currentShotNumber) / \(totalShots) (\(type.displayName))" }
 }
 
-public enum SequenceType {
-    case focusStacking
-    case panorama
-    case hdr
-    case unknown
+/// Exact `ModelCore::MultiShotType` raw values recovered from Capture One 16.7.
+public enum SequenceType: Int, Codable, CaseIterable {
+    case undefined = -1
+    case bracketingShutterTime = 0
+    case bracketingAperture = 1
+    case bracketingISO = 2
+    case hyperfocal = 3
+    case timeLapse = 4
+    case hdr = 5
+    case focusStacking = 6
+
+    public var displayName: String {
+        switch self {
+        case .undefined: return "Undefined"
+        case .bracketingShutterTime: return "Bracketing: Shutter Speed"
+        case .bracketingAperture: return "Bracketing: Aperture"
+        case .bracketingISO: return "Bracketing: ISO"
+        case .hyperfocal: return "Hyperfocal"
+        case .timeLapse: return "Time Lapse"
+        case .hdr: return "HDR"
+        case .focusStacking: return "Focus Stacking"
+        }
+    }
 }

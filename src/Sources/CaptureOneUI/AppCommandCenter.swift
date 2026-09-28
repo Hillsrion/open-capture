@@ -114,6 +114,9 @@ public final class AppCommandCenter: ObservableObject {
         let image = ImageBase(imageUUID: asset.imageUUID, path: asset.fileURL.path, context: context)
         image.isInsideCatalog = DataCoreManager.shared.documentType == 1
         image.isPacked = asset.fileURL.pathExtension.lowercased() == "eip"
+        let imageProperties = (try? DataCoreManager.shared.reader().fetchImageSettings(uuid: asset.imageUUID))
+            .flatMap { $0.isEmpty ? nil : $0 } ?? asset.imageProperties
+        image.mcImage = MCImage(dictionary: imageProperties)
 
         let variant = VariantBase(variantUUID: asset.variantUUID, image: image, context: context)
         var properties = (try? DataCoreManager.shared.reader().fetchDefaultLayerSettings(uuid: asset.variantUUID)) ?? [:]

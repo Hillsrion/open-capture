@@ -15,11 +15,18 @@ public struct ImportedAsset {
     public let imageUUID: String
     public let variantUUID: String
     public let fileURL: URL
+    public let imageProperties: [String: Any]
 
-    public init(imageUUID: String, variantUUID: String, fileURL: URL) {
+    public init(
+        imageUUID: String,
+        variantUUID: String,
+        fileURL: URL,
+        imageProperties: [String: Any] = [:]
+    ) {
         self.imageUUID = imageUUID
         self.variantUUID = variantUUID
         self.fileURL = fileURL
+        self.imageProperties = imageProperties
     }
 }
 

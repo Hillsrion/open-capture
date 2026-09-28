@@ -104,14 +104,24 @@ public class DatabaseWriter {
         uuid: String,
         path: String,
         fileName: String,
-        copyIntoCatalog: Bool = true
+        copyIntoCatalog: Bool = true,
+        imageProperties: [String: Any] = [:]
     ) throws -> Int {
         // Handle physical file storage differences between Catalogs and Sessions
         let finalPath = copyIntoCatalog
             ? try DataCoreManager.shared.handleImageStorage(sourcePath: path, fileName: fileName)
             : path
         
-        let query = "INSERT INTO ZIMAGE (ZIMAGEUUID, ZSIDECARPATH, ZDISPLAYNAME, ZIMAGEFILENAME, ZRAWMETADATAMODIFICATIONDATE) VALUES (?, ?, ?, ?, ?);"
+        let supportedImageKeys = [
+            "ZMULTISHOT_SEQUENCEID", "ZMULTISHOT_TYPE", "ZMULTISHOT_COUNT", "ZMULTISHOT_TOTAL"
+        ]
+        let metadataKeys = supportedImageKeys.filter { imageProperties[$0] != nil }
+        let columns = [
+            "ZIMAGEUUID", "ZSIDECARPATH", "ZDISPLAYNAME", "ZIMAGEFILENAME",
+            "ZRAWMETADATAMODIFICATIONDATE"
+        ] + metadataKeys
+        let placeholders = Array(repeating: "?", count: columns.count).joined(separator: ", ")
+        let query = "INSERT INTO ZIMAGE (\(columns.joined(separator: ", "))) VALUES (\(placeholders));"
         let database = try requireDatabase()
         let statement = try prepare(query, code: 5)
         defer { sqlite3_finalize(statement) }
@@ -121,6 +131,9 @@ public class DatabaseWriter {
         bindText(fileName, to: statement, at: 3)
         bindText(fileName, to: statement, at: 4)
         sqlite3_bind_double(statement, 5, Date().timeIntervalSince1970)
+        for (offset, key) in metadataKeys.enumerated() {
+            bindValue(imageProperties[key], to: statement, at: Int32(offset + 6))
+        }
         try executeDone(statement, code: 5)
         return Int(sqlite3_last_insert_rowid(database))
     }

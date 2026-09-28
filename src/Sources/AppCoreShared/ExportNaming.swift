@@ -32,8 +32,10 @@ public class ExportNaming {
         // [Job Name]
         result = result.replacingOccurrences(of: Token.jobName.rawValue, with: jobName)
         
-        // [Sequence ID]
-        let seqString = String(format: "%03d", sequenceIndex)
+        // Capture One's token resolves camera multi-shot sequence metadata when
+        // present; preserve the reconstructed queue counter as a legacy fallback.
+        let seqString = SequenceManager.shared.detectSequence(in: variant)?.sequenceID
+            ?? String(format: "%03d", sequenceIndex)
         result = result.replacingOccurrences(of: Token.sequenceID.rawValue, with: seqString)
 
         // [Format]

@@ -34,19 +34,36 @@ final class ImportPersistenceTests: XCTestCase {
         let imagePK = try writer.registerImportedImage(
             uuid: imageUUID,
             path: imagePath,
-            fileName: "Test Image.CR3"
+            fileName: "Test Image.CR3",
+            imageProperties: [
+                "ZMULTISHOT_SEQUENCEID": "FS-11",
+                "ZMULTISHOT_TYPE": 6,
+                "ZMULTISHOT_COUNT": 2,
+                "ZMULTISHOT_TOTAL": 9
+            ]
         )
 
         XCTAssertGreaterThan(imagePK, 0)
         let row = try querySingleRow(
             "SELECT ZIMAGEUUID, ZSIDECARPATH, ZDISPLAYNAME, ZIMAGEFILENAME, "
-                + "ZRAWMETADATAMODIFICATIONDATE FROM ZIMAGE WHERE Z_PK = \(imagePK);"
+                + "ZRAWMETADATAMODIFICATIONDATE, ZMULTISHOT_SEQUENCEID, ZMULTISHOT_TYPE, "
+                + "ZMULTISHOT_COUNT, ZMULTISHOT_TOTAL FROM ZIMAGE WHERE Z_PK = \(imagePK);"
         )
         XCTAssertEqual(row.text(at: 0), imageUUID)
         XCTAssertEqual(row.text(at: 1), imagePath)
         XCTAssertEqual(row.text(at: 2), "Test Image.CR3")
         XCTAssertEqual(row.text(at: 3), "Test Image.CR3")
         XCTAssertGreaterThan(row.double(at: 4), 0)
+        XCTAssertEqual(row.text(at: 5), "FS-11")
+        XCTAssertEqual(row.int(at: 6), 6)
+        XCTAssertEqual(row.int(at: 7), 2)
+        XCTAssertEqual(row.int(at: 8), 9)
+
+        let imageSettings = try DatabaseReader(database: database).fetchImageSettings(uuid: imageUUID)
+        XCTAssertEqual(imageSettings["ZMULTISHOT_SEQUENCEID"] as? String, "FS-11")
+        XCTAssertEqual(imageSettings["ZMULTISHOT_TYPE"] as? Int, 6)
+        XCTAssertEqual(imageSettings["ZMULTISHOT_COUNT"] as? Int, 2)
+        XCTAssertEqual(imageSettings["ZMULTISHOT_TOTAL"] as? Int, 9)
     }
 
     func testCreateVariantCreatesAndLinksCaptureOneLayerGraph() throws {

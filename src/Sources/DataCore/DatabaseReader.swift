@@ -128,6 +128,11 @@ public class DatabaseReader {
         return try fetchDictionary(query: query, textParameter: uuid)
     }
 
+    /// Reads the persisted image properties, including multi-shot sequence fields.
+    public func fetchImageSettings(uuid: String) throws -> [String: Any] {
+        try fetchDictionary(query: "SELECT * FROM ZIMAGE WHERE ZIMAGEUUID = ? LIMIT 1;", textParameter: uuid)
+    }
+
     private func fetchDictionary(query: String, textParameter: String) throws -> [String: Any] {
         guard let db else {
             throw NSError(domain: "DataCore", code: 3, userInfo: [NSLocalizedDescriptionKey: "No database is open."])

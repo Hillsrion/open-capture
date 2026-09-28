@@ -71,12 +71,12 @@ let package = Package(
         ),
         .testTarget(
             name: "AppCoreSharedTests",
-            dependencies: ["AppCoreShared"],
+            dependencies: ["AppCoreShared", "CaptureOneUI"],
             path: "Tests/AppCoreSharedTests"
         ),
         .testTarget(
             name: "DataCoreTests",
-            dependencies: ["DataCore"],
+            dependencies: ["DataCore", "AppCoreShared"],
             path: "Tests/DataCoreTests"
         ),
         .testTarget(

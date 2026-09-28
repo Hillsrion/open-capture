@@ -223,12 +223,14 @@ public class POImporter: ObservableObject {
                     let writer = DataCoreManager.shared.writer()
                     let imageUUID = UUID().uuidString
                     let variantUUID = UUID().uuidString
+                    let imageProperties = self.multiShotMetadata(from: materialSourceURL)
                     try writer.performTransaction {
                         let imagePK = try writer.registerImportedImage(
                             uuid: imageUUID,
                             path: destinationURL.path,
                             fileName: destinationURL.lastPathComponent,
-                            copyIntoCatalog: importSettings.destinationFolderType == .insideCatalog
+                            copyIntoCatalog: importSettings.destinationFolderType == .insideCatalog,
+                            imageProperties: imageProperties
                         )
                         guard imagePK > 0 else {
                             throw NSError(
@@ -263,7 +265,8 @@ public class POImporter: ObservableObject {
                     let importedAsset = ImportedAsset(
                         imageUUID: imageUUID,
                         variantUUID: variantUUID,
-                        fileURL: destinationURL
+                        fileURL: destinationURL,
+                        imageProperties: imageProperties
                     )
                     DispatchQueue.main.async {
                         NotificationCenter.default.post(
@@ -326,6 +329,16 @@ public class POImporter: ObservableObject {
 
     public func cancelImport() {
         setCancellationRequested(true)
+    }
+
+    private func multiShotMetadata(from url: URL) -> [String: Any] {
+        // TODO(original parity): add ImageCore's direct MakerNote reader as a
+        // fallback for RAW codecs that do not expose proprietary tags via ImageIO.
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] else {
+            return [:]
+        }
+        return SequenceManager.shared.databaseMetadata(from: properties)
     }
 
     private func setCancellationRequested(_ requested: Bool) {
