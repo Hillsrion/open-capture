@@ -97,6 +97,8 @@ public class SessionFolderManager {
     
     /// Reconstructed logic for changing a system folder (e.g. "Set as Capture Folder").
     public func setAsSystemFolder(url: URL, type: SessionFolderType, in session: SessionBase) {
+        // TODO(original parity): persist the selected folder through the root
+        // Z*COLLECTION reference and its ZFOLDERLOCATION in original C1 sessions.
         switch type {
         case .capture: session.captureFolder = url.path
         case .selects: session.selectsFolder = url.path

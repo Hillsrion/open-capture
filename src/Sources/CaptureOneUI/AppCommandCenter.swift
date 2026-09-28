@@ -146,6 +146,8 @@ public final class AppCommandCenter: ObservableObject {
 
         browser.dataSource.append(image)
         documentImageCount += 1
+        // TODO(original parity): refresh Smart Album and Project counts after import,
+        // and keep All Images/Trash counts synchronized with later trash operations.
         adjustmentController.currentVariant = variant
     }
 

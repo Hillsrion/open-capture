@@ -25,7 +25,9 @@ public enum CollectionGraphLoader {
         let root = rootID.flatMap { byID[$0] } ?? [:]
         let systemIDs = Set([
             root["ZCAPTURECOLLECTION"], root["ZMOVETOCOLLECTION"],
-            root["ZPROCESSCOLLECTION"], root["ZTRASHCOLLECTION"]
+            root["ZPROCESSCOLLECTION"], root["ZTRASHCOLLECTION"],
+            root["ZALLIMAGESCOLLECTION"], root["ZLASTIMPORTSCOLLECTION"],
+            root["ZLASTCAPTURESCOLLECTION"]
         ].compactMap { $0 as? Int })
 
         let locationRoot = databaseURL.deletingLastPathComponent()

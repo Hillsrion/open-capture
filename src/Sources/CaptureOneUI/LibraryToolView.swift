@@ -515,6 +515,7 @@ struct CollectionNodeView: View {
                         editedName = collection.name ?? ""
                         editingUUID = collection.uuid
                     }
+                    // TODO(original parity): duplicate collection hierarchy and saved membership.
                     Button("Duplicate...") { }
                     Divider()
                     if isGroupOrProject(collection.collectionType) {
@@ -524,6 +525,7 @@ struct CollectionNodeView: View {
                         Button("New Project inside") { addChild(type: 3, name: "New Project") }
                         Divider()
                     }
+                    // TODO(original parity): export this collection's selected image graph as a catalog.
                     Button("Export as Catalog...") { }
                     Divider()
                     Button("Delete", role: .destructive) {
