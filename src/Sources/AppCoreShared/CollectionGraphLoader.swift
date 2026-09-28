@@ -114,10 +114,15 @@ public enum CollectionGraphLoader {
                 albums.append(collection)
             }
         }
-        for collection in loaded.values {
-            collection.itemCount = images.filter { !$0.isTrashed && contains($0, in: collection) }.count
-        }
+        refreshCounts(in: albums + favorites, images: images)
         return LoadedCollectionGraph(albums: albums, favorites: favorites)
+    }
+
+    public static func refreshCounts(in collections: [CollectionBase], images: [ImageBase]) {
+        for collection in collections {
+            collection.itemCount = images.filter { !$0.isTrashed && contains($0, in: collection) }.count
+            refreshCounts(in: collection.children, images: images)
+        }
     }
 
     public static func contains(_ image: ImageBase, in collection: CollectionBase) -> Bool {

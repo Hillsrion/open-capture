@@ -74,6 +74,7 @@ public final class AppCommandCenter: ObservableObject {
     public var recipeManager: OutputRecipeManager = OutputRecipeManager.shared
     public var batchQueue: BatchQueue = BatchQueue()
     public var session: SessionBase?
+    private weak var selectedCollection: CollectionBase?
     /// Retained context for the current document — prevents premature deallocation
     private var documentContext: ObjectContext?
 
@@ -101,9 +102,20 @@ public final class AppCommandCenter: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] notification in
-            guard notification.userInfo?["openCullView"] as? Bool == true else { return }
             MainActor.assumeIsolated {
-                self?.openCullingWindow()
+                self?.refreshCollectionsFromDocument()
+                if notification.userInfo?["openCullView"] as? Bool == true {
+                    self?.openCullingWindow()
+                }
+            }
+        }
+        let metadataObserver = NotificationCenter.default.addObserver(
+            forName: .DCVariantMetadataDidPersist,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshCollectionsFromDocument()
             }
         }
         let persistenceObserver = NotificationCenter.default.addObserver(
@@ -116,7 +128,7 @@ public final class AppCommandCenter: ObservableObject {
                 self?.notice = AppNotice(title: "Layer Save Error", message: message)
             }
         }
-        importObservers = [assetObserver, completionObserver, persistenceObserver]
+        importObservers = [assetObserver, completionObserver, metadataObserver, persistenceObserver]
     }
 
     private func appendImportedAsset(_ asset: ImportedAsset) {
@@ -146,8 +158,8 @@ public final class AppCommandCenter: ObservableObject {
 
         browser.dataSource.append(image)
         documentImageCount += 1
-        // TODO(original parity): refresh Smart Album and Project counts after import,
-        // and keep All Images/Trash counts synchronized with later trash operations.
+        // Smart counts are refreshed once when the import batch completes.
+        // TODO(original parity): keep All Images/Trash counts synchronized with trash operations.
         adjustmentController.currentVariant = variant
     }
 
@@ -168,6 +180,7 @@ public final class AppCommandCenter: ObservableObject {
         batchQueue: BatchQueue
     ) {
         self.session = session
+        selectedCollection = nil
         self.recipeManager = recipeManager
         self.batchQueue = batchQueue
         documentImageCount = 0
@@ -282,6 +295,7 @@ public final class AppCommandCenter: ObservableObject {
 
     private func selectFolder(at url: URL, includeTrashed: Bool, persistedImages: [ImageBase]?) {
         guard let session else { return }
+        selectedCollection = nil
         print("[CommandCenter] Selecting folder: \(url.path)")
         
         let context = session.managedObjectContext ?? ObjectContext()
@@ -336,6 +350,7 @@ public final class AppCommandCenter: ObservableObject {
                 return
             }
             browser.dataSource = allImages.filter { CollectionGraphLoader.contains($0, in: collection) }
+            selectedCollection = collection
             adjustmentController.currentVariant = browser.dataSource.first?.primaryVariant
         } catch {
             notice = AppNotice(title: "Browser Error", message: error.localizedDescription)
@@ -345,10 +360,38 @@ public final class AppCommandCenter: ObservableObject {
     public func selectAllDocumentImages(includeTrash: Bool = false) {
         do {
             browser.dataSource = try loadPersistedImages().filter { $0.isTrashed == includeTrash }
+            selectedCollection = nil
             adjustmentController.currentVariant = browser.dataSource.first?.primaryVariant
         } catch {
             notice = AppNotice(title: "Browser Error", message: error.localizedDescription)
         }
+    }
+
+    public func refreshCollectionsFromDocument() {
+        guard let session, DataCoreManager.shared.documentURL != nil else { return }
+        do {
+            let images = try loadPersistedImages()
+            documentImageCount = images.filter { !$0.isTrashed }.count
+            trashImageCount = images.filter(\.isTrashed).count
+            CollectionGraphLoader.refreshCounts(
+                in: session.arrangedUserAlbumCollections + session.arrangedUserFavouriteCollections,
+                images: images
+            )
+            guard let selectedCollection, containsSmartAlbum(selectedCollection) else { return }
+            browser.dataSource = images.filter {
+                !$0.isTrashed && CollectionGraphLoader.contains($0, in: selectedCollection)
+            }
+            let currentUUID = adjustmentController.currentVariant?.variantUUID
+            let retainedVariant = browser.dataSource.flatMap(\.variants)
+                .first { $0.variantUUID == currentUUID }
+            adjustmentController.currentVariant = retainedVariant ?? browser.dataSource.first?.primaryVariant
+        } catch {
+            notice = AppNotice(title: "Collection Refresh Failed", message: error.localizedDescription)
+        }
+    }
+
+    private func containsSmartAlbum(_ collection: CollectionBase) -> Bool {
+        collection is SmartAlbum || collection.children.contains(where: containsSmartAlbum)
     }
 
     public func handleToolbarAction(_ itemID: String) {

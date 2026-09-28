@@ -124,15 +124,7 @@ public struct SmartAlbumEditorView: View {
         collection.name = name
         collection.smartCriteriaXML = xml
         (collection as? SmartAlbum)?.predicate = predicate
-        if let databaseURL = DataCoreManager.shared.documentURL,
-           let images = try? DatabaseImageLoader.loadImages(
-               reader: DataCoreManager.shared.reader(), databaseURL: databaseURL,
-               context: session.managedObjectContext
-           ) {
-            collection.itemCount = images.filter {
-                !$0.isTrashed && CollectionGraphLoader.matches($0, predicate: predicate)
-            }.count
-        }
+        AppCommandCenter.shared.refreshCollectionsFromDocument()
         session.isDirty = true
         onDismiss()
     }

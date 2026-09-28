@@ -78,4 +78,66 @@ final class LibraryToolViewTests: XCTestCase {
         SearchManager.shared.criteria.minRating = 4
         XCTAssertTrue(textView.filteredImages.isEmpty)
     }
+
+    @MainActor
+    func testOpenSmartAlbumRefreshesAfterPersistedRatingChange() throws {
+        let source = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sarah - Outdoor field studio.cosessiondb")
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("smart-refresh-\(UUID().uuidString).cosessiondb")
+        try FileManager.default.copyItem(at: source, to: destination)
+        defer {
+            DataCoreManager.shared.closeDatabase()
+            AppCommandCenter.shared.browser.dataSource = []
+        }
+        defer { try? FileManager.default.removeItem(at: destination) }
+        try DataCoreManager.shared.openDatabase(at: destination)
+        let context = ObjectContext()
+        let info = try DataCoreManager.shared.reader().fetchSessionInfo()
+        let session = SessionBase(dictionary: info, context: context)
+        let images = try DatabaseImageLoader.loadImages(
+            reader: DataCoreManager.shared.reader(), databaseURL: destination, context: context
+        )
+        try session.synchronizeCollections(images: images)
+        let smart = try XCTUnwrap(session.arrangedUserAlbumCollections
+            .first { $0.name == "Cinq étoiles" } as? SmartAlbum)
+        let commands = AppCommandCenter.shared
+        commands.configure(session: session, recipeManager: OutputRecipeManager.shared,
+                           batchQueue: BatchQueue())
+        commands.selectCollection(smart)
+        XCTAssertTrue(commands.browser.dataSource.isEmpty)
+
+        let variant = try XCTUnwrap(images.first?.primaryVariant)
+        let uuid = variant.variantUUID
+        variant.rating = 5
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+        XCTAssertEqual(smart.itemCount, 1)
+        XCTAssertEqual(commands.browser.dataSource.count, 1)
+        XCTAssertEqual(commands.browser.dataSource.first?.primaryVariant?.variantUUID, uuid)
+        let storedMetadata = try DataCoreManager.shared.reader().fetchVariantMetadata(uuid: uuid)
+        XCTAssertEqual(storedMetadata["ZBASIC_RATING"] as? Int, 5)
+
+        variant.rating = 0
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+        XCTAssertEqual(smart.itemCount, 0)
+        XCTAssertTrue(commands.browser.dataSource.isEmpty)
+
+        let colorSmart = try XCTUnwrap(try session.addUserCollection(
+            name: "Green", type: 2
+        ) as? SmartAlbum)
+        let green = COFilterPredicate(colorTags: [VariantBase.ColorTag.green.rawValue])
+        let xml = try XCTUnwrap(CaptureOneSmartCriteriaParser.xml(from: green))
+        try DataCoreManager.shared.writer().updateSmartAlbumCriteria(
+            uuid: colorSmart.uuid, name: "Green", criteriaXML: xml
+        )
+        colorSmart.predicate = green
+        commands.selectCollection(colorSmart)
+        XCTAssertTrue(commands.browser.dataSource.isEmpty)
+        variant.colorTag = .green
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+        XCTAssertEqual(colorSmart.itemCount, 1)
+        XCTAssertEqual(commands.browser.dataSource.first?.primaryVariant?.variantUUID, uuid)
+    }
 }
