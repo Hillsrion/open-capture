@@ -69,7 +69,7 @@ public class SessionBase: BaseObject {
     /// Reconstructed logic for hydrating a session from database info.
     public init(dictionary: [String: Any], context: ObjectContext?) {
         self.documentUUID = dictionary["ZDOCUMENTUUID"] as? String ?? UUID().uuidString
-        self.documentType = dictionary["ZDOCUMENTTYPE"] as? Int16 ?? 0
+        self.documentType = (dictionary["ZDOCUMENTTYPE"] as? NSNumber).map { Int16(truncating: $0) } ?? 0
         self.captureFolder = dictionary["ZCAPTUREFOLDER"] as? String
         self.selectsFolder = dictionary["ZSELECTSFOLDER"] as? String
         self.outputFolder = dictionary["ZOUTPUTFOLDER"] as? String

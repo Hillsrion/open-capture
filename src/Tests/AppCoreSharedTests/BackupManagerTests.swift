@@ -65,6 +65,24 @@ final class BackupManagerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
     }
 
+    func testSessionHydratesDatabaseDocumentIdentity() throws {
+        let sourceURL = rootURL.appendingPathComponent("Hydration.cosessiondb")
+        try DataCoreManager.shared.createDatabase(at: sourceURL, for: 0)
+        let info = try DataCoreManager.shared.reader().fetchSessionInfo()
+
+        let session = SessionBase(dictionary: info, context: nil)
+        XCTAssertEqual(session.documentUUID, info["ZDOCUMENTUUID"] as? String)
+        XCTAssertEqual(session.documentType, 0)
+
+        let catalog = rootURL.appendingPathComponent("Hydration.cocatalogdb")
+        try DataCoreManager.shared.createDatabase(at: catalog, for: 1)
+        let catalogInfo = try DataCoreManager.shared.reader().fetchSessionInfo()
+        let catalogSession = SessionBase(dictionary: catalogInfo, context: nil)
+        XCTAssertEqual(catalogSession.documentUUID, catalogInfo["ZDOCUMENTUUID"] as? String)
+        XCTAssertEqual(catalogSession.documentType, 1)
+        XCTAssertTrue(catalogSession.isCatalog)
+    }
+
     private func makeSession(type: Int16) throws -> SessionBase {
         let info = try DataCoreManager.shared.reader().fetchSessionInfo()
         let uuid = try XCTUnwrap(info["ZDOCUMENTUUID"] as? String)

@@ -440,12 +440,12 @@ public final class AppCommandCenter: ObservableObject {
     }
 
     public func newCatalog() {
-        prepareDraftDocument(name: "Untitled Catalog", type: 0)
+        prepareDraftDocument(name: "Untitled Catalog", type: 1)
         presentedSheet = .newCatalog
     }
 
     public func newSession() {
-        prepareDraftDocument(name: "Untitled Session", type: 1)
+        prepareDraftDocument(name: "Untitled Session", type: 0)
         presentedSheet = .newSession
     }
 
@@ -458,14 +458,25 @@ public final class AppCommandCenter: ObservableObject {
     }
 
     public func createCatalog(name: String, location: URL) {
-        let catalogPath = location.appendingPathComponent("\(name).cocatalog").path
+        let catalogURL = location.appendingPathComponent("\(name).cocatalog", isDirectory: true)
+        let catalogPath = catalogURL.path
         print("[CommandCenter] Creating New Catalog: \(name) at \(catalogPath)")
+
+        do {
+            try FileManager.default.createDirectory(at: catalogURL, withIntermediateDirectories: true)
+            try DataCoreManager.shared.createDatabase(
+                at: catalogURL.appendingPathComponent("\(name).cocatalogdb"), for: 1
+            )
+        } catch {
+            notice = AppNotice(title: "Creation Error", message: error.localizedDescription)
+            return
+        }
         
         CORecentDocumentManager.shared.recordOpenedDocument(name: name, path: catalogPath, isCatalog: true)
         
         let ctx = ObjectContext()
         documentContext = ctx
-        let session = SessionBase(documentUUID: UUID().uuidString, type: 0, context: ctx)
+        let session = SessionBase(dictionary: (try? DataCoreManager.shared.reader().fetchSessionInfo()) ?? [:], context: ctx)
         session.name = name
         
         let recipeManager = OutputRecipeManager.shared
@@ -510,9 +521,18 @@ public final class AppCommandCenter: ObservableObject {
             return
         }
 
+        do {
+            try DataCoreManager.shared.createDatabase(
+                at: sessionRoot.appendingPathComponent("\(name).cosessiondb"), for: 0
+            )
+        } catch {
+            notice = AppNotice(title: "Creation Error", message: error.localizedDescription)
+            return
+        }
+
         let ctx = ObjectContext()
         documentContext = ctx
-        let session = SessionBase(documentUUID: UUID().uuidString, type: 1, context: ctx)
+        let session = SessionBase(dictionary: (try? DataCoreManager.shared.reader().fetchSessionInfo()) ?? [:], context: ctx)
         session.name = name
         session.rootFolder = sessionRoot.path
         
@@ -521,6 +541,19 @@ public final class AppCommandCenter: ObservableObject {
         if let sel = evaluatedSubfolders["Selects"] { session.selectsFolder = sessionRoot.appendingPathComponent(sel).path }
         if let out = evaluatedSubfolders["Output"] { session.outputFolder = sessionRoot.appendingPathComponent(out).path }
         if let tra = evaluatedSubfolders["Trash"] { session.trashFolder = sessionRoot.appendingPathComponent(tra).path }
+
+        do {
+            try DataCoreManager.shared.writer().saveSessionInfo(
+                uuid: session.documentUUID,
+                capture: session.captureFolder,
+                selects: session.selectsFolder,
+                output: session.outputFolder,
+                trash: session.trashFolder
+            )
+        } catch {
+            notice = AppNotice(title: "Creation Error", message: error.localizedDescription)
+            return
+        }
         
         if autoFavorite {
             for folderName in evaluatedSubfolders.values {
@@ -550,52 +583,65 @@ public final class AppCommandCenter: ObservableObject {
     }
 
     public func openDocument(at url: URL) {
-        print("[CommandCenter] Opening document at: \(url.path)")
-        
-        let isCatalog = url.pathExtension == "cocatalog"
-        let name = url.deletingPathExtension().lastPathComponent
-        CORecentDocumentManager.shared.recordOpenedDocument(name: name, path: url.path, isCatalog: isCatalog)
-        
-        Task { @MainActor in
-            // 1. Open SQLite Database (DataCore)
-            let dbURL: URL
-            if isCatalog {
-                dbURL = url.appendingPathComponent("\(name).cocatalogdb") // Standard C1 package structure
-            } else {
-                dbURL = url.deletingPathExtension().appendingPathExtension("cosessiondb")
-            }
-            
-            do {
-                try DataCoreManager.shared.openDatabase(at: dbURL)
-            } catch {
-                print("[CommandCenter] Warning: Could not open database at \(dbURL.path): \(error.localizedDescription)")
-                // We continue anyway as a fallback, but some features might fail with DataCore error 3
-            }
-
-            let ctx = ObjectContext()
-            self.documentContext = ctx
-            let session = SessionBase(documentUUID: UUID().uuidString, type: isCatalog ? 1 : 0, context: ctx)
-            session.name = name
-            
-            if !isCatalog {
-                let root = url.deletingLastPathComponent()
-                session.rootFolder = root.path
-                self.resolveStandardFolders(for: session, at: root)
-            }
-            
-            self.configure(session: session, recipeManager: OutputRecipeManager.shared, batchQueue: BatchQueue())
-            if !isCatalog {
-                self.selectSessionFolder(type: .capture)
-            }
-            COWindowManager.shared.openDocumentWindow(for: session, path: url.path)
-        }
+        loadDocument(at: url)
     }
 
     private func resolveStandardFolders(for session: SessionBase, at root: URL) {
-        session.captureFolder = root.appendingPathComponent("Capture").path
-        session.selectsFolder = root.appendingPathComponent("Selects").path
-        session.outputFolder = root.appendingPathComponent("Output").path
-        session.trashFolder = root.appendingPathComponent("Trash").path
+        session.captureFolder = resolvedFolder(session.captureFolder, defaultName: "Capture", root: root)
+        session.selectsFolder = resolvedFolder(session.selectsFolder, defaultName: "Selects", root: root)
+        session.outputFolder = resolvedFolder(session.outputFolder, defaultName: "Output", root: root)
+        session.trashFolder = resolvedFolder(session.trashFolder, defaultName: "Trash", root: root)
+    }
+
+    private func resolvedFolder(_ path: String?, defaultName: String, root: URL) -> String {
+        guard let path, !path.isEmpty else { return root.appendingPathComponent(defaultName).path }
+        return (path as NSString).isAbsolutePath ? path : root.appendingPathComponent(path).path
+    }
+
+    private func loadDocument(at url: URL) {
+        // TODO(original parity): give each open document its own DataCore connection;
+        // this reconstruction still switches a process-wide active database.
+        let isCatalog = url.pathExtension.lowercased() == "cocatalog"
+        let name = url.deletingPathExtension().lastPathComponent
+        let databaseURL = isCatalog
+            ? url.appendingPathComponent("\(name).cocatalogdb")
+            : url.deletingPathExtension().appendingPathExtension("cosessiondb")
+
+        // sqlite3_open creates absent files; never turn an invalid project into an empty database.
+        guard FileManager.default.fileExists(atPath: databaseURL.path) else {
+            notice = AppNotice(title: "Open Error", message: "Project database not found at \(databaseURL.path).")
+            return
+        }
+        do {
+            try DataCoreManager.shared.openDatabase(at: databaseURL)
+            let info = try DataCoreManager.shared.reader().fetchSessionInfo()
+            guard info["ZDOCUMENTUUID"] as? String != nil,
+                  (info["ZDOCUMENTTYPE"] as? NSNumber)?.intValue == (isCatalog ? 1 : 0) else {
+                DataCoreManager.shared.closeDatabase()
+                notice = AppNotice(title: "Open Error", message: "The project database has an invalid document identity.")
+                return
+            }
+
+            let context = ObjectContext()
+            documentContext = context
+            let loadedSession = SessionBase(dictionary: info, context: context)
+            loadedSession.name = name
+            if !isCatalog {
+                let root = url.deletingLastPathComponent()
+                loadedSession.rootFolder = root.path
+                resolveStandardFolders(for: loadedSession, at: root)
+            }
+
+            configure(session: loadedSession, recipeManager: OutputRecipeManager.shared, batchQueue: BatchQueue())
+            // TODO(original parity): hydrate catalog collections and session variants
+            // from their database rows, not only the current Capture folder scan.
+            if !isCatalog { selectSessionFolder(type: .capture) }
+            CORecentDocumentManager.shared.recordOpenedDocument(name: name, path: url.path, isCatalog: isCatalog)
+            COWindowManager.shared.openDocumentWindow(for: loadedSession, path: url.path)
+        } catch {
+            DataCoreManager.shared.closeDatabase()
+            notice = AppNotice(title: "Open Error", message: error.localizedDescription)
+        }
     }
 
     public func openDocument() {
@@ -607,41 +653,8 @@ public final class AppCommandCenter: ObservableObject {
         
         panel.begin { response in
             if response == .OK, let url = panel.url {
-                print("[CommandCenter] Opening document at: \(url.path)")
-                
-                let isCatalog = url.pathExtension == "cocatalog"
-                let name = url.deletingPathExtension().lastPathComponent
-                CORecentDocumentManager.shared.recordOpenedDocument(name: name, path: url.path, isCatalog: isCatalog)
-                
-                // Logic to load and open the document window
                 Task { @MainActor in
-                    // 1. Open SQLite Database (DataCore)
-                    let dbURL: URL
-                    if isCatalog {
-                        dbURL = url.appendingPathComponent("\(name).cocatalogdb")
-                    } else {
-                        dbURL = url.deletingPathExtension().appendingPathExtension("cosessiondb")
-                    }
-                    
-                    do {
-                        try DataCoreManager.shared.openDatabase(at: dbURL)
-                    } catch {
-                        print("[CommandCenter] Warning: Could not open database at \(dbURL.path): \(error.localizedDescription)")
-                    }
-
-                    let ctx = ObjectContext()
-                    self.documentContext = ctx
-                    let session = SessionBase(documentUUID: UUID().uuidString, type: isCatalog ? 1 : 0, context: ctx)
-                    session.name = name
-                    
-                    if !isCatalog {
-                        let root = url.deletingLastPathComponent()
-                        session.rootFolder = root.path
-                        self.resolveStandardFolders(for: session, at: root)
-                    }
-                    
-                    self.configure(session: session, recipeManager: OutputRecipeManager.shared, batchQueue: BatchQueue())
-                    COWindowManager.shared.openDocumentWindow(for: session, path: url.path)
+                    self.loadDocument(at: url)
                 }
             }
         }
