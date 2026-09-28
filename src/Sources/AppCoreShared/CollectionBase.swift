@@ -6,8 +6,8 @@ public class CollectionBase: BaseObject {
     
     // MARK: - Properties (Core Identity)
     public let uuid: String
-    public var name: String?
-    public var itemCount: Int = 0
+    @Published public var name: String?
+    @Published public var itemCount: Int = 0
     public var folderPath: String?
     public var databaseRowID: Int64?
     public var memberImageUUIDs: Set<String> = []

@@ -839,23 +839,19 @@ public class DatabaseWriter {
         try executeDone(statement, code: 23)
     }
 
-    /// Reconstructed logic for updating a smart album's predicate
-    public func updateSmartAlbumPredicate(uuid: String, predicateSQL: String) throws {
-        let query = "UPDATE ZCOLLECTION SET ZPREDICATE = ? WHERE ZUUID = ?;"
-        var statement: OpaquePointer?
-        
-        guard let db = db else { throw NSError(domain: "DataCore", code: 3, userInfo: nil) }
-        
-        if sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_text(statement, 1, (predicateSQL as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(statement, 2, (uuid as NSString).utf8String, -1, nil)
-            
-            if sqlite3_step(statement) != SQLITE_DONE {
-                let error = String(cString: sqlite3_errmsg(db))
-                sqlite3_finalize(statement)
-                throw NSError(domain: "DataCore", code: 13, userInfo: [NSLocalizedDescriptionKey: error])
-            }
+    /// Original C1 sessions store Smart Album criteria as MatchOperator XML, not SQL.
+    public func updateSmartAlbumCriteria(uuid: String, name: String, criteriaXML: String) throws {
+        let statement = try prepare(
+            "UPDATE ZCOLLECTION SET ZNAME = ?, ZSMARTCRITERIA = ? WHERE ZUUID = ? AND Z_ENT = 5;",
+            code: 13
+        )
+        defer { sqlite3_finalize(statement) }
+        bindText(name, to: statement, at: 1)
+        bindText(criteriaXML, to: statement, at: 2)
+        bindText(uuid, to: statement, at: 3)
+        try executeDone(statement, code: 13)
+        guard sqlite3_changes(try requireDatabase()) == 1 else {
+            throw NSError(domain: "DataCore", code: 13, userInfo: [NSLocalizedDescriptionKey: "Smart Album not found in the open document."])
         }
-        sqlite3_finalize(statement)
     }
 }

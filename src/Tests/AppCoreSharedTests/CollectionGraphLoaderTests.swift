@@ -4,6 +4,54 @@ import XCTest
 @testable import AppCoreShared
 
 final class CollectionGraphLoaderTests: XCTestCase {
+    func testSmartCriteriaXMLRoundTripsOnlyVerifiedConditions() {
+        let rating = COFilterPredicate(minRating: 5, maxRating: 5)
+        let ratingXML = CaptureOneSmartCriteriaParser.xml(from: rating)
+        XCTAssertEqual(CaptureOneSmartCriteriaParser.predicate(from: ratingXML)?.minRating, 5)
+        XCTAssertEqual(CaptureOneSmartCriteriaParser.predicate(from: ratingXML)?.maxRating, 5)
+
+        let color = COFilterPredicate(colorTags: [3])
+        let colorXML = CaptureOneSmartCriteriaParser.xml(from: color)
+        XCTAssertEqual(CaptureOneSmartCriteriaParser.predicate(from: colorXML)?.colorTags, [3])
+        XCTAssertEqual(CaptureOneSmartCriteriaParser.xml(from: COFilterPredicate()), "")
+        XCTAssertNil(CaptureOneSmartCriteriaParser.xml(from: COFilterPredicate(minRating: 3)))
+        XCTAssertNil(CaptureOneSmartCriteriaParser.xml(from: COFilterPredicate(searchText: "portrait")))
+    }
+
+    func testSmartAlbumUpdateWritesOriginalCriteriaColumn() throws {
+        let source = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sarah - Outdoor field studio.cosessiondb")
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("smart-album-\(UUID().uuidString).cosessiondb")
+        try FileManager.default.copyItem(at: source, to: destination)
+        defer {
+            DataCoreManager.shared.closeDatabase()
+            try? FileManager.default.removeItem(at: destination)
+        }
+        try DataCoreManager.shared.openDatabase(at: destination)
+        let original = try XCTUnwrap(DataCoreManager.shared.reader().fetchCollectionRows()
+            .first { ($0["ZNAME"] as? String) == "Cinq étoiles" })
+        let uuid = try XCTUnwrap(original["ZUUID"] as? String)
+        let xml = try XCTUnwrap(CaptureOneSmartCriteriaParser.xml(
+            from: COFilterPredicate(colorTags: [2])
+        ))
+        try DataCoreManager.shared.writer().updateSmartAlbumCriteria(
+            uuid: uuid, name: "Orange", criteriaXML: xml
+        )
+        let updated = try XCTUnwrap(DataCoreManager.shared.reader().fetchCollectionRows()
+            .first { ($0["ZUUID"] as? String) == uuid })
+        XCTAssertEqual(updated["ZNAME"] as? String, "Orange")
+        XCTAssertEqual(updated["ZSMARTCRITERIA"] as? String, xml)
+        XCTAssertEqual(CaptureOneSmartCriteriaParser.predicate(
+            from: updated["ZSMARTCRITERIA"] as? String
+        )?.colorTags, [2])
+        XCTAssertThrowsError(try DataCoreManager.shared.writer().updateSmartAlbumCriteria(
+            uuid: "missing", name: "Missing", criteriaXML: xml
+        ))
+    }
+
     func testOriginalSessionRestoresSmartCollectionsAndFolderLinks() throws {
         let fixture = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()

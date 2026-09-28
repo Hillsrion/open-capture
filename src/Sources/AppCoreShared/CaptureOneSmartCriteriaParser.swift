@@ -3,6 +3,23 @@ import Foundation
 
 /// Decodes the verified single-condition subset of Capture One's MatchOperator XML.
 public enum CaptureOneSmartCriteriaParser {
+    /// Emits only the criterion forms verified against the original session XML.
+    public static func xml(from predicate: COFilterPredicate) -> String? {
+        guard predicate.searchText == nil else { return nil }
+        let prefix = "<?xml version=\"1.0\"?><MatchOperator Kind=\"AND\"><MatchOperator Kind=\"AND\">"
+        let suffix = "</MatchOperator></MatchOperator>"
+        if let rating = predicate.minRating {
+            guard predicate.maxRating == rating, (0...5).contains(rating), predicate.colorTags == nil else { return nil }
+            return "\(prefix)<Condition Enabled=\"YES\"><Key>IB_I_BASIC_RATING</Key><Operator>0</Operator><Criterion>\(rating)</Criterion></Condition>\(suffix)"
+        }
+        guard predicate.maxRating == nil else { return nil }
+        if let tags = predicate.colorTags {
+            guard tags.count == 1, let tag = tags.first, (0...7).contains(tag) else { return nil }
+            return "\(prefix)<Condition Enabled=\"YES\"><Key>IB_I_COLOR_TAG_INDEX</Key><Operator>0</Operator><Criterion>\(tag)</Criterion></Condition>\(suffix)"
+        }
+        return ""
+    }
+
     public static func predicate(from xml: String?) -> COFilterPredicate? {
         guard let xml, !xml.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return COFilterPredicate()
