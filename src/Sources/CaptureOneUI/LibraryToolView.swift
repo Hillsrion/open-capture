@@ -286,10 +286,14 @@ public struct LibraryToolView: View {
                             selectedCollectionUUID = "all"
                             commands.selectAllDocumentImages()
                         }
-                    // TODO(original parity): resolve ZLASTIMPORTSCOLLECTION and its saved membership.
-                    LibraryRow(title: "Recent Imports", icon: "clock.fill", count: 0, isSelected: selectedCollectionUUID == "recent")
+                    LibraryRow(title: "Recent Imports", icon: "clock.fill", count: session.recentImportsCollection?.itemCount ?? 0, isSelected: selectedCollectionUUID == "recent")
                         .onTapGesture {
-                            commands.notice = AppNotice(title: "Recent Imports", message: "The saved recent-import collection is not available yet.")
+                            guard let recent = session.recentImportsCollection else {
+                                commands.notice = AppNotice(title: "Recent Imports", message: "This catalog has no saved recent-import collection.")
+                                return
+                            }
+                            selectedCollectionUUID = "recent"
+                            commands.selectCollection(recent)
                         }
                     LibraryRow(title: "Trash", icon: "trash.fill", count: commands.trashImageCount, isSelected: selectedCollectionUUID == "trash")
                         .onTapGesture {

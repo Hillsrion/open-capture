@@ -232,4 +232,48 @@ final class CollectionGraphLoaderTests: XCTestCase {
         XCTAssertTrue(session.arrangedUserFavouriteCollections.isEmpty)
         XCTAssertEqual(try DataCoreManager.shared.reader().fetchCollectionRows().count, 2)
     }
+
+    func testCatalogRecentImportsUsesRootReferenceAndSavedMembership() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("recent-imports-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            DataCoreManager.shared.closeDatabase()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let databaseURL = root.appendingPathComponent("Catalog.cocatalogdb")
+        try DataCoreManager.shared.createDatabase(at: databaseURL, for: 1)
+        let writer = DataCoreManager.shared.writer()
+        let albumID = try writer.createUserCollection(
+            uuid: "ordinary-album", name: "Ordinary", entity: 2,
+            parentRowID: nil, criteriaXML: nil
+        )
+        let recentID = try writer.createUserCollection(
+            uuid: "recent-imports", name: "Recent Imports", entity: 6,
+            parentRowID: nil, criteriaXML: nil
+        )
+        let rootID = try XCTUnwrap(DataCoreManager.shared.reader().fetchSessionInfo()["ZROOTCOLLECTION"] as? Int)
+        try DataCoreManager.shared.execute(query: """
+            UPDATE ZCOLLECTION SET ZLASTIMPORTSCOLLECTION = \(recentID) WHERE Z_PK = \(rootID);
+            """)
+        let imagePK = try writer.registerImportedImage(
+            uuid: "recent-image", path: root.appendingPathComponent("recent.CR3").path,
+            fileName: "recent.CR3", copyIntoCatalog: false
+        )
+        try writer.createVariant(uuid: "recent-variant", imagePK: imagePK)
+        try writer.addVariantToCollection(variantUUID: "recent-variant", collectionUUID: "recent-imports")
+
+        let images = try DatabaseImageLoader.loadImages(
+            reader: DataCoreManager.shared.reader(), databaseURL: databaseURL, context: nil
+        )
+        let graph = try CollectionGraphLoader.load(
+            reader: DataCoreManager.shared.reader(), databaseURL: databaseURL,
+            context: nil, images: images
+        )
+        XCTAssertEqual(graph.albums.map(\.name), ["Ordinary"])
+        XCTAssertEqual(graph.albums.first?.databaseRowID, albumID)
+        XCTAssertEqual(graph.recentImports?.memberVariantUUIDs, ["recent-variant"])
+        XCTAssertEqual(graph.recentImports?.itemCount, 1)
+        XCTAssertThrowsError(try writer.deleteUserCollection(uuid: "recent-imports"))
+    }
 }

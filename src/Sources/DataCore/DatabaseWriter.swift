@@ -928,17 +928,15 @@ public class DatabaseWriter {
 
             var protectedIDs: Set<Int64> = [rootID]
             if rootID > 0 {
-                let system = try prepare("""
-                    SELECT ZCAPTURECOLLECTION, ZMOVETOCOLLECTION, ZPROCESSCOLLECTION, ZTRASHCOLLECTION
-                    FROM ZCOLLECTION WHERE Z_PK = ?;
-                    """, code: 26)
-                sqlite3_bind_int64(system, 1, rootID)
-                if sqlite3_step(system) == SQLITE_ROW {
-                    for index in 0..<4 where sqlite3_column_type(system, Int32(index)) != SQLITE_NULL {
-                        protectedIDs.insert(sqlite3_column_int64(system, Int32(index)))
+                let root = try DatabaseReader(database: requireDatabase())
+                    .fetchCollectionRows().first { Int64($0["Z_PK"] as? Int ?? 0) == rootID }
+                for key in ["ZCAPTURECOLLECTION", "ZMOVETOCOLLECTION", "ZPROCESSCOLLECTION",
+                            "ZTRASHCOLLECTION", "ZALLIMAGESCOLLECTION", "ZLASTIMPORTSCOLLECTION",
+                            "ZLASTCAPTURESCOLLECTION"] {
+                    if let id = root?[key] as? Int {
+                        protectedIDs.insert(Int64(id))
                     }
                 }
-                sqlite3_finalize(system)
             }
             guard protectedIDs.isDisjoint(with: ids) else {
                 throw NSError(domain: "DataCore", code: 26,

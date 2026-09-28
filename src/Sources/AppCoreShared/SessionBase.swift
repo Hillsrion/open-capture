@@ -55,6 +55,7 @@ public class SessionBase: BaseObject {
     public var arrangedFixedCollections: [CollectionBase] = []
     @Published public var arrangedUserAlbumCollections: [CollectionBase] = []
     @Published public var arrangedUserFavouriteCollections: [CollectionBase] = []
+    @Published public var recentImportsCollection: CollectionBase?
     @Published public var arrangedUserCachedFolderCollections: [String] = []
     
     // MARK: - Initialization
@@ -202,6 +203,7 @@ public class SessionBase: BaseObject {
         )
         arrangedUserAlbumCollections = graph.albums
         arrangedUserFavouriteCollections = graph.favorites
+        recentImportsCollection = graph.recentImports
     }
 
     public func synchronizeCollections() {

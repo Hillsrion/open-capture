@@ -4,6 +4,7 @@ import Foundation
 public struct LoadedCollectionGraph {
     public let albums: [CollectionBase]
     public let favorites: [CollectionBase]
+    public let recentImports: CollectionBase?
 }
 
 /// Recreates the document's collection hierarchy and membership from the C1 row graph.
@@ -114,8 +115,24 @@ public enum CollectionGraphLoader {
                 albums.append(collection)
             }
         }
-        refreshCounts(in: albums + favorites, images: images)
-        return LoadedCollectionGraph(albums: albums, favorites: favorites)
+        var recentImports: CollectionBase?
+        if let recentID = root["ZLASTIMPORTSCOLLECTION"] as? Int,
+           let row = byID[recentID], let uuid = row["ZUUID"] as? String {
+            let recent = CollectionBase(uuid: uuid, context: context)
+            recent.databaseRowID = Int64(recentID)
+            recent.name = row["ZNAME"] as? String ?? "Recent Imports"
+            recent.memberImageUUIDs = imagesByCollection[recentID] ?? []
+            recent.memberVariantUUIDs = variantsByCollection[recentID] ?? []
+            recent.smartCriteriaXML = row["ZSMARTCRITERIA"] as? String
+            // TODO(original parity): decode C1's catalog-specific dynamic recent-import
+            // criteria when no persisted membership links are present.
+            recent.isComplete = recent.smartCriteriaXML?.isEmpty != false
+                || !recent.memberImageUUIDs.isEmpty || !recent.memberVariantUUIDs.isEmpty
+            recentImports = recent
+        }
+        refreshCounts(in: albums + favorites + [recentImports].compactMap { $0 }, images: images)
+        return LoadedCollectionGraph(albums: albums, favorites: favorites,
+                                     recentImports: recentImports)
     }
 
     public static func refreshCounts(in collections: [CollectionBase], images: [ImageBase]) {

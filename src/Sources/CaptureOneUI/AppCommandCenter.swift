@@ -345,6 +345,10 @@ public final class AppCommandCenter: ObservableObject {
     public func selectCollection(_ collection: CollectionBase) {
         do {
             let allImages = try loadPersistedImages().filter { !$0.isTrashed }
+            if !collection.isComplete {
+                notice = AppNotice(title: "Collection", message: "This collection uses criteria not yet supported by the reconstruction.")
+                return
+            }
             if let smart = collection as? SmartAlbum, smart.predicate == nil {
                 notice = AppNotice(title: "Smart Album", message: "This album uses criteria not yet supported by the reconstruction.")
                 return
@@ -374,7 +378,8 @@ public final class AppCommandCenter: ObservableObject {
             documentImageCount = images.filter { !$0.isTrashed }.count
             trashImageCount = images.filter(\.isTrashed).count
             CollectionGraphLoader.refreshCounts(
-                in: session.arrangedUserAlbumCollections + session.arrangedUserFavouriteCollections,
+                in: session.arrangedUserAlbumCollections + session.arrangedUserFavouriteCollections
+                    + [session.recentImportsCollection].compactMap { $0 },
                 images: images
             )
             guard let selectedCollection, containsSmartAlbum(selectedCollection) else { return }
