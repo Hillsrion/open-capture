@@ -71,6 +71,8 @@ final class CollectionGraphLoaderTests: XCTestCase {
         XCTAssertEqual(album.parent?.uuid, "project-1")
         XCTAssertEqual(album.memberVariantUUIDs, ["variant-1"])
         XCTAssertEqual(album.itemCount, 1)
+        XCTAssertEqual(graph.albums[0].itemCount, 1)
+        XCTAssertTrue(CollectionGraphLoader.contains(try XCTUnwrap(images.first), in: graph.albums[0]))
         XCTAssertEqual(try reader.fetchVariantCollectionRows().first?["Z_ENT"] as? Int, 48)
     }
 }

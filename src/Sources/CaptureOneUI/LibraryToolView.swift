@@ -224,7 +224,10 @@ public struct LibraryToolView: View {
             indentLevel: 0,
             onCommitRename: { commitRename(for: fav) }
         )
-        .onTapGesture { selectedCollectionUUID = fav.uuid }
+        .onTapGesture {
+            selectedCollectionUUID = fav.uuid
+            commands.selectFavoriteFolder(fav)
+        }
         .onTapGesture(count: 2) { startEditing(fav.uuid, currentName: fav.name ?? "") }
         .onDrop(of: [.text], isTargeted: Binding(
             get: { dropActiveUUID == fav.uuid },
@@ -277,12 +280,21 @@ public struct LibraryToolView: View {
         VStack(spacing: 0) {
             COToolSection("Catalog Collections", toolID: "CatalogCollections", showDefaultActions: false) {
                 VStack(alignment: .leading, spacing: 0) {
-                    LibraryRow(title: "All Images", icon: "rectangle.stack.fill", count: 12450, isSelected: selectedCollectionUUID == "all")
-                        .onTapGesture { selectedCollectionUUID = "all" }
-                    LibraryRow(title: "Recent Imports", icon: "clock.fill", count: 124, isSelected: selectedCollectionUUID == "recent")
-                        .onTapGesture { selectedCollectionUUID = "recent" }
-                    LibraryRow(title: "Trash", icon: "trash.fill", count: 5, isSelected: selectedCollectionUUID == "trash")
-                        .onTapGesture { selectedCollectionUUID = "trash" }
+                    LibraryRow(title: "All Images", icon: "rectangle.stack.fill", count: commands.documentImageCount, isSelected: selectedCollectionUUID == "all")
+                        .onTapGesture {
+                            selectedCollectionUUID = "all"
+                            commands.selectAllDocumentImages()
+                        }
+                    // TODO(original parity): resolve ZLASTIMPORTSCOLLECTION and its saved membership.
+                    LibraryRow(title: "Recent Imports", icon: "clock.fill", count: 0, isSelected: selectedCollectionUUID == "recent")
+                        .onTapGesture {
+                            commands.notice = AppNotice(title: "Recent Imports", message: "The saved recent-import collection is not available yet.")
+                        }
+                    LibraryRow(title: "Trash", icon: "trash.fill", count: commands.trashImageCount, isSelected: selectedCollectionUUID == "trash")
+                        .onTapGesture {
+                            selectedCollectionUUID = "trash"
+                            commands.selectAllDocumentImages(includeTrash: true)
+                        }
                 }
             }
             
@@ -462,7 +474,10 @@ struct CollectionNodeView: View {
                     indentLevel: indentLevel,
                     onCommitRename: onRename
                 )
-                .onTapGesture { selectedUUID = collection.uuid }
+                .onTapGesture {
+                    selectedUUID = collection.uuid
+                    AppCommandCenter.shared.selectCollection(collection)
+                }
                 .onTapGesture(count: 2) { 
                     editedName = collection.name ?? ""
                     editingUUID = collection.uuid

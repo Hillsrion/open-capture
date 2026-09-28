@@ -95,11 +95,6 @@ public enum CollectionGraphLoader {
             }
             collection.memberImageUUIDs = imagesByCollection[id] ?? []
             collection.memberVariantUUIDs = variantsByCollection[id] ?? []
-            if let smart = collection as? SmartAlbum, let predicate = smart.predicate {
-                collection.itemCount = images.filter { !$0.isTrashed && matches($0, predicate: predicate) }.count
-            } else {
-                collection.itemCount = collection.memberImageUUIDs.count + collection.memberVariantUUIDs.count
-            }
             loaded[id] = collection
         }
 
@@ -117,7 +112,24 @@ public enum CollectionGraphLoader {
                 albums.append(collection)
             }
         }
+        for collection in loaded.values {
+            collection.itemCount = images.filter { !$0.isTrashed && contains($0, in: collection) }.count
+        }
         return LoadedCollectionGraph(albums: albums, favorites: favorites)
+    }
+
+    public static func contains(_ image: ImageBase, in collection: CollectionBase) -> Bool {
+        if let smart = collection as? SmartAlbum {
+            return smart.predicate.map { matches(image, predicate: $0) } ?? false
+        }
+        if collection.memberImageUUIDs.contains(image.imageUUID)
+            || image.variants.contains(where: { collection.memberVariantUUIDs.contains($0.variantUUID) }) {
+            return true
+        }
+        if collection.collectionType == 3 || collection.collectionType == 4 {
+            return collection.children.contains { contains(image, in: $0) }
+        }
+        return false
     }
 
     public static func matches(_ image: ImageBase, predicate: COFilterPredicate) -> Bool {

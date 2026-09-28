@@ -65,6 +65,8 @@ public final class AppCommandCenter: ObservableObject {
     @Published public private(set) var importer = POImporter()
     @Published public private(set) var copiedAdjustments: COStyle?
     @Published public var browser = CImageBrowser()
+    @Published public private(set) var documentImageCount = 0
+    @Published public private(set) var trashImageCount = 0
     @Published public var selectedVariantsForBatchRename: [VariantBase] = []
     @Published public var selectedVariantsForExport: [VariantBase] = []
 
@@ -143,6 +145,7 @@ public final class AppCommandCenter: ObservableObject {
         image.variants = [variant]
 
         browser.dataSource.append(image)
+        documentImageCount += 1
         adjustmentController.currentVariant = variant
     }
 
@@ -165,6 +168,8 @@ public final class AppCommandCenter: ObservableObject {
         self.session = session
         self.recipeManager = recipeManager
         self.batchQueue = batchQueue
+        documentImageCount = 0
+        trashImageCount = 0
         
         // Register shortcuts
         ShortcutManager.shared.registerAction(id: "com.captureone.tool.select") { [weak self] in
@@ -262,10 +267,19 @@ public final class AppCommandCenter: ObservableObject {
         }
     }
 
-    public func selectSessionFolder(type: SessionFolderType) {
+    public func selectSessionFolder(type: SessionFolderType, persistedImages: [ImageBase]? = nil) {
         guard let session = session else { return }
         guard let url = SessionFolderManager.shared.resolvePath(for: type, in: session) else { return }
-        
+        selectFolder(at: url, includeTrashed: type == .trash, persistedImages: persistedImages)
+    }
+
+    public func selectFavoriteFolder(_ collection: CollectionBase) {
+        guard let path = collection.folderPath else { return }
+        selectFolder(at: URL(fileURLWithPath: path), includeTrashed: false, persistedImages: nil)
+    }
+
+    private func selectFolder(at url: URL, includeTrashed: Bool, persistedImages: [ImageBase]?) {
+        guard let session else { return }
         print("[CommandCenter] Selecting folder: \(url.path)")
         
         let context = session.managedObjectContext ?? ObjectContext()
@@ -273,10 +287,15 @@ public final class AppCommandCenter: ObservableObject {
         collection.updateWithFolderPath(url.path, clear: true, synchronizeFS: true)
 
         do {
-            let persisted = try loadPersistedImages()
+            let persisted: [ImageBase]
+            if let persistedImages {
+                persisted = persistedImages
+            } else {
+                persisted = try loadPersistedImages()
+            }
             let folderPath = url.standardizedFileURL.path
             let inFolder = persisted.filter {
-                $0.isTrashed == (type == .trash)
+                $0.isTrashed == includeTrashed
                     && URL(fileURLWithPath: $0.path).deletingLastPathComponent().standardizedFileURL.path == folderPath
             }
             let byPath = Dictionary(inFolder.map { (URL(fileURLWithPath: $0.path).standardizedFileURL.path, $0) },
@@ -305,6 +324,29 @@ public final class AppCommandCenter: ObservableObject {
             databaseURL: databaseURL,
             context: documentContext ?? session?.managedObjectContext
         )
+    }
+
+    public func selectCollection(_ collection: CollectionBase) {
+        do {
+            let allImages = try loadPersistedImages().filter { !$0.isTrashed }
+            if let smart = collection as? SmartAlbum, smart.predicate == nil {
+                notice = AppNotice(title: "Smart Album", message: "This album uses criteria not yet supported by the reconstruction.")
+                return
+            }
+            browser.dataSource = allImages.filter { CollectionGraphLoader.contains($0, in: collection) }
+            adjustmentController.currentVariant = browser.dataSource.first?.primaryVariant
+        } catch {
+            notice = AppNotice(title: "Browser Error", message: error.localizedDescription)
+        }
+    }
+
+    public func selectAllDocumentImages(includeTrash: Bool = false) {
+        do {
+            browser.dataSource = try loadPersistedImages().filter { $0.isTrashed == includeTrash }
+            adjustmentController.currentVariant = browser.dataSource.first?.primaryVariant
+        } catch {
+            notice = AppNotice(title: "Browser Error", message: error.localizedDescription)
+        }
     }
 
     public func handleToolbarAction(_ itemID: String) {
@@ -671,14 +713,18 @@ public final class AppCommandCenter: ObservableObject {
                 resolveStandardFolders(for: loadedSession, at: root)
             }
 
+            let loadedImages = try DatabaseImageLoader.loadImages(
+                reader: DataCoreManager.shared.reader(), databaseURL: databaseURL, context: context
+            )
+            try loadedSession.synchronizeCollections(images: loadedImages)
             configure(session: loadedSession, recipeManager: OutputRecipeManager.shared, batchQueue: BatchQueue())
-            // TODO(original parity): hydrate catalog collections and session variants
-            // beyond the current session folder and catalog's all-images view.
+            documentImageCount = loadedImages.filter { !$0.isTrashed }.count
+            trashImageCount = loadedImages.filter(\.isTrashed).count
             if isCatalog {
-                browser.dataSource = try loadPersistedImages().filter { !$0.isTrashed }
+                browser.dataSource = loadedImages.filter { !$0.isTrashed }
                 adjustmentController.currentVariant = browser.dataSource.first?.primaryVariant
             } else {
-                selectSessionFolder(type: .capture)
+                selectSessionFolder(type: .capture, persistedImages: loadedImages)
             }
             CORecentDocumentManager.shared.recordOpenedDocument(name: name, path: url.path, isCatalog: isCatalog)
             COWindowManager.shared.openDocumentWindow(for: loadedSession, path: url.path)
