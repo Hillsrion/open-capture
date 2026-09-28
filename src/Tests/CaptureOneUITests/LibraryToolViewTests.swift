@@ -1,5 +1,6 @@
 import XCTest
 import SwiftUI
+import DataCore
 @testable import AppCoreShared
 @testable import CaptureOneUI
 
@@ -41,5 +42,40 @@ final class LibraryToolViewTests: XCTestCase {
         XCTAssertEqual(session.arrangedUserAlbumCollections.count, 2)
         XCTAssertEqual(session.arrangedUserCachedFolderCollections.count, 1)
         XCTAssertEqual(session.arrangedUserFavouriteCollections.count, 1)
+    }
+
+    @MainActor
+    func testBrowserAppliesAdHocPredicateAlongsideSearchCriteria() {
+        let previous = SearchManager.shared.criteria
+        defer { SearchManager.shared.criteria = previous }
+        SearchManager.shared.resetFilters()
+
+        func image(_ uuid: String, name: String, rating: Int, tag: Int) -> ImageBase {
+            let image = ImageBase(imageUUID: uuid, path: "/tmp/\(name)", context: nil)
+            image.displayName = name
+            let variant = VariantBase(variantUUID: "\(uuid)-variant", image: image, context: nil)
+            variant.mcVariant = MCVariant(dictionary: ["ZRATING": rating, "ZCOLOR_TAG": tag])
+            image.variants = [variant]
+            return image
+        }
+
+        let browser = CImageBrowser()
+        browser.dataSource = [
+            image("one", name: "portrait.CR3", rating: 5, tag: 4),
+            image("two", name: "landscape.CR3", rating: 3, tag: 1)
+        ]
+        let exactFive = COFilterPredicate(minRating: 5, maxRating: 5, colorTags: [4])
+        let view = COImageBrowserView(browser: browser, predicate: .constant(exactFive),
+                                     selectedVariant: .constant(nil))
+        XCTAssertEqual(view.filteredImages.map(\.imageUUID), ["one"])
+
+        let textView = COImageBrowserView(
+            browser: browser, predicate: .constant(COFilterPredicate(searchText: "land")),
+            selectedVariant: .constant(nil)
+        )
+        XCTAssertEqual(textView.filteredImages.map(\.imageUUID), ["two"])
+
+        SearchManager.shared.criteria.minRating = 4
+        XCTAssertTrue(textView.filteredImages.isEmpty)
     }
 }

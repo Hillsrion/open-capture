@@ -31,7 +31,7 @@ public struct COImageBrowserView: View {
         self._selectedVariant = selectedVariant
     }
 
-    private var filteredImages: [ImageBase] {
+    var filteredImages: [ImageBase] {
         // Collect all primary variants from the browser's data source
         let allVariants = browser.dataSource.compactMap { $0.primaryVariant }
         
@@ -43,6 +43,7 @@ public struct COImageBrowserView: View {
         return browser.dataSource.filter { image in
             guard let primary = image.primaryVariant else { return false }
             return filteredVariantIDs.contains(primary.variantUUID)
+                && CollectionGraphLoader.matches(image, predicate: predicate)
         }
     }
 
@@ -144,6 +145,10 @@ public struct COImageBrowserView: View {
         .onChange(of: sortOrder) { _ in refreshBrowserState() }
         .onChange(of: groupingMode) { _ in refreshBrowserState() }
         .onReceive(searchManager.$criteria) { _ in refreshBrowserState() }
+        .onChange(of: predicate) { _ in refreshBrowserState() }
+        .onReceive(NotificationCenter.default.publisher(for: .DCVariantMetadataDidChange)) { _ in
+            refreshBrowserState()
+        }
         .onChange(of: interactor.selectedVariants) { newSelection in
             commands.updateSelectedVariantsForExport(from: newSelection)
         }
@@ -273,10 +278,10 @@ public struct COImageBrowserView: View {
     private var browserFooter: some View {
         HStack {
             if let selected = selectedVariant,
-               let index = browser.dataSource.firstIndex(where: { $0.primaryVariant?.variantUUID == selected.variantUUID }) {
-                Text("\(index + 1) of \(browser.dataSource.count)")
+               let index = orderedImages.firstIndex(where: { $0.primaryVariant?.variantUUID == selected.variantUUID }) {
+                Text("\(index + 1) of \(orderedImages.count)")
             } else {
-                Text("\(browser.dataSource.count) images")
+                Text("\(orderedImages.count) images")
             }
             Spacer()
         }
