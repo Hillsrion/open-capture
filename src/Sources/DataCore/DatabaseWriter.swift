@@ -752,44 +752,35 @@ public class DatabaseWriter {
     /// Reconstructed logic for updating variant metadata (rating, color tag) (CORE-009).
     /// Updated to match Capture One 16.7.x schema using ZVARIANTMETADATA.
     public func updateVariantMetadata(uuid: String, rating: Int, colorTag: Int) throws {
-        guard let db = db else { throw NSError(domain: "DataCore", code: 3, userInfo: nil) }
-
-        // 1. Update ZVARIANTMETADATA through ZVARIANT -> ZVARIANTLAYER relationship
-        let metadataQuery = """
-            UPDATE ZVARIANTMETADATA 
-            SET ZBASIC_RATING = ?, ZCOLOR_TAG_INDEX = ? 
-            WHERE Z_PK = (
-                SELECT ZMETADATA FROM ZVARIANTLAYER 
-                WHERE Z_PK = (SELECT ZDEFAULTLAYER FROM ZVARIANT WHERE ZVARIANTUUID = ?)
-            );
-        """
-        
-        var statement: OpaquePointer?
-        if sqlite3_prepare_v2(db, metadataQuery, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_int(statement, 1, Int32(rating))
-            sqlite3_bind_int(statement, 2, Int32(colorTag))
-            sqlite3_bind_text(statement, 3, (uuid as NSString).utf8String, -1, nil)
-            
-            if sqlite3_step(statement) != SQLITE_DONE {
-                let error = String(cString: sqlite3_errmsg(db))
-                sqlite3_finalize(statement)
-                throw NSError(domain: "DataCore", code: 10, userInfo: [NSLocalizedDescriptionKey: error])
+        try performTransaction {
+            do {
+                let metadata = try prepare("""
+                    UPDATE ZVARIANTMETADATA SET ZBASIC_RATING = ?, ZCOLOR_TAG_INDEX = ?
+                    WHERE Z_PK = (
+                        SELECT ZMETADATA FROM ZVARIANTLAYER
+                        WHERE Z_PK = (SELECT ZDEFAULTLAYER FROM ZVARIANT WHERE ZVARIANTUUID = ?)
+                    );
+                    """, code: 10)
+                defer { sqlite3_finalize(metadata) }
+                sqlite3_bind_int(metadata, 1, Int32(rating))
+                sqlite3_bind_int(metadata, 2, Int32(colorTag))
+                bindText(uuid, to: metadata, at: 3)
+                try executeDone(metadata, code: 10)
             }
+            guard sqlite3_changes(try requireDatabase()) == 1 else {
+                throw NSError(domain: "DataCore", code: 10,
+                              userInfo: [NSLocalizedDescriptionKey: "Variant metadata not found in the open document."])
+            }
+
+            let variant = try prepare("""
+                UPDATE ZVARIANT SET ZISMODIFIED = 1, ZLASTMETADATAMODIFICATIONDATE = ?
+                WHERE ZVARIANTUUID = ?;
+                """, code: 10)
+            defer { sqlite3_finalize(variant) }
+            sqlite3_bind_double(variant, 1, Date().timeIntervalSince1970)
+            bindText(uuid, to: variant, at: 2)
+            try executeDone(variant, code: 10)
         }
-        sqlite3_finalize(statement)
-        
-        // 2. Mark variant as modified
-        let modifiedQuery = """
-            UPDATE ZVARIANT
-            SET ZISMODIFIED = 1, ZLASTMETADATAMODIFICATIONDATE = ?
-            WHERE ZVARIANTUUID = ?;
-            """
-        if sqlite3_prepare_v2(db, modifiedQuery, -1, &statement, nil) == SQLITE_OK {
-            sqlite3_bind_double(statement, 1, Date().timeIntervalSince1970)
-            sqlite3_bind_text(statement, 2, (uuid as NSString).utf8String, -1, nil)
-            sqlite3_step(statement)
-        }
-        sqlite3_finalize(statement)
     }
 
     /// Links a variant to a collection (ZVARIANTINCOLLECTION).

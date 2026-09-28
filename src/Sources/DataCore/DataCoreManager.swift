@@ -29,6 +29,8 @@ public class DataCoreManager {
                     rating: rating,
                     colorTag: colorTag
                 )
+                NotificationCenter.default.post(name: .DCVariantMetadataDidPersist,
+                                                object: nil, userInfo: userInfo)
                 print("[DataCore] Persisted metadata for variant \(uuid)")
             } catch {
                 print("[DataCore] Error persisting metadata: \(error.localizedDescription)")
@@ -221,6 +223,7 @@ public struct DCVersionInfo {
 // MARK: - Notifications
 extension Notification.Name {
     public static let DCVariantMetadataDidChange = Notification.Name("DCVariantMetadataDidChangeNotification")
+    public static let DCVariantMetadataDidPersist = Notification.Name("DCVariantMetadataDidPersistNotification")
     public static let DCVariantIPTCMetadataDidChange = Notification.Name("DCVariantIPTCMetadataDidChangeNotification")
     public static let DCImageNameDidChange = Notification.Name("DCImageNameDidChangeNotification")
 }
