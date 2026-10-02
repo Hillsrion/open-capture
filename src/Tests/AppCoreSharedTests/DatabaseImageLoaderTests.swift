@@ -29,7 +29,7 @@ final class DatabaseImageLoaderTests: XCTestCase {
         try writer.createVariant(uuid: variantUUID, imagePK: imagePK)
         try writer.applyStyleAdjustments(variantUUID: variantUUID, adjustments: ["ZEXPOSURE": 1.25])
         try DataCoreManager.shared.execute(query: """
-            INSERT INTO ZPATHLOCATION (Z_PK, ZRELATIVEPATH, ZISRELATIVE) VALUES (1, 'Capture', 1);
+            INSERT OR REPLACE INTO ZPATHLOCATION (Z_PK, ZRELATIVEPATH, ZISRELATIVE) VALUES (1, 'Capture', 1);
             UPDATE ZIMAGE SET ZSIDECARPATH = NULL, ZIMAGELOCATION = 1 WHERE Z_PK = \(imagePK);
             INSERT INTO ZVARIANTLAYER (ZVARIANT, ZINDEX, ZNAME, ZMASKUUID, ZOPACITY, ZENABLED, ZEXPOSURE)
             SELECT Z_PK, 0, 'Dodge', 'mask-test', 64.0, 1, 0.2

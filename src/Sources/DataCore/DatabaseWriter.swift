@@ -186,46 +186,116 @@ public class DatabaseWriter {
             ? try DataCoreManager.shared.handleImageStorage(sourcePath: path, fileName: fileName)
             : path
         
-        let supportedImageKeys = [
-            "ZMULTISHOT_SEQUENCEID", "ZMULTISHOT_TYPE", "ZMULTISHOT_COUNT", "ZMULTISHOT_TOTAL"
-        ]
-        let metadataKeys = supportedImageKeys.filter { imageProperties[$0] != nil }
-        let columns = [
-            "Z_ENT", "ZIMAGEUUID", "ZSIDECARPATH", "ZDISPLAYNAME", "ZIMAGEFILENAME",
-            "ZRAWMETADATAMODIFICATIONDATE"
-        ] + metadataKeys
-        let placeholders = Array(repeating: "?", count: columns.count).joined(separator: ", ")
-        let query = "INSERT INTO ZIMAGE (\(columns.joined(separator: ", "))) VALUES (\(placeholders));"
-        let database = try requireDatabase()
-        let statement = try prepare(query, code: 5)
-        defer { sqlite3_finalize(statement) }
+        return try performTransaction {
+            let locationID = try imagePathLocationID(path: finalPath)
+            let supportedImageKeys = [
+                "ZMULTISHOT_SEQUENCEID", "ZMULTISHOT_TYPE", "ZMULTISHOT_COUNT", "ZMULTISHOT_TOTAL"
+            ]
+            let metadataKeys = supportedImageKeys.filter { imageProperties[$0] != nil }
+            let columns = [
+                "Z_ENT", "ZIMAGEUUID", "ZSIDECARPATH", "ZDISPLAYNAME", "ZIMAGEFILENAME",
+                "ZRAWMETADATAMODIFICATIONDATE", "ZIMAGELOCATION", "ZISINSIDECATALOG"
+            ] + metadataKeys
+            let placeholders = Array(repeating: "?", count: columns.count).joined(separator: ", ")
+            let query = "INSERT INTO ZIMAGE (\(columns.joined(separator: ", "))) VALUES (\(placeholders));"
+            let database = try requireDatabase()
+            let statement = try prepare(query, code: 5)
+            defer { sqlite3_finalize(statement) }
 
-        sqlite3_bind_int(statement, 1, 12)
-        bindText(uuid, to: statement, at: 2)
-        bindText(finalPath, to: statement, at: 3)
-        bindText(fileName, to: statement, at: 4)
-        bindText(fileName, to: statement, at: 5)
-        sqlite3_bind_double(statement, 6, Date().timeIntervalSince1970)
-        for (offset, key) in metadataKeys.enumerated() {
-            bindValue(imageProperties[key], to: statement, at: Int32(offset + 7))
+            sqlite3_bind_int(statement, 1, 12)
+            bindText(uuid, to: statement, at: 2)
+            // Compatibility mirror for existing reconstructed consumers; the native path is
+            // now ZIMAGELOCATION + ZIMAGEFILENAME, as in Capture One's ImageBase relation.
+            bindText(finalPath, to: statement, at: 3)
+            bindText(fileName, to: statement, at: 4)
+            bindText(fileName, to: statement, at: 5)
+            sqlite3_bind_double(statement, 6, Date().timeIntervalSince1970)
+            sqlite3_bind_int64(statement, 7, locationID)
+            let isManaged = copyIntoCatalog && DataCoreManager.shared.documentType == 1
+                && !(finalPath as NSString).isAbsolutePath
+            sqlite3_bind_int(statement, 8, isManaged ? 1 : 0)
+            for (offset, key) in metadataKeys.enumerated() {
+                bindValue(imageProperties[key], to: statement, at: Int32(offset + 9))
+            }
+            try executeDone(statement, code: 5)
+            return Int(sqlite3_last_insert_rowid(database))
         }
-        try executeDone(statement, code: 5)
-        return Int(sqlite3_last_insert_rowid(database))
     }
     
     /// Updates the image name and filename in the database (WF-501).
     public func updateImageName(uuid: String, displayName: String, fileName: String, path: String) throws {
-        let query = "UPDATE ZIMAGE SET ZDISPLAYNAME = ?, ZIMAGEFILENAME = ?, ZSIDECARPATH = ? WHERE ZIMAGEUUID = ?;"
-        let statement = try prepare(query, code: 11)
-        defer { sqlite3_finalize(statement) }
-        bindText(displayName, to: statement, at: 1)
-        bindText(fileName, to: statement, at: 2)
-        bindText(path, to: statement, at: 3)
-        bindText(uuid, to: statement, at: 4)
-        try executeDone(statement, code: 11)
-        guard sqlite3_changes(try requireDatabase()) == 1 else {
-            throw NSError(domain: "DataCore", code: 11,
-                          userInfo: [NSLocalizedDescriptionKey: "Image not found in the open document."])
+        try updateStoredImagePath(uuid: uuid, path: path, displayName: displayName, fileName: fileName)
+    }
+
+    /// Reuses a folder row without mutating locations shared by other images or collections.
+    private func imagePathLocationID(path: String) throws -> Int64 {
+        let relative = !(path as NSString).isAbsolutePath
+        let folder = relative
+            ? (path as NSString).deletingLastPathComponent
+            : URL(fileURLWithPath: path).standardizedFileURL.deletingLastPathComponent().path
+        let storedFolder = folder.isEmpty ? "." : folder
+        let lookup = try prepare("""
+            SELECT Z_PK FROM ZPATHLOCATION WHERE ZRELATIVEPATH = ?
+            AND ZISRELATIVE = ? AND COALESCE(ZMACROOT, '') = '' ORDER BY Z_PK LIMIT 1;
+            """, code: 7)
+        defer { sqlite3_finalize(lookup) }
+        bindText(storedFolder, to: lookup, at: 1)
+        sqlite3_bind_int(lookup, 2, relative ? 1 : 0)
+        let result = sqlite3_step(lookup)
+        if result == SQLITE_ROW { return sqlite3_column_int64(lookup, 0) }
+        guard result == SQLITE_DONE else {
+            throw sqliteError(database: try requireDatabase(), code: 7, operation: "read image folder")
+        }
+        let insert = try prepare(
+            "INSERT INTO ZPATHLOCATION (Z_ENT, ZRELATIVEPATH, ZISRELATIVE) VALUES (38, ?, ?);", code: 7
+        )
+        defer { sqlite3_finalize(insert) }
+        bindText(storedFolder, to: insert, at: 1)
+        sqlite3_bind_int(insert, 2, relative ? 1 : 0)
+        try executeDone(insert, code: 7)
+        return sqlite3_last_insert_rowid(try requireDatabase())
+    }
+
+    private func updateStoredImagePath(
+        uuid: String, path: String, displayName: String? = nil,
+        fileName: String? = nil, isTrashed: Bool? = nil
+    ) throws {
+        try performTransaction {
+            let image = try DatabaseReader(database: requireDatabase()).fetchImageSettings(uuid: uuid)
+            guard !image.isEmpty else {
+                throw NSError(domain: "DataCore", code: 7,
+                              userInfo: [NSLocalizedDescriptionKey: "Image not found in the open document."])
+            }
+            let locationID = try imagePathLocationID(path: path)
+            let sidecar = image["ZSIDECARPATH"] as? String
+            // Older reconstructed documents used ZSIDECARPATH for the original's path.
+            // Keep that mirror in sync, but never replace C1's actual sidecar path with a RAW.
+            let isLegacyMirror = sidecar.map {
+                ($0 as NSString).lastPathComponent == (image["ZIMAGEFILENAME"] as? String)
+            } ?? false
+            var fields: [(String, Any?)] = [
+                ("ZIMAGELOCATION", locationID),
+                ("ZIMAGEFILENAME", fileName ?? (path as NSString).lastPathComponent),
+                ("ZSIDECARPATH", isLegacyMirror ? path : sidecar)
+            ]
+            if let displayName { fields.append(("ZDISPLAYNAME", displayName)) }
+            if let isTrashed { fields.append(("ZISTRASHED", isTrashed)) }
+            let assignments = fields.map { "\($0.0) = ?" }.joined(separator: ", ")
+            let statement = try prepare("UPDATE ZIMAGE SET \(assignments) WHERE ZIMAGEUUID = ?;", code: 7)
+            defer { sqlite3_finalize(statement) }
+            for (index, field) in fields.enumerated() {
+                bindValue(field.1, to: statement, at: Int32(index + 1))
+            }
+            bindText(uuid, to: statement, at: Int32(fields.count + 1))
+            try executeDone(statement, code: 7)
+            guard sqlite3_changes(try requireDatabase()) == 1 else {
+                throw NSError(domain: "DataCore", code: 7,
+                              userInfo: [NSLocalizedDescriptionKey: "Image not found in the open document."])
+            }
+            // TODO(original parity): synchronize physical FolderCollection links for regular
+            // relocations; C1's path-location/scanner machinery maintains those independently.
+            // TODO(original parity): relocate genuine settings-sidecar paths using C1's
+            // proprietary directory layout rather than substituting the original's path.
         }
     }
 
@@ -1002,30 +1072,11 @@ public class DatabaseWriter {
     
     /// Reconstructed logic for updating an image's path (e.g., during move to selects/trash).
     public func updateImagePath(imageUUID: String, newPath: String) throws {
-        let statement = try prepare("UPDATE ZIMAGE SET ZSIDECARPATH = ? WHERE ZIMAGEUUID = ?;", code: 7)
-        defer { sqlite3_finalize(statement) }
-        bindText(newPath, to: statement, at: 1)
-        bindText(imageUUID, to: statement, at: 2)
-        try executeDone(statement, code: 7)
-        guard sqlite3_changes(try requireDatabase()) == 1 else {
-            throw NSError(domain: "DataCore", code: 7,
-                          userInfo: [NSLocalizedDescriptionKey: "Image not found in the open document."])
-        }
+        try updateStoredImagePath(uuid: imageUUID, path: newPath)
     }
 
     public func updateImageLocation(imageUUID: String, path: String, isTrashed: Bool) throws {
-        let statement = try prepare(
-            "UPDATE ZIMAGE SET ZSIDECARPATH = ?, ZISTRASHED = ? WHERE ZIMAGEUUID = ?;", code: 7
-        )
-        defer { sqlite3_finalize(statement) }
-        bindText(path, to: statement, at: 1)
-        sqlite3_bind_int(statement, 2, isTrashed ? 1 : 0)
-        bindText(imageUUID, to: statement, at: 3)
-        try executeDone(statement, code: 7)
-        guard sqlite3_changes(try requireDatabase()) == 1 else {
-            throw NSError(domain: "DataCore", code: 7,
-                          userInfo: [NSLocalizedDescriptionKey: "Image not found in the open document."])
-        }
+        try updateStoredImagePath(uuid: imageUUID, path: path, isTrashed: isTrashed)
     }
     
     /// Reconstructed logic for saving session metadata.

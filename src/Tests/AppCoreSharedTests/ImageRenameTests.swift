@@ -75,7 +75,8 @@ final class ImageRenameTests: XCTestCase {
 
         try image.renameFile(to: "original-renamed")
         let row = try DataCoreManager.shared.reader().fetchImageSettings(uuid: uuid)
-        XCTAssertEqual(row["ZSIDECARPATH"] as? String, image.path)
+        XCTAssertNil(row["ZSIDECARPATH"])
+        XCTAssertNotNil(row["ZIMAGELOCATION"])
         XCTAssertEqual(row["ZIMAGEFILENAME"] as? String, "original-renamed.IIQ")
     }
 

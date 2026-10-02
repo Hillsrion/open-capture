@@ -118,16 +118,18 @@ public enum DatabaseImageLoader {
         root: URL,
         locations: [Int: URL]
     ) -> URL {
+        let fileName = row["ZIMAGEFILENAME"] as? String ?? ""
+        if let locationID = row["ZIMAGELOCATION"] as? Int,
+           let location = locations[locationID], !fileName.isEmpty {
+            return location.appendingPathComponent(fileName).standardizedFileURL
+        }
+        // Legacy reconstructed documents stored the original's path in the sidecar field.
         let sidecarPath = row["ZSIDECARPATH"] as? String ?? ""
-        if !sidecarPath.isEmpty {
+        if !sidecarPath.isEmpty,
+           fileName.isEmpty || (sidecarPath as NSString).lastPathComponent == fileName {
             return ((sidecarPath as NSString).isAbsolutePath
                     ? URL(fileURLWithPath: sidecarPath)
                     : root.appendingPathComponent(sidecarPath)).standardizedFileURL
-        }
-        let fileName = row["ZIMAGEFILENAME"] as? String ?? ""
-        if let locationID = row["ZIMAGELOCATION"] as? Int,
-           let location = locations[locationID] {
-            return location.appendingPathComponent(fileName).standardizedFileURL
         }
         let fallback = (row["ZISINSIDECATALOG"] as? Int ?? 0) != 0
             ? root.appendingPathComponent("Originals", isDirectory: true)
