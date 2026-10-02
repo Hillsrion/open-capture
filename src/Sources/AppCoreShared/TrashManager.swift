@@ -47,6 +47,7 @@ public final class TrashManager {
 
     private struct TrashRecord {
         let files: [MovedFile]
+        let collectionLinks: DCTrashCollectionLinks?
     }
 
     private struct TrashBatchSnapshot {
@@ -126,7 +127,10 @@ public final class TrashManager {
                     try moveCatalogVariantsToTrash(variants)
                 }
             } catch {
-                for snapshot in snapshots { restoreModel(from: snapshot) }
+                for snapshot in snapshots {
+                    restoreModel(from: snapshot)
+                    sessionRecord(for: snapshot.image.imageUUID, set: snapshot.record)
+                }
                 throw error
             }
             return
@@ -199,6 +203,8 @@ public final class TrashManager {
         }
         let destinationFolder = folder.standardizedFileURL
         if sourceURL.deletingLastPathComponent() == destinationFolder { return }
+        let writer = DataCoreManager.shared.db == nil ? nil : DataCoreManager.shared.writer()
+        try writer?.requireIndependentTransaction()
 
         let movedFiles = relocationPlan(for: sourceURL, to: destinationFolder)
         try moveAtomically(movedFiles.map { ($0.originalURL, $0.trashedURL) })
@@ -209,7 +215,14 @@ public final class TrashManager {
         image.path = movedFiles[0].trashedURL.path
         mark(image: image, variants: imageVariants, trashed: false)
         do {
-            try persist(image: image)
+            if let writer {
+                try writer.performTransaction {
+                    try persist(image: image)
+                    if wasTrashed {
+                        try writer.restoreImageCollectionLinks(uuid: image.imageUUID, links: nil)
+                    }
+                }
+            }
             sessionRecord(for: image.imageUUID, set: nil)
         } catch {
             try? moveAtomically(movedFiles.reversed().map { ($0.trashedURL, $0.originalURL) })
@@ -384,8 +397,28 @@ public final class TrashManager {
         }
 
         if session.isCatalog {
-            mark(image: image, variants: variantsForImage(image, selected: [variant]), trashed: false)
-            try persist(image: image)
+            let imageVariants = variantsForImage(image, selected: [variant])
+            let oldReadOnly = imageVariants.map(\.isReadOnly)
+            let wasTrashed = image.isTrashed
+            let record = sessionRecord(for: image.imageUUID)
+            mark(image: image, variants: imageVariants, trashed: false)
+            do {
+                if DataCoreManager.shared.db != nil {
+                    let writer = DataCoreManager.shared.writer()
+                    try writer.requireIndependentTransaction()
+                    try writer.performTransaction {
+                        try persist(image: image)
+                        try writer.restoreImageCollectionLinks(uuid: image.imageUUID, links: record?.collectionLinks)
+                    }
+                }
+                sessionRecord(for: image.imageUUID, set: nil)
+            } catch {
+                image.isTrashed = wasTrashed
+                for (imageVariant, oldValue) in zip(imageVariants, oldReadOnly) {
+                    imageVariant.isReadOnly = oldValue
+                }
+                throw error
+            }
             return
         }
 
@@ -400,6 +433,8 @@ public final class TrashManager {
         guard fileManager.fileExists(atPath: primary.trashedURL.path) else {
             throw TrashError.sourceDoesNotExist(primary.trashedURL.path)
         }
+        let writer = DataCoreManager.shared.db == nil ? nil : DataCoreManager.shared.writer()
+        try writer?.requireIndependentTransaction()
 
         let restoredPrimaryURL = uniqueImageURL(
             proposedURL: primary.originalURL,
@@ -426,7 +461,12 @@ public final class TrashManager {
         image.path = restoredPrimaryURL.path
         mark(image: image, variants: variantsForImage(image, selected: [variant]), trashed: false)
         do {
-            try persist(image: image)
+            if let writer {
+                try writer.performTransaction {
+                    try persist(image: image)
+                    try writer.restoreImageCollectionLinks(uuid: image.imageUUID, links: record.collectionLinks)
+                }
+            }
             sessionRecord(for: image.imageUUID, set: nil)
         } catch {
             try? moveAtomically(existingRestorePairs.reversed().map { ($0.destination, $0.source) })
@@ -435,9 +475,10 @@ public final class TrashManager {
             throw error
         }
 
-        // TODO(original parity): Capture One restores session moves through NSUndoManager using
-        // persisted model undo keys. This reconstruction retains source/destination pairs only
-        // for the current process, because that proprietary undo archive is not represented.
+        // TODO(original parity): register the source/destination pairs and membership changes
+        // with the document's undo manager, as POSessionImageDeletionController does. These
+        // records currently support explicit restoration only within the current process;
+        // persistence of a restore location after reopening has not been verified in C1.
     }
 
     private func moveCatalogVariantsToTrash(_ variants: [VariantBase]) throws {
@@ -453,6 +494,12 @@ public final class TrashManager {
             if handledImages.insert(image.imageUUID).inserted {
                 do {
                     try persist(image: image)
+                    if !wasTrashed, DataCoreManager.shared.db != nil {
+                        let links = try DataCoreManager.shared.writer()
+                            .moveImageToTrashCollections(uuid: image.imageUUID, userCollectionsOnly: true)
+                        sessionRecord(for: image.imageUUID,
+                                      set: TrashRecord(files: [], collectionLinks: links))
+                    }
                 } catch {
                     image.isTrashed = wasTrashed
                     for (imageVariant, wasReadOnly) in zip(imageVariants, previousReadOnlyStates) {
@@ -463,9 +510,8 @@ public final class TrashManager {
             }
         }
 
-        // TODO(original parity): the original POCatalogImageDeletionController also updates the
-        // dedicated MOTrashCollection and removes membership from eligible non-smart collections.
-        // Collection links are still opaque `Any` values in the reconstructed model.
+        // TODO(original parity): preserve the exact NSUndoManager action name and selection
+        // behavior of POCatalogImageDeletionController; collection links now follow its helper.
     }
 
     private func moveSessionImageToTrash(_ image: ImageBase, trashFolder: URL) throws {
@@ -496,7 +542,10 @@ public final class TrashManager {
         image.isTrashed = true
         do {
             try persist(image: image)
-            sessionRecord(for: image.imageUUID, set: TrashRecord(files: movedFiles))
+            let links = DataCoreManager.shared.db == nil ? nil
+                : try DataCoreManager.shared.writer().moveImageToTrashCollections(uuid: image.imageUUID)
+            sessionRecord(for: image.imageUUID,
+                          set: TrashRecord(files: movedFiles, collectionLinks: links))
         } catch {
             let persistenceError = error
             do {

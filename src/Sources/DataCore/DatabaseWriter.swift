@@ -19,6 +19,23 @@ public struct LocalLayerRecord {
     }
 }
 
+public struct DCTrashCollectionLinks {
+    public struct ImageLink {
+        public let entity: Int32
+        public let collectionID: Int64
+    }
+
+    public struct VariantLink {
+        public let entity: Int32
+        public let collectionID: Int64
+        public let variantID: Int64
+    }
+
+    public let imageLinks: [ImageLink]
+    public let variantLinks: [VariantLink]
+    public let addedTrashCollectionID: Int64?
+}
+
 public enum DCSystemFolderRole {
     case capture, selects, output, trash
 
@@ -273,6 +290,177 @@ public class DatabaseWriter {
             }
         }
         return columns
+    }
+
+    /// Mirrors the original deletion helper: remove non-smart memberships and link the image
+    /// to the document's Trash collection. Returned links support restoration in the current process.
+    public func moveImageToTrashCollections(uuid: String, userCollectionsOnly: Bool = false) throws -> DCTrashCollectionLinks {
+        try performTransaction {
+            let imageID = try imageRowID(uuid: uuid)
+            let trashID = try documentTrashCollectionID()
+            // The original helper excludes the root and smart albums for user collections.
+            // Sessions additionally relocate physical-folder links with the original file.
+            let eligibleEntities = userCollectionsOnly ? "c.Z_ENT IN (2, 7)" : "c.Z_ENT != 5"
+            let eligible = "\(eligibleEntities) AND c.Z_PK NOT IN (SELECT ZROOTCOLLECTION FROM ZDOCUMENTCONTENT WHERE ZROOTCOLLECTION IS NOT NULL)"
+            var imageLinks: [DCTrashCollectionLinks.ImageLink] = []
+            var variantLinks: [DCTrashCollectionLinks.VariantLink] = []
+            let hasImageLinks = !(try tableColumns("ZIMAGEINCOLLECTION")).isEmpty
+            let hasVariantLinks = !(try tableColumns("ZVARIANTINCOLLECTION")).isEmpty
+
+            if hasImageLinks {
+                let statement = try prepare("""
+                    SELECT link.Z_ENT, link.ZCOLLECTION
+                    FROM ZIMAGEINCOLLECTION link JOIN ZCOLLECTION c ON c.Z_PK = link.ZCOLLECTION
+                    WHERE link.ZIMAGE = ? AND \(eligible) AND link.ZCOLLECTION != COALESCE(?, -1);
+                    """, code: 30)
+                defer { sqlite3_finalize(statement) }
+                sqlite3_bind_int64(statement, 1, imageID)
+                if let trashID { sqlite3_bind_int64(statement, 2, trashID) }
+                while true {
+                    let result = sqlite3_step(statement)
+                    if result == SQLITE_DONE { break }
+                    guard result == SQLITE_ROW else {
+                        throw sqliteError(database: try requireDatabase(), code: 30, operation: "read image memberships")
+                    }
+                    imageLinks.append(.init(
+                        entity: sqlite3_column_int(statement, 0),
+                        collectionID: sqlite3_column_int64(statement, 1)
+                    ))
+                }
+            }
+            if hasVariantLinks {
+                let statement = try prepare("""
+                    SELECT link.Z_ENT, link.ZCOLLECTION, link.ZVARIANT
+                    FROM ZVARIANTINCOLLECTION link
+                    JOIN ZCOLLECTION c ON c.Z_PK = link.ZCOLLECTION
+                    JOIN ZVARIANT v ON v.Z_PK = link.ZVARIANT
+                    WHERE v.ZIMAGE = ? AND \(eligible) AND link.ZCOLLECTION != COALESCE(?, -1);
+                    """, code: 30)
+                defer { sqlite3_finalize(statement) }
+                sqlite3_bind_int64(statement, 1, imageID)
+                if let trashID { sqlite3_bind_int64(statement, 2, trashID) }
+                while true {
+                    let result = sqlite3_step(statement)
+                    if result == SQLITE_DONE { break }
+                    guard result == SQLITE_ROW else {
+                        throw sqliteError(database: try requireDatabase(), code: 30, operation: "read variant memberships")
+                    }
+                    variantLinks.append(.init(
+                        entity: sqlite3_column_int(statement, 0),
+                        collectionID: sqlite3_column_int64(statement, 1),
+                        variantID: sqlite3_column_int64(statement, 2)
+                    ))
+                }
+            }
+            for link in imageLinks {
+                let remove = try prepare(
+                    "DELETE FROM ZIMAGEINCOLLECTION WHERE ZIMAGE = ? AND ZCOLLECTION = ?;", code: 30
+                )
+                defer { sqlite3_finalize(remove) }
+                sqlite3_bind_int64(remove, 1, imageID)
+                sqlite3_bind_int64(remove, 2, link.collectionID)
+                try executeDone(remove, code: 30)
+            }
+            for link in variantLinks {
+                let remove = try prepare(
+                    "DELETE FROM ZVARIANTINCOLLECTION WHERE ZVARIANT = ? AND ZCOLLECTION = ?;", code: 30
+                )
+                defer { sqlite3_finalize(remove) }
+                sqlite3_bind_int64(remove, 1, link.variantID)
+                sqlite3_bind_int64(remove, 2, link.collectionID)
+                try executeDone(remove, code: 30)
+            }
+
+            var addedTrashID: Int64?
+            if hasImageLinks, let trashID {
+                let insert = try prepare("""
+                    INSERT INTO ZIMAGEINCOLLECTION (Z_ENT, ZCOLLECTION, ZIMAGE)
+                    SELECT 47, ?, ? WHERE NOT EXISTS (
+                        SELECT 1 FROM ZIMAGEINCOLLECTION WHERE ZCOLLECTION = ? AND ZIMAGE = ?
+                    );
+                    """, code: 30)
+                defer { sqlite3_finalize(insert) }
+                sqlite3_bind_int64(insert, 1, trashID)
+                sqlite3_bind_int64(insert, 2, imageID)
+                sqlite3_bind_int64(insert, 3, trashID)
+                sqlite3_bind_int64(insert, 4, imageID)
+                try executeDone(insert, code: 30)
+                if sqlite3_changes(try requireDatabase()) > 0 { addedTrashID = trashID }
+            }
+            return DCTrashCollectionLinks(imageLinks: imageLinks, variantLinks: variantLinks,
+                                          addedTrashCollectionID: addedTrashID)
+        }
+    }
+
+    public func restoreImageCollectionLinks(uuid: String, links: DCTrashCollectionLinks?) throws {
+        try performTransaction {
+            let imageID = try imageRowID(uuid: uuid)
+            let trashID = try links?.addedTrashCollectionID ?? documentTrashCollectionID()
+            if let trashID, !(try tableColumns("ZIMAGEINCOLLECTION")).isEmpty {
+                let remove = try prepare(
+                    "DELETE FROM ZIMAGEINCOLLECTION WHERE ZIMAGE = ? AND ZCOLLECTION = ?;", code: 30
+                )
+                defer { sqlite3_finalize(remove) }
+                sqlite3_bind_int64(remove, 1, imageID)
+                sqlite3_bind_int64(remove, 2, trashID)
+                try executeDone(remove, code: 30)
+            }
+            for link in links?.imageLinks ?? [] {
+                let insert = try prepare("""
+                    INSERT INTO ZIMAGEINCOLLECTION (Z_ENT, ZCOLLECTION, ZIMAGE)
+                    SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM ZCOLLECTION WHERE Z_PK = ?)
+                    AND NOT EXISTS (SELECT 1 FROM ZIMAGEINCOLLECTION WHERE ZCOLLECTION = ? AND ZIMAGE = ?);
+                    """, code: 30)
+                defer { sqlite3_finalize(insert) }
+                sqlite3_bind_int(insert, 1, link.entity)
+                sqlite3_bind_int64(insert, 2, link.collectionID)
+                sqlite3_bind_int64(insert, 3, imageID)
+                sqlite3_bind_int64(insert, 4, link.collectionID)
+                sqlite3_bind_int64(insert, 5, link.collectionID)
+                sqlite3_bind_int64(insert, 6, imageID)
+                try executeDone(insert, code: 30)
+            }
+            for link in links?.variantLinks ?? [] {
+                let insert = try prepare("""
+                    INSERT INTO ZVARIANTINCOLLECTION (Z_ENT, ZCOLLECTION, ZVARIANT)
+                    SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM ZCOLLECTION WHERE Z_PK = ?)
+                    AND EXISTS (SELECT 1 FROM ZVARIANT WHERE Z_PK = ?)
+                    AND NOT EXISTS (SELECT 1 FROM ZVARIANTINCOLLECTION WHERE ZCOLLECTION = ? AND ZVARIANT = ?);
+                    """, code: 30)
+                defer { sqlite3_finalize(insert) }
+                sqlite3_bind_int(insert, 1, link.entity)
+                sqlite3_bind_int64(insert, 2, link.collectionID)
+                sqlite3_bind_int64(insert, 3, link.variantID)
+                sqlite3_bind_int64(insert, 4, link.collectionID)
+                sqlite3_bind_int64(insert, 5, link.variantID)
+                sqlite3_bind_int64(insert, 6, link.collectionID)
+                sqlite3_bind_int64(insert, 7, link.variantID)
+                try executeDone(insert, code: 30)
+            }
+        }
+    }
+
+    private func imageRowID(uuid: String) throws -> Int64 {
+        let statement = try prepare("SELECT Z_PK FROM ZIMAGE WHERE ZIMAGEUUID = ?;", code: 30)
+        defer { sqlite3_finalize(statement) }
+        bindText(uuid, to: statement, at: 1)
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw NSError(domain: "DataCore", code: 30,
+                          userInfo: [NSLocalizedDescriptionKey: "Image not found in the open document."])
+        }
+        return sqlite3_column_int64(statement, 0)
+    }
+
+    private func documentTrashCollectionID() throws -> Int64? {
+        let statement = try prepare("""
+            SELECT root.ZTRASHCOLLECTION FROM ZDOCUMENTCONTENT document
+            JOIN ZCOLLECTION root ON root.Z_PK = document.ZROOTCOLLECTION
+            JOIN ZCOLLECTION trash ON trash.Z_PK = root.ZTRASHCOLLECTION LIMIT 1;
+            """, code: 30)
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW,
+              sqlite3_column_type(statement, 0) != SQLITE_NULL else { return nil }
+        return sqlite3_column_int64(statement, 0)
     }
     
     /// Reconstructed logic for creating a variant for an image.
