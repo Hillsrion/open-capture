@@ -65,7 +65,7 @@ public final class TrashManager {
     private let recordsLock = NSLock()
     private var sessionRecords: [String: TrashRecord] = [:]
 
-    private init(fileManager: FileManager = .default) {
+    init(fileManager: FileManager = .default) {
         self.fileManager = fileManager
     }
 
@@ -206,31 +206,31 @@ public final class TrashManager {
         let writer = DataCoreManager.shared.db == nil ? nil : DataCoreManager.shared.writer()
         try writer?.requireIndependentTransaction()
 
+        let imageVariants = variantsForImage(image, selected: [variant])
+        let snapshot = TrashBatchSnapshot(
+            image: image, path: image.path, wasTrashed: image.isTrashed,
+            variants: imageVariants, readOnlyStates: imageVariants.map(\.isReadOnly),
+            record: sessionRecord(for: image.imageUUID)
+        )
         let movedFiles = relocationPlan(for: sourceURL, to: destinationFolder)
         try moveAtomically(movedFiles.map { ($0.originalURL, $0.trashedURL) })
-        let oldPath = image.path
-        let wasTrashed = image.isTrashed
-        let imageVariants = variantsForImage(image, selected: [variant])
-        let oldReadOnlyStates = imageVariants.map(\.isReadOnly)
         image.path = movedFiles[0].trashedURL.path
         mark(image: image, variants: imageVariants, trashed: false)
         do {
             if let writer {
                 try writer.performTransaction {
                     try persist(image: image)
-                    if wasTrashed {
+                    if snapshot.wasTrashed {
                         try writer.restoreImageCollectionLinks(uuid: image.imageUUID, links: nil)
                     }
                 }
             }
             sessionRecord(for: image.imageUUID, set: nil)
         } catch {
-            try? moveAtomically(movedFiles.reversed().map { ($0.trashedURL, $0.originalURL) })
-            image.path = oldPath
-            image.isTrashed = wasTrashed
-            for (imageVariant, wasReadOnly) in zip(imageVariants, oldReadOnlyStates) {
-                imageVariant.isReadOnly = wasReadOnly
-            }
+            try rollbackRelocation(
+                movedFiles.reversed().map { ($0.trashedURL, $0.originalURL) },
+                snapshot: snapshot, operationError: error
+            )
             throw error
         }
     }
@@ -435,6 +435,11 @@ public final class TrashManager {
         }
         let writer = DataCoreManager.shared.db == nil ? nil : DataCoreManager.shared.writer()
         try writer?.requireIndependentTransaction()
+        let imageVariants = variantsForImage(image, selected: [variant])
+        let snapshot = TrashBatchSnapshot(
+            image: image, path: image.path, wasTrashed: image.isTrashed,
+            variants: imageVariants, readOnlyStates: imageVariants.map(\.isReadOnly), record: record
+        )
 
         let restoredPrimaryURL = uniqueImageURL(
             proposedURL: primary.originalURL,
@@ -457,9 +462,8 @@ public final class TrashManager {
         let existingRestorePairs = restorePairs.filter { fileManager.fileExists(atPath: $0.source.path) }
         try moveAtomically(existingRestorePairs)
 
-        let oldPath = image.path
         image.path = restoredPrimaryURL.path
-        mark(image: image, variants: variantsForImage(image, selected: [variant]), trashed: false)
+        mark(image: image, variants: imageVariants, trashed: false)
         do {
             if let writer {
                 try writer.performTransaction {
@@ -469,9 +473,10 @@ public final class TrashManager {
             }
             sessionRecord(for: image.imageUUID, set: nil)
         } catch {
-            try? moveAtomically(existingRestorePairs.reversed().map { ($0.destination, $0.source) })
-            image.path = oldPath
-            mark(image: image, variants: variantsForImage(image, selected: [variant]), trashed: true)
+            try rollbackRelocation(
+                existingRestorePairs.reversed().map { ($0.destination, $0.source) },
+                snapshot: snapshot, operationError: error
+            )
             throw error
         }
 
@@ -532,12 +537,16 @@ public final class TrashManager {
             return
         }
 
+        let snapshot = TrashBatchSnapshot(
+            image: image, path: image.path, wasTrashed: image.isTrashed,
+            variants: image.variants, readOnlyStates: image.variants.map(\.isReadOnly),
+            record: sessionRecord(for: image.imageUUID)
+        )
         let movedFiles = relocationPlan(for: sourceURL, to: trashFolder)
         let destinationURL = movedFiles[0].trashedURL
 
         try moveAtomically(movedFiles.map { ($0.originalURL, $0.trashedURL) })
 
-        let oldPath = image.path
         image.path = destinationURL.path
         image.isTrashed = true
         do {
@@ -547,19 +556,34 @@ public final class TrashManager {
             sessionRecord(for: image.imageUUID,
                           set: TrashRecord(files: movedFiles, collectionLinks: links))
         } catch {
-            let persistenceError = error
-            do {
-                try moveAtomically(movedFiles.reversed().map { ($0.trashedURL, $0.originalURL) })
-            } catch let rollbackError {
-                throw TrashError.fileOperationFailed(
-                    source: destinationURL.path, destination: sourceURL.path,
-                    description: "Database update failed: \(persistenceError.localizedDescription); rollback failed: \(rollbackError.localizedDescription)"
-                )
-            }
-            image.path = oldPath
-            image.isTrashed = false
-            throw persistenceError
+            try rollbackRelocation(
+                movedFiles.reversed().map { ($0.trashedURL, $0.originalURL) },
+                snapshot: snapshot, operationError: error
+            )
+            throw error
         }
+    }
+
+    private func rollbackRelocation(
+        _ pairs: [(URL, URL)], snapshot: TrashBatchSnapshot, operationError: Error
+    ) throws {
+        let movedPath = snapshot.image.path
+        do {
+            try moveAtomically(pairs)
+        } catch {
+            // Do not point the live model at a missing original when filesystem rollback fails.
+            if fileManager.fileExists(atPath: snapshot.path),
+               !fileManager.fileExists(atPath: movedPath) {
+                restoreModel(from: snapshot)
+            }
+            // TODO(original parity): reconcile the database from the surviving file locations
+            // when rollback itself fails; report both failures until recovery can be guaranteed.
+            throw TrashError.fileOperationFailed(
+                source: movedPath, destination: snapshot.path,
+                description: "Database update failed: \(operationError.localizedDescription); rollback failed: \(error.localizedDescription)"
+            )
+        }
+        restoreModel(from: snapshot)
     }
 
     private func relocationPlan(for sourceURL: URL, to folder: URL) -> [MovedFile] {
