@@ -1,4 +1,5 @@
 import Combine
+import DataCore
 import Foundation
 
 /// Per-variant transactional history matching Capture One's snapshot-based undo model.
@@ -77,13 +78,11 @@ public final class COUndoRedoManager: ObservableObject {
     }
 
     public func undo(for variant: VariantBase) {
-        if let item = stack(for: variant).undo() { applyState(item, to: variant) }
-        updateState(for: variant)
+        performHistoryStep(.undo, for: variant)
     }
 
     public func redo(for variant: VariantBase) {
-        if let item = stack(for: variant).redo() { applyState(item, to: variant) }
-        updateState(for: variant)
+        performHistoryStep(.redo, for: variant)
     }
 
     public func clearHistory(for variant: VariantBase) {
@@ -97,20 +96,64 @@ public final class COUndoRedoManager: ObservableObject {
         stack.push(item: COHistoryItem(name: stack.isEmpty ? "Initial State" : actionName, variant: variant))
     }
 
-    private func applyState(_ item: COHistoryItem, to variant: VariantBase) {
-        item.snapshot.apply(to: variant)
+    private func performHistoryStep(_ direction: COHistoryStack.Direction, for variant: VariantBase) {
+        // An open group owns the current edits until its outermost endGrouping.
+        guard groupingContexts[variant.variantUUID] == nil else { return }
         do {
-            _ = try LayerStackPersistence.synchronize(variant)
+            let item = try stack(for: variant).step(direction) { item in
+                try applyState(item, to: variant)
+            }
+            updateState(for: variant)
+            if item != nil {
+                NotificationCenter.default.post(name: .COUndoRedoDidUpdate, object: variant)
+            }
         } catch {
-            // TODO(original parity): roll back the in-memory history cursor together
-            // with the SQLite transaction if a database write fails.
+            updateState(for: variant)
             NotificationCenter.default.post(
                 name: .COLayerPersistenceDidFail,
                 object: variant,
                 userInfo: ["message": error.localizedDescription]
             )
         }
-        NotificationCenter.default.post(name: .COUndoRedoDidUpdate, object: variant)
+    }
+
+    private func applyState(_ item: COHistoryItem, to variant: VariantBase) throws {
+        if variant.hasLoadedPersistedLayers,
+           DataCoreManager.shared.db != nil,
+           try DataCoreManager.shared.reader().containsVariant(uuid: variant.variantUUID) {
+            // A joined transaction could roll back after the model and cursor commit.
+            do {
+                try DataCoreManager.shared.writer().requireIndependentTransaction()
+            } catch {
+                throw NSError(domain: "COUndoRedoManager", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "Undo/Redo requires an independent database transaction.",
+                    NSUnderlyingErrorKey: error
+                ])
+            }
+        }
+        // Snapshot application builds detached layers. Retain the original graph so
+        // rollback preserves object identity, model links, and live row-ID mappings.
+        let model = variant.mcVariant
+        let properties = model?.properties
+        let modelLayers = model?.layers
+        let layers = variant.layers
+        let activeLayerIndex = variant.activeLayerIndex
+        let isModified = variant.isModified
+        let annotations = variant.annotations
+        item.snapshot.apply(to: variant)
+        do {
+            _ = try LayerStackPersistence.synchronize(variant)
+        } catch {
+            variant.mcVariant = model
+            model?.properties = properties ?? [:]
+            model?.layers = modelLayers ?? []
+            variant.layers = layers
+            variant.activeLayerIndex = activeLayerIndex
+            variant.isModified = isModified
+            variant.annotations = annotations
+            variant.objectWillChange.send()
+            throw error
+        }
     }
 
     private func updateState(for variant: VariantBase) {

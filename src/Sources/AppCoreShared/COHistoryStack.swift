@@ -308,15 +308,34 @@ public final class COHistoryStack {
     }
 
     public func undo() -> COHistoryItem? {
-        guard canUndo else { return nil }
-        currentIndex -= 1
-        return stack[currentIndex]
+        step(.undo, applying: { _ in })
     }
 
     public func redo() -> COHistoryItem? {
-        guard canRedo else { return nil }
-        currentIndex += 1
-        return stack[currentIndex]
+        step(.redo, applying: { _ in })
+    }
+
+    enum Direction {
+        case undo
+        case redo
+    }
+
+    /// Leaves the cursor and both history branches intact if application fails.
+    @discardableResult
+    func step(_ direction: Direction, applying apply: (COHistoryItem) throws -> Void) rethrows -> COHistoryItem? {
+        let targetIndex: Int
+        switch direction {
+        case .undo:
+            guard canUndo else { return nil }
+            targetIndex = currentIndex - 1
+        case .redo:
+            guard canRedo else { return nil }
+            targetIndex = currentIndex + 1
+        }
+        let item = stack[targetIndex]
+        try apply(item)
+        currentIndex = targetIndex
+        return item
     }
 
     public func clear() {
