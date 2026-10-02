@@ -4,6 +4,163 @@ import XCTest
 @testable import AppCoreShared
 
 final class CollectionGraphLoaderTests: XCTestCase {
+    func testMembershipRefreshUpdatesAlbumsNestedChildrenFavoritesAndRecentImportsInPlace() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("refresh-membership-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            DataCoreManager.shared.closeDatabase()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let databaseURL = root.appendingPathComponent("Catalog.cocatalogdb")
+        try DataCoreManager.shared.createDatabase(at: databaseURL, for: 1)
+        let writer = DataCoreManager.shared.writer()
+        let albumID = try writer.createUserCollection(
+            uuid: "album", name: "Album", entity: 2, parentRowID: nil, criteriaXML: nil
+        )
+        let projectID = try writer.createUserCollection(
+            uuid: "project", name: "Project", entity: 7, parentRowID: nil, criteriaXML: nil
+        )
+        let groupID = try writer.createUserCollection(
+            uuid: "group", name: "Group", entity: 1, parentRowID: projectID, criteriaXML: nil
+        )
+        let nestedID = try writer.createUserCollection(
+            uuid: "nested", name: "Nested", entity: 2, parentRowID: groupID, criteriaXML: nil
+        )
+        let favoriteID = try writer.createFolderFavorite(uuid: "favorite", name: "Favorite", path: root.path)
+        let recentID = try writer.createUserCollection(
+            uuid: "recent", name: "Recent Imports", entity: 6, parentRowID: nil, criteriaXML: nil
+        )
+        let reader = DataCoreManager.shared.reader()
+        let rootID = try XCTUnwrap(reader.fetchSessionInfo()["ZROOTCOLLECTION"] as? Int)
+        try DataCoreManager.shared.execute(query: """
+            UPDATE ZCOLLECTION SET ZLASTIMPORTSCOLLECTION = \(recentID) WHERE Z_PK = \(rootID);
+            """)
+        var imageIDs: [String: Int] = [:]
+        for uuid in ["old", "new"] {
+            let imageID = try writer.registerImportedImage(
+                uuid: "\(uuid)-image", path: root.appendingPathComponent("\(uuid).CR3").path,
+                fileName: "\(uuid).CR3", copyIntoCatalog: false
+            )
+            imageIDs[uuid] = imageID
+            try writer.createVariant(uuid: "\(uuid)-variant", imagePK: imageID)
+        }
+        let membershipIDs = [albumID, nestedID, favoriteID, recentID]
+        for id in membershipIDs {
+            try DataCoreManager.shared.execute(query: """
+                INSERT INTO ZIMAGEINCOLLECTION (Z_ENT, ZCOLLECTION, ZIMAGE)
+                    VALUES (0, \(id), \(try XCTUnwrap(imageIDs["old"])));
+                """)
+        }
+        for uuid in ["album", "nested", "favorite", "recent"] {
+            try writer.addVariantToCollection(variantUUID: "old-variant", collectionUUID: uuid)
+        }
+        let images = try DatabaseImageLoader.loadImages(reader: reader, databaseURL: databaseURL, context: nil)
+        let graph = try CollectionGraphLoader.load(reader: reader, databaseURL: databaseURL,
+                                                   context: nil, images: images)
+        let album = try XCTUnwrap(graph.albums.first { $0.uuid == "album" })
+        let project = try XCTUnwrap(graph.albums.first { $0.uuid == "project" })
+        let group = try XCTUnwrap(project.children.first)
+        let nested = try XCTUnwrap(group.children.first)
+        let favorite = try XCTUnwrap(graph.favorites.first)
+        let recent = try XCTUnwrap(graph.recentImports)
+        let members = [album, nested, favorite, recent]
+        let collections = graph.albums + graph.favorites + [recent]
+        let oldImage = try XCTUnwrap(images.first { $0.imageUUID == "old-image" })
+        let newImage = try XCTUnwrap(images.first { $0.imageUUID == "new-image" })
+        let selectedCollection = nested
+        for collection in members {
+            XCTAssertEqual(collection.memberImageUUIDs, ["old-image"])
+            XCTAssertEqual(collection.memberVariantUUIDs, ["old-variant"])
+            XCTAssertEqual(collection.itemCount, 1)
+        }
+
+        // Removed links must stay absent even if the image is later moved out of Trash.
+        try DataCoreManager.shared.execute(query: """
+            DELETE FROM ZIMAGEINCOLLECTION;
+            DELETE FROM ZVARIANTINCOLLECTION;
+            """)
+        try CollectionGraphLoader.refreshMembership(in: collections, reader: reader)
+        CollectionGraphLoader.refreshCounts(in: collections, images: images)
+        XCTAssertFalse(oldImage.isTrashed)
+        for collection in members + [group, project] {
+            XCTAssertTrue(collection.memberImageUUIDs.isEmpty)
+            XCTAssertTrue(collection.memberVariantUUIDs.isEmpty)
+            XCTAssertEqual(collection.itemCount, 0)
+            XCTAssertFalse(CollectionGraphLoader.contains(oldImage, in: collection))
+        }
+
+        for id in membershipIDs {
+            try DataCoreManager.shared.execute(query: """
+                INSERT INTO ZIMAGEINCOLLECTION (Z_ENT, ZCOLLECTION, ZIMAGE)
+                    VALUES (0, \(id), \(try XCTUnwrap(imageIDs["new"])));
+                """)
+        }
+        for uuid in ["album", "nested", "favorite", "recent"] {
+            try writer.addVariantToCollection(variantUUID: "new-variant", collectionUUID: uuid)
+        }
+        try CollectionGraphLoader.refreshMembership(in: collections, reader: reader)
+        CollectionGraphLoader.refreshCounts(in: collections, images: images)
+        for collection in members {
+            XCTAssertEqual(collection.memberImageUUIDs, ["new-image"])
+            XCTAssertEqual(collection.memberVariantUUIDs, ["new-variant"])
+            XCTAssertEqual(collection.itemCount, 1)
+        }
+        for collection in members + [group, project] {
+            XCTAssertFalse(CollectionGraphLoader.contains(oldImage, in: collection))
+            XCTAssertTrue(CollectionGraphLoader.contains(newImage, in: collection))
+            XCTAssertEqual(collection.itemCount, 1)
+        }
+        XCTAssertTrue(graph.albums.first { $0.uuid == "album" } === album)
+        XCTAssertTrue(graph.albums.first { $0.uuid == "project" } === project)
+        XCTAssertTrue(project.children.first === group)
+        XCTAssertTrue(group.children.first === selectedCollection)
+        XCTAssertTrue(nested.parent === group)
+        XCTAssertTrue(group.parent === project)
+        XCTAssertTrue(graph.favorites.first === favorite)
+        XCTAssertTrue(graph.recentImports === recent)
+    }
+
+    func testMembershipRefreshPreservesAllMembersWhenReaderFails() throws {
+        let parent = CollectionBase(uuid: "parent", context: nil)
+        let child = CollectionBase(uuid: "child", context: nil)
+        let recent = CollectionBase(uuid: "recent", context: nil)
+        parent.children = [child]
+        child.parent = parent
+        for (index, collection) in [parent, child, recent].enumerated() {
+            collection.databaseRowID = Int64(index + 1)
+            collection.memberImageUUIDs = ["saved-image"]
+            collection.memberVariantUUIDs = ["saved-variant"]
+            collection.itemCount = 1
+        }
+        XCTAssertThrowsError(try CollectionGraphLoader.refreshMembership(
+            in: [parent, recent], reader: DatabaseReader(database: nil)
+        ))
+
+        var database: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(":memory:", &database), SQLITE_OK)
+        let db = try XCTUnwrap(database)
+        defer { sqlite3_close(db) }
+        // Image membership reads succeed with empty results; the final variant-link read fails.
+        let schema = """
+            CREATE TABLE ZIMAGE (Z_PK INTEGER, ZINDEX INTEGER, ZIMAGEUUID TEXT);
+            CREATE TABLE ZVARIANT (Z_PK INTEGER, ZINDEX INTEGER, ZIMAGE INTEGER, ZVARIANTUUID TEXT);
+            CREATE TABLE ZIMAGEINCOLLECTION (Z_PK INTEGER, ZCOLLECTION INTEGER, ZIMAGE INTEGER);
+            CREATE TABLE ZVARIANTINCOLLECTION (ZCOLLECTION INTEGER, ZVARIANT INTEGER);
+            """
+        XCTAssertEqual(sqlite3_exec(db, schema, nil, nil, nil), SQLITE_OK)
+        XCTAssertThrowsError(try CollectionGraphLoader.refreshMembership(
+            in: [parent, recent], reader: DatabaseReader(database: db)
+        ))
+        for collection in [parent, child, recent] {
+            XCTAssertEqual(collection.memberImageUUIDs, ["saved-image"])
+            XCTAssertEqual(collection.memberVariantUUIDs, ["saved-variant"])
+            XCTAssertEqual(collection.itemCount, 1)
+        }
+        XCTAssertTrue(parent.children.first === child)
+        XCTAssertTrue(child.parent === parent)
+    }
+
     func testSmartCriteriaXMLRoundTripsOnlyVerifiedConditions() {
         let rating = COFilterPredicate(minRating: 5, maxRating: 5)
         let ratingXML = CaptureOneSmartCriteriaParser.xml(from: rating)

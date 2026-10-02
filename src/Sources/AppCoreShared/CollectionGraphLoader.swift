@@ -38,30 +38,7 @@ public enum CollectionGraphLoader {
                   let url = DatabaseImageLoader.resolveLocation(row, relativeTo: locationRoot) else { return nil }
             return (id, url)
         })
-        let imageIDs = Dictionary(uniqueKeysWithValues: try reader.fetchImageRows().compactMap {
-            row -> (Int, String)? in
-            guard let id = row["Z_PK"] as? Int, let uuid = row["ZIMAGEUUID"] as? String else { return nil }
-            return (id, uuid)
-        })
-        let variantIDs = Dictionary(uniqueKeysWithValues: try reader.fetchVariantRows().compactMap {
-            row -> (Int, String)? in
-            guard let id = row["Z_PK"] as? Int, let uuid = row["ZVARIANTUUID"] as? String else { return nil }
-            return (id, uuid)
-        })
-        var imagesByCollection: [Int: Set<String>] = [:]
-        for row in try reader.fetchImageCollectionRows() {
-            guard let collection = row["ZCOLLECTION"] as? Int,
-                  let imageID = row["ZIMAGE"] as? Int,
-                  let uuid = imageIDs[imageID] else { continue }
-            imagesByCollection[collection, default: []].insert(uuid)
-        }
-        var variantsByCollection: [Int: Set<String>] = [:]
-        for row in try reader.fetchVariantCollectionRows() {
-            guard let collection = row["ZCOLLECTION"] as? Int,
-                  let variantID = row["ZVARIANT"] as? Int,
-                  let uuid = variantIDs[variantID] else { continue }
-            variantsByCollection[collection, default: []].insert(uuid)
-        }
+        let membership = try readMembership(reader: reader)
 
         var loaded: [Int: CollectionBase] = [:]
         let userRows = rows.filter { row in
@@ -101,8 +78,8 @@ public enum CollectionGraphLoader {
             if let locationID = row["ZFOLDERLOCATION"] as? Int {
                 collection.folderPath = locations[locationID]?.path
             }
-            collection.memberImageUUIDs = imagesByCollection[id] ?? []
-            collection.memberVariantUUIDs = variantsByCollection[id] ?? []
+            collection.memberImageUUIDs = membership.images[id] ?? []
+            collection.memberVariantUUIDs = membership.variants[id] ?? []
             loaded[id] = collection
         }
 
@@ -126,8 +103,8 @@ public enum CollectionGraphLoader {
             let recent = CollectionBase(uuid: uuid, context: context)
             recent.databaseRowID = Int64(recentID)
             recent.name = row["ZNAME"] as? String ?? "Recent Imports"
-            recent.memberImageUUIDs = imagesByCollection[recentID] ?? []
-            recent.memberVariantUUIDs = variantsByCollection[recentID] ?? []
+            recent.memberImageUUIDs = membership.images[recentID] ?? []
+            recent.memberVariantUUIDs = membership.variants[recentID] ?? []
             recent.smartCriteriaXML = row["ZSMARTCRITERIA"] as? String
             // TODO(original parity): decode C1's catalog-specific dynamic recent-import
             // criteria when no persisted membership links are present.
@@ -138,6 +115,52 @@ public enum CollectionGraphLoader {
         refreshCounts(in: albums + favorites + [recentImports].compactMap { $0 }, images: images)
         return LoadedCollectionGraph(albums: albums, favorites: favorites,
                                      recentImports: recentImports)
+    }
+
+    /// Refreshes persisted membership without replacing live collections or their children.
+    /// All reads must succeed before any membership sets are changed.
+    public static func refreshMembership(in collections: [CollectionBase], reader: DatabaseReader) throws {
+        let membership = try readMembership(reader: reader)
+        func apply(to collections: [CollectionBase]) {
+            for collection in collections {
+                if let rowID = collection.databaseRowID, let id = Int(exactly: rowID) {
+                    collection.memberImageUUIDs = membership.images[id] ?? []
+                    collection.memberVariantUUIDs = membership.variants[id] ?? []
+                }
+                apply(to: collection.children)
+            }
+        }
+        apply(to: collections)
+    }
+
+    private static func readMembership(reader: DatabaseReader) throws
+        -> (images: [Int: Set<String>], variants: [Int: Set<String>]) {
+        let imageIDs = Dictionary(uniqueKeysWithValues: try reader.fetchImageRows().compactMap {
+            row -> (Int, String)? in
+            guard let id = row["Z_PK"] as? Int, let uuid = row["ZIMAGEUUID"] as? String else { return nil }
+            return (id, uuid)
+        })
+        let variantIDs = Dictionary(uniqueKeysWithValues: try reader.fetchVariantRows().compactMap {
+            row -> (Int, String)? in
+            guard let id = row["Z_PK"] as? Int, let uuid = row["ZVARIANTUUID"] as? String else { return nil }
+            return (id, uuid)
+        })
+        var imagesByCollection: [Int: Set<String>] = [:]
+        for row in try reader.fetchImageCollectionRows() {
+            guard let collection = row["ZCOLLECTION"] as? Int,
+                  let imageID = row["ZIMAGE"] as? Int,
+                  let uuid = imageIDs[imageID] else { continue }
+            imagesByCollection[collection, default: []].insert(uuid)
+        }
+        var variantsByCollection: [Int: Set<String>] = [:]
+        for row in try reader.fetchVariantCollectionRows() {
+            guard let collection = row["ZCOLLECTION"] as? Int,
+                  let variantID = row["ZVARIANT"] as? Int,
+                  let uuid = variantIDs[variantID] else { continue }
+            variantsByCollection[collection, default: []].insert(uuid)
+        }
+
+        return (imagesByCollection, variantsByCollection)
     }
 
     public static func refreshCounts(in collections: [CollectionBase], images: [ImageBase]) {

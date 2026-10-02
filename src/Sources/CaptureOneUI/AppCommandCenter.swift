@@ -386,13 +386,12 @@ public final class AppCommandCenter: ObservableObject {
         guard let session, DataCoreManager.shared.documentURL != nil else { return }
         do {
             let images = try loadPersistedImages()
+            let collections = session.arrangedUserAlbumCollections + session.arrangedUserFavouriteCollections
+                + [session.recentImportsCollection].compactMap { $0 }
+            try CollectionGraphLoader.refreshMembership(in: collections, reader: DataCoreManager.shared.reader())
             documentImageCount = images.filter { !$0.isTrashed }.count
             trashImageCount = images.filter(\.isTrashed).count
-            CollectionGraphLoader.refreshCounts(
-                in: session.arrangedUserAlbumCollections + session.arrangedUserFavouriteCollections
-                    + [session.recentImportsCollection].compactMap { $0 },
-                images: images
-            )
+            CollectionGraphLoader.refreshCounts(in: collections, images: images)
             guard let selectedCollection, containsSmartAlbum(selectedCollection) else { return }
             browser.dataSource = images.filter {
                 !$0.isTrashed && CollectionGraphLoader.contains($0, in: selectedCollection)
