@@ -6,6 +6,34 @@ import DataCore
 
 final class LibraryToolViewTests: XCTestCase {
     @MainActor
+    func testFavoriteRowUsesLiveCountAndNameWithoutLosingEditingBindings() {
+        let favorite = CollectionBase(uuid: "favorite", context: nil)
+        favorite.name = "Capture"
+        favorite.itemCount = 3
+        var editedName = "Renamed"
+        var commits = 0
+        let row = FavoriteLibraryRow(
+            favorite: favorite, icon: "folder", isSelected: true, isEditing: true,
+            editedName: Binding(get: { editedName }, set: { editedName = $0 }),
+            isTargeted: false, onCommitRename: { commits += 1 }
+        )
+        XCTAssertEqual(row.renderedRow.count, 3)
+        XCTAssertEqual(row.renderedRow.title, "Capture")
+        favorite.itemCount = 7
+        favorite.name = "New Capture"
+        XCTAssertEqual(row.renderedRow.count, 7)
+        XCTAssertEqual(row.renderedRow.title, "New Capture")
+        XCTAssertTrue(row.renderedRow.isSelected)
+        XCTAssertTrue(row.renderedRow.isEditing)
+        row.renderedRow.editedName = "Edited"
+        XCTAssertEqual(editedName, "Edited")
+        row.renderedRow.onCommitRename?()
+        XCTAssertEqual(commits, 1)
+        favorite.itemCount = 0
+        XCTAssertEqual(row.renderedRow.count, 0)
+    }
+
+    @MainActor
     func testLibrarySortCommandKeepsBrowserSelectionAndReportsPersistenceFailures() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("library-sort-command-\(UUID().uuidString)")
         let database = root.appendingPathComponent("Catalog.cocatalogdb")

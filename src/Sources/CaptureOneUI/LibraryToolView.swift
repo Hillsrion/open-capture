@@ -212,15 +212,13 @@ public struct LibraryToolView: View {
     
     @ViewBuilder
     private func favoriteRow(_ fav: CollectionBase) -> some View {
-        LibraryRow(
-            title: fav.name ?? "Favorite", 
+        FavoriteLibraryRow(
+            favorite: fav,
             icon: iconForFolder(path: fav.folderPath ?? ""), 
-            count: 0, 
             isSelected: selectedCollectionUUID == fav.uuid,
             isEditing: editingUUID == fav.uuid,
             editedName: $editedName,
             isTargeted: dropActiveUUID == fav.uuid,
-            indentLevel: 0,
             onCommitRename: { commitRename(for: fav) }
         )
         .onTapGesture {
@@ -707,6 +705,25 @@ struct SystemFolderNodeView: View {
 }
 
 // MARK: - Base Row UI
+/// Observe the favorite itself: membership refreshes update its count without replacing the row.
+struct FavoriteLibraryRow: View {
+    @ObservedObject var favorite: CollectionBase
+    let icon: String
+    let isSelected: Bool
+    let isEditing: Bool
+    @Binding var editedName: String
+    let isTargeted: Bool
+    let onCommitRename: (() -> Void)?
+
+    var renderedRow: LibraryRow {
+        LibraryRow(title: favorite.name ?? "Favorite", icon: icon, count: favorite.itemCount,
+                   isSelected: isSelected, isEditing: isEditing, editedName: $editedName,
+                   isTargeted: isTargeted, onCommitRename: onCommitRename)
+    }
+
+    var body: some View { renderedRow }
+}
+
 struct LibraryRow: View {
     let title: String
     let icon: String
