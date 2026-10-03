@@ -311,6 +311,96 @@ public class DatabaseWriter {
         return URL(fileURLWithPath: path).deletingLastPathComponent().standardizedFileURL
     }
 
+    /// LibraryCopyMoveHelper recursively relocates the folder graph. Keep shared location
+    /// identities and all image/variant memberships instead of rebuilding individual images.
+    public func relocateFolderPaths(from source: URL, to destination: URL) throws {
+        let relocation = FolderPathRelocation(source: source, destination: destination)
+        guard relocation.source.path != relocation.destination.path else { return }
+        try performTransaction {
+            let root = try documentFolderURL()
+            let reader = DatabaseReader(database: try requireDatabase())
+            let locations = try reader.fetchPathLocationRows()
+            var renamedLocationIDs = Set<Int>()
+            for row in locations {
+                guard let id = row["Z_PK"] as? Int,
+                      let oldURL = PathLocationResolver.resolve(row, documentFolder: root),
+                      let newURL = relocation.relocate(oldURL) else { continue }
+                if oldURL.path == relocation.source.path { renamedLocationIDs.insert(id) }
+                let relative = (row["ZISRELATIVE"] as? Int ?? 0) != 0
+                let macRoot = row["ZMACROOT"] as? String ?? ""
+                let newPath: String
+                var newMacRoot = row["ZMACROOT"] as? String
+                if relative {
+                    guard let root else { continue }
+                    newPath = FolderPathRelocation.relativePath(from: root, to: newURL)
+                } else if !macRoot.isEmpty {
+                    let oldRoot = URL(fileURLWithPath: macRoot)
+                    let updatedRoot = relocation.relocate(oldRoot) ?? oldRoot
+                    newMacRoot = updatedRoot.path
+                    newPath = FolderPathRelocation.relativePath(from: updatedRoot, to: newURL)
+                } else {
+                    newPath = newURL.path
+                }
+                let statement = try prepare(
+                    "UPDATE ZPATHLOCATION SET ZRELATIVEPATH = ?, ZMACROOT = ? WHERE Z_PK = ?;", code: 7
+                )
+                defer { sqlite3_finalize(statement) }
+                bindText(newPath, to: statement, at: 1)
+                bindValue(newMacRoot, to: statement, at: 2)
+                sqlite3_bind_int64(statement, 3, Int64(id))
+                try executeDone(statement, code: 7)
+            }
+            for row in try reader.fetchCollectionRows() {
+                guard [3, 4, 8, 36].contains(row["Z_ENT"] as? Int ?? -1),
+                      let location = row["ZFOLDERLOCATION"] as? Int,
+                      renamedLocationIDs.contains(location), let id = row["Z_PK"] as? Int else { continue }
+                let statement = try prepare("UPDATE ZCOLLECTION SET ZNAME = ? WHERE Z_PK = ?;", code: 7)
+                defer { sqlite3_finalize(statement) }
+                bindText(relocation.destination.lastPathComponent, to: statement, at: 1)
+                sqlite3_bind_int64(statement, 2, Int64(id))
+                try executeDone(statement, code: 7)
+            }
+            // Both native settings-sidecar paths and the reconstruction's original-path
+            // compatibility mirror move with the directory, retaining their path style.
+            try relocateStoredFolderPaths(in: "ZIMAGE", columns: ["ZSIDECARPATH"],
+                                          relocation: relocation, root: root)
+            try relocateStoredFolderPaths(in: "ZDOCUMENTCONTENT", columns: [
+                "ZCAPTUREFOLDER", "ZSELECTSFOLDER", "ZOUTPUTFOLDER", "ZTRASHFOLDER", "ZIMPORTFOLDER"
+            ], relocation: relocation, root: root)
+            // TODO(original parity): decode paths embedded in proprietary recipe/sidecar
+            // archives before rewriting them; opaque blobs must not be string-replaced.
+        }
+    }
+
+    private func relocateStoredFolderPaths(
+        in table: String, columns: [String], relocation: FolderPathRelocation, root: URL?
+    ) throws {
+        let available = try tableColumns(table)
+        for column in columns where available.contains(column) {
+            let read = try prepare("SELECT Z_PK, \(column) FROM \(table) WHERE \(column) IS NOT NULL;", code: 7)
+            var changes: [(Int64, String)] = []
+            var result = sqlite3_step(read)
+            while result == SQLITE_ROW {
+                if let value = sqlite3_column_text(read, 1),
+                   let path = relocation.relocateStoredPath(String(cString: value), relativeTo: root) {
+                    changes.append((sqlite3_column_int64(read, 0), path))
+                }
+                result = sqlite3_step(read)
+            }
+            sqlite3_finalize(read)
+            guard result == SQLITE_DONE else {
+                throw sqliteError(database: try requireDatabase(), code: 7, operation: "read folder paths")
+            }
+            for (id, path) in changes {
+                let update = try prepare("UPDATE \(table) SET \(column) = ? WHERE Z_PK = ?;", code: 7)
+                defer { sqlite3_finalize(update) }
+                bindText(path, to: update, at: 1)
+                sqlite3_bind_int64(update, 2, id)
+                try executeDone(update, code: 7)
+            }
+        }
+    }
+
     private func folderURL(forImagePath path: String) throws -> URL? {
         if (path as NSString).isAbsolutePath {
             return URL(fileURLWithPath: path).deletingLastPathComponent().standardizedFileURL
