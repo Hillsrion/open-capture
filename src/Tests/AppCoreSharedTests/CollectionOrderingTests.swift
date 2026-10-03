@@ -33,6 +33,7 @@ final class CollectionOrderingTests: XCTestCase {
             UPDATE ZCOLLECTION SET ZCAPTURECOLLECTION = \(fixed) WHERE Z_PK = \(rootID);
             UPDATE ZCOLLECTION SET ZADDEDBYUSER = 0 WHERE Z_PK = \(fixed);
             """)
+        let fixedIndex = try XCTUnwrap(indices()["capture"])
         // As in C1, the session action starts at the root even when invoked on an album.
         try session.sortUserCollectionsByName(in: zulu)
         XCTAssertEqual(session.arrangedUserAlbumCollections.map(\.uuid), [alpha2.uuid, alpha10.uuid, zulu.uuid])
@@ -42,6 +43,9 @@ final class CollectionOrderingTests: XCTestCase {
                        ["Capture", "alpha 2", "Alpha 10", "Favorite 2", "Favorite 10", "Zulu"])
         XCTAssertEqual(try DataCoreManager.shared.reader().fetchCollectionRows().first { ($0["Z_PK"] as? Int) == rootID }?["ZCAPTURECOLLECTION"] as? Int,
                        Int(fixed))
+        XCTAssertEqual(try indices()["capture"], fixedIndex)
+        XCTAssertEqual(try indices()[alpha2.uuid], fixedIndex + 128)
+        XCTAssertEqual(try indices()[alpha10.uuid], fixedIndex + 256)
         XCTAssertTrue(session.isDirty)
         DataCoreManager.shared.closeDatabase()
         try DataCoreManager.shared.openDatabase(at: database)
@@ -103,6 +107,7 @@ final class CollectionOrderingTests: XCTestCase {
         XCTAssertEqual(session.arrangedUserAlbumCollections.compactMap(\.name),
                        ["Album 1", "\u{00e1}LBUM 2", "Album 2", "album 10"])
         let once = try indices()
+        XCTAssertEqual(once.values.sorted(), [127, 255, 383, 511])
         try session.sortUserCollectionsByName()
         XCTAssertEqual(try indices(), once)
     }
@@ -156,6 +161,44 @@ final class CollectionOrderingTests: XCTestCase {
         let original = try indices()
         XCTAssertThrowsError(try session.sortUserCollectionsByName())
         XCTAssertEqual(try indices(), original)
+    }
+
+    func testEmptyDocumentSortDoesNotCreateRootOrDirtyModel() throws {
+        let session = try makeSession(type: 0)
+        try session.sortUserCollectionsByName()
+        XCTAssertFalse(session.isDirty)
+        XCTAssertTrue(try DataCoreManager.shared.reader().fetchCollectionRows().isEmpty)
+        XCTAssertNil(try DataCoreManager.shared.reader().fetchSessionInfo()["ZROOTCOLLECTION"])
+    }
+
+    func testSparseIndexOverflowRejectsSortingAndCreationWithoutPartialChanges() throws {
+        let session = try makeSession(type: 1)
+        let zulu = try session.addUserAlbum(name: "Zulu")
+        let alpha = try session.addUserAlbum(name: "Alpha")
+        let fixed = try DataCoreManager.shared.writer().createFolderFavorite(
+            uuid: "fixed", name: "Fixed", path: root.appendingPathComponent("Fixed").path
+        )
+        try DataCoreManager.shared.execute(query: """
+            UPDATE ZCOLLECTION SET ZADDEDBYUSER = 0, ZCOLLECTIONINDEX = \(Int64.max) WHERE Z_PK = \(fixed);
+            """)
+        let original = try indices()
+        session.isDirty = false
+        XCTAssertThrowsError(try session.sortUserCollectionsByName())
+        XCTAssertThrowsError(try session.addUserAlbum(name: "Cannot Append"))
+        XCTAssertEqual(try indices(), original)
+        XCTAssertEqual(session.arrangedUserAlbumCollections.map(\.uuid), [zulu.uuid, alpha.uuid])
+        XCTAssertFalse(session.isDirty)
+    }
+
+    func testCreatingCollectionAppendsAtNativeSparseIndex() throws {
+        let session = try makeSession(type: 1)
+        let first = try session.addUserAlbum(name: "First")
+        let second = try session.addUserAlbum(name: "Second")
+        XCTAssertEqual(try indices()[first.uuid], 127)
+        XCTAssertEqual(try indices()[second.uuid], 255)
+        try session.sortUserCollectionsByName()
+        let third = try session.addUserAlbum(name: "Third")
+        XCTAssertEqual(try indices()[third.uuid], 383)
     }
 
     func testOriginalSessionSchemaPersistsSortedOrderWithoutChangingSystemFolderReferences() throws {

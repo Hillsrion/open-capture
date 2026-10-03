@@ -1371,9 +1371,10 @@ public class DatabaseWriter {
                                      parentRowID: Int64?, criteriaXML: String?) throws -> Int64 {
         try performTransaction {
             let parentID = try parentRowID ?? ensureRootCollection()
+            let nextIndex = try nextCollectionIndex(parentRowID: parentID)
             let statement = try prepare(
                 "INSERT INTO ZCOLLECTION (Z_ENT, ZUUID, ZNAME, ZPARENT, ZSMARTCRITERIA, ZADDEDBYUSER, ZCOLLECTIONINDEX) "
-                    + "VALUES (?, ?, ?, ?, ?, 1, (SELECT COALESCE(MAX(ZCOLLECTIONINDEX), -1) + 1 FROM ZCOLLECTION WHERE ZPARENT = ?));",
+                    + "VALUES (?, ?, ?, ?, ?, 1, ?);",
                 code: 24
             )
             defer { sqlite3_finalize(statement) }
@@ -1386,10 +1387,28 @@ public class DatabaseWriter {
             } else {
                 sqlite3_bind_null(statement, 5)
             }
-            sqlite3_bind_int64(statement, 6, parentID)
+            sqlite3_bind_int64(statement, 6, nextIndex)
             try executeDone(statement, code: 24)
             return sqlite3_last_insert_rowid(try requireDatabase())
         }
+    }
+
+    private func nextCollectionIndex(parentRowID: Int64) throws -> Int64 {
+        let lookup = try prepare("SELECT COALESCE(MAX(ZCOLLECTIONINDEX), -1) FROM ZCOLLECTION WHERE ZPARENT = ?;", code: 33)
+        defer { sqlite3_finalize(lookup) }
+        sqlite3_bind_int64(lookup, 1, parentRowID)
+        guard sqlite3_step(lookup) == SQLITE_ROW, sqlite3_column_type(lookup, 0) == SQLITE_INTEGER else {
+            throw NSError(domain: "DataCore", code: 33, userInfo: [
+                NSLocalizedDescriptionKey: "The collection indices could not be read."
+            ])
+        }
+        let (index, overflow) = sqlite3_column_int64(lookup, 0).addingReportingOverflow(128)
+        guard !overflow else {
+            throw NSError(domain: "DataCore", code: 33, userInfo: [
+                NSLocalizedDescriptionKey: "The collection index range is exhausted."
+            ])
+        }
+        return index
     }
 
     /// Mirrors LibraryInspectorTool's recursive reorderChildrenOfCollection: action.
@@ -1439,6 +1458,7 @@ public class DatabaseWriter {
                 $0["ZPARENT"] as? Int ?? -1
             }
             var orders: [Int64: [Int64]] = [:]
+            var newIndices: [Int64: Int64] = [:]
             var visiting = Set<Int>()
             func visit(_ parentID: Int) throws {
                 guard visiting.insert(parentID).inserted else {
@@ -1465,8 +1485,23 @@ public class DatabaseWriter {
                     return lhs.compare(rhs, options: [.caseInsensitive, .numeric, .diacriticInsensitive]) == .orderedAscending
                 }
                 if isCatalog || parentID == rootID || (byID[parentID]?["Z_ENT"] as? Int) == 7 {
-                    let ordered = siblings.filter { !isUserCollection($0) } + userCollections
+                    let fixedChildren = siblings.filter { !isUserCollection($0) }
+                    let ordered = fixedChildren + userCollections
                     orders[Int64(parentID)] = ordered.compactMap { ($0["Z_PK"] as? Int).map(Int64.init) }
+                    // IndexSortedFetchArray didInsert:atIndex: (0x2af48) appends at
+                    // previousIndex + 128; an empty array's previous index is -1.
+                    var previousIndex = fixedChildren.isEmpty ? Int64(-1)
+                        : Int64(fixedChildren.last?["ZCOLLECTIONINDEX"] as? Int ?? 0)
+                    for child in userCollections {
+                        let (index, overflow) = previousIndex.addingReportingOverflow(128)
+                        guard !overflow else {
+                            throw NSError(domain: "DataCore", code: 33, userInfo: [
+                                NSLocalizedDescriptionKey: "The collection index range is exhausted."
+                            ])
+                        }
+                        if let id = child["Z_PK"] as? Int { newIndices[Int64(id)] = index }
+                        previousIndex = index
+                    }
                 }
                 for child in siblings {
                     if let id = child["Z_PK"] as? Int { try visit(id) }
@@ -1475,14 +1510,12 @@ public class DatabaseWriter {
             try visit(targetID)
             let update = try prepare("UPDATE ZCOLLECTION SET ZCOLLECTIONINDEX = ? WHERE Z_PK = ?;", code: 33)
             defer { sqlite3_finalize(update) }
-            for (_, ids) in orders {
-                for (index, id) in ids.enumerated() where (byID[Int(id)]?["ZCOLLECTIONINDEX"] as? Int) != index {
-                    sqlite3_reset(update)
-                    sqlite3_clear_bindings(update)
-                    sqlite3_bind_int64(update, 1, Int64(index))
-                    sqlite3_bind_int64(update, 2, id)
-                    try executeDone(update, code: 33)
-                }
+            for (id, index) in newIndices where (byID[Int(id)]?["ZCOLLECTIONINDEX"] as? Int) != Int(index) {
+                sqlite3_reset(update)
+                sqlite3_clear_bindings(update)
+                sqlite3_bind_int64(update, 1, index)
+                sqlite3_bind_int64(update, 2, id)
+                try executeDone(update, code: 33)
             }
             // TODO(original parity): include native cloud/virtual user-collection subclasses
             // after their classification is recovered; leave unknown/system rows in relative order.
