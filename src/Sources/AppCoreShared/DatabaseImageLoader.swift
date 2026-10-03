@@ -41,6 +41,7 @@ public enum DatabaseImageLoader {
             image.variants = try (variantsByImage[imageID] ?? []).compactMap { variantRow in
                 guard let uuid = variantRow["ZVARIANTUUID"] as? String, !uuid.isEmpty else { return nil }
                 let variant = VariantBase(variantUUID: uuid, image: image, context: context)
+                variant.isReadOnly = image.isTrashed
                 variant.image_rowid = UInt64(imageID)
                 variant.defaultLayerRowID = Int64(variantRow["ZDEFAULTLAYER"] as? Int ?? 0)
                 variant.adjustmentLayerRowID = Int64(variantRow["ZADJUSTMENTLAYER"] as? Int ?? 0)

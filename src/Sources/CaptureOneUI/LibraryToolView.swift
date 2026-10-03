@@ -377,6 +377,7 @@ public struct LibraryToolView: View {
             if response == .OK, let url = panel.url {
                 do {
                     try session.addUserFavourite(path: url.path)
+                    commands.refreshCollectionsFromDocument()
                 } catch {
                     commands.notice = AppNotice(title: "Add Favorite Failed", message: error.localizedDescription)
                 }
@@ -416,6 +417,7 @@ public struct LibraryToolView: View {
     private func assignSystemFolder(_ url: URL, type: SessionFolderType) {
         do {
             try SessionFolderManager.shared.setAsSystemFolder(url: url, type: type, in: session)
+            commands.refreshCollectionsFromDocument()
         } catch {
             commands.notice = AppNotice(title: "System Folder Failed", message: error.localizedDescription)
         }
@@ -688,6 +690,7 @@ struct SystemFolderNodeView: View {
     private func assignSystemFolder(_ url: URL, type: SessionFolderType) {
         do {
             try SessionFolderManager.shared.setAsSystemFolder(url: url, type: type, in: session)
+            AppCommandCenter.shared.refreshCollectionsFromDocument()
         } catch {
             AppCommandCenter.shared.notice = AppNotice(title: "System Folder Failed", message: error.localizedDescription)
         }

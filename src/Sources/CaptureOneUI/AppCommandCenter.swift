@@ -295,7 +295,10 @@ public final class AppCommandCenter: ObservableObject {
 
     public func selectFavoriteFolder(_ collection: CollectionBase) {
         guard let path = collection.folderPath else { return }
-        selectFolder(at: URL(fileURLWithPath: path), includeTrashed: false, persistedImages: nil)
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        let isTrash = session.flatMap { SessionFolderManager.shared.resolvePath(for: .trash, in: $0) }?
+            .standardizedFileURL == url
+        selectFolder(at: url, includeTrashed: isTrash, persistedImages: nil)
     }
 
     private func selectFolder(at url: URL, includeTrashed: Bool, persistedImages: [ImageBase]?) {
@@ -307,14 +310,24 @@ public final class AppCommandCenter: ObservableObject {
         
         let context = session.managedObjectContext ?? ObjectContext()
         let collection = MOFolderCollection(uuid: UUID().uuidString, context: context)
-        collection.updateWithFolderPath(url.path, clear: true, synchronizeFS: true)
+        collection.persistDiscoveredImages = !session.isCatalog
+            && DataCoreManager.shared.documentType == 0 && DataCoreManager.shared.documentURL != nil
+        collection.discoveredImagesAreTrashed = includeTrashed
+        collection.updateWithFolderPath(url.path, clear: true, synchronizeFS: false)
 
         do {
+            try collection.syncWithFSContentsThrowing()
             let persisted: [ImageBase]
-            if let persistedImages {
+            if let persistedImages, !collection.persistDiscoveredImages {
                 persisted = persistedImages
             } else {
                 persisted = try loadPersistedImages()
+            }
+            let liveCollections = session.arrangedUserAlbumCollections + session.arrangedUserFavouriteCollections
+                + [session.recentImportsCollection].compactMap { $0 }
+            if DataCoreManager.shared.db != nil {
+                try CollectionGraphLoader.refreshMembership(in: liveCollections, reader: DataCoreManager.shared.reader())
+                CollectionGraphLoader.refreshCounts(in: liveCollections, images: persisted)
             }
             let folderPath = url.standardizedFileURL.path
             let inFolder = persisted.filter {
@@ -327,6 +340,8 @@ public final class AppCommandCenter: ObservableObject {
             browser.dataSource = collection.images.map {
                 byPath[URL(fileURLWithPath: $0.path).standardizedFileURL.path] ?? $0
             } + inFolder.filter { !scannedPaths.contains(URL(fileURLWithPath: $0.path).standardizedFileURL.path) }
+            documentImageCount = persisted.filter { !$0.isTrashed }.count
+            trashImageCount = persisted.filter(\.isTrashed).count
         } catch {
             notice = AppNotice(title: "Browser Error", message: error.localizedDescription)
             browser.dataSource = collection.images

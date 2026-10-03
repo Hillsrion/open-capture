@@ -5,6 +5,84 @@ import DataCore
 @testable import CaptureOneUI
 
 final class LibraryToolViewTests: XCTestCase {
+    @MainActor
+    func testSessionFolderDiscoveryCreatesDurableVariantsUsableByTrashActions() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("browser-discovery-\(UUID().uuidString)")
+        let capture = root.appendingPathComponent("Capture")
+        try FileManager.default.createDirectory(at: capture, withIntermediateDirectories: true)
+        let commands = AppCommandCenter.shared
+        defer {
+            DataCoreManager.shared.closeDatabase()
+            commands.browser.dataSource = []
+            commands.session = nil
+            commands.notice = nil
+            try? FileManager.default.removeItem(at: root)
+        }
+        try Data("raw".utf8).write(to: capture.appendingPathComponent("discovered.nef"))
+        try DataCoreManager.shared.createDatabase(at: root.appendingPathComponent("Session.cosessiondb"), for: 0)
+        let session = SessionBase(documentUUID: UUID().uuidString, type: 0, context: nil)
+        session.rootFolder = root.path
+        commands.configure(session: session, recipeManager: OutputRecipeManager.shared, batchQueue: BatchQueue())
+        commands.notice = nil
+        commands.selectSessionFolder(type: .capture)
+        let variant = try XCTUnwrap(commands.browser.dataSource.first?.primaryVariant)
+        XCTAssertTrue(variant.hasLoadedPersistedLayers)
+        XCTAssertEqual(commands.documentImageCount, 1)
+        XCTAssertEqual(try DataCoreManager.shared.reader().fetchImageRows().count, 1)
+
+        commands.selectSessionFolder(type: .capture)
+        XCTAssertEqual(commands.browser.dataSource.first?.primaryVariant?.variantUUID, variant.variantUUID)
+        commands.moveToTrash(try XCTUnwrap(commands.browser.dataSource.first?.primaryVariant))
+        XCTAssertNil(commands.notice)
+        XCTAssertTrue(commands.browser.dataSource.isEmpty)
+        XCTAssertEqual(commands.trashImageCount, 1)
+        commands.selectSessionFolder(type: .trash)
+        let trashed = try XCTUnwrap(commands.browser.dataSource.first?.primaryVariant)
+        XCTAssertEqual(trashed.variantUUID, variant.variantUUID)
+        XCTAssertTrue(trashed.isReadOnly)
+        commands.restoreFromTrash(trashed)
+        XCTAssertNil(commands.notice)
+        XCTAssertEqual(commands.documentImageCount, 1)
+        XCTAssertEqual(commands.trashImageCount, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: capture.appendingPathComponent("discovered.nef").path))
+    }
+
+    @MainActor
+    func testFavoriteCountsReflectDiscoveredImagesAndPhysicalMoveWithoutReplacingCollections() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("favorite-discovery-\(UUID().uuidString)")
+        let capture = root.appendingPathComponent("Capture")
+        try FileManager.default.createDirectory(at: capture, withIntermediateDirectories: true)
+        let commands = AppCommandCenter.shared
+        defer {
+            DataCoreManager.shared.closeDatabase()
+            commands.browser.dataSource = []
+            commands.session = nil
+            commands.notice = nil
+            try? FileManager.default.removeItem(at: root)
+        }
+        try Data("raw".utf8).write(to: capture.appendingPathComponent("frame.nef"))
+        try DataCoreManager.shared.createDatabase(at: root.appendingPathComponent("Session.cosessiondb"), for: 0)
+        let session = SessionBase(documentUUID: UUID().uuidString, type: 0, context: nil)
+        session.rootFolder = root.path
+        commands.configure(session: session, recipeManager: OutputRecipeManager.shared, batchQueue: BatchQueue())
+        commands.selectSessionFolder(type: .capture)
+        try session.addUserFavourite(path: capture.path)
+        try session.addUserFavourite(path: root.appendingPathComponent("Selects").path)
+        commands.refreshCollectionsFromDocument()
+        let source = try XCTUnwrap(session.arrangedUserFavouriteCollections.first { $0.folderPath == capture.path })
+        let target = try XCTUnwrap(session.arrangedUserFavouriteCollections.first { $0.folderPath == root.appendingPathComponent("Selects").path })
+        XCTAssertEqual(source.itemCount, 1)
+        XCTAssertEqual(target.itemCount, 0)
+        let variant = try XCTUnwrap(commands.browser.dataSource.first?.primaryVariant)
+        try SessionFolderManager.shared.moveToFavorite(variant: variant, favorite: target)
+        commands.refreshBrowserAfterMove()
+        XCTAssertEqual(source.itemCount, 0)
+        XCTAssertEqual(target.itemCount, 1)
+        XCTAssertTrue(session.arrangedUserFavouriteCollections.first { $0.uuid == source.uuid } === source)
+        XCTAssertTrue(session.arrangedUserFavouriteCollections.first { $0.uuid == target.uuid } === target)
+    }
     
     func testSessionBaseExposesCollections() {
         let context = ObjectContext()
