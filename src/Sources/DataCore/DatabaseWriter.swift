@@ -1392,6 +1392,104 @@ public class DatabaseWriter {
         }
     }
 
+    /// Mirrors LibraryInspectorTool's recursive reorderChildrenOfCollection: action.
+    /// Fixed children keep their relative order, followed by the sorted user collections.
+    public func sortUserCollectionsByName(parentUUID: String? = nil) throws -> [Int64: [Int64]] {
+        try performTransaction {
+            let reader = DatabaseReader(database: try requireDatabase())
+            let document = try reader.fetchSessionInfo()
+            let rows = try reader.fetchCollectionRows()
+            guard let rootID = document["ZROOTCOLLECTION"] as? Int else {
+                if rows.isEmpty && parentUUID == nil { return [:] }
+                throw NSError(domain: "DataCore", code: 33, userInfo: [
+                    NSLocalizedDescriptionKey: "The document's root collection is missing."
+                ])
+            }
+            let byID = Dictionary(uniqueKeysWithValues: rows.compactMap { row -> (Int, [String: Any])? in
+                guard let id = row["Z_PK"] as? Int else { return nil }
+                return (id, row)
+            })
+            guard let root = byID[rootID] else {
+                throw NSError(domain: "DataCore", code: 33, userInfo: [
+                    NSLocalizedDescriptionKey: "The document's root collection is missing."
+                ])
+            }
+            let isCatalog = (document["ZDOCUMENTTYPE"] as? Int) == 1
+            let targetID: Int
+            if isCatalog, let parentUUID {
+                guard let target = rows.first(where: { ($0["ZUUID"] as? String) == parentUUID }),
+                      let id = target["Z_PK"] as? Int,
+                      [1, 7].contains(target["Z_ENT"] as? Int ?? -1) else {
+                    throw NSError(domain: "DataCore", code: 33, userInfo: [
+                        NSLocalizedDescriptionKey: "Choose a saved group or project to sort its collections."
+                    ])
+                }
+                targetID = id
+            } else {
+                // Original sessions always reorder from their root, not the selected album.
+                targetID = rootID
+            }
+            let fixedIDs = Set([
+                root["ZCAPTURECOLLECTION"], root["ZMOVETOCOLLECTION"],
+                root["ZPROCESSCOLLECTION"], root["ZTRASHCOLLECTION"],
+                root["ZALLIMAGESCOLLECTION"], root["ZLASTIMPORTSCOLLECTION"],
+                root["ZLASTCAPTURESCOLLECTION"]
+            ].compactMap { $0 as? Int })
+            let children = Dictionary(grouping: rows.filter { $0["ZPARENT"] as? Int != nil }) {
+                $0["ZPARENT"] as? Int ?? -1
+            }
+            var orders: [Int64: [Int64]] = [:]
+            var visiting = Set<Int>()
+            func visit(_ parentID: Int) throws {
+                guard visiting.insert(parentID).inserted else {
+                    throw NSError(domain: "DataCore", code: 33, userInfo: [
+                        NSLocalizedDescriptionKey: "The collection hierarchy contains a cycle."
+                    ])
+                }
+                defer { visiting.remove(parentID) }
+                let siblings = (children[parentID] ?? []).sorted {
+                    let lhs = $0["ZCOLLECTIONINDEX"] as? Int ?? Int.max
+                    let rhs = $1["ZCOLLECTIONINDEX"] as? Int ?? Int.max
+                    return lhs == rhs ? ($0["Z_PK"] as? Int ?? 0) < ($1["Z_PK"] as? Int ?? 0) : lhs < rhs
+                }
+                func isUserCollection(_ row: [String: Any]) -> Bool {
+                    guard let id = row["Z_PK"] as? Int, id != rootID, !fixedIDs.contains(id) else { return false }
+                    let entity = row["Z_ENT"] as? Int ?? -1
+                    if [3, 4, 8, 36].contains(entity) { return (row["ZADDEDBYUSER"] as? Int) == 1 }
+                    return [1, 2, 5, 7].contains(entity)
+                }
+                let userCollections = siblings.filter(isUserCollection).sorted {
+                    // Original comparator block 0x100fc4c24 uses compare:options:range:, 0xC1.
+                    let lhs = $0["ZNAME"] as? String ?? ""
+                    let rhs = $1["ZNAME"] as? String ?? ""
+                    return lhs.compare(rhs, options: [.caseInsensitive, .numeric, .diacriticInsensitive]) == .orderedAscending
+                }
+                if isCatalog || parentID == rootID || (byID[parentID]?["Z_ENT"] as? Int) == 7 {
+                    let ordered = siblings.filter { !isUserCollection($0) } + userCollections
+                    orders[Int64(parentID)] = ordered.compactMap { ($0["Z_PK"] as? Int).map(Int64.init) }
+                }
+                for child in siblings {
+                    if let id = child["Z_PK"] as? Int { try visit(id) }
+                }
+            }
+            try visit(targetID)
+            let update = try prepare("UPDATE ZCOLLECTION SET ZCOLLECTIONINDEX = ? WHERE Z_PK = ?;", code: 33)
+            defer { sqlite3_finalize(update) }
+            for (_, ids) in orders {
+                for (index, id) in ids.enumerated() where (byID[Int(id)]?["ZCOLLECTIONINDEX"] as? Int) != index {
+                    sqlite3_reset(update)
+                    sqlite3_clear_bindings(update)
+                    sqlite3_bind_int64(update, 1, Int64(index))
+                    sqlite3_bind_int64(update, 2, id)
+                    try executeDone(update, code: 33)
+                }
+            }
+            // TODO(original parity): include native cloud/virtual user-collection subclasses
+            // after their classification is recovered; leave unknown/system rows in relative order.
+            return orders
+        }
+    }
+
     /// Stores a Session Favorite as C1's FolderCollection -> PathLocation link.
     public func createFolderFavorite(uuid: String, name: String, path: String) throws -> Int64 {
         try performTransaction {

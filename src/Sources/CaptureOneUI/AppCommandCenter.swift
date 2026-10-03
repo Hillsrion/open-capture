@@ -481,6 +481,15 @@ public final class AppCommandCenter: ObservableObject {
         }
     }
 
+    public func sortLibraryCollectionsByName(in collection: CollectionBase? = nil) {
+        guard let session else { return }
+        do {
+            try session.sortUserCollectionsByName(in: collection)
+        } catch {
+            notice = AppNotice(title: "Sort Collections Failed", message: error.localizedDescription)
+        }
+    }
+
     public func refreshBrowserAfterMove() {
         let previousVariantUUID = adjustmentController.currentVariant?.variantUUID
         refreshCollectionsFromDocument()

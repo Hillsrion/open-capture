@@ -6,6 +6,55 @@ import DataCore
 
 final class LibraryToolViewTests: XCTestCase {
     @MainActor
+    func testLibrarySortCommandKeepsBrowserSelectionAndReportsPersistenceFailures() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("library-sort-command-\(UUID().uuidString)")
+        let database = root.appendingPathComponent("Catalog.cocatalogdb")
+        let commands = AppCommandCenter.shared
+        let adjustments = AdjustmentToolController.shared
+        defer {
+            commands.session = nil
+            commands.browser.dataSource = []
+            commands.notice = nil
+            adjustments.currentVariant = nil
+            DataCoreManager.shared.closeDatabase()
+            try? FileManager.default.removeItem(at: root)
+        }
+        try DataCoreManager.shared.createDatabase(at: database, for: 1)
+        let session = SessionBase(dictionary: try DataCoreManager.shared.reader().fetchSessionInfo(), context: nil)
+        session.rootFolder = root.path
+        let zulu = try session.addUserAlbum(name: "Zulu")
+        let alpha = try session.addUserAlbum(name: "Alpha")
+        commands.configure(session: session, recipeManager: OutputRecipeManager.shared, batchQueue: BatchQueue())
+        let image = ImageBase(imageUUID: "image", path: root.appendingPathComponent("frame.nef").path, context: nil)
+        let variant = VariantBase(variantUUID: "variant", image: image, context: nil)
+        variant.mcVariant = MCVariant(dictionary: ["ZEXPOSURE": 1.25])
+        image.variants = [variant]
+        commands.browser.dataSource = [image]
+        adjustments.currentVariant = variant
+        commands.notice = nil
+        commands.sortLibraryCollectionsByName()
+        XCTAssertEqual(session.arrangedUserAlbumCollections.map(\.uuid), [alpha.uuid, zulu.uuid])
+        XCTAssertTrue(session.arrangedUserAlbumCollections.first === alpha)
+        XCTAssertTrue(commands.browser.dataSource.first === image)
+        XCTAssertTrue(adjustments.currentVariant === variant)
+        XCTAssertEqual(variant.mcVariant?.objectForKey("ZEXPOSURE") as? Double, 1.25)
+        XCTAssertNil(commands.notice)
+
+        try DataCoreManager.shared.writer().updateCollectionName(uuid: zulu.uuid, name: "0 First")
+        zulu.name = "0 First"
+        session.isDirty = false
+        try DataCoreManager.shared.execute(query: """
+            CREATE TRIGGER reject_sort BEFORE UPDATE OF ZCOLLECTIONINDEX ON ZCOLLECTION
+            BEGIN SELECT RAISE(ABORT, 'injected sort failure'); END;
+            """)
+        commands.sortLibraryCollectionsByName()
+        XCTAssertEqual(commands.notice?.title, "Sort Collections Failed")
+        XCTAssertEqual(session.arrangedUserAlbumCollections.map(\.uuid), [alpha.uuid, zulu.uuid])
+        XCTAssertTrue(adjustments.currentVariant === variant)
+        XCTAssertFalse(session.isDirty)
+    }
+
+    @MainActor
     func testLiveFolderRefreshPreservesSelectionAndEditsThenStopsWhenLeavingFolder() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("browser-folder-watch-\(UUID().uuidString)")

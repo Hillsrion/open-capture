@@ -68,9 +68,14 @@ public struct LibraryToolView: View {
             Image(systemName: "questionmark")
                 .font(.system(size: 10, weight: .bold))
                 .foregroundColor(.gray)
-            Image(systemName: "ellipsis")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundColor(.gray)
+            Menu {
+                Button("Sort Albums and Favorites By Name") { commands.sortLibraryCollectionsByName() }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(.gray)
+            }
+            .menuStyle(BorderlessButtonMenuStyle())
         }
         .padding(.horizontal, 10)
         .padding(.top, 6)
@@ -246,6 +251,7 @@ public struct LibraryToolView: View {
                         commands.notice = AppNotice(title: "Remove Favorite Failed", message: error.localizedDescription)
                     }
                 }
+                Button("Sort Albums and Favorites By Name") { commands.sortLibraryCollectionsByName() }
                 Divider()
                 Button("Show in Finder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: path) }
             }
@@ -532,10 +538,13 @@ struct CollectionNodeView: View {
                         editedName = collection.name ?? ""
                         editingUUID = collection.uuid
                     }
-                    // TODO(original parity): duplicate collection hierarchy and saved membership.
-                    Button("Duplicate...") { }
+                    // TODO(original parity): verify a native collection-duplication action before
+                    // reintroducing it; LibraryInspectorTool has no confirmed Duplicate command.
                     Divider()
                     if isGroupOrProject(collection.collectionType) {
+                        Button("Sort By Name") {
+                            AppCommandCenter.shared.sortLibraryCollectionsByName(in: collection)
+                        }
                         Button("New Album inside") { addChild(type: 1, name: "New Album") }
                         Button("New Smart Album inside") { addChild(type: 2, name: "New Smart Album") }
                         Button("New Group inside") { addChild(type: 4, name: "New Group") }

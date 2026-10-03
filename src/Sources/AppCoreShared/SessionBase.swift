@@ -128,6 +128,48 @@ public class SessionBase: BaseObject {
     public func addUserAlbum(name: String, isSmart: Bool = false) throws -> CollectionBase {
         try addUserCollection(name: name, type: isSmart ? 2 : 1)
     }
+
+    public func sortUserCollectionsByName(in collection: CollectionBase? = nil) throws {
+        guard !readOnly else {
+            throw NSError(domain: "AppCoreShared", code: 33, userInfo: [
+                NSLocalizedDescriptionKey: "This document is read-only."
+            ])
+        }
+        if isCatalog, let collection, findUserCollection(uuid: collection.uuid) !== collection {
+            throw NSError(domain: "AppCoreShared", code: 33, userInfo: [
+                NSLocalizedDescriptionKey: "The selected collection does not belong to this document."
+            ])
+        }
+        let writer = DataCoreManager.shared.writer()
+        do {
+            try writer.requireIndependentTransaction()
+        } catch let error as NSError where error.domain == "DataCore" && error.code == 29 {
+            throw NSError(domain: "AppCoreShared", code: 33, userInfo: [
+                NSLocalizedDescriptionKey: "Finish the current database transaction before sorting collections.",
+                NSUnderlyingErrorKey: error
+            ])
+        }
+        let orders = try writer.sortUserCollectionsByName(parentUUID: isCatalog ? collection?.uuid : nil)
+        guard !orders.isEmpty else { return }
+        let ranks = Dictionary(uniqueKeysWithValues: orders.values.flatMap { ids in
+            ids.enumerated().map { ($0.element, $0.offset) }
+        })
+        func reorder(_ collections: [CollectionBase]) -> [CollectionBase] {
+            let sorted = collections.sorted {
+                ranks[$0.databaseRowID ?? -1, default: Int.max] < ranks[$1.databaseRowID ?? -1, default: Int.max]
+            }
+            for child in sorted {
+                let descendants = reorder(child.children)
+                if child.databaseRowID.map({ orders[$0] != nil }) == true { child.children = descendants }
+            }
+            return sorted
+        }
+        arrangedUserAlbumCollections = reorder(arrangedUserAlbumCollections)
+        arrangedUserFavouriteCollections = reorder(arrangedUserFavouriteCollections)
+        isDirty = true
+        // TODO(original parity): register collection-index changes with document undo history;
+        // the reconstructed COUndoRedoManager currently owns variant/layer edits only.
+    }
     
     public func removeUserAlbum(uuid: String) throws {
         guard let collection = findUserCollection(uuid: uuid) else { return }
