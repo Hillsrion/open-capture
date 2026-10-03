@@ -10,6 +10,8 @@ public class DataCoreManager {
     public var db: OpaquePointer?
     public var documentURL: URL?
     public var documentType: Int16? // 0 for Session, 1 for Catalog
+    /// Invalidates deferred work even if SQLite reuses a handle when reopening the same document.
+    public private(set) var databaseGeneration = UUID()
     
     private init() {
         observeNotifications()
@@ -99,6 +101,7 @@ public class DataCoreManager {
     }
     
     public func closeDatabase() {
+        databaseGeneration = UUID()
         if let db {
             sqlite3_close(db)
         }

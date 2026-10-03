@@ -17,16 +17,50 @@ public class MOFolderCollection: MOCollection {
     /// Session folder discovery creates durable image/variant rows; catalog browsing does not import.
     public var persistDiscoveredImages = false
     public var discoveredImagesAreTrashed = false
+    private var observation: FolderFileSystemObservation?
+    private var observedPath: String?
     
     // MARK: - File System Synchronization
     
     public func startObservingFS() {
-        // TODO(original parity): start C1's folder watcher and enqueue debounced sync jobs;
-        // callers currently request scans explicitly when opening/refreshing a folder.
+        guard let folderPath else { return }
+        let url = URL(fileURLWithPath: folderPath).standardizedFileURL
+        if observedPath == url.path, observation?.isActive == true { return }
+        stopObservingFS()
+        let database = DataCoreManager.shared.db
+        let documentURL = DataCoreManager.shared.documentURL
+        let databaseGeneration = DataCoreManager.shared.databaseGeneration
+        do {
+            observation = try FolderFileSystemObservation(url: url) { [weak self] in
+                guard let self else { return }
+                guard DataCoreManager.shared.db == database,
+                      DataCoreManager.shared.documentURL == documentURL,
+                      DataCoreManager.shared.databaseGeneration == databaseGeneration else {
+                    // A pending event from an old document must never import into its successor.
+                    self.stopObservingFS()
+                    return
+                }
+                do {
+                    try self.syncWithFSContentsThrowing()
+                    NotificationCenter.default.post(name: .COFolderCollectionDidSync, object: self)
+                } catch {
+                    NotificationCenter.default.post(name: .COFolderCollectionSyncDidFail, object: self,
+                                                    userInfo: ["message": error.localizedDescription])
+                }
+            }
+            observedPath = url.path
+        } catch {
+            NotificationCenter.default.post(name: .COFolderCollectionSyncDidFail, object: self,
+                                            userInfo: ["message": error.localizedDescription])
+        }
+        // TODO(original parity): follow a renamed root and schedule C1's prioritized sync jobs;
+        // vnode events currently rescan this folder on the model queue, not sidecar contents.
     }
     
     public func stopObservingFS() {
-        // TODO(original parity): cancel the watcher and outstanding FolderCollectionSync jobs.
+        observation?.stop()
+        observation = nil
+        observedPath = nil
     }
     
     /// Logic recovery: Perform a local-only scan of the folder.
@@ -47,12 +81,13 @@ public class MOFolderCollection: MOCollection {
             .union(ImportSourceScanner.jpegExtensions)
             .union(ImportSourceScanner.tiffExtensions)
             .union(["iiq", "phaseone"])
-        let files = try FileManager.default.contentsOfDirectory(
+        let regularFiles = try FileManager.default.contentsOfDirectory(
             at: url, includingPropertiesForKeys: [.isRegularFileKey], options: .skipsHiddenFiles
         ).filter {
-            guard extensions.contains($0.pathExtension.lowercased()) else { return false }
             return try $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
-        }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        }
+        let files = regularFiles.filter { extensions.contains($0.pathExtension.lowercased()) }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
         var known = images
         if persistDiscoveredImages {
             guard DataCoreManager.shared.documentType == 0,
@@ -73,9 +108,12 @@ public class MOFolderCollection: MOCollection {
             let writer = DataCoreManager.shared.writer()
             try writer.requireIndependentTransaction()
             try writer.performTransaction {
+                // Keep known originals whose packaged format is not yet discoverable (e.g. EIP).
+                var presentUUIDs = Set(regularFiles.compactMap { byPath[$0.standardizedFileURL.path]?.imageUUID })
                 for file in files {
                     let imageID: Int
                     if let image = byPath[file.standardizedFileURL.path] {
+                        presentUUIDs.insert(image.imageUUID)
                         if image.isTrashed != discoveredImagesAreTrashed {
                             try writer.updateImageLocation(
                                 imageUUID: image.imageUUID, path: file.path,
@@ -86,6 +124,7 @@ public class MOFolderCollection: MOCollection {
                         imageID = id
                     } else {
                         let uuid = UUID().uuidString
+                        presentUUIDs.insert(uuid)
                         imageID = try writer.registerImportedImage(
                             uuid: uuid, path: file.path, fileName: file.lastPathComponent, copyIntoCatalog: false
                         )
@@ -95,6 +134,7 @@ public class MOFolderCollection: MOCollection {
                     }
                     try writer.createVariant(uuid: UUID().uuidString, imagePK: imageID)
                 }
+                try writer.synchronizePhysicalFolderContents(path: url.path, presentImageUUIDs: presentUUIDs)
             }
             known = try DatabaseImageLoader.loadImages(
                 reader: reader, databaseURL: databaseURL, context: managedObjectContext
@@ -134,6 +174,11 @@ public class MOFolderCollection: MOCollection {
         }
         startObservingFS()
     }
+}
+
+extension Notification.Name {
+    public static let COFolderCollectionDidSync = Notification.Name("COFolderCollectionDidSync")
+    public static let COFolderCollectionSyncDidFail = Notification.Name("COFolderCollectionSyncDidFail")
 }
 
 /// Reconstructed singleton for coordinating folder sync.

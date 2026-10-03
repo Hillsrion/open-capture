@@ -6,6 +6,68 @@ import DataCore
 
 final class LibraryToolViewTests: XCTestCase {
     @MainActor
+    func testLiveFolderRefreshPreservesSelectionAndEditsThenStopsWhenLeavingFolder() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("browser-folder-watch-\(UUID().uuidString)")
+        let capture = root.appendingPathComponent("Capture")
+        try FileManager.default.createDirectory(at: capture, withIntermediateDirectories: true)
+        let commands = AppCommandCenter.shared
+        let adjustments = AdjustmentToolController.shared
+        defer {
+            commands.session = nil
+            adjustments.currentVariant = nil
+            DataCoreManager.shared.closeDatabase()
+            commands.browser.dataSource = []
+            commands.notice = nil
+            try? FileManager.default.removeItem(at: root)
+        }
+        for name in ["first.nef", "selected.nef"] {
+            try Data("fixture".utf8).write(to: capture.appendingPathComponent(name))
+        }
+        try DataCoreManager.shared.createDatabase(at: root.appendingPathComponent("Session.cosessiondb"), for: 0)
+        let session = SessionBase(documentUUID: UUID().uuidString, type: 0, context: nil)
+        session.rootFolder = root.path
+        commands.configure(session: session, recipeManager: OutputRecipeManager.shared, batchQueue: BatchQueue())
+        try session.addUserFavourite(path: capture.path)
+        commands.refreshCollectionsFromDocument()
+        let favorite = try XCTUnwrap(session.arrangedUserFavouriteCollections.first { $0.folderPath == capture.path })
+        commands.selectSessionFolder(type: .capture)
+        let selected = try XCTUnwrap(commands.browser.dataSource.last?.primaryVariant)
+        let layer = try XCTUnwrap(selected.layers.first)
+        adjustments.currentVariant = selected
+        adjustments.exposure = 2.75
+        selected.mcVariant?.setObject(2.75, forKey: "ZEXPOSURE")
+        let added = expectation(forNotification: .COFolderCollectionDidSync, object: nil) { _ in
+            MainActor.assumeIsolated { commands.browser.dataSource.count == 3 }
+        }
+        try Data("fixture".utf8).write(to: capture.appendingPathComponent("third.nef"))
+        wait(for: [added], timeout: 5)
+        XCTAssertTrue(adjustments.currentVariant === selected)
+        XCTAssertTrue(adjustments.currentVariant?.layers.first === layer)
+        XCTAssertEqual((selected.mcVariant?.objectForKey("ZEXPOSURE") as? NSNumber)?.doubleValue, 2.75)
+        XCTAssertEqual(favorite.itemCount, 3)
+        XCTAssertEqual(try DataCoreManager.shared.reader().fetchImageRows().count, 3)
+        XCTAssertNil(commands.notice)
+
+        let removed = expectation(forNotification: .COFolderCollectionDidSync, object: nil) { _ in
+            MainActor.assumeIsolated { commands.browser.dataSource.count == 2 }
+        }
+        try FileManager.default.removeItem(at: capture.appendingPathComponent("selected.nef"))
+        wait(for: [removed], timeout: 5)
+        XCTAssertFalse(commands.browser.dataSource.contains { $0.imageUUID == selected.image?.imageUUID })
+        XCTAssertTrue(adjustments.currentVariant === commands.browser.dataSource.first?.primaryVariant)
+        XCTAssertEqual(favorite.itemCount, 2)
+
+        commands.selectAllDocumentImages()
+        let ignored = expectation(forNotification: .COFolderCollectionDidSync, object: nil)
+        ignored.isInverted = true
+        try Data("fixture".utf8).write(to: capture.appendingPathComponent("not-browsed.nef"))
+        wait(for: [ignored], timeout: 0.5)
+        XCTAssertEqual(try DataCoreManager.shared.reader().fetchImageRows().count, 3)
+        XCTAssertEqual(commands.browser.dataSource.count, 3)
+    }
+
+    @MainActor
     func testSessionFolderDiscoveryCreatesDurableVariantsUsableByTrashActions() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("browser-discovery-\(UUID().uuidString)")

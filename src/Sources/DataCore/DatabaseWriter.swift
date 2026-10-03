@@ -347,27 +347,91 @@ public class DatabaseWriter {
             if url == destination {
                 try insertPhysicalFolderLink(imageID: imageID, collectionID: collectionID)
             } else {
-                let remove = try prepare(
-                    "DELETE FROM ZIMAGEINCOLLECTION WHERE ZIMAGE = ? AND ZCOLLECTION = ?;", code: 31
-                )
-                defer { sqlite3_finalize(remove) }
-                sqlite3_bind_int64(remove, 1, imageID)
-                sqlite3_bind_int64(remove, 2, collectionID)
-                try executeDone(remove, code: 31)
-                if hasVariantLinks {
-                    let variants = try prepare("""
-                        DELETE FROM ZVARIANTINCOLLECTION WHERE ZCOLLECTION = ?
-                        AND ZVARIANT IN (SELECT Z_PK FROM ZVARIANT WHERE ZIMAGE = ?);
-                        """, code: 31)
-                    defer { sqlite3_finalize(variants) }
-                    sqlite3_bind_int64(variants, 1, collectionID)
-                    sqlite3_bind_int64(variants, 2, imageID)
-                    try executeDone(variants, code: 31)
-                }
+                try removePhysicalFolderLinks(imageID: imageID, collectionID: collectionID,
+                                              hasVariantLinks: hasVariantLinks)
             }
         }
-        // TODO(original parity): implement C1's FolderCollectionSync watcher/jobs for external
-        // filesystem changes and unmanaged images; these links cover known persisted images.
+    }
+
+    /// Reconciles a successfully scanned folder without deleting settings for absent originals.
+    /// Other folders, albums, and smart collections are not affected by this snapshot.
+    public func synchronizePhysicalFolderContents(path: String, presentImageUUIDs: Set<String>) throws {
+        try performTransaction {
+            guard !(try tableColumns("ZIMAGEINCOLLECTION")).isEmpty else { return }
+            let reader = DatabaseReader(database: try requireDatabase())
+            let locations = try pathLocations(reader: reader)
+            guard let destination = PathLocationResolver.resolve(
+                ["ZRELATIVEPATH": path, "ZISRELATIVE": (path as NSString).isAbsolutePath ? 0 : 1],
+                documentFolder: try documentFolderURL()
+            ) else { return }
+            let folderIDs = try reader.fetchCollectionRows().compactMap { row -> Int64? in
+                guard [3, 4, 8, 36].contains(row["Z_ENT"] as? Int ?? -1),
+                      let id = row["Z_PK"] as? Int,
+                      let locationID = row["ZFOLDERLOCATION"] as? Int,
+                      locations[locationID] == destination else { return nil }
+                return Int64(id)
+            }
+            guard !folderIDs.isEmpty else { return }
+            let images = try reader.fetchImageRows()
+            let presentIDs = Set(try images.compactMap { image -> Int64? in
+                guard let uuid = image["ZIMAGEUUID"] as? String, presentImageUUIDs.contains(uuid),
+                      let id = image["Z_PK"] as? Int else { return nil }
+                let folder: URL?
+                if let locationID = image["ZIMAGELOCATION"] as? Int {
+                    folder = locations[locationID]
+                } else if let legacyPath = image["ZSIDECARPATH"] as? String,
+                          (legacyPath as NSString).lastPathComponent == (image["ZIMAGEFILENAME"] as? String) {
+                    folder = try folderURL(forImagePath: legacyPath)
+                } else {
+                    folder = nil
+                }
+                return folder == destination ? Int64(id) : nil
+            })
+            let imageLinks = try reader.fetchImageCollectionRows()
+            let hasVariantLinks = !(try tableColumns("ZVARIANTINCOLLECTION")).isEmpty
+            let variantLinks = hasVariantLinks ? try reader.fetchVariantCollectionRows() : []
+            let variantImages = Dictionary(uniqueKeysWithValues: try reader.fetchVariantRows().compactMap { row -> (Int, Int64)? in
+                guard let id = row["Z_PK"] as? Int, let imageID = row["ZIMAGE"] as? Int else { return nil }
+                return (id, Int64(imageID))
+            })
+            for collectionID in folderIDs {
+                let linkedIDs = Set(imageLinks.compactMap { row -> Int64? in
+                    guard (row["ZCOLLECTION"] as? Int) == Int(collectionID), let id = row["ZIMAGE"] as? Int else { return nil }
+                    return Int64(id)
+                }).union(variantLinks.compactMap { row -> Int64? in
+                    guard (row["ZCOLLECTION"] as? Int) == Int(collectionID), let id = row["ZVARIANT"] as? Int else { return nil }
+                    return variantImages[id]
+                })
+                for imageID in linkedIDs.subtracting(presentIDs) {
+                    try removePhysicalFolderLinks(imageID: imageID, collectionID: collectionID,
+                                                  hasVariantLinks: hasVariantLinks)
+                }
+                for imageID in presentIDs.subtracting(linkedIDs) {
+                    try insertPhysicalFolderLink(imageID: imageID, collectionID: collectionID)
+                }
+            }
+            // TODO(original parity): recover FolderCollectionSync's canRemoveImages/transient
+            // policy before reclaiming absent image graphs. Keep variants, edits, and album links
+            // so a returning original can safely reuse its identifiers and settings.
+        }
+    }
+
+    private func removePhysicalFolderLinks(imageID: Int64, collectionID: Int64, hasVariantLinks: Bool) throws {
+        let remove = try prepare("DELETE FROM ZIMAGEINCOLLECTION WHERE ZIMAGE = ? AND ZCOLLECTION = ?;", code: 31)
+        defer { sqlite3_finalize(remove) }
+        sqlite3_bind_int64(remove, 1, imageID)
+        sqlite3_bind_int64(remove, 2, collectionID)
+        try executeDone(remove, code: 31)
+        if hasVariantLinks {
+            let variants = try prepare("""
+                DELETE FROM ZVARIANTINCOLLECTION WHERE ZCOLLECTION = ?
+                AND ZVARIANT IN (SELECT Z_PK FROM ZVARIANT WHERE ZIMAGE = ?);
+                """, code: 31)
+            defer { sqlite3_finalize(variants) }
+            sqlite3_bind_int64(variants, 1, collectionID)
+            sqlite3_bind_int64(variants, 2, imageID)
+            try executeDone(variants, code: 31)
+        }
     }
 
     private func insertPhysicalFolderLink(imageID: Int64, collectionID: Int64) throws {

@@ -73,9 +73,14 @@ public final class AppCommandCenter: ObservableObject {
     public let batchRenameController = COBatchRenameController()
     public var recipeManager: OutputRecipeManager = OutputRecipeManager.shared
     public var batchQueue: BatchQueue = BatchQueue()
-    public var session: SessionBase?
+    public var session: SessionBase? {
+        didSet {
+            if oldValue !== session { stopSelectedFolderObservation() }
+        }
+    }
     private weak var selectedCollection: CollectionBase?
     private var selectedFolder: (url: URL, includeTrashed: Bool)?
+    private var selectedFolderCollection: MOFolderCollection?
     private var selectedAllImagesIncludeTrash: Bool?
     /// Retained context for the current document — prevents premature deallocation
     private var documentContext: ObjectContext?
@@ -130,7 +135,31 @@ public final class AppCommandCenter: ObservableObject {
                 self?.notice = AppNotice(title: "Layer Save Error", message: message)
             }
         }
-        importObservers = [assetObserver, completionObserver, metadataObserver, persistenceObserver]
+        let folderObserver = NotificationCenter.default.addObserver(
+            forName: .COFolderCollectionDidSync, object: nil, queue: .main
+        ) { [weak self] notification in
+            guard let collection = notification.object as? MOFolderCollection else { return }
+            MainActor.assumeIsolated {
+                guard let self, self.selectedFolderCollection === collection, self.session != nil else { return }
+                do {
+                    try self.applyFolderContents(collection, persistedImages: nil, preserveSelection: true)
+                } catch {
+                    self.notice = AppNotice(title: "Folder Refresh Failed", message: error.localizedDescription)
+                }
+            }
+        }
+        let folderFailureObserver = NotificationCenter.default.addObserver(
+            forName: .COFolderCollectionSyncDidFail, object: nil, queue: .main
+        ) { [weak self] notification in
+            guard let collection = notification.object as? MOFolderCollection,
+                  let message = notification.userInfo?["message"] as? String else { return }
+            MainActor.assumeIsolated {
+                guard let self, self.selectedFolderCollection === collection else { return }
+                self.notice = AppNotice(title: "Folder Refresh Failed", message: message)
+            }
+        }
+        importObservers = [assetObserver, completionObserver, metadataObserver, persistenceObserver,
+                           folderObserver, folderFailureObserver]
     }
 
     private func appendImportedAsset(_ asset: ImportedAsset) {
@@ -182,6 +211,7 @@ public final class AppCommandCenter: ObservableObject {
         recipeManager: OutputRecipeManager,
         batchQueue: BatchQueue
     ) {
+        stopSelectedFolderObservation()
         self.session = session
         selectedCollection = nil
         selectedFolder = nil
@@ -303,6 +333,7 @@ public final class AppCommandCenter: ObservableObject {
 
     private func selectFolder(at url: URL, includeTrashed: Bool, persistedImages: [ImageBase]?) {
         guard let session else { return }
+        stopSelectedFolderObservation()
         selectedCollection = nil
         selectedFolder = (url, includeTrashed)
         selectedAllImagesIncludeTrash = nil
@@ -313,45 +344,73 @@ public final class AppCommandCenter: ObservableObject {
         collection.persistDiscoveredImages = !session.isCatalog
             && DataCoreManager.shared.documentType == 0 && DataCoreManager.shared.documentURL != nil
         collection.discoveredImagesAreTrashed = includeTrashed
+        selectedFolderCollection = collection
         collection.updateWithFolderPath(url.path, clear: true, synchronizeFS: false)
 
         do {
             try collection.syncWithFSContentsThrowing()
-            let persisted: [ImageBase]
-            if let persistedImages, !collection.persistDiscoveredImages {
-                persisted = persistedImages
-            } else {
-                persisted = try loadPersistedImages()
-            }
-            let liveCollections = session.arrangedUserAlbumCollections + session.arrangedUserFavouriteCollections
-                + [session.recentImportsCollection].compactMap { $0 }
-            if DataCoreManager.shared.db != nil {
-                try CollectionGraphLoader.refreshMembership(in: liveCollections, reader: DataCoreManager.shared.reader())
-                CollectionGraphLoader.refreshCounts(in: liveCollections, images: persisted)
-            }
-            let folderPath = url.standardizedFileURL.path
-            let inFolder = persisted.filter {
-                $0.isTrashed == includeTrashed
-                    && URL(fileURLWithPath: $0.path).deletingLastPathComponent().standardizedFileURL.path == folderPath
-            }
-            let byPath = Dictionary(inFolder.map { (URL(fileURLWithPath: $0.path).standardizedFileURL.path, $0) },
-                                    uniquingKeysWith: { first, _ in first })
-            let scannedPaths = Set(collection.images.map { URL(fileURLWithPath: $0.path).standardizedFileURL.path })
-            browser.dataSource = collection.images.map {
-                byPath[URL(fileURLWithPath: $0.path).standardizedFileURL.path] ?? $0
-            } + inFolder.filter { !scannedPaths.contains(URL(fileURLWithPath: $0.path).standardizedFileURL.path) }
-            documentImageCount = persisted.filter { !$0.isTrashed }.count
-            trashImageCount = persisted.filter(\.isTrashed).count
+            try applyFolderContents(collection, persistedImages: persistedImages, preserveSelection: false)
         } catch {
             notice = AppNotice(title: "Browser Error", message: error.localizedDescription)
             browser.dataSource = collection.images
+            adjustmentController.currentVariant = browser.dataSource.first?.primaryVariant
         }
-        
-        // Auto-select first image if available
-        if let firstImage = browser.dataSource.first {
-            adjustmentController.currentVariant = firstImage.primaryVariant
+    }
+
+    private func stopSelectedFolderObservation() {
+        selectedFolderCollection?.stopObservingFS()
+        selectedFolderCollection = nil
+    }
+
+    private func applyFolderContents(
+        _ collection: MOFolderCollection, persistedImages: [ImageBase]?, preserveSelection: Bool
+    ) throws {
+        guard let session, let selectedFolder else { return }
+        let previousVariant = adjustmentController.currentVariant
+        let previousImages = Dictionary(browser.dataSource.map { ($0.imageUUID, $0) },
+                                        uniquingKeysWith: { first, _ in first })
+        let persisted: [ImageBase]
+        if let persistedImages, !collection.persistDiscoveredImages {
+            persisted = persistedImages
         } else {
-            adjustmentController.currentVariant = nil
+            persisted = try loadPersistedImages()
+        }
+        let liveCollections = session.arrangedUserAlbumCollections + session.arrangedUserFavouriteCollections
+            + [session.recentImportsCollection].compactMap { $0 }
+        if DataCoreManager.shared.db != nil {
+            try CollectionGraphLoader.refreshMembership(in: liveCollections, reader: DataCoreManager.shared.reader())
+            CollectionGraphLoader.refreshCounts(in: liveCollections, images: persisted)
+        }
+        let folderPath = selectedFolder.url.standardizedFileURL.path
+        let inFolder = persisted.filter {
+            $0.isTrashed == selectedFolder.includeTrashed
+                && URL(fileURLWithPath: $0.path).deletingLastPathComponent().standardizedFileURL.path == folderPath
+                && FileManager.default.fileExists(atPath: $0.path)
+        }
+        let byPath = Dictionary(inFolder.map { (URL(fileURLWithPath: $0.path).standardizedFileURL.path, $0) },
+                                uniquingKeysWith: { first, _ in first })
+        let scannedPaths = Set(collection.images.map { URL(fileURLWithPath: $0.path).standardizedFileURL.path })
+        let freshImages = collection.images.map {
+            byPath[URL(fileURLWithPath: $0.path).standardizedFileURL.path] ?? $0
+        } + inFolder.filter { !scannedPaths.contains(URL(fileURLWithPath: $0.path).standardizedFileURL.path) }
+        browser.dataSource = freshImages.map { fresh in
+            if preserveSelection, let previous = previousImages[fresh.imageUUID], previous.path == fresh.path {
+                // Preserve live edits, mask buffers, and layer object identity on directory changes.
+                previous.isTrashed = fresh.isTrashed
+                previous.isMissing = fresh.isMissing
+                previous.isOffline = fresh.isOffline
+                for variant in previous.variants { variant.isReadOnly = fresh.isTrashed }
+                return previous
+            }
+            return fresh
+        }
+        documentImageCount = persisted.filter { !$0.isTrashed }.count
+        trashImageCount = persisted.filter(\.isTrashed).count
+        let selectionSurvives = preserveSelection && previousVariant.map { previous in
+            browser.dataSource.flatMap(\.variants).contains { $0 === previous }
+        } == true
+        if !selectionSurvives {
+            adjustmentController.currentVariant = browser.dataSource.first?.primaryVariant
         }
     }
 
@@ -376,6 +435,7 @@ public final class AppCommandCenter: ObservableObject {
                 return
             }
             browser.dataSource = allImages.filter { CollectionGraphLoader.contains($0, in: collection) }
+            stopSelectedFolderObservation()
             selectedCollection = collection
             selectedFolder = nil
             selectedAllImagesIncludeTrash = nil
@@ -388,6 +448,7 @@ public final class AppCommandCenter: ObservableObject {
     public func selectAllDocumentImages(includeTrash: Bool = false) {
         do {
             browser.dataSource = try loadPersistedImages().filter { $0.isTrashed == includeTrash }
+            stopSelectedFolderObservation()
             selectedCollection = nil
             selectedFolder = nil
             selectedAllImagesIncludeTrash = includeTrash

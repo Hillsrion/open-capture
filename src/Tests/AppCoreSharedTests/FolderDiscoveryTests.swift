@@ -173,6 +173,72 @@ final class FolderDiscoveryTests: XCTestCase {
         XCTAssertEqual(try DataCoreManager.shared.reader().fetchVariantRows().count, 1)
     }
 
+    func testAbsentOriginalLosesOnlyPhysicalMembershipAndReappearanceReusesEdits() throws {
+        try DataCoreManager.shared.createDatabase(at: database, for: 0)
+        let writer = DataCoreManager.shared.writer()
+        let favorite = try writer.createFolderFavorite(uuid: "capture", name: "Capture", path: capture.path)
+        let album = try writer.createUserCollection(uuid: "album", name: "Album", entity: 2, parentRowID: nil, criteriaXML: nil)
+        try write("original.nef")
+        let folder = makeFolder(persist: true)
+        try folder.syncWithFSContentsThrowing()
+        let original = try XCTUnwrap(folder.images.first)
+        let variant = try XCTUnwrap(original.primaryVariant)
+        try writer.applyStyleAdjustments(variantUUID: variant.variantUUID, adjustments: ["ZEXPOSURE": 1.25])
+        _ = try writer.addVariantToCollection(variantUUID: variant.variantUUID, collectionUUID: "album")
+        try DataCoreManager.shared.execute(query: """
+            INSERT INTO ZVARIANTINCOLLECTION (Z_ENT, ZCOLLECTION, ZVARIANT)
+            SELECT 48, \(favorite), Z_PK FROM ZVARIANT;
+            """)
+        try FileManager.default.removeItem(at: capture.appendingPathComponent("original.nef"))
+        try folder.syncWithFSContentsThrowing()
+        XCTAssertTrue(folder.images.isEmpty)
+        XCTAssertTrue(try DataCoreManager.shared.reader().fetchImageCollectionRows().isEmpty)
+        XCTAssertEqual(try DataCoreManager.shared.reader().fetchVariantCollectionRows().compactMap { $0["ZCOLLECTION"] as? Int }, [Int(album)])
+        XCTAssertEqual(try DataCoreManager.shared.reader().fetchImageRows().count, 1)
+        XCTAssertEqual(try DataCoreManager.shared.reader().fetchVariantLayerRows().count, 3)
+
+        try write("original.nef")
+        try folder.syncWithFSContentsThrowing()
+        XCTAssertEqual(folder.images.first?.imageUUID, original.imageUUID)
+        XCTAssertEqual(folder.images.first?.primaryVariant?.variantUUID, variant.variantUUID)
+        XCTAssertEqual(folder.images.first?.primaryVariant?.mcVariant?.objectForKey("ZEXPOSURE") as? Double, 1.25)
+        XCTAssertEqual(try DataCoreManager.shared.reader().fetchImageCollectionRows().compactMap { $0["ZCOLLECTION"] as? Int }, [Int(favorite)])
+    }
+
+    func testKnownPackagedOriginalRetainsPhysicalMembershipWhileEIPDiscoveryIsPending() throws {
+        try DataCoreManager.shared.createDatabase(at: database, for: 0)
+        let writer = DataCoreManager.shared.writer()
+        let favorite = try writer.createFolderFavorite(uuid: "capture", name: "Capture", path: capture.path)
+        try write("existing.eip")
+        let id = try writer.registerImportedImage(uuid: "eip", path: capture.appendingPathComponent("existing.eip").path,
+                                                 fileName: "existing.eip", copyIntoCatalog: false)
+        try writer.createVariant(uuid: "eip-variant", imagePK: id)
+        try makeFolder(persist: true).syncWithFSContentsThrowing()
+        XCTAssertEqual(try DataCoreManager.shared.reader().fetchImageCollectionRows().compactMap { $0["ZCOLLECTION"] as? Int }, [Int(favorite)])
+    }
+
+    func testFailedMembershipReconciliationRollsBackDiscoveryAndRetainsDisplayedSnapshot() throws {
+        try DataCoreManager.shared.createDatabase(at: database, for: 0)
+        _ = try DataCoreManager.shared.writer().createFolderFavorite(uuid: "capture", name: "Capture", path: capture.path)
+        try write("old.nef")
+        let folder = makeFolder(persist: true)
+        try folder.syncWithFSContentsThrowing()
+        let old = try XCTUnwrap(folder.images.first)
+        try FileManager.default.removeItem(at: capture.appendingPathComponent("old.nef"))
+        try write("new.nef")
+        try DataCoreManager.shared.execute(query: """
+            CREATE TRIGGER reject_folder_unlink BEFORE DELETE ON ZIMAGEINCOLLECTION
+            BEGIN SELECT RAISE(ABORT, 'injected unlink failure'); END;
+            """)
+        XCTAssertThrowsError(try folder.syncWithFSContentsThrowing())
+        XCTAssertTrue(folder.images.first === old)
+        XCTAssertEqual(try DataCoreManager.shared.reader().fetchImageRows().count, 1)
+        XCTAssertEqual(try DataCoreManager.shared.reader().fetchVariantLayerRows().count, 3)
+        try DataCoreManager.shared.execute(query: "DROP TRIGGER reject_folder_unlink;")
+        try folder.syncWithFSContentsThrowing()
+        XCTAssertEqual(folder.images.map { URL(fileURLWithPath: $0.path).lastPathComponent }, ["new.nef"])
+    }
+
     private func makeFolder(persist: Bool = false) -> MOFolderCollection {
         let folder = MOFolderCollection(uuid: UUID().uuidString, context: nil)
         folder.folderPath = capture.path
