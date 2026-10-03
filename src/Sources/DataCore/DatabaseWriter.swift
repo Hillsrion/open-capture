@@ -1651,7 +1651,8 @@ public class DatabaseWriter {
 
     /// Mirrors C1's root-to-FolderCollection relation; creates a saved folder when needed.
     public func setSystemFolder(role: DCSystemFolderRole, path: String,
-                                existingCollectionRowID: Int64?, newCollectionUUID: String) throws -> Int64 {
+                                existingCollectionRowID: Int64?, newCollectionUUID: String,
+                                ensureFavorite: Bool = false) throws -> Int64 {
         try performTransaction {
             let rootID = try ensureRootCollection()
             let collectionID: Int64
@@ -1676,6 +1677,17 @@ public class DatabaseWriter {
             let oldCollectionID = root[role.collectionColumn] as? Int
             let oldLocation = rows.first { ($0["Z_PK"] as? Int) == oldCollectionID }?["ZFOLDERLOCATION"] as? Int
             let followsOldFolder = oldLocation != nil && (root[role.destinationColumn] as? Int) == oldLocation
+            if ensureFavorite {
+                let favorite = try prepare("""
+                    UPDATE ZCOLLECTION SET ZADDEDBYUSER = 1, ZUUID = COALESCE(ZUUID, ?),
+                    ZNAME = COALESCE(ZNAME, ?) WHERE Z_PK = ?;
+                    """, code: 28)
+                defer { sqlite3_finalize(favorite) }
+                bindText(newCollectionUUID, to: favorite, at: 1)
+                bindText((path as NSString).lastPathComponent, to: favorite, at: 2)
+                sqlite3_bind_int64(favorite, 3, collectionID)
+                try executeDone(favorite, code: 28)
+            }
             let updateRoot = try prepare(
                 "UPDATE ZCOLLECTION SET \(role.collectionColumn) = ? WHERE Z_PK = ?;", code: 28
             )

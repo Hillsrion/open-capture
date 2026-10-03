@@ -83,19 +83,32 @@ public class SessionFolderManager {
     }
     
     /// Reconstructed logic for changing a system folder (e.g. "Set as Capture Folder").
-    public func setAsSystemFolder(url: URL, type: SessionFolderType, in session: SessionBase) throws {
+    public func setAsSystemFolder(url: URL, type: SessionFolderType, in session: SessionBase,
+                                 ensureFavorite: Bool = false) throws {
         guard !session.isCatalog else {
             throw NSError(domain: "AppCoreShared", code: 28,
                           userInfo: [NSLocalizedDescriptionKey: "System folders are available only in sessions."])
         }
+        guard !session.readOnly else {
+            throw NSError(domain: "AppCoreShared", code: 28,
+                          userInfo: [NSLocalizedDescriptionKey: "The document is read-only."])
+        }
         let path = url.standardizedFileURL.path
-        if resolvePath(for: type, in: session)?.standardizedFileURL.path == path { return }
-        guard FileManager.default.fileExists(atPath: path) else {
+        if !ensureFavorite, resolvePath(for: type, in: session)?.standardizedFileURL.path == path { return }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw NSError(domain: "AppCoreShared", code: 28,
                           userInfo: [NSLocalizedDescriptionKey: "The selected folder does not exist."])
         }
         let newUUID = UUID().uuidString
         let existingID = try existingFolderCollectionRowID(at: path)
+        let existingUUID: String?
+        if let existingID {
+            existingUUID = try DataCoreManager.shared.reader().fetchCollectionRows()
+                .first { Int64($0["Z_PK"] as? Int ?? -1) == existingID }?["ZUUID"] as? String
+        } else {
+            existingUUID = nil
+        }
         let role: DCSystemFolderRole
         switch type {
         case .capture: role = .capture
@@ -105,10 +118,12 @@ public class SessionFolderManager {
         }
         let rowID = try DataCoreManager.shared.writer().setSystemFolder(
             role: role, path: path, existingCollectionRowID: existingID,
-            newCollectionUUID: newUUID
+            newCollectionUUID: newUUID, ensureFavorite: ensureFavorite
         )
-        if existingID == nil {
-            let favorite = CollectionBase(uuid: newUUID, context: session.managedObjectContext)
+        if existingID == nil || (ensureFavorite && !session.arrangedUserFavouriteCollections.contains {
+            $0.databaseRowID == rowID
+        }) {
+            let favorite = CollectionBase(uuid: existingUUID ?? newUUID, context: session.managedObjectContext)
             favorite.name = url.lastPathComponent
             favorite.folderPath = path
             favorite.databaseRowID = rowID
