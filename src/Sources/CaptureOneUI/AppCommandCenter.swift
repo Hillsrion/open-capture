@@ -331,6 +331,58 @@ public final class AppCommandCenter: ObservableObject {
         selectFolder(at: url, includeTrashed: isTrash, persistedImages: nil)
     }
 
+    public func selectFileSystemFolder(at url: URL) {
+        let isTrash = session.flatMap { SessionFolderManager.shared.resolvePath(for: .trash, in: $0) }?
+            .standardizedFileURL.path == url.standardizedFileURL.path
+        selectFolder(at: url, includeTrashed: isTrash, persistedImages: nil)
+    }
+
+    @discardableResult
+    public func renameFolder(at url: URL, to name: String) throws -> URL {
+        guard let session else {
+            throw NSError(domain: "CaptureOneUI", code: 29, userInfo: [
+                NSLocalizedDescriptionKey: "No document is open."
+            ])
+        }
+        let previousFolder = selectedFolder
+        let observation = selectedFolderCollection
+        let affectsSelection = previousFolder.flatMap {
+            FolderPathRelocation(source: url, destination: url).relocate($0.url)
+        } != nil
+        if affectsSelection { observation?.stopObservingFS() }
+        let liveImages = browser.dataSource + (observation?.images ?? [])
+            + [adjustmentController.currentVariant?.image].compactMap { $0 }
+        do {
+            let destination = try FolderRenameManager.shared.rename(
+                folder: url, to: name, in: session, liveImages: liveImages,
+                openDocumentURLs: NSDocumentController.shared.documents.compactMap(\.fileURL)
+            )
+            let relocation = FolderPathRelocation(source: url, destination: destination)
+            if let previousFolder, affectsSelection, let selectedURL = relocation.relocate(previousFolder.url) {
+                selectedFolder = (selectedURL, previousFolder.includeTrashed)
+                observation?.updateWithFolderPath(selectedURL.path, clear: false, synchronizeFS: false)
+            }
+            NotificationCenter.default.post(name: .COFolderPathsDidRelocate, object: session,
+                                            userInfo: ["source": url, "destination": destination])
+            return destination
+        } catch {
+            if case FolderRenameManager.RenameError.rollbackFailed(_, _, let survivingFolder) = error {
+                let relocation = FolderPathRelocation(source: url, destination: survivingFolder)
+                if let previousFolder, affectsSelection, let selectedURL = relocation.relocate(previousFolder.url) {
+                    selectedFolder = (selectedURL, previousFolder.includeTrashed)
+                    observation?.folderPath = selectedURL.path
+                    // Persistence needs repair: do not let discovery create duplicate images
+                    // at the surviving paths while the database still names the old directory.
+                }
+                NotificationCenter.default.post(name: .COFolderPathsDidRelocate, object: session,
+                                                userInfo: ["source": url, "destination": survivingFolder])
+            } else if affectsSelection {
+                observation?.startObservingFS()
+            }
+            throw error
+        }
+    }
+
     private func selectFolder(at url: URL, includeTrashed: Bool, persistedImages: [ImageBase]?) {
         guard let session else { return }
         stopSelectedFolderObservation()

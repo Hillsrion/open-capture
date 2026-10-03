@@ -53,7 +53,7 @@ public class MOFolderCollection: MOCollection {
             NotificationCenter.default.post(name: .COFolderCollectionSyncDidFail, object: self,
                                             userInfo: ["message": error.localizedDescription])
         }
-        // TODO(original parity): follow a renamed root and schedule C1's prioritized sync jobs;
+        // TODO(original parity): follow externally renamed roots and schedule C1's prioritized sync jobs;
         // vnode events currently rescan this folder on the model queue, not sidecar contents.
     }
     

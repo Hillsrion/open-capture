@@ -1,12 +1,13 @@
 import SwiftUI
 import AppCoreShared
+import DataCore
 import Foundation
 
 /// Reconstructed hierarchical file system node for System Folders.
 public class FileSystemNode: ObservableObject, Identifiable {
     public let id: String
-    public let path: String
-    public let name: String
+    @Published public private(set) var path: String
+    @Published public private(set) var name: String
     
     @Published public var children: [FileSystemNode]? = nil
     @Published public var isExpanded: Bool = false {
@@ -39,17 +40,28 @@ public class FileSystemNode: ObservableObject, Identifiable {
         guard !isLoaded else { return }
         reloadChildren()
     }
+
+    public func relocateFolderPaths(_ relocation: FolderPathRelocation) {
+        if let updated = relocation.relocate(URL(fileURLWithPath: path)), updated.path != path {
+            stopMonitoring()
+            path = updated.path
+            name = updated.lastPathComponent
+            if isExpanded { startMonitoring() }
+        }
+        children?.forEach { $0.relocateFolderPaths(relocation) }
+    }
     
     private func reloadChildren() {
+        let scannedPath = path
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
             do {
                 let fileManager = FileManager.default
-                let contents = try fileManager.contentsOfDirectory(atPath: self.path)
+                let contents = try fileManager.contentsOfDirectory(atPath: scannedPath)
                 
                 var newPaths = Set<String>()
                 for item in contents {
-                    let fullPath = (self.path as NSString).appendingPathComponent(item)
+                    let fullPath = (scannedPath as NSString).appendingPathComponent(item)
                     var isDir: ObjCBool = false
                     if fileManager.fileExists(atPath: fullPath, isDirectory: &isDir), isDir.boolValue {
                         // Ignore hidden folders
@@ -60,6 +72,7 @@ public class FileSystemNode: ObservableObject, Identifiable {
                 }
                 
                 DispatchQueue.main.async {
+                    guard self.path == scannedPath else { return }
                     var currentChildren = self.children ?? []
                     
                     // Remove children that no longer exist
@@ -80,6 +93,7 @@ public class FileSystemNode: ObservableObject, Identifiable {
                 }
             } catch {
                 DispatchQueue.main.async {
+                    guard self.path == scannedPath else { return }
                     if self.children == nil {
                         self.children = []
                     }
@@ -94,17 +108,16 @@ public class FileSystemNode: ObservableObject, Identifiable {
         fileDescriptor = open(path, O_EVTONLY)
         guard fileDescriptor != -1 else { return }
         
-        let queue = DispatchQueue.global(qos: .userInitiated)
+        let descriptor = fileDescriptor
+        let queue = DispatchQueue.main
         source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fileDescriptor, eventMask: .write, queue: queue)
         
         source?.setEventHandler { [weak self] in
             self?.reloadChildren()
         }
         
-        source?.setCancelHandler { [weak self] in
-            guard let self = self else { return }
-            close(self.fileDescriptor)
-            self.fileDescriptor = -1
+        source?.setCancelHandler {
+            close(descriptor)
         }
         
         source?.resume()
@@ -113,5 +126,6 @@ public class FileSystemNode: ObservableObject, Identifiable {
     private func stopMonitoring() {
         source?.cancel()
         source = nil
+        fileDescriptor = -1
     }
 }

@@ -395,6 +395,15 @@ public struct LibraryToolView: View {
     }
     
     private func commitRename(for collection: CollectionBase) {
+        if let path = collection.folderPath {
+            do {
+                try commands.renameFolder(at: URL(fileURLWithPath: path), to: editedName)
+            } catch {
+                commands.notice = AppNotice(title: "Rename Failed", message: error.localizedDescription)
+            }
+            editingUUID = nil
+            return
+        }
         if collection.databaseRowID != nil {
             do {
                 try DataCoreManager.shared.writer().updateCollectionName(uuid: collection.uuid, name: editedName)
@@ -628,6 +637,8 @@ struct SystemFolderNodeView: View {
     @Binding var dropActiveUUID: String?
     var onDrop: ([NSItemProvider], CollectionBase?, CollectionBase?, SessionFolderType?, String?) -> Bool
     var indentLevel: Int = 0
+    @State private var isEditing = false
+    @State private var editedName = ""
     
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -647,10 +658,16 @@ struct SystemFolderNodeView: View {
                     icon: node.path == "/" ? "internaldrive" : "folder", 
                     count: 0, 
                     isSelected: selectedPath == node.path,
+                    isEditing: isEditing,
+                    editedName: $editedName,
                     isTargeted: dropActiveUUID == node.path,
-                    indentLevel: indentLevel
+                    indentLevel: indentLevel,
+                    onCommitRename: commitRename
                 )
-                .onTapGesture { selectedPath = node.path }
+                .onTapGesture {
+                    selectedPath = node.path
+                    AppCommandCenter.shared.selectFileSystemFolder(at: URL(fileURLWithPath: node.path))
+                }
                 .onDrop(of: [.text], isTargeted: Binding(
                     get: { dropActiveUUID == node.path },
                     set: { targeted in dropActiveUUID = targeted ? node.path : nil }
@@ -658,11 +675,16 @@ struct SystemFolderNodeView: View {
                     onDrop(providers, nil, nil, nil, node.path)
                 }
                 .contextMenu {
-                    Button("New Folder") { }
-                    Button("Rename...") { }
+                    // TODO(original parity): wire native folder creation and its initial rename.
+                    Button("New Folder") { }.disabled(true)
+                    Button("Rename...") {
+                        editedName = node.name
+                        isEditing = true
+                    }.disabled(node.path == "/" || session.readOnly)
                     Divider()
-                    Button("Import") { }
-                    Button("Export") { }
+                    // TODO(original parity): pass this folder as the import/export scope.
+                    Button("Import") { }.disabled(true)
+                    Button("Export") { }.disabled(true)
                     Divider()
                     let url = URL(fileURLWithPath: node.path)
                     Button("Set as Capture Folder") { assignSystemFolder(url, type: .capture) }
@@ -692,6 +714,24 @@ struct SystemFolderNodeView: View {
                     .onAppear { node.loadChildren() }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .COFolderPathsDidRelocate)) { notification in
+            guard notification.object as? SessionBase === session,
+                  let source = notification.userInfo?["source"] as? URL,
+                  let destination = notification.userInfo?["destination"] as? URL else { return }
+            let relocation = FolderPathRelocation(source: source, destination: destination)
+            if let path = selectedPath,
+               let updated = relocation.relocate(URL(fileURLWithPath: path)) { selectedPath = updated.path }
+            node.relocateFolderPaths(relocation)
+        }
+    }
+
+    private func commitRename() {
+        do {
+            try AppCommandCenter.shared.renameFolder(at: URL(fileURLWithPath: node.path), to: editedName)
+        } catch {
+            AppCommandCenter.shared.notice = AppNotice(title: "Rename Failed", message: error.localizedDescription)
+        }
+        isEditing = false
     }
 
     private func assignSystemFolder(_ url: URL, type: SessionFolderType) {

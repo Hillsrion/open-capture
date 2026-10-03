@@ -6,6 +6,159 @@ import DataCore
 
 final class LibraryToolViewTests: XCTestCase {
     @MainActor
+    func testFolderRenameKeepsBrowserEditsAndRetargetsLiveObservation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("browser-rename-\(UUID().uuidString)")
+        let capture = root.appendingPathComponent("Capture")
+        try FileManager.default.createDirectory(at: capture, withIntermediateDirectories: true)
+        let commands = AppCommandCenter.shared
+        let adjustments = AdjustmentToolController.shared
+        defer {
+            commands.session = nil
+            commands.browser.dataSource = []
+            commands.notice = nil
+            adjustments.currentVariant = nil
+            DataCoreManager.shared.closeDatabase()
+            try? FileManager.default.removeItem(at: root)
+        }
+        try Data("fixture".utf8).write(to: capture.appendingPathComponent("selected.nef"))
+        try DataCoreManager.shared.createDatabase(at: root.appendingPathComponent("Session.cosessiondb"), for: 0)
+        let session = SessionBase(dictionary: try DataCoreManager.shared.reader().fetchSessionInfo(), context: nil)
+        session.rootFolder = root.path
+        try session.addUserFavourite(path: capture.path)
+        commands.configure(session: session, recipeManager: OutputRecipeManager.shared, batchQueue: BatchQueue())
+        let favorite = try XCTUnwrap(session.arrangedUserFavouriteCollections.first)
+        commands.selectFavoriteFolder(favorite)
+        let image = try XCTUnwrap(commands.browser.dataSource.first)
+        let variant = try XCTUnwrap(image.primaryVariant)
+        let layer = try XCTUnwrap(variant.layers.first)
+        adjustments.currentVariant = variant
+        adjustments.exposure = 2.75
+        variant.mcVariant?.setObject(2.75, forKey: "ZEXPOSURE")
+        let notification = expectation(forNotification: .COFolderPathsDidRelocate, object: session)
+        let renamed = try commands.renameFolder(at: capture, to: "Shoot")
+        wait(for: [notification], timeout: 1)
+        XCTAssertTrue(commands.browser.dataSource.first === image)
+        XCTAssertTrue(adjustments.currentVariant === variant)
+        XCTAssertTrue(variant.layers.first === layer)
+        XCTAssertEqual(image.path, renamed.appendingPathComponent("selected.nef").path)
+        XCTAssertTrue(session.arrangedUserFavouriteCollections.first === favorite)
+        XCTAssertEqual(favorite.folderPath, renamed.path)
+        XCTAssertNil(commands.notice)
+        let added = expectation(forNotification: .COFolderCollectionDidSync, object: nil) { _ in
+            MainActor.assumeIsolated { commands.browser.dataSource.count == 2 }
+        }
+        try Data("fixture".utf8).write(to: renamed.appendingPathComponent("new.nef"))
+        wait(for: [added], timeout: 5)
+        XCTAssertTrue(adjustments.currentVariant === variant)
+        XCTAssertTrue(variant.layers.first === layer)
+        XCTAssertEqual((variant.mcVariant?.objectForKey("ZEXPOSURE") as? NSNumber)?.doubleValue, 2.75)
+        XCTAssertEqual(favorite.itemCount, 2)
+        XCTAssertEqual(try DataCoreManager.shared.reader().fetchImageRows().count, 2)
+        XCTAssertNil(commands.notice)
+    }
+
+    @MainActor
+    func testFailedFolderRenameRestartsOldObservationWithoutReplacingSelection() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("browser-rename-failure-\(UUID().uuidString)")
+        let capture = root.appendingPathComponent("Capture")
+        try FileManager.default.createDirectory(at: capture, withIntermediateDirectories: true)
+        let commands = AppCommandCenter.shared
+        let adjustments = AdjustmentToolController.shared
+        defer {
+            commands.session = nil
+            commands.browser.dataSource = []
+            commands.notice = nil
+            adjustments.currentVariant = nil
+            DataCoreManager.shared.closeDatabase()
+            try? FileManager.default.removeItem(at: root)
+        }
+        try Data("fixture".utf8).write(to: capture.appendingPathComponent("selected.nef"))
+        try DataCoreManager.shared.createDatabase(at: root.appendingPathComponent("Session.cosessiondb"), for: 0)
+        let session = SessionBase(dictionary: try DataCoreManager.shared.reader().fetchSessionInfo(), context: nil)
+        session.rootFolder = root.path
+        commands.configure(session: session, recipeManager: OutputRecipeManager.shared, batchQueue: BatchQueue())
+        commands.selectFileSystemFolder(at: capture)
+        let image = try XCTUnwrap(commands.browser.dataSource.first)
+        let variant = try XCTUnwrap(image.primaryVariant)
+        adjustments.currentVariant = variant
+        try DataCoreManager.shared.execute(query: """
+            CREATE TRIGGER reject_rename BEFORE UPDATE OF ZRELATIVEPATH ON ZPATHLOCATION
+            BEGIN SELECT RAISE(ABORT, 'injected rename failure'); END;
+            """)
+        XCTAssertThrowsError(try commands.renameFolder(at: capture, to: "Shoot"))
+        XCTAssertTrue(commands.browser.dataSource.first === image)
+        XCTAssertTrue(adjustments.currentVariant === variant)
+        XCTAssertEqual(image.path, capture.appendingPathComponent("selected.nef").path)
+        try DataCoreManager.shared.execute(query: "DROP TRIGGER reject_rename;")
+        let added = expectation(forNotification: .COFolderCollectionDidSync, object: nil) { _ in
+            MainActor.assumeIsolated { commands.browser.dataSource.count == 2 }
+        }
+        try Data("fixture".utf8).write(to: capture.appendingPathComponent("new.nef"))
+        wait(for: [added], timeout: 5)
+        XCTAssertTrue(adjustments.currentVariant === variant)
+        XCTAssertEqual(try DataCoreManager.shared.reader().fetchImageRows().count, 2)
+    }
+
+    @MainActor
+    func testSystemFolderNodesRetainIdentityWhileTheirSubtreePathsMove() {
+        let node = FileSystemNode(path: "/photos/Capture")
+        let child = FileSystemNode(path: "/photos/Capture/Nested")
+        node.children = [child]
+        let oldID = node.id
+        let oldChildID = child.id
+        node.relocateFolderPaths(FolderPathRelocation(source: URL(fileURLWithPath: node.path),
+                                                    destination: URL(fileURLWithPath: "/photos/Shoot")))
+        XCTAssertEqual(node.path, "/photos/Shoot")
+        XCTAssertEqual(node.name, "Shoot")
+        XCTAssertEqual(child.path, "/photos/Shoot/Nested")
+        XCTAssertEqual(child.name, "Nested")
+        XCTAssertEqual(node.id, oldID)
+        XCTAssertEqual(child.id, oldChildID)
+        XCTAssertTrue(node.children?.first === child)
+    }
+
+    @MainActor
+    func testExpandedSystemFolderNodeKeepsMonitoringAfterDirectoryRename() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("node-rename-watch-\(UUID().uuidString)")
+        let source = root.appendingPathComponent("Capture")
+        let destination = root.appendingPathComponent("Shoot")
+        try FileManager.default.createDirectory(at: source.appendingPathComponent("Existing"), withIntermediateDirectories: true)
+        let node = FileSystemNode(path: source.path)
+        defer {
+            node.isExpanded = false
+            try? FileManager.default.removeItem(at: root)
+        }
+        let loaded = expectation(description: "Initial directory scan")
+        var initialReceived = false
+        let initialSubscription = node.$children.sink { children in
+            if !initialReceived, children?.contains(where: { $0.name == "Existing" }) == true {
+                initialReceived = true
+                loaded.fulfill()
+            }
+        }
+        node.isExpanded = true
+        wait(for: [loaded], timeout: 5)
+        initialSubscription.cancel()
+        let child = try XCTUnwrap(node.children?.first)
+        try FileManager.default.moveItem(at: source, to: destination)
+        node.relocateFolderPaths(FolderPathRelocation(source: source, destination: destination))
+        let added = expectation(description: "Renamed directory remains observed")
+        var addedReceived = false
+        let subscription = node.$children.sink { children in
+            if !addedReceived, children?.contains(where: { $0.name == "Added" }) == true {
+                addedReceived = true
+                added.fulfill()
+            }
+        }
+        defer { subscription.cancel() }
+        try FileManager.default.createDirectory(at: destination.appendingPathComponent("Added"), withIntermediateDirectories: false)
+        wait(for: [added], timeout: 5)
+        XCTAssertTrue(node.children?.contains { $0 === child } == true)
+        XCTAssertEqual(child.path, destination.appendingPathComponent("Existing").path)
+        XCTAssertTrue(node.isExpanded)
+    }
+
+    @MainActor
     func testFavoriteRowUsesLiveCountAndNameWithoutLosingEditingBindings() {
         let favorite = CollectionBase(uuid: "favorite", context: nil)
         favorite.name = "Capture"

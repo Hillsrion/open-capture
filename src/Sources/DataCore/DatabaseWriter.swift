@@ -367,6 +367,21 @@ public class DatabaseWriter {
             try relocateStoredFolderPaths(in: "ZDOCUMENTCONTENT", columns: [
                 "ZCAPTUREFOLDER", "ZSELECTSFOLDER", "ZOUTPUTFOLDER", "ZTRASHFOLDER", "ZIMPORTFOLDER"
             ], relocation: relocation, root: root)
+            // Newly reconstructed sessions may still use implicit default system folders.
+            // Persist their renamed fallback too, otherwise reopening would return to Capture.
+            let documentColumns = try tableColumns("ZDOCUMENTCONTENT")
+            let info = try reader.fetchSessionInfo()
+            if (info["ZDOCUMENTTYPE"] as? Int) == 0, let root {
+                for (column, name) in [("ZCAPTUREFOLDER", "Capture"), ("ZSELECTSFOLDER", "Selects"),
+                                       ("ZOUTPUTFOLDER", "Output"), ("ZTRASHFOLDER", "Trash")]
+                    where documentColumns.contains(column) && info[column] == nil {
+                    guard let updated = relocation.relocate(root.appendingPathComponent(name)) else { continue }
+                    let statement = try prepare("UPDATE ZDOCUMENTCONTENT SET \(column) = ? WHERE \(column) IS NULL;", code: 7)
+                    defer { sqlite3_finalize(statement) }
+                    bindText(updated.path, to: statement, at: 1)
+                    try executeDone(statement, code: 7)
+                }
+            }
             // TODO(original parity): decode paths embedded in proprietary recipe/sidecar
             // archives before rewriting them; opaque blobs must not be string-replaced.
         }

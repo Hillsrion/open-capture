@@ -69,6 +69,19 @@ public final class TrashManager {
         self.fileManager = fileManager
     }
 
+    /// A directory rename moves both the restoration targets and any files already in Trash.
+    func relocateFolderRecords(_ relocation: FolderPathRelocation) {
+        recordsLock.lock()
+        defer { recordsLock.unlock() }
+        sessionRecords = sessionRecords.mapValues { record in
+            TrashRecord(files: record.files.map { file in
+                MovedFile(originalURL: relocation.relocate(file.originalURL) ?? file.originalURL,
+                          trashedURL: relocation.relocate(file.trashedURL) ?? file.trashedURL,
+                          namingStyle: file.namingStyle)
+            }, collectionLinks: record.collectionLinks)
+        }
+    }
+
     /// Returns whether the model or its current filesystem location identifies the image as trashed.
     public func isTrashed(variant: VariantBase) -> Bool {
         guard let image = variant.image else { return false }
