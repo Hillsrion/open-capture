@@ -22,24 +22,99 @@ public class POImporter: ObservableObject {
     @Published public private(set) var sourceURL: URL?
     @Published public var selectedURL: URL?
     
-    private let scanner = ImportSourceScanner()
+    // The completion may arrive on any queue; state is committed on the main queue.
+    typealias SourceScan = (URL, ImportSettings, @escaping ([URL]) -> Void) -> Void
+    private let scan: SourceScan
+    private var scanGeneration = UUID()
     @Published public var settings = ImportSettings()
     public let pickedState = ImporterPickedState()
     private let cancellationLock = NSLock()
     private var cancellationRequested = false
     
-    public init() {}
+    public init() {
+        let scanner = ImportSourceScanner()
+        scan = { url, settings, completion in
+            DispatchQueue.global(qos: .userInitiated).async {
+                completion(scanner.scan(url: url, includeSubfolders: settings.includeSubfolders, settings: settings))
+            }
+        }
+    }
+
+    init(scan: @escaping SourceScan) {
+        self.scan = scan
+    }
+
+    public enum LaunchConfigurationError: LocalizedError {
+        case invalidDirectory(URL)
+        case importInProgress
+
+        public var errorDescription: String? {
+            switch self {
+            case .invalidDirectory(let url):
+                return "The import folder must be an existing local directory: \(url.path)"
+            case .importInProgress:
+                return "The import launch configuration cannot change while an import is in progress."
+            }
+        }
+    }
+
+    /// Applies contextual folders to this importer only, without starting ingestion
+    /// or persisting preferences. Omitted folders leave their current configuration intact.
+    public func configureLaunch(sourceURL: URL? = nil, destinationURL: URL? = nil) throws {
+        guard Thread.isMainThread else {
+            return try DispatchQueue.main.sync {
+                try self.configureLaunch(sourceURL: sourceURL, destinationURL: destinationURL)
+            }
+        }
+        guard !isImporting else { throw LaunchConfigurationError.importInProgress }
+
+        // Validate the whole request before publishing settings or launching discovery.
+        for url in [sourceURL, destinationURL].compactMap({ $0 }) {
+            var isDirectory: ObjCBool = false
+            guard url.isFileURL,
+                  FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+                  isDirectory.boolValue else {
+                throw LaunchConfigurationError.invalidDirectory(url)
+            }
+        }
+
+        // Native ImporterWindowController packages "path" / "destinationPath"
+        // in modalImportFromPath: / modalImportToPath: (0x1010b10e4 / 0x1010b11c8).
+        // TODO(original parity): verify the persistence lifetime of the native
+        // documentContent.setImportDestinationCustomPath: at 0x1010b0f60. This
+        // contextual launch intentionally changes only the importer's in-memory options.
+        if let destinationURL {
+            var launchSettings = settings
+            launchSettings.destinationFolderType = .customFolder
+            launchSettings.destinationCustomPath = destinationURL.path
+            settings = launchSettings
+        }
+        if let sourceURL {
+            scanSource(url: sourceURL)
+        }
+    }
+
+    private var isImporting: Bool {
+        if case .importing = status { return true }
+        return false
+    }
     
     /// Scans a source URL for supportable images.
     public func scanSource(url: URL) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.sync { self.scanSource(url: url) }
+            return
+        }
+        guard !isImporting else { return }
+        let generation = UUID()
+        scanGeneration = generation
+        let scanSettings = settings
         status = .scanning
         sourceURL = url
-        
-        // In original, this is done on a background queue.
-        DispatchQueue.global(qos: .userInitiated).async {
-            let urls = self.scanner.scan(url: url, includeSubfolders: self.settings.includeSubfolders, settings: self.settings)
-            
-            DispatchQueue.main.async {
+
+        scan(url, scanSettings) { [weak self] urls in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.scanGeneration == generation, !self.isImporting else { return }
                 self.discoveredURLs = urls
                 self.pickedState.selectAll(urls)
                 self.restoreSelection(from: urls)
@@ -49,6 +124,10 @@ public class POImporter: ObservableObject {
     }
 
     public func rescanSource() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.sync { self.rescanSource() }
+            return
+        }
         guard let url = sourceURL else { return }
         scanSource(url: url)
     }
@@ -63,12 +142,19 @@ public class POImporter: ObservableObject {
     
     /// Starts the import process for picked items.
     public func startImport() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.sync { self.startImport() }
+            return
+        }
+        guard !isImporting else { return }
         let itemsToImport = pickedState.pickedURLs.sorted {
             $0.path.localizedStandardCompare($1.path) == .orderedAscending
         }
         guard !itemsToImport.isEmpty else { return }
         let importSettings = settings
         let importSourceURL = sourceURL
+        // A pending discovery must not replace picks or status during/after ingestion.
+        scanGeneration = UUID()
         setCancellationRequested(false)
         status = .importing(progress: 0.0)
         
