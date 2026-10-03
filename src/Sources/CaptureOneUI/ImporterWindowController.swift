@@ -6,7 +6,7 @@ import AppCoreShared
 /// Reconstructs the dedicated window shell instead of using a sheet.
 public class ImporterWindowController: NSWindowController {
     
-    private var importer: POImporter
+    public let importer: POImporter
     private var workspace: Workspace
     
     public init(importer: POImporter) {

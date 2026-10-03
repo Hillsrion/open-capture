@@ -131,6 +131,36 @@ final class FolderCreationTests: XCTestCase {
             .first { Int64($0["Z_PK"] as? Int ?? 0) == oldID }?["ZADDEDBYUSER"] as? Int, 1)
     }
 
+    func testOriginalSessionNewCaptureKeepsNativeRootAndDestinationLinksAcrossReopen() throws {
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sarah - Outdoor field studio.cosessiondb")
+        let native = root.appendingPathComponent("Native.cosessiondb")
+        try FileManager.default.copyItem(at: fixture, to: native)
+        try DataCoreManager.shared.openDatabase(at: native)
+        session = SessionBase(dictionary: try DataCoreManager.shared.reader().fetchSessionInfo(), context: nil)
+        session.rootFolder = root.path
+        let before = try DataCoreManager.shared.reader().fetchCollectionRows().count
+        let favorite = try FolderCreationManager.shared.createSystemFolder(type: .capture, in: session)
+        let id = Int(try XCTUnwrap(favorite.databaseRowID))
+        let rows = try DataCoreManager.shared.reader().fetchCollectionRows()
+        let rootRow = try XCTUnwrap(rows.first { ($0["Z_PK"] as? Int) == 1 })
+        let folderRow = try XCTUnwrap(rows.first { ($0["Z_PK"] as? Int) == id })
+        XCTAssertEqual(rows.count, before + 1)
+        XCTAssertEqual(folderRow["Z_ENT"] as? Int, 3)
+        XCTAssertEqual(rootRow["ZCAPTURECOLLECTION"] as? Int, id)
+        XCTAssertEqual(rootRow["ZCAPTUREDESTINATIONLOCATION"] as? Int, folderRow["ZFOLDERLOCATION"] as? Int)
+        XCTAssertEqual(rootRow["ZTRASHCOLLECTION"] as? Int, 5)
+        XCTAssertTrue(rows.contains { ($0["Z_PK"] as? Int) == 2 })
+        DataCoreManager.shared.closeDatabase()
+        try DataCoreManager.shared.openDatabase(at: native)
+        let reloaded = SessionBase(dictionary: try DataCoreManager.shared.reader().fetchSessionInfo(), context: nil)
+        reloaded.rootFolder = root.path
+        try reloaded.synchronizeCollections(images: [])
+        XCTAssertEqual(reloaded.arrangedUserFavouriteCollections.first?.uuid, favorite.uuid)
+        XCTAssertEqual(SessionFolderManager.shared.resolvePath(for: .capture, in: reloaded)?.path, favorite.folderPath)
+    }
+
     func testPersistenceFailureRemovesOnlyNewFolderAndPreservesOldRoleAndGraph() throws {
         let reader = DataCoreManager.shared.reader()
         let before = try reader.fetchCollectionRows().map(NSDictionary.init(dictionary:))
@@ -165,6 +195,28 @@ final class FolderCreationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("external.txt")), Data("preserve".utf8))
         XCTAssertNil(session.captureFolder)
         XCTAssertTrue(session.arrangedUserFavouriteCollections.isEmpty)
+    }
+
+    func testCleanupRefusesFilesArrivingAfterEmptyDirectoryInspection() throws {
+        let folder = root.appendingPathComponent("Capture 1")
+        try DataCoreManager.shared.execute(query: """
+            CREATE TRIGGER reject_new_role BEFORE UPDATE OF ZCAPTURECOLLECTION ON ZCOLLECTION
+            BEGIN SELECT RAISE(ABORT, 'injected creation failure'); END;
+            """)
+        let manager = FolderCreationManager(removeEmptyDirectory: { url in
+            try Data("preserve".utf8).write(to: url.appendingPathComponent("late.txt"))
+            guard rmdir(url.path) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [
+                    NSLocalizedDescriptionKey: "Directory gained contents during cleanup."
+                ])
+            }
+        })
+        XCTAssertThrowsError(try manager.createSystemFolder(type: .capture, in: session)) {
+            XCTAssertTrue($0.localizedDescription.contains("injected creation failure"))
+            XCTAssertTrue($0.localizedDescription.contains("Directory gained contents"))
+        }
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("late.txt")), Data("preserve".utf8))
+        XCTAssertNil(session.captureFolder)
     }
 
     func testSystemFolderCreationRejectsCatalogsAndOuterTransactionsBeforeCreatingDirectory() throws {

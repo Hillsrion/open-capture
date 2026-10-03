@@ -338,6 +338,25 @@ public final class AppCommandCenter: ObservableObject {
     }
 
     @discardableResult
+    public func createLibraryFolder(inside parent: URL, named name: String) throws -> URL {
+        guard let session else {
+            throw NSError(domain: "CaptureOneUI", code: 28, userInfo: [NSLocalizedDescriptionKey: "No document is open."])
+        }
+        return try FolderCreationManager.shared.createFolder(inside: parent, named: name, in: session)
+    }
+
+    @discardableResult
+    public func createNewSessionFolder(type: SessionFolderType) throws -> CollectionBase {
+        guard let session else {
+            throw NSError(domain: "CaptureOneUI", code: 28, userInfo: [NSLocalizedDescriptionKey: "No document is open."])
+        }
+        let favorite = try FolderCreationManager.shared.createSystemFolder(type: type, in: session)
+        // _renameFixedFolderByRenamingFavorite: selects the new favorite before inline edit.
+        selectFavoriteFolder(favorite)
+        return favorite
+    }
+
+    @discardableResult
     public func renameFolder(at url: URL, to name: String) throws -> URL {
         guard let session else {
             throw NSError(domain: "CaptureOneUI", code: 29, userInfo: [
@@ -768,9 +787,30 @@ public final class AppCommandCenter: ObservableObject {
         selectedCursorToolID = "Picker_\(type)"
     }
 
-    public func presentImport() {
-        importer = POImporter()
-        COWindowManager.shared.openImporterWindow(importer: importer)
+    /// Prepare the exact model retained by an already-open importer window.
+    @discardableResult
+    public func configureImportLaunch(sourceURL: URL? = nil, destinationURL: URL? = nil) throws -> POImporter {
+        let candidate: POImporter
+        if let active = COWindowManager.shared.activeImporter {
+            candidate = active
+        } else {
+            candidate = POImporter()
+            candidate.settings = importer.settings
+        }
+        if sourceURL != nil || destinationURL != nil {
+            try candidate.configureLaunch(sourceURL: sourceURL, destinationURL: destinationURL)
+        }
+        importer = candidate
+        return candidate
+    }
+
+    public func presentImport(sourceURL: URL? = nil, destinationURL: URL? = nil) {
+        do {
+            let candidate = try configureImportLaunch(sourceURL: sourceURL, destinationURL: destinationURL)
+            importer = COWindowManager.shared.openImporterWindow(importer: candidate)
+        } catch {
+            notice = AppNotice(title: "Import Failed", message: error.localizedDescription)
+        }
     }
 
     public func presentExport() {

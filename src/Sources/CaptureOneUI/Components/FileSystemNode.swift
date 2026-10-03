@@ -25,6 +25,7 @@ public class FileSystemNode: ObservableObject, Identifiable {
     
     private var fileDescriptor: CInt = -1
     private var source: DispatchSourceFileSystemObject?
+    private var scanGeneration = UUID()
     
     public init(path: String) {
         self.id = path
@@ -50,9 +51,25 @@ public class FileSystemNode: ObservableObject, Identifiable {
         }
         children?.forEach { $0.relocateFolderPaths(relocation) }
     }
+
+    public func revealCreatedFolder(_ folder: URL) {
+        let prefix = URL(fileURLWithPath: path).standardizedFileURL.pathComponents
+        let components = folder.standardizedFileURL.pathComponents
+        guard components.starts(with: prefix), components.count > prefix.count else { return }
+        isExpanded = true
+        let childPath = URL(fileURLWithPath: path).appendingPathComponent(components[prefix.count]).path
+        let child = children?.first { $0.path == childPath } ?? FileSystemNode(path: childPath)
+        if !(children?.contains { $0 === child } ?? false) {
+            children = ((children ?? []) + [child]).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        }
+        if components.count > prefix.count + 1 { child.revealCreatedFolder(folder) }
+        reloadChildren()
+    }
     
     private func reloadChildren() {
         let scannedPath = path
+        let generation = UUID()
+        scanGeneration = generation
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
             do {
@@ -72,7 +89,7 @@ public class FileSystemNode: ObservableObject, Identifiable {
                 }
                 
                 DispatchQueue.main.async {
-                    guard self.path == scannedPath else { return }
+                    guard self.path == scannedPath, self.scanGeneration == generation else { return }
                     var currentChildren = self.children ?? []
                     
                     // Remove children that no longer exist
@@ -93,7 +110,7 @@ public class FileSystemNode: ObservableObject, Identifiable {
                 }
             } catch {
                 DispatchQueue.main.async {
-                    guard self.path == scannedPath else { return }
+                    guard self.path == scannedPath, self.scanGeneration == generation else { return }
                     if self.children == nil {
                         self.children = []
                     }

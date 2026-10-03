@@ -17,6 +17,29 @@ final class ImportLaunchConfigurationTests: XCTestCase {
     }
 
     @MainActor
+    func testNewSourceClearsOldPicksBeforeDiscoveryCompletes() throws {
+        let scan = ControlledScan()
+        let importer = POImporter(scan: scan.enqueue)
+        let oldSource = try makeDirectory("old")
+        let newSource = try makeDirectory("new")
+        let oldImage = try writeFile("old.ARW", in: oldSource)
+        let newImage = try writeFile("new.ARW", in: newSource)
+        importer.scanSource(url: oldSource)
+        scan.finish(0, with: [oldImage])
+        drainMainQueue()
+        XCTAssertEqual(importer.pickedState.count, 1)
+        try importer.configureLaunch(sourceURL: newSource)
+        XCTAssertTrue(importer.discoveredURLs.isEmpty)
+        XCTAssertEqual(importer.pickedState.count, 0)
+        XCTAssertNil(importer.selectedURL)
+        importer.startImport()
+        guard case .scanning = importer.status else { return XCTFail("Old picks must not start ingestion") }
+        scan.finish(1, with: [newImage])
+        drainMainQueue()
+        assertContext(importer, source: newSource, images: [newImage], selected: newImage)
+    }
+
+    @MainActor
     func testEmptyLaunchPreservesExistingContextAndAllOptions() throws {
         let scan = ControlledScan()
         let importer = POImporter(scan: scan.enqueue)

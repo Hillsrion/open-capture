@@ -628,7 +628,7 @@ public struct ImportBottomBar: View {
                 if case .importing = importer.status {
                     importer.cancelImport()
                 } else {
-                    dismiss()
+                    if !COWindowManager.shared.closeImporterWindow(for: importer) { dismiss() }
                 }
             }
             .buttonStyle(PlainButtonStyle())

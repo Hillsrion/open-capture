@@ -239,6 +239,11 @@ public class DatabaseWriter {
     }
 
     private func folderPathLocationID(folder: String, relative: Bool) throws -> Int64 {
+        // TODO(original parity): MOPathLocation pathLocationForFolderPath:withDocument:
+        // asTransient: (AppCoreShared 0x157f30) first reuses the full-path cache, then makes
+        // paths under document.rootFolder relative (0x157fcc-0x158044). Adopt that policy
+        // for new image/folder locations instead of inferring style only from the input string;
+        // existing absolute/relative/MacRoot rows must retain their shared identities.
         let storedFolder = folder.isEmpty ? "." : folder
         let lookup = try prepare("""
             SELECT Z_PK FROM ZPATHLOCATION WHERE ZRELATIVEPATH = ?

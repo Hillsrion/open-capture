@@ -25,7 +25,7 @@ public final class COWindowManager {
     private var livePreviewWindowController: NSWindowController?
     private var viewerWindowController: NSWindowController?
     private var cullingWindowController: NSWindowController?
-    private var importerWindowController: NSWindowController?
+    private var importerWindowController: ImporterWindowController?
     private var exporterWindowController: NSWindowController?
     private var printWindowController: NSWindowController?
     private var floatingToolControllers: [String: FloatingToolWindowController] = [:]
@@ -211,20 +211,32 @@ public final class COWindowManager {
         cullingWindowDelegate = nil
     }
 
-    public func openImporterWindow(importer: POImporter) {
+    public var activeImporter: POImporter? { importerWindowController?.importer }
+
+    @discardableResult
+    public func openImporterWindow(importer: POImporter) -> POImporter {
         if let existingController = importerWindowController {
             existingController.window?.makeKeyAndOrderFront(nil)
-            return
+            return existingController.importer
         }
 
         let controller = ImporterWindowController(importer: importer)
         self.importerWindowController = controller
 
-        guard let window = controller.window else { return }
+        guard let window = controller.window else { return importer }
         let delegate = AuxiliaryWindowDelegate(manager: self, kind: .importer)
         self.importerWindowDelegate = delegate
         window.delegate = delegate
         window.makeKeyAndOrderFront(nil)
+        return importer
+    }
+
+    /// Return false for an embedded importer, whose presenting sheet owns dismissal.
+    @discardableResult
+    public func closeImporterWindow(for importer: POImporter) -> Bool {
+        guard importerWindowController?.importer === importer else { return false }
+        importerWindowController?.window?.close()
+        return true
     }
 
     public func removeImporterWindow() {
@@ -387,6 +399,7 @@ fileprivate class AuxiliaryWindowDelegate: NSObject, NSWindowDelegate {
         case .culling:
             manager.removeCullingWindow()
         case .importer:
+            manager.activeImporter?.cancelImport()
             manager.removeImporterWindow()
         case .exporter:
             manager.removeExporterWindow()

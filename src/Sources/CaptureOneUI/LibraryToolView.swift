@@ -19,6 +19,7 @@ public struct LibraryToolView: View {
     
     // For smart album editing
     @State private var editingSmartAlbum: CollectionBase? = nil
+    @State private var creationParent: URL?
     
     // File system roots
     @StateObject private var macintoshHDRoot = FileSystemNode(path: "/")
@@ -49,6 +50,16 @@ public struct LibraryToolView: View {
                     SmartAlbumEditorView(collection: album, session: session) {
                         editingSmartAlbum = nil
                     }
+                }
+            }
+            .sheet(isPresented: Binding(
+                get: { creationParent != nil },
+                set: { if !$0 { creationParent = nil } }
+            )) {
+                if let parent = creationParent {
+                    // TODO(original parity): expose the native Favorite subfolder outline;
+                    // physical creation currently keeps its favorite root selected.
+                    LibraryFolderCreationSheet(parentURL: parent, onCreated: { _ in creationParent = nil })
                 }
             }
         }
@@ -235,6 +246,9 @@ public struct LibraryToolView: View {
         .contextMenu {
             if let path = fav.folderPath {
                 let url = URL(fileURLWithPath: path)
+                Button("New Folder") { creationParent = url }.disabled(session.readOnly)
+                FolderImportMenu(folderURL: url).disabled(session.readOnly)
+                Divider()
                 Button("Set as Capture Folder") { assignSystemFolder(url, type: .capture) }
                 Button("Set as Selects Folder") { assignSystemFolder(url, type: .selects) }
                 Button("Set as Output Folder") { assignSystemFolder(url, type: .output) }
@@ -361,6 +375,38 @@ public struct LibraryToolView: View {
             set: { targeted in dropActiveUUID = targeted ? uuid : nil }
         )) { providers in
             handleDrop(providers: providers, targetFolderType: type)
+        }
+        .contextMenu {
+            Button("New \(type.defaultName) Folder") { createNewSessionFolder(type) }.disabled(session.readOnly)
+            Button("Rename...") { renameSessionFolder(type) }.disabled(session.readOnly)
+            if let url = SessionFolderManager.shared.resolvePath(for: type, in: session) {
+                FolderImportMenu(folderURL: url).disabled(session.readOnly)
+                Divider()
+                Button("Show in Finder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: url.path) }
+            }
+        }
+    }
+
+    private func createNewSessionFolder(_ type: SessionFolderType) {
+        do {
+            let favorite = try commands.createNewSessionFolder(type: type)
+            selectedCollectionUUID = favorite.uuid
+            startEditing(favorite.uuid, currentName: favorite.name ?? type.defaultName)
+        } catch {
+            commands.notice = AppNotice(title: "Create Folder Failed", message: error.localizedDescription)
+        }
+    }
+
+    private func renameSessionFolder(_ type: SessionFolderType) {
+        guard let url = SessionFolderManager.shared.resolvePath(for: type, in: session) else { return }
+        do {
+            try SessionFolderManager.shared.setAsSystemFolder(url: url, type: type, in: session, ensureFavorite: true)
+            guard let favorite = session.arrangedUserFavouriteCollections.first(where: { $0.folderPath == url.path }) else { return }
+            selectedCollectionUUID = favorite.uuid
+            commands.selectFavoriteFolder(favorite)
+            startEditing(favorite.uuid, currentName: url.lastPathComponent)
+        } catch {
+            commands.notice = AppNotice(title: "Rename Failed", message: error.localizedDescription)
         }
     }
 
@@ -559,7 +605,7 @@ struct CollectionNodeView: View {
                         Divider()
                     }
                     // TODO(original parity): export this collection's selected image graph as a catalog.
-                    Button("Export as Catalog...") { }
+                    Button("Export as Catalog...") { }.disabled(true)
                     Divider()
                     Button("Delete", role: .destructive) {
                         do {
@@ -639,6 +685,7 @@ struct SystemFolderNodeView: View {
     var indentLevel: Int = 0
     @State private var isEditing = false
     @State private var editedName = ""
+    @State private var isCreatingFolder = false
     
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -675,16 +722,16 @@ struct SystemFolderNodeView: View {
                     onDrop(providers, nil, nil, nil, node.path)
                 }
                 .contextMenu {
-                    // TODO(original parity): wire native folder creation and its initial rename.
-                    Button("New Folder") { }.disabled(true)
+                    Button("New Folder") { isCreatingFolder = true }.disabled(session.readOnly)
                     Button("Rename...") {
                         editedName = node.name
                         isEditing = true
                     }.disabled(node.path == "/" || session.readOnly)
                     Divider()
-                    // TODO(original parity): pass this folder as the import/export scope.
-                    Button("Import") { }.disabled(true)
-                    Button("Export") { }.disabled(true)
+                    FolderImportMenu(folderURL: URL(fileURLWithPath: node.path)).disabled(session.readOnly)
+                    // TODO(original parity): showCatalogExportSheet: copies this collection's
+                    // original/variant graph into a new catalog, not the image-rendering exporter.
+                    Button("Export as Catalog...") { }.disabled(true)
                     Divider()
                     let url = URL(fileURLWithPath: node.path)
                     Button("Set as Capture Folder") { assignSystemFolder(url, type: .capture) }
@@ -714,6 +761,9 @@ struct SystemFolderNodeView: View {
                     .onAppear { node.loadChildren() }
             }
         }
+        .sheet(isPresented: $isCreatingFolder) {
+            LibraryFolderCreationSheet(parentURL: URL(fileURLWithPath: node.path), onCreated: node.revealCreatedFolder)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .COFolderPathsDidRelocate)) { notification in
             guard notification.object as? SessionBase === session,
                   let source = notification.userInfo?["source"] as? URL,
@@ -740,6 +790,22 @@ struct SystemFolderNodeView: View {
             AppCommandCenter.shared.refreshCollectionsFromDocument()
         } catch {
             AppCommandCenter.shared.notice = AppNotice(title: "System Folder Failed", message: error.localizedDescription)
+        }
+    }
+}
+
+/// Native LibraryInspectorTool's Import submenu has distinct source/destination actions.
+struct FolderImportMenu: View {
+    let folderURL: URL
+
+    var body: some View {
+        Menu("Import") {
+            Button("Import From Selected Folder") {
+                AppCommandCenter.shared.presentImport(sourceURL: folderURL)
+            }
+            Button("Import To Selected Folder") {
+                AppCommandCenter.shared.presentImport(destinationURL: folderURL)
+            }
         }
     }
 }

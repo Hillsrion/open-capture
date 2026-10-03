@@ -109,6 +109,13 @@ public class POImporter: ObservableObject {
         let generation = UUID()
         scanGeneration = generation
         let scanSettings = settings
+        if sourceURL.map(normalized) != normalized(url) {
+            // A new scope must not leave the previous source's picks importable while
+            // discovery is pending. Same-source rescans retain the current selection.
+            discoveredURLs = []
+            pickedState.clear()
+            selectedURL = nil
+        }
         status = .scanning
         sourceURL = url
 
