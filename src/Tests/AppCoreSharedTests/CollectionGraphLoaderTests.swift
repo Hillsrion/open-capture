@@ -27,7 +27,9 @@ final class CollectionGraphLoaderTests: XCTestCase {
         let nestedID = try writer.createUserCollection(
             uuid: "nested", name: "Nested", entity: 2, parentRowID: groupID, criteriaXML: nil
         )
-        let favoriteID = try writer.createFolderFavorite(uuid: "favorite", name: "Favorite", path: root.path)
+        let favoriteID = try writer.createFolderFavorite(
+            uuid: "favorite", name: "Favorite", path: root.appendingPathComponent("Favorite").path
+        )
         let recentID = try writer.createUserCollection(
             uuid: "recent", name: "Recent Imports", entity: 6, parentRowID: nil, criteriaXML: nil
         )

@@ -100,17 +100,7 @@ public enum DatabaseImageLoader {
     }
 
     static func resolveLocation(_ row: [String: Any], relativeTo root: URL) -> URL? {
-        let relativePath = row["ZRELATIVEPATH"] as? String ?? ""
-        let macRoot = row["ZMACROOT"] as? String ?? ""
-        if (row["ZISRELATIVE"] as? Int ?? 0) != 0 {
-            return root.appendingPathComponent(relativePath, isDirectory: true).standardizedFileURL
-        }
-        if !macRoot.isEmpty {
-            return URL(fileURLWithPath: macRoot, isDirectory: true)
-                .appendingPathComponent(relativePath, isDirectory: true).standardizedFileURL
-        }
-        guard !relativePath.isEmpty else { return nil }
-        return URL(fileURLWithPath: relativePath, isDirectory: true).standardizedFileURL
+        PathLocationResolver.resolve(row, documentFolder: root)
     }
 
     private static func resolveImagePath(

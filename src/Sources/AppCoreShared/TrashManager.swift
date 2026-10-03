@@ -552,7 +552,9 @@ public final class TrashManager {
         do {
             try persist(image: image)
             let links = DataCoreManager.shared.db == nil ? nil
-                : try DataCoreManager.shared.writer().moveImageToTrashCollections(uuid: image.imageUUID)
+                : try DataCoreManager.shared.writer().moveImageToTrashCollections(
+                    uuid: image.imageUUID, userCollectionsOnly: true
+                )
             sessionRecord(for: image.imageUUID,
                           set: TrashRecord(files: movedFiles, collectionLinks: links))
         } catch {

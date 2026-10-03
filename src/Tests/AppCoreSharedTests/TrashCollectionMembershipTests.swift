@@ -164,7 +164,8 @@ final class TrashCollectionMembershipTests: XCTestCase {
         let imageRow = try XCTUnwrap(reader.fetchImageRows().first { ($0["Z_PK"] as? Int) == imageID })
         let uuid = try XCTUnwrap(imageRow["ZIMAGEUUID"] as? String)
         let variantUUID = try XCTUnwrap(row["ZVARIANTUUID"] as? String)
-        let source = root.appendingPathComponent("original.IIQ")
+        let source = root.appendingPathComponent("Capture/original.IIQ")
+        try FileManager.default.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("raw fixture".utf8).write(to: source)
         try DataCoreManager.shared.writer().updateImagePath(imageUUID: uuid, newPath: source.path)
         let image = ImageBase(imageUUID: uuid, path: source.path, context: nil)
@@ -186,7 +187,7 @@ final class TrashCollectionMembershipTests: XCTestCase {
         try DataCoreManager.shared.createDatabase(at: root.appendingPathComponent("\(UUID().uuidString).db"), for: catalog ? 1 : 0)
         try DataCoreManager.shared.execute(query: """
             INSERT INTO ZCOLLECTION (Z_PK, Z_ENT, ZUUID, ZNAME, ZTRASHCOLLECTION) VALUES
-                (100, 7, 'root', 'root', 101), (101, 3, 'trash', 'Trash', NULL),
+                (100, 7, 'root', 'root', 101), (101, \(catalog ? 11 : 3), 'trash', 'Trash', NULL),
                 (102, 2, 'album', 'Album', NULL), (103, 5, 'smart', 'Smart', NULL),
                 (104, 3, 'capture', 'Capture', NULL), (105, 7, 'project', 'Project', NULL);
             UPDATE ZDOCUMENTCONTENT SET ZROOTCOLLECTION = 100;
@@ -201,6 +202,12 @@ final class TrashCollectionMembershipTests: XCTestCase {
                                                       fileName: source.lastPathComponent, copyIntoCatalog: false)
         for variant in variants { try writer.createVariant(uuid: variant.variantUUID, imagePK: imageID) }
         try DataCoreManager.shared.execute(query: """
+            UPDATE ZCOLLECTION SET ZFOLDERLOCATION = (
+                SELECT ZIMAGELOCATION FROM ZIMAGE WHERE Z_PK = \(imageID)
+            ) WHERE Z_PK = 104;
+            INSERT INTO ZPATHLOCATION (Z_PK, Z_ENT, ZRELATIVEPATH, ZISRELATIVE)
+                VALUES (201, 38, '\(root.appendingPathComponent("Trash").path)', 0);
+            UPDATE ZCOLLECTION SET ZFOLDERLOCATION = 201 WHERE Z_PK = 101;
             INSERT INTO ZIMAGEINCOLLECTION (Z_ENT, ZCOLLECTION, ZIMAGE) VALUES
                 (47, 100, \(imageID)), (47, 102, \(imageID)), (47, 103, \(imageID)), (47, 104, \(imageID));
             INSERT INTO ZVARIANTINCOLLECTION (Z_ENT, ZCOLLECTION, ZVARIANT)

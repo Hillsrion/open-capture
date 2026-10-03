@@ -218,7 +218,9 @@ public class DatabaseWriter {
                 bindValue(imageProperties[key], to: statement, at: Int32(offset + 9))
             }
             try executeDone(statement, code: 5)
-            return Int(sqlite3_last_insert_rowid(database))
+            let imageID = sqlite3_last_insert_rowid(database)
+            try synchronizePhysicalFolderLinks(imageID: imageID, path: finalPath)
+            return Int(imageID)
         }
     }
     
@@ -233,6 +235,10 @@ public class DatabaseWriter {
         let folder = relative
             ? (path as NSString).deletingLastPathComponent
             : URL(fileURLWithPath: path).standardizedFileURL.deletingLastPathComponent().path
+        return try folderPathLocationID(folder: folder, relative: relative)
+    }
+
+    private func folderPathLocationID(folder: String, relative: Bool) throws -> Int64 {
         let storedFolder = folder.isEmpty ? "." : folder
         let lookup = try prepare("""
             SELECT Z_PK FROM ZPATHLOCATION WHERE ZRELATIVEPATH = ?
@@ -292,10 +298,115 @@ public class DatabaseWriter {
                 throw NSError(domain: "DataCore", code: 7,
                               userInfo: [NSLocalizedDescriptionKey: "Image not found in the open document."])
             }
-            // TODO(original parity): synchronize physical FolderCollection links for regular
-            // relocations; C1's path-location/scanner machinery maintains those independently.
+            try synchronizePhysicalFolderLinks(imageID: try imageRowID(uuid: uuid), path: path)
             // TODO(original parity): relocate genuine settings-sidecar paths using C1's
             // proprietary directory layout rather than substituting the original's path.
+        }
+    }
+
+    private func documentFolderURL() throws -> URL? {
+        guard let name = sqlite3_db_filename(try requireDatabase(), "main") else { return nil }
+        let path = String(cString: name)
+        guard !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path).deletingLastPathComponent().standardizedFileURL
+    }
+
+    private func folderURL(forImagePath path: String) throws -> URL? {
+        if (path as NSString).isAbsolutePath {
+            return URL(fileURLWithPath: path).deletingLastPathComponent().standardizedFileURL
+        }
+        return try documentFolderURL()?.appendingPathComponent(path)
+            .deletingLastPathComponent().standardizedFileURL
+    }
+
+    private func pathLocations(reader: DatabaseReader) throws -> [Int: URL] {
+        let root = try documentFolderURL()
+        return Dictionary(uniqueKeysWithValues: try reader.fetchPathLocationRows().compactMap { row in
+            guard let id = row["Z_PK"] as? Int,
+                  let url = PathLocationResolver.resolve(row, documentFolder: root) else { return nil }
+            return (id, url)
+        })
+    }
+
+    /// FolderCollectionSync compares the immediate parent of each image path, not descendants.
+    /// Update the persisted links alongside the path so reopening cannot resurrect stale folders.
+    private func synchronizePhysicalFolderLinks(imageID: Int64, path: String) throws {
+        guard !(try tableColumns("ZIMAGEINCOLLECTION")).isEmpty,
+              let destination = try folderURL(forImagePath: path) else { return }
+        let reader = DatabaseReader(database: try requireDatabase())
+        let locations = try pathLocations(reader: reader)
+        let folders = try reader.fetchCollectionRows().compactMap { row -> (Int64, URL)? in
+            guard [3, 4, 8, 36].contains(row["Z_ENT"] as? Int ?? -1),
+                  let id = row["Z_PK"] as? Int,
+                  let locationID = row["ZFOLDERLOCATION"] as? Int,
+                  let url = locations[locationID] else { return nil }
+            return (Int64(id), url)
+        }
+        let hasVariantLinks = !(try tableColumns("ZVARIANTINCOLLECTION")).isEmpty
+        for (collectionID, url) in folders {
+            if url == destination {
+                try insertPhysicalFolderLink(imageID: imageID, collectionID: collectionID)
+            } else {
+                let remove = try prepare(
+                    "DELETE FROM ZIMAGEINCOLLECTION WHERE ZIMAGE = ? AND ZCOLLECTION = ?;", code: 31
+                )
+                defer { sqlite3_finalize(remove) }
+                sqlite3_bind_int64(remove, 1, imageID)
+                sqlite3_bind_int64(remove, 2, collectionID)
+                try executeDone(remove, code: 31)
+                if hasVariantLinks {
+                    let variants = try prepare("""
+                        DELETE FROM ZVARIANTINCOLLECTION WHERE ZCOLLECTION = ?
+                        AND ZVARIANT IN (SELECT Z_PK FROM ZVARIANT WHERE ZIMAGE = ?);
+                        """, code: 31)
+                    defer { sqlite3_finalize(variants) }
+                    sqlite3_bind_int64(variants, 1, collectionID)
+                    sqlite3_bind_int64(variants, 2, imageID)
+                    try executeDone(variants, code: 31)
+                }
+            }
+        }
+        // TODO(original parity): implement C1's FolderCollectionSync watcher/jobs for external
+        // filesystem changes and unmanaged images; these links cover known persisted images.
+    }
+
+    private func insertPhysicalFolderLink(imageID: Int64, collectionID: Int64) throws {
+        let insert = try prepare("""
+            INSERT INTO ZIMAGEINCOLLECTION (Z_ENT, ZCOLLECTION, ZIMAGE)
+            SELECT 47, ?, ? WHERE NOT EXISTS (
+                SELECT 1 FROM ZIMAGEINCOLLECTION WHERE ZCOLLECTION = ? AND ZIMAGE = ?
+            );
+            """, code: 31)
+        defer { sqlite3_finalize(insert) }
+        sqlite3_bind_int64(insert, 1, collectionID)
+        sqlite3_bind_int64(insert, 2, imageID)
+        sqlite3_bind_int64(insert, 3, collectionID)
+        sqlite3_bind_int64(insert, 4, imageID)
+        try executeDone(insert, code: 31)
+    }
+
+    private func populatePhysicalFolder(collectionID: Int64, path: String) throws {
+        guard !(try tableColumns("ZIMAGEINCOLLECTION")).isEmpty else { return }
+        let reader = DatabaseReader(database: try requireDatabase())
+        let locations = try pathLocations(reader: reader)
+        guard let destination = PathLocationResolver.resolve(
+            ["ZRELATIVEPATH": path, "ZISRELATIVE": (path as NSString).isAbsolutePath ? 0 : 1],
+            documentFolder: try documentFolderURL()
+        ) else { return }
+        for image in try reader.fetchImageRows() {
+            guard let imageID = image["Z_PK"] as? Int else { continue }
+            let folder: URL?
+            if let id = image["ZIMAGELOCATION"] as? Int, let location = locations[id] {
+                folder = location
+            } else if let legacyPath = image["ZSIDECARPATH"] as? String,
+                      (legacyPath as NSString).lastPathComponent == (image["ZIMAGEFILENAME"] as? String) {
+                folder = try folderURL(forImagePath: legacyPath)
+            } else {
+                folder = nil
+            }
+            if folder == destination {
+                try insertPhysicalFolderLink(imageID: Int64(imageID), collectionID: collectionID)
+            }
         }
     }
 
@@ -1220,13 +1331,9 @@ public class DatabaseWriter {
     /// Stores a Session Favorite as C1's FolderCollection -> PathLocation link.
     public func createFolderFavorite(uuid: String, name: String, path: String) throws -> Int64 {
         try performTransaction {
-            let location = try prepare(
-                "INSERT INTO ZPATHLOCATION (ZRELATIVEPATH, ZISRELATIVE) VALUES (?, 0);", code: 27
+            let locationID = try folderPathLocationID(
+                folder: path, relative: !(path as NSString).isAbsolutePath
             )
-            defer { sqlite3_finalize(location) }
-            bindText(path, to: location, at: 1)
-            try executeDone(location, code: 27)
-            let locationID = sqlite3_last_insert_rowid(try requireDatabase())
             let collectionID = try createUserCollection(
                 uuid: uuid, name: name, entity: 3, parentRowID: nil, criteriaXML: nil
             )
@@ -1237,6 +1344,7 @@ public class DatabaseWriter {
             sqlite3_bind_int64(update, 1, locationID)
             sqlite3_bind_int64(update, 2, collectionID)
             try executeDone(update, code: 27)
+            try populatePhysicalFolder(collectionID: collectionID, path: path)
             return collectionID
         }
     }
