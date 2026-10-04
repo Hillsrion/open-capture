@@ -102,6 +102,12 @@ be safely produced. A raw database backup is not a scoped catalog export.
   matching, explicit errors for missing required masks or unproven layouts.
   This identifies source files; `CatalogExportAssets` now maps resolved inventories
   to the final package and `CatalogExportPackage` performs physical copies.
+- `CatalogExportProfiles`: exact named session/catalog LCC and custom ICC lookup,
+  native settings-folder priority, bundle/heritage/EMBEDDED ICC classification,
+  distinct stored keys versus display filenames, and uppercase SHA-1 registration
+  hashing. Every nonempty graph reference requires matching, caller-resolved native
+  getter values at the frozen layer revision; adjacent-prefix files never certify
+  a profile identity. Raw SQL decoding and destination key rebinding remain unproved.
 - `CatalogExportPathPlanner`: native UTC `YYYY/MM/dd/<counter>` paths (native
   locale/calendar week-year rules, not ISO-calendar assumptions); managed batch
   starts at counter 0, references independently increment the counter before
@@ -157,7 +163,7 @@ be safely produced. A raw database backup is not a scoped catalog export.
   graph. Remap legacy reconstruction sidecar paths. Verify native folder
   collection materialization and virtual collection/root-role behavior against
   the original import pipeline before exposing the database writer in the UI.
-- Automatic catalog ICC/session named-LCC resolution and native SQL profile
+- Automatic native SQL-to-profile decoding, destination key rebinding and
   string decoding/SidecarManager hash registration; EIP and transient-storage
   branches. Explicit profile destinations are supported but adjacent-prefix
   filenames are never assumed to be catalog profile identities. Prove later

@@ -201,6 +201,57 @@ final class CatalogExportAuxiliariesTests: XCTestCase {
         }
     }
 
+    func testNamedCatalogICCUsesExactFullNamesAndPreservesExtensionCase() throws {
+        let original = try write("shot.CR3")
+        let package = root.appendingPathComponent("source.cocatalog")
+        try write("source.cocatalog/Adjustments/ICC/Color.v2.ICC")
+        try write("source.cocatalog/Adjustments/ICC/Other.icm")
+        try write("source.cocatalog/Adjustments/ICC/Unreferenced.icc")
+        let result = try Aux.inventory(originalURL: original,
+            source: .catalog(.init(containingFolderURL: package, sidecarPath: nil)), options: .iccs,
+            referencedCatalogICCNames: ["Color.v2.ICC", "Other.icm", "Color.v2.ICC"])
+        XCTAssertEqual(paths(result), ["Adjustments/ICC/Color.v2.ICC", "Adjustments/ICC/Other.icm"])
+        XCTAssertEqual(result.files.count, 2)
+        XCTAssertTrue(result.files.allSatisfy { $0.kind == .icc && $0.rootURL == package })
+    }
+
+    func testNamedCatalogICCIsRequiredAndCannotBeDisabled() throws {
+        let original = try write("shot.CR3")
+        let package = root.appendingPathComponent("source.cocatalog")
+        let source = Aux.Source.catalog(.init(containingFolderURL: package, sidecarPath: nil))
+        XCTAssertThrowsError(try Aux.inventory(originalURL: original, source: source, options: .iccs,
+            referencedCatalogICCNames: ["Missing.icc"])) { error in
+            XCTAssertEqual(error as? Aux.InventoryError,
+                .missingReferencedICC(package.appendingPathComponent("Adjustments/ICC/Missing.icc")))
+        }
+        XCTAssertThrowsError(try Aux.inventory(originalURL: original, source: source, options: [],
+            referencedCatalogICCNames: ["Color.icc"])) { error in
+            XCTAssertEqual(error as? Aux.InventoryError, .disabledRequiredAuxiliary(.icc))
+        }
+        XCTAssertThrowsError(try Aux.inventory(originalURL: original, source: .session(), options: .iccs,
+            referencedCatalogICCNames: ["Color.icc"]))
+    }
+
+    func testNamedCatalogICCRejectsTraversalUnknownExtensionsAndSymlinks() throws {
+        let original = try write("shot.CR3")
+        let package = root.appendingPathComponent("source.cocatalog")
+        let source = Aux.Source.catalog(.init(containingFolderURL: package, sidecarPath: nil))
+        for name in ["", ".", "..", "/Color.icc", "../Color.icc", "a/Color.icm", "Color.icc\0",
+                     "Color", "Color.txt"] {
+            XCTAssertThrowsError(try Aux.inventory(originalURL: original, source: source, options: .iccs,
+                referencedCatalogICCNames: [name]))
+        }
+        let target = try write("outside.icc")
+        let folder = package.appendingPathComponent("Adjustments/ICC")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let link = folder.appendingPathComponent("Color.icc")
+        try fm.createSymbolicLink(at: link, withDestinationURL: target)
+        XCTAssertThrowsError(try Aux.inventory(originalURL: original, source: source, options: .iccs,
+            referencedCatalogICCNames: ["Color.icc"])) { error in
+            XCTAssertEqual(error as? Aux.InventoryError, .unsafeFile(link))
+        }
+    }
+
     func testUnknownCatalogStateAndPackageShapesFailClosed() throws {
         let original = try write("shot.CR3")
         let package = root.appendingPathComponent("source.cocatalog")

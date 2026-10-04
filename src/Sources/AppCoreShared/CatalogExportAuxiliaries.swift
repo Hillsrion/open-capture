@@ -70,6 +70,7 @@ public enum CatalogExportAuxiliaries {
         case unsafeFile(URL)
         case missingRequiredMask(URL)
         case missingReferencedLCC(URL)
+        case missingReferencedICC(URL)
         case disabledRequiredAuxiliary(Kind)
     }
 
@@ -86,8 +87,8 @@ public enum CatalogExportAuxiliaries {
     /// The default supplies the concrete native first settings-folder name. Explicit nil/empty
     /// reproduces the helper's empty-folder selection; its session-document mask branch is
     /// rejected rather than silently yielding no mask. Native temporary storage is caller-resolved.
-    /// TODO: variant-referenced catalog ICC profiles need the separate resolver at 0xd2728;
-    /// .iccs here covers only the proven _auxilliaries... adjacent-prefix enumeration.
+    /// `referencedCatalogICCNames` are exact full filenames (icc/icm), resolved from
+    /// native profile references, NOT adjacent-prefix guesses (0xd2728).
     public static func inventory(
         originalURL: URL,
         source: Source,
@@ -95,6 +96,7 @@ public enum CatalogExportAuxiliaries {
         options: Options = .nativeDefault,
         requiresMask: Bool = false,
         referencedCatalogLCCNames: [String] = [],
+        referencedCatalogICCNames: [String] = [],
         fileManager: FileManager = .default
     ) throws -> Inventory {
         let original = try absoluteFileURL(originalURL)
@@ -139,10 +141,16 @@ public enum CatalogExportAuxiliaries {
         guard referencedCatalogLCCNames.isEmpty || options.contains(.lccs) else {
             throw InventoryError.disabledRequiredAuxiliary(.lcc)
         }
+        guard referencedCatalogICCNames.isEmpty || options.contains(.iccs) else {
+            throw InventoryError.disabledRequiredAuxiliary(.icc)
+        }
         guard catalog != nil || referencedCatalogLCCNames.isEmpty else {
             // TODO: reconstruct 0xd2108 lccProfilePathForImagePath:profileName:assumesExistence:
             // priority/fallback behavior before accepting named session profile references.
             throw InventoryError.unsupportedLayout("Named LCC references require catalog context")
+        }
+        guard catalog != nil || referencedCatalogICCNames.isEmpty else {
+            throw InventoryError.unsupportedLayout("Named ICC references require catalog context")
         }
 
         var files: [File] = []
@@ -154,6 +162,7 @@ public enum CatalogExportAuxiliaries {
             guard exists else {
                 if required {
                     if kind == .localAdjustmentMask { throw InventoryError.missingRequiredMask(url) }
+                    if kind == .icc { throw InventoryError.missingReferencedICC(url) }
                     throw InventoryError.missingReferencedLCC(url)
                 }
                 return
@@ -179,7 +188,7 @@ public enum CatalogExportAuxiliaries {
         var catalogRoot: URL?
         var sidecar: String?
         if let catalog, options.contains(.masks) || options.contains(.proxies)
-            || !referencedCatalogLCCNames.isEmpty {
+            || !referencedCatalogLCCNames.isEmpty || !referencedCatalogICCNames.isEmpty {
             let root = try absoluteFileURL(catalog.containingFolderURL)
             catalogRoot = root
             if let rootAttributes = try attributes(root, fileManager),
@@ -252,6 +261,14 @@ public enum CatalogExportAuxiliaries {
             for name in referencedCatalogLCCNames {
                 try validateRelativePath(name, singleComponent: true)
                 try add(.lcc, root: root, path: "Adjustments/LCC/\(name).lcc", required: true)
+            }
+            for name in referencedCatalogICCNames {
+                try validateRelativePath(name, singleComponent: true)
+                guard ["icc", "icm"].contains((name as NSString).pathExtension.lowercased()),
+                      !(name as NSString).deletingPathExtension.isEmpty else {
+                    throw InventoryError.invalidPath(name)
+                }
+                try add(.icc, root: root, path: "Adjustments/ICC/\(name)", required: true)
             }
         }
         files.sort { ($0.kind.rawValue, $0.sourceURL.path) < ($1.kind.rawValue, $1.sourceURL.path) }
