@@ -27,6 +27,8 @@ public enum CatalogExportDatabase {
         public let collectionIDs: [Int: Int]
         public let imageUUIDs: [Int: String]
         public let variantUUIDs: [Int: String]
+        /// Source local-layer row identity -> cloned destination mask UUID.
+        public let maskUUIDs: [Int: UUID]
     }
 
     /// `source` must be the immutable snapshot used to resolve `graph`.
@@ -34,7 +36,8 @@ public enum CatalogExportDatabase {
     /// Originals must already have their FINAL package paths, not temporary staging paths.
     public static func transfer(
         from source: OpaquePointer, graph: CatalogExportGraph, into destination: OpaquePointer,
-        catalogDatabaseURL: URL, originals: [Int: OriginalLocation], date: Date = Date()
+        catalogDatabaseURL: URL, originals: [Int: OriginalLocation], date: Date = Date(),
+        maskBindings: CatalogExportMaskBindings? = nil
     ) throws -> Transfer {
         guard source != destination, sqlite3_db_readonly(source, "main") == 1,
               sqlite3_get_autocommit(destination) != 0,
@@ -159,6 +162,20 @@ public enum CatalogExportDatabase {
             throw failure("The retouching graph must come from this same source snapshot.")
         }
         let metadataRows = try input.selectedRows("ZVARIANTMETADATA", IDs: metadataIDs.keys)
+        if let maskBindings {
+            var sourceMaskIDs: [Int: UUID] = [:]
+            for row in layerRows {
+                let value = row["ZMASKUUID"] ?? .null
+                if value == .null || value == .text("") { continue }
+                guard let text = value.string, let id = try CatalogExportMaskBindings.uuid(text) else {
+                    throw CatalogExportMaskBindings.BindingError.invalidReference
+                }
+                sourceMaskIDs[try identity(row)] = id
+            }
+            // Validate against raw snapshot values, not the reader's lossy UTF-8 view.
+            // Wrong/stale/incomplete bindings fail before destination schema is created.
+            try maskBindings.validate(sourceMaskIDs: sourceMaskIDs)
+        }
         var keywordRows: [CatalogExportKeywordLibrary.Record] = []
         if names.contains("ZKEYWORD") {
             let columns = Set(try input.rows("PRAGMA table_info(ZKEYWORD);").compactMap { $0["name"]?.string })
@@ -260,6 +277,7 @@ public enum CatalogExportDatabase {
             row["Z_PK"] = .integer(Int64(layerIDs[id]!))
             try remap(&row, columns: ["ZVARIANT"], through: variantIDs)
             try remap(&row, columns: ["ZMETADATA"], through: metadataIDs)
+            if let maskID = maskBindings?.replacements[id] { row["ZMASKUUID"] = .text(maskID.uuidString) }
             try output.insert(row, into: "ZVARIANTLAYER")
         }
         for var row in metadataRows {
@@ -368,7 +386,7 @@ public enum CatalogExportDatabase {
         return Transfer(documentUUID: documentUUID, imageIDs: imageIDs, variantIDs: variantIDs,
             layerIDs: layerIDs, retouchingLayerIDs: retouchingLayerIDs,
             metadataIDs: metadataIDs, collectionIDs: collectionIDs,
-            imageUUIDs: imageUUIDs, variantUUIDs: variantUUIDs)
+            imageUUIDs: imageUUIDs, variantUUIDs: variantUUIDs, maskUUIDs: maskBindings?.replacements ?? [:])
     }
 
     private static func map(_ rows: [[String: Any]]) throws -> [Int: Int] {

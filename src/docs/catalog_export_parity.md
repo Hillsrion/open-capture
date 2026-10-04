@@ -54,6 +54,11 @@ be safely produced. A raw database backup is not a scoped catalog export.
   `cloneWithOptions:1` (`0x266350`). ImageProcessing `LocalAdjustmentMask`
   (`0x41ac`) regenerates the mask UUID and compound-submask userdata identities.
   Generic byte copying proves the immediate file operation, NOT native mask import.
+- The retouch branch is different: clipboard `0x266648` calls
+  `containerByApplyingRetouchingLayersList:masks:` (`0x112250`). It clones the
+  variant dictionary/list, but inserts each source retouch mask under its EXISTING
+  `uuid` (`0x1123ac` to `0x1123c8`), with no cloneWithOptions call. Do not regenerate
+  every archive UUID indiscriminately when implementing local-layer mask cloning.
 - Native new-document keyword cache derives from imported effective metadata,
   not the source's unassigned dictionary. DataCore `GetAllKeywordsFromVariants`
   (`0x49444`) uses its exact layer-effective SQL query, comma splitting, the first
@@ -112,6 +117,13 @@ be safely produced. A raw database backup is not a scoped catalog export.
   requires the owning image's `.comask` asset, even without local adjustment masks.
   Populated historical face layouts fail until migrated. This preserves SQL/assets;
   it does not implement face rendering or native fresh-mask cloning in the loader.
+- `CatalogExportMaskBindings`: explicit per-local-layer UUID replacements, including
+  distinct clones when layers within/across variants share a source mask. Exact
+  coverage, unique fresh destination IDs, supported ENT23 ownership and canonical
+  UUID references are validated; retouch source UUIDs are reserved and unchanged.
+  The raw SQL writer checks the same frozen source revision before creating schema,
+  rewrites only local `ZMASKUUID` slots and exposes the replacements in its result.
+  This binding boundary alone does not certify that a cloned mask file was written.
 - `NativeMaskArchive`: structural parsing and exact round-trip of the proven
   little-endian version-3 XCon mask pack; fresh UUID userdata for both masks and
   compound submasks, preserving raster/metadata/unknown chunk bytes and padding.
