@@ -60,6 +60,14 @@ be safely produced. A raw database backup is not a scoped catalog export.
   `||` suffix boundary, then byte-sorted unique paths. Native AddKeyword validates
   pipe-delimited components and ignores invalid paths; save (`0x1754d0`) rebuilds
   the nested-set `ZKEYWORD` table from that cache.
+- Mask serialization: AppCoreShared `saveMasks:toPath:` (`0x4d5e8`) calls
+  `dataToSaveForMasks:recompress:errorCode:` (`0x4dde8`) and `IC_MaskSave64`
+  (`0x4e0b8` call). ImageCore `IC_MaskSave64` (`0x11d8868`) delegates to
+  `CDrawBufManager::saveDrawBuf` (`0x126cdf8`) and recursive `writeDrawBufList`
+  (`0x126df9c`). `SetUserBlock` (`0x1257000`) stores UUIDs in type-0 `Info`,
+  separately from type-1 `Name` metadata. ImageProcessing clone option 1
+  (`0x41ac`/`0x4234`) creates fresh parent/submask IDs and recompiles composites
+  (`0x44c0`); the container-only codec does not perform that recompilation.
 
 ## Implemented Foundation
 
@@ -104,6 +112,14 @@ be safely produced. A raw database backup is not a scoped catalog export.
   requires the owning image's `.comask` asset, even without local adjustment masks.
   Populated historical face layouts fail until migrated. This preserves SQL/assets;
   it does not implement face rendering or native fresh-mask cloning in the loader.
+- `NativeMaskArchive`: structural parsing and exact round-trip of the proven
+  little-endian version-3 XCon mask pack; fresh UUID userdata for both masks and
+  compound submasks, preserving raster/metadata/unknown chunk bytes and padding.
+  Truncation, invalid counts/indices/UUIDs, references, duplicate IDs and unsupported
+  formats fail closed. Its golden is an original-engine-generated XCon container,
+  not a full IC_MaskSave64 raster/render fixture. Whole-archive UUID mapping is not
+  yet wired into per-layer importer cloning or SQL; shared-mask references can
+  require distinct destination clones rather than a single source-to-target map.
 - `CatalogExportAuxiliaries`: proven session/catalog settings, mask, XMP,
   proxy/focus-mask and profile inventory, exact full-filename and ZSIDECARPATH
   matching, explicit errors for missing required masks or unproven layouts.
@@ -178,8 +194,9 @@ be safely produced. A raw database backup is not a scoped catalog export.
   string decoding/SidecarManager hash registration; EIP and transient-storage
   branches. Explicit profile destinations are supported but adjacent-prefix
   filenames are never assumed to be catalog profile identities. Prove later
-  .comask serialization and native fresh mask/compound-submask UUID cloning,
-  with matching SQL rebinding and original-engine reload. Current opaque copying
+  .comask raster serialization and per-layer native fresh mask/compound-submask
+  cloning beyond the proven XCon subset, with matching SQL rebinding and
+  original-engine mask reload/render. Current opaque copying
   deliberately preserves source mask IDs and is NOT native clone semantics.
   Verify whether native
   import removes the redundant copied session `.cos` beside managed originals.

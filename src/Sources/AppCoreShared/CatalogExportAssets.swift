@@ -102,8 +102,10 @@ public enum CatalogExportAssets {
                     // managed and referenced images. Preserve ZMASKUUID and opaque bytes.
                     // TODO(original parity): applyLayerByLayer clones masks with options=1
                     // (0x266350), creating fresh mask AND compound-submask UUIDs. This opaque
-                    // copy policy is NOT that native import branch. Implement the .comask codec
-                    // and consistent SQL/archive rebinding; never regenerate SQL UUIDs alone.
+                    // copy policy is NOT that native import branch. NativeMaskArchive supports
+                    // a proven version-3 XCon subset; finish per-layer cloning and consistent
+                    // SQL/archive rebinding, including shared masks, before using it here.
+                    // Never regenerate SQL UUIDs alone.
                     path = "Adjustments/LAM/\(sidecar).comask"
                 case .proxy:
                     path = "Cache/Previews/\(sidecar).cop"
