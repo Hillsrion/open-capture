@@ -46,6 +46,16 @@ public enum CatalogExportAssets {
                 profiledImages.formUnion(images)
             }
         }
+        for face in graph.retouchingLayers {
+            guard let owner = face["ZVARIANT"] as? Int, let image = variantImages[owner] else {
+                throw CatalogExportFileIO.failure("A transferred retouching layer has no scoped source image.")
+            }
+            // The modern separate face table has one UUID per retouch effect, including
+            // left/right iris/sclera. Include future mask UUID columns conservatively too.
+            if face.contains(where: { $0.key.hasSuffix("MASKUUID") && nonempty($0.value) }) {
+                maskedImages.insert(image)
+            }
+        }
         guard profiledImages.isSubset(of: profilesVerifiedForImages) else {
             throw CatalogExportFileIO.failure("Native LCC/ICC references must be resolved before exporting their adjustments.")
         }

@@ -83,6 +83,51 @@ final class CatalogExportGraphTests: XCTestCase {
         XCTAssertEqual(ids(graph.images), [1])
     }
 
+    func testModernRetouchFacesFollowAllScopedImageVariantsWithoutUnrelatedFaces() throws {
+        try createRetouchingLayers()
+        let graph = try read(.collection(3))
+        XCTAssertEqual(ids(graph.retouchingLayers), [80, 81, 82])
+        XCTAssertEqual(Set(graph.retouchingLayers.compactMap { $0["ZVARIANT"] as? Int }), [1, 4])
+        XCTAssertEqual(graph.retouchingLayers.first?["ZFACE"] as? String, "opaque-face")
+        XCTAssertEqual(graph.retouchingLayers.first?["ZBLEMISHREMOVALMASKUUID"] as? String, "face-mask")
+        XCTAssertEqual(graph.retouchingLayers.first?["ZOPAQUE"] as? Data, Data([0, 255]))
+        XCTAssertNil(graph.retouchingLayers[1]["ZFACE"])
+        XCTAssertTrue(try read(.collection(4)).retouchingLayers.isEmpty)
+    }
+
+    func testMissingOriginalAlsoExcludesSeparateRetouchFaces() throws {
+        try createRetouchingLayers()
+        try FileManager.default.removeItem(at: root.appendingPathComponent("Capture/frame.nef"))
+        let graph = try read(.collection(3))
+        XCTAssertTrue(graph.retouchingLayers.isEmpty)
+        XCTAssertEqual(graph.missingOriginals.count, 1)
+    }
+
+    func testRetouchFacesWithMissingOrNullVariantOwnerCannotBeSilentlyDropped() throws {
+        try createRetouchingLayers()
+        for value in ["999", "NULL", "0"] {
+            try execute("UPDATE ZRETOUCHINGLAYER SET ZVARIANT=\(value) WHERE Z_PK=80;")
+            XCTAssertThrowsError(try read(.collection(3)))
+        }
+    }
+
+    func testPopulatedHistoricalRetouchLayoutRequiresMigrationRatherThanModernInterpretation() throws {
+        try execute("CREATE TABLE ZRETOUCHINGLAYER (Z_PK INTEGER PRIMARY KEY,ZVARIANT INTEGER,ZMASKUUID TEXT,ZPERSONINDEX INTEGER);")
+        XCTAssertTrue(try read(.collection(3)).retouchingLayers.isEmpty)
+        try execute("INSERT INTO ZRETOUCHINGLAYER VALUES (80,1,'old-mask',0);")
+        XCTAssertThrowsError(try read(.collection(3)))
+    }
+
+    private func createRetouchingLayers() throws {
+        try execute("""
+            CREATE TABLE ZRETOUCHINGLAYER (Z_PK INTEGER PRIMARY KEY,ZVARIANT INTEGER,ZFACE TEXT,
+              ZBLEMISHREMOVALMASKUUID TEXT,ZOPAQUE BLOB);
+            INSERT INTO ZRETOUCHINGLAYER VALUES (80,1,'opaque-face','face-mask',X'00FF'),
+              (81,1,NULL,NULL,X''),(82,4,'second-variant-face','other-mask',NULL),
+              (83,2,'outside-face','outside-mask',X'FEED');
+            """)
+    }
+
     func testFolderSubfoldersArePathScopedWithoutSiblingPrefixLeakOrParentRows() throws {
         let exact = try read(.folder(root.appendingPathComponent("Capture")), subfolders: false)
         XCTAssertEqual(ids(exact.images), [1])

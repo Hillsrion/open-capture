@@ -248,6 +248,56 @@ final class CatalogExportPackageTests: XCTestCase {
         XCTAssertEqual(try export().transfer.layerIDs.count, 2)
     }
 
+    func testRetouchOnlyMasksAreRequiredEvenWithoutAnyLocalLayerMask() throws {
+        try createRetouchOnlyFace()
+        XCTAssertThrowsError(try export(options: []))
+        XCTAssertFalse(fm.fileExists(atPath: target.path))
+        try assertNoWorkspace()
+        try fm.removeItem(at: mask)
+        XCTAssertThrowsError(try export())
+        XCTAssertFalse(fm.fileExists(atPath: target.path))
+        try assertNoWorkspace()
+    }
+
+    func testRetouchOnlyMaskAndSeparateFaceRowsSurviveManagedAndReferencedPackages() throws {
+        try createRetouchOnlyFace()
+        for copy in [true, false] {
+            let result = try export(includeOriginals: copy)
+            XCTAssertEqual(result.transfer.retouchingLayerIDs, [50: 1])
+            let sidecar = copy ? "2026/10/04/0/shot.nef" : "2026/10/04/1/shot.nef"
+            XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("Adjustments/LAM/\(sidecar).comask")), maskBytes)
+            let reopened = try open(result.databaseURL, readonly: true)
+            let graph = try CatalogExportGraph.read(reader: DatabaseReader(database: reopened),
+                sourceDatabaseURL: result.databaseURL, scope: .folder(copy ? target.appendingPathComponent("Originals") : original.deletingLastPathComponent()),
+                includeSubfolders: true, includeReferencedOriginals: false)
+            sqlite3_close(reopened)
+            XCTAssertEqual(graph.retouchingLayers.count, 1)
+            XCTAssertEqual(graph.retouchingLayers.first?["ZVARIANT"] as? Int, result.transfer.variantIDs[100])
+            XCTAssertEqual(graph.retouchingLayers.first?["ZEYEBRIGHTLEFTIRISMASKUUID"] as? String, "retouch-eye-mask")
+            XCTAssertEqual(try Data(contentsOf: mask), maskBytes)
+            try fm.removeItem(at: target)
+        }
+    }
+
+    func testRetouchWithoutMaskReferencesDoesNotRequireOrInventAMaskFile() throws {
+        try createRetouchOnlyFace()
+        try execute("UPDATE ZRETOUCHINGLAYER SET ZEYEBRIGHTLEFTIRISMASKUUID=NULL;")
+        try fm.removeItem(at: mask)
+        let result = try export()
+        XCTAssertEqual(result.copiedFileCount, 1)
+        XCTAssertEqual(result.transfer.retouchingLayerIDs.count, 1)
+    }
+
+    private func createRetouchOnlyFace() throws {
+        try execute("""
+            UPDATE ZVARIANTLAYER SET ZMASKUUID=NULL;
+            CREATE TABLE ZRETOUCHINGLAYER (Z_PK INTEGER PRIMARY KEY,ZVARIANT INTEGER NOT NULL,ZFACE TEXT,
+              ZBLEMISHREMOVALMASKUUID TEXT,ZEYEBRIGHTLEFTIRISMASKUUID TEXT,ZOPACITY FLOAT,
+              FOREIGN KEY(ZVARIANT) REFERENCES ZVARIANT(Z_PK));
+            INSERT INTO ZRETOUCHINGLAYER VALUES (50,100,'native-face',NULL,'retouch-eye-mask',0.5);
+            """)
+    }
+
     func testCancellationInsideLargeOriginalCopyCleansPartialFile() throws {
         try write(Data(repeating: 7, count: 4 * 1024 * 1024), to: original)
         var checks = 0
@@ -340,7 +390,7 @@ final class CatalogExportPackageTests: XCTestCase {
             var inventories: [Int: CatalogExportAuxiliaries.Inventory] = [:]
             for image in graph.originals {
                 inventories[image.imageRowID] = try CatalogExportAuxiliaries.inventory(originalURL: image.sourceURL, source: .session(),
-                    options: options, requiresMask: true)
+                    options: options, requiresMask: false)
             }
             return try transform(CatalogExportAssets.plan(graph: graph, originals: locations, inventories: inventories,
                 profileDestinations: profileDestinations, profilesVerifiedForImages: profilesVerified))

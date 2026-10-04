@@ -22,6 +22,7 @@ public enum CatalogExportDatabase {
         public let imageIDs: [Int: Int]
         public let variantIDs: [Int: Int]
         public let layerIDs: [Int: Int]
+        public let retouchingLayerIDs: [Int: Int]
         public let metadataIDs: [Int: Int]
         public let collectionIDs: [Int: Int]
         public let imageUUIDs: [Int: String]
@@ -53,7 +54,7 @@ public enum CatalogExportDatabase {
         // Document/UI state is deliberately NOT transplanted into the new document.
         let handled = required.union(["ZENTITIES", "ZVERSIONINFO", "ZIMAGEINCOLLECTION", "ZVARIANTINCOLLECTION",
             "ZIMAGEINCOLLECTIONPROPERTIES", "ZMETADATA", "ZSIDECAR", "ZKEYWORD", "ZDOCUMENTSETTING",
-            "ZPROCESSHISTORY", "ZSELECTEDVARIANTS", "ZCOMPAREVARIANTS", "ZCAPTUREPILOT", "ZENABLEDOUTPUTRECIPE"])
+            "ZPROCESSHISTORY", "ZSELECTEDVARIANTS", "ZCOMPAREVARIANTS", "ZCAPTUREPILOT", "ZENABLEDOUTPUTRECIPE", "ZRETOUCHINGLAYER"])
         for name in names.subtracting(handled) {
             // TODO(original parity): migrate historical populated relation tables first.
             // Native migration 802 drops ZVARIANTLAYERLOCALADJUSTMENTLINK and resolves
@@ -66,6 +67,7 @@ public enum CatalogExportDatabase {
         let imageIDs = try map(graph.images)
         let variantIDs = try map(graph.variants)
         let layerIDs = try map(graph.layers)
+        let retouchingLayerIDs = try map(graph.retouchingLayers)
         let metadataIDs = try map(graph.metadata)
         guard Set(originals.keys) == Set(imageIDs.keys) else { throw failure("Every exported original needs exactly one final location.") }
         var collectionIDs: [Int: Int] = [:]
@@ -151,6 +153,11 @@ public enum CatalogExportDatabase {
         let imageRows = try input.selectedRows("ZIMAGE", IDs: imageIDs.keys)
         let variantRows = try input.selectedRows("ZVARIANT", IDs: variantIDs.keys)
         let layerRows = try input.selectedRows("ZVARIANTLAYER", IDs: layerIDs.keys)
+        let retouchingRows = names.contains("ZRETOUCHINGLAYER")
+            ? try input.selectedRows("ZRETOUCHINGLAYER", IDs: retouchingLayerIDs.keys) : []
+        guard retouchingRows.count == retouchingLayerIDs.count else {
+            throw failure("The retouching graph must come from this same source snapshot.")
+        }
         let metadataRows = try input.selectedRows("ZVARIANTMETADATA", IDs: metadataIDs.keys)
         var keywordRows: [CatalogExportKeywordLibrary.Record] = []
         if names.contains("ZKEYWORD") {
@@ -261,6 +268,19 @@ public enum CatalogExportDatabase {
             try remap(&row, columns: ["ZLAYER"], through: layerIDs)
             try output.insert(row, into: "ZVARIANTMETADATA")
         }
+        for var row in retouchingRows {
+            let id = try identity(row)
+            guard let owner = row["ZVARIANT"]?.integer, owner > 0, variantIDs[Int(owner)] != nil else {
+                throw failure("A retouching layer has no scoped variant owner.")
+            }
+            row["Z_PK"] = .integer(Int64(retouchingLayerIDs[id]!))
+            try remap(&row, columns: ["ZVARIANT"], through: variantIDs)
+            // MOVariant 0xcffb4 saves faces with their variant owner. Keep all native
+            // face/crop/amount/opacity fields and unknown payloads without parsing them.
+            // TODO: clone all retouch masks consistently with .comask serialization;
+            // preserving UUIDs/bytes here is a lossless transfer, not native mask cloning.
+            try output.insert(row, into: "ZRETOUCHINGLAYER")
+        }
         for keyword in keywordRows {
             // KeywordTreeFromPath 0x74e04 initializes isExcluded=false; native RowsFromTree
             // 0x6ee60 XORs that flag to persist ZISEXPORTABLE=true. Roots have NULL parents.
@@ -346,7 +366,8 @@ public enum CatalogExportDatabase {
         try output.execute("COMMIT;")
         committed = true
         return Transfer(documentUUID: documentUUID, imageIDs: imageIDs, variantIDs: variantIDs,
-            layerIDs: layerIDs, metadataIDs: metadataIDs, collectionIDs: collectionIDs,
+            layerIDs: layerIDs, retouchingLayerIDs: retouchingLayerIDs,
+            metadataIDs: metadataIDs, collectionIDs: collectionIDs,
             imageUUIDs: imageUUIDs, variantUUIDs: variantUUIDs)
     }
 

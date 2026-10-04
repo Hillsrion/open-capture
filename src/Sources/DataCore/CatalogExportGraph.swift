@@ -22,12 +22,30 @@ public struct CatalogExportGraph {
     public let images: [[String: Any]]
     public let variants: [[String: Any]]
     public let layers: [[String: Any]]
+    public let retouchingLayers: [[String: Any]]
     public let metadata: [[String: Any]]
     public let locations: [[String: Any]]
     public let imageMembership: [[String: Any]]
     public let variantMembership: [[String: Any]]
     public let originals: [Original]
     public let missingOriginals: [URL]
+
+    init(collections: [[String: Any]], images: [[String: Any]], variants: [[String: Any]],
+         layers: [[String: Any]], retouchingLayers: [[String: Any]] = [], metadata: [[String: Any]],
+         locations: [[String: Any]], imageMembership: [[String: Any]], variantMembership: [[String: Any]],
+         originals: [Original], missingOriginals: [URL]) {
+        self.collections = collections
+        self.images = images
+        self.variants = variants
+        self.layers = layers
+        self.retouchingLayers = retouchingLayers
+        self.metadata = metadata
+        self.locations = locations
+        self.imageMembership = imageMembership
+        self.variantMembership = variantMembership
+        self.originals = originals
+        self.missingOriginals = missingOriginals
+    }
 
     public static func read(
         reader: DatabaseReader, sourceDatabaseURL: URL, scope: Scope,
@@ -39,6 +57,7 @@ public struct CatalogExportGraph {
         let allImages = try reader.fetchImageRows()
         let allVariants = try reader.fetchVariantRows()
         let allLayers = try reader.fetchVariantLayerRows()
+        let allRetouchingLayers = try reader.fetchCatalogRetouchingLayerRows()
         let allMetadata = try reader.fetchVariantMetadataRows()
         let allLocations = try reader.fetchPathLocationRows()
         let imageLinks = try reader.fetchImageCollectionRows()
@@ -47,6 +66,7 @@ public struct CatalogExportGraph {
         let imageByID = try index(allImages, entity: "image")
         let variantByID = try index(allVariants, entity: "variant")
         let layerByID = try index(allLayers, entity: "layer")
+        _ = try index(allRetouchingLayers, entity: "retouching layer")
         let metadataByID = try index(allMetadata, entity: "metadata")
         let locationByID = try index(allLocations, entity: "location")
 
@@ -170,6 +190,14 @@ public struct CatalogExportGraph {
         // the source image's variant count, then applies each source at 0x21f478-0x21f61c.
         let variants = allVariants.filter { imageIDs.contains($0["ZIMAGE"] as? Int ?? -1) }
         let variantIDs = Set(variants.compactMap { $0["Z_PK"] as? Int })
+        // Native MOVariant loader 0xbe2c8: SELECT ... FROM zretouchinglayer WHERE
+        // zvariant=?. Transfer every face belonging to ALL of an image's variants.
+        for row in allRetouchingLayers {
+            guard let owner = row["ZVARIANT"] as? Int, owner > 0, variantByID[owner] != nil else {
+                throw failure("A retouching layer refers to a missing variant.")
+            }
+        }
+        let retouchingLayers = allRetouchingLayers.filter { variantIDs.contains($0["ZVARIANT"] as? Int ?? -1) }
         var layerIDs = Set(allLayers.filter { variantIDs.contains($0["ZVARIANT"] as? Int ?? -1) }
             .compactMap { $0["Z_PK"] as? Int })
         for variant in variants {
@@ -197,12 +225,13 @@ public struct CatalogExportGraph {
         let collections = allCollections.filter { collectionIDs.contains($0["Z_PK"] as? Int ?? -1) }
         let locationIDs = Set((images.compactMap { $0["ZIMAGELOCATION"] as? Int })
             + collections.compactMap { $0["ZFOLDERLOCATION"] as? Int })
-        // TODO(original parity): complete native keyword/local-layer junction closure and
-        // copy mask/LCC assets before publication. CatalogExportDatabase now remaps the core
-        // graph, collection properties and known LCC sidecar records, rejecting unsupported
-        // populated tables. This reader's rows alone are NOT a publishable catalogue.
+        // TODO(original parity): migrate historical relations, bind resolved profiles and
+        // consistently clone mask/archive UUIDs before exposing native import semantics.
+        // Scoped keywords already regenerate in the writer; modern local ownership has no
+        // junction (migration 802). This reader alone is NOT a publishable catalogue.
         return CatalogExportGraph(
             collections: collections, images: images, variants: variants, layers: layers,
+            retouchingLayers: retouchingLayers,
             metadata: allMetadata.filter { metadataIDs.contains($0["Z_PK"] as? Int ?? -1) },
             locations: allLocations.filter { locationIDs.contains($0["Z_PK"] as? Int ?? -1) },
             imageMembership: imageLinks.filter { collectionIDs.contains($0["ZCOLLECTION"] as? Int ?? -1)

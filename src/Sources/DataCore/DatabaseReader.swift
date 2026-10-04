@@ -174,6 +174,22 @@ public class DatabaseReader {
         try fetchRowsIfTableExists("ZVARIANTINCOLLECTION")
     }
 
+    /// Modern face-retouch rows are separate from ZVARIANTLAYER. Kept final/internal
+    /// so export inspection does not add a dynamically dispatched reader API.
+    final func fetchCatalogRetouchingLayerRows() throws -> [[String: Any]] {
+        let rows = try fetchRowsIfTableExists("ZRETOUCHINGLAYER")
+        guard !rows.isEmpty else { return [] }
+        let columns = Set(try fetchRows(query: "PRAGMA table_info(ZRETOUCHINGLAYER);")
+            .compactMap { $0["name"] as? String })
+        guard Set(["Z_PK", "ZVARIANT", "ZFACE", "ZBLEMISHREMOVALMASKUUID"]).isSubset(of: columns) else {
+            // TODO(original parity): migrate historical ZFACERECT/ZFACESCALE and
+            // ZMASKUUID/ZPERSONINDEX layouts before interpreting them as modern faces.
+            throw NSError(domain: "DataCore", code: 24, userInfo: [NSLocalizedDescriptionKey:
+                "Historical retouching layers require native schema migration before catalog export."])
+        }
+        return rows
+    }
+
     private func fetchRowsIfTableExists(_ table: String) throws -> [[String: Any]] {
         guard !((try fetchRows(query: "SELECT name FROM sqlite_master WHERE type = 'table' AND name = '\(table)';")).isEmpty) else {
             return []

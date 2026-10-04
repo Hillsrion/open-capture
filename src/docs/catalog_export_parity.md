@@ -97,6 +97,13 @@ be safely produced. A raw database backup is not a scoped catalog export.
   require migration rather than guessing their relations.
   Schema and data roll back together on failure. Unknown native columns, indexes
   and triggers survive; triggers are installed after row transfer.
+- Modern `ZRETOUCHINGLAYER` faces are scoped through `ZVARIANT`, with fresh row
+  IDs and remapped owners for every exported image variant. Face/crop strings,
+  effect strengths, opacity, eye/skin/blemish mask UUIDs, NULLs and unknown binary
+  fields transfer without reinterpretation. Any nonempty `*MASKUUID` field also
+  requires the owning image's `.comask` asset, even without local adjustment masks.
+  Populated historical face layouts fail until migrated. This preserves SQL/assets;
+  it does not implement face rendering or native fresh-mask cloning in the loader.
 - `CatalogExportAuxiliaries`: proven session/catalog settings, mask, XMP,
   proxy/focus-mask and profile inventory, exact full-filename and ZSIDECARPATH
   matching, explicit errors for missing required masks or unproven layouts.

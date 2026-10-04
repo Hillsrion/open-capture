@@ -120,6 +120,51 @@ final class CatalogExportDatabaseTests: XCTestCase {
         XCTAssertEqual(try scalar(destination, "SELECT ZMASKUUID FROM ZVARIANTLAYER WHERE Z_PK=\(result.layerIDs[204]!);"), "opaque-native-mask")
     }
 
+    func testSeparateRetouchFacesTransferAllVariantsWithRemappedOwnersAndExactPayloads() throws {
+        try execute(source, """
+            CREATE TABLE ZRETOUCHINGLAYER (Z_PK INTEGER PRIMARY KEY,Z_ENT INTEGER,ZVARIANT INTEGER NOT NULL,
+              ZFACE TEXT,ZBLEMISHREMOVALMASKUUID TEXT,ZBLEMISHREMOVALMASKCROP TEXT,
+              ZBLEMISHREMOVALAMOUNT FLOAT,ZOPACITY FLOAT,ZSKINEVENINGMASKUUID TEXT,
+              ZEYEBRIGHTLEFTIRISMASKUUID TEXT,ZEYEBRIGHTRIGHTSCLERAMASKUUID TEXT,
+              ZINCLUDENECKINBLEMISHREMOVAL BOOLEAN,ZOPAQUE BLOB,ZOPAQUETEXT TEXT,
+              FOREIGN KEY(ZVARIANT) REFERENCES ZVARIANT(Z_PK));
+            INSERT INTO ZRETOUCHINGLAYER VALUES (50,NULL,100,CAST(X'FF0061' AS TEXT),'blemish','{{1,2},{3,4}}',
+              0.6,0.35,'skin','left-iris','right-sclera',1,X'00FF',CAST(X'FE0062' AS TEXT)),
+              (60,NULL,101,NULL,NULL,NULL,NULL,0.7,NULL,NULL,NULL,NULL,X'',NULL),
+              (70,NULL,900,'outside','outside-mask',NULL,1,1,NULL,NULL,NULL,0,X'FEED','outside');
+            """)
+        let before = try scalar(source, "SELECT group_concat(ZVARIANT) FROM ZRETOUCHINGLAYER ORDER BY Z_PK;")
+        let result = try transfer()
+        XCTAssertEqual(result.retouchingLayerIDs, [50: 1, 60: 2])
+        XCTAssertEqual(try scalar(destination, "SELECT COUNT(*) FROM ZRETOUCHINGLAYER;"), "2")
+        XCTAssertEqual(try scalar(destination, "SELECT ZVARIANT FROM ZRETOUCHINGLAYER WHERE Z_PK=1;"), "1")
+        XCTAssertEqual(try scalar(destination, "SELECT ZVARIANT FROM ZRETOUCHINGLAYER WHERE Z_PK=2;"), "2")
+        XCTAssertEqual(try scalar(destination, "SELECT hex(ZFACE) FROM ZRETOUCHINGLAYER WHERE Z_PK=1;"), "FF0061")
+        XCTAssertEqual(try scalar(destination, "SELECT hex(ZOPAQUETEXT) FROM ZRETOUCHINGLAYER WHERE Z_PK=1;"), "FE0062")
+        XCTAssertEqual(try scalar(destination, "SELECT hex(ZOPAQUE) FROM ZRETOUCHINGLAYER WHERE Z_PK=1;"), "00FF")
+        XCTAssertEqual(try scalar(destination, "SELECT typeof(ZOPAQUE) FROM ZRETOUCHINGLAYER WHERE Z_PK=2;"), "blob")
+        XCTAssertEqual(try scalar(destination, "SELECT length(ZOPAQUE) FROM ZRETOUCHINGLAYER WHERE Z_PK=2;"), "0")
+        XCTAssertEqual(try scalar(destination, "SELECT typeof(ZFACE) FROM ZRETOUCHINGLAYER WHERE Z_PK=2;"), "null")
+        XCTAssertEqual(try scalar(destination, "SELECT ZBLEMISHREMOVALMASKCROP FROM ZRETOUCHINGLAYER WHERE Z_PK=1;"), "{{1,2},{3,4}}")
+        XCTAssertEqual(try scalar(destination, "SELECT ZOPACITY FROM ZRETOUCHINGLAYER WHERE Z_PK=1;"), "0.35")
+        XCTAssertEqual(try scalar(destination, "SELECT ZSKINEVENINGMASKUUID FROM ZRETOUCHINGLAYER WHERE Z_PK=1;"), "skin")
+        XCTAssertEqual(try scalar(destination, "SELECT ZEYEBRIGHTRIGHTSCLERAMASKUUID FROM ZRETOUCHINGLAYER WHERE Z_PK=1;"), "right-sclera")
+        XCTAssertEqual(try scalar(destination, "SELECT group_concat(ZFACE) FROM ZRETOUCHINGLAYER WHERE ZFACE='outside';"), nil)
+        XCTAssertNil(try scalar(destination, "PRAGMA foreign_key_check;"))
+        XCTAssertEqual(try scalar(source, "SELECT group_concat(ZVARIANT) FROM ZRETOUCHINGLAYER ORDER BY Z_PK;"), before)
+        try execute(source, "UPDATE ZRETOUCHINGLAYER SET ZOPACITY=0.9 WHERE Z_PK=50;")
+        XCTAssertEqual(try scalar(destination, "SELECT ZOPACITY FROM ZRETOUCHINGLAYER WHERE Z_PK=1;"), "0.35")
+    }
+
+    func testRetouchOnlyOutsideScopeDoesNotBlockOrLeakIntoFreshCatalog() throws {
+        try execute(source, """
+            CREATE TABLE ZRETOUCHINGLAYER (Z_PK INTEGER PRIMARY KEY,ZVARIANT INTEGER,ZFACE TEXT,ZBLEMISHREMOVALMASKUUID TEXT);
+            INSERT INTO ZRETOUCHINGLAYER VALUES (70,900,'outside','outside-mask');
+            """)
+        XCTAssertTrue(try transfer().retouchingLayerIDs.isEmpty)
+        XCTAssertEqual(try scalar(destination, "SELECT COUNT(*) FROM ZRETOUCHINGLAYER;"), "0")
+    }
+
     func testCollectionTransferHasNewRootAndCopiesOnlyNativeCatalogProperties() throws {
         let result = try transfer()
         let rows = try DatabaseReader(database: destination).fetchCollectionRows()
