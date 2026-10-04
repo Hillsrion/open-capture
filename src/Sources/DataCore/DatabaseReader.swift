@@ -151,6 +151,10 @@ public class DatabaseReader {
         try fetchRows(query: "SELECT * FROM ZVARIANTLAYER ORDER BY ZVARIANT, ZINDEX, Z_PK;")
     }
 
+    public func fetchVariantMetadataRows() throws -> [[String: Any]] {
+        try fetchRows(query: "SELECT * FROM ZVARIANTMETADATA ORDER BY Z_PK;")
+    }
+
     public func fetchPathLocationRows() throws -> [[String: Any]] {
         guard !((try fetchRows(query: "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ZPATHLOCATION';")).isEmpty) else {
             return []
@@ -212,11 +216,15 @@ public class DatabaseReader {
                 values[name] = sqlite3_column_double(statement, index)
             case SQLITE_TEXT:
                 if let value = sqlite3_column_text(statement, index) {
-                    values[name] = String(cString: value)
+                    values[name] = String(decoding: UnsafeBufferPointer(start: value,
+                        count: Int(sqlite3_column_bytes(statement, index))), as: UTF8.self)
                 }
             case SQLITE_BLOB:
-                if let bytes = sqlite3_column_blob(statement, index) {
-                    values[name] = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, index)))
+                let count = Int(sqlite3_column_bytes(statement, index))
+                if count == 0 {
+                    values[name] = Data()
+                } else if let bytes = sqlite3_column_blob(statement, index) {
+                    values[name] = Data(bytes: bytes, count: count)
                 }
             default:
                 break
