@@ -228,6 +228,58 @@ final class CatalogExportPackageTests: XCTestCase {
         XCTAssertEqual(result.copiedFileCount, 2)
     }
 
+    func testResolvedExactProfilesKeepSQLReferencesAndCopiedCatalogNamesConsistent() throws {
+        let lens = CatalogExportProfiles.LCC(storedKey: "Native Lens", displayName: "Native Lens")
+        let color = CatalogExportProfiles.ICC(storedKey: "Native Color.icm", profileFilename: "Native Color.icm",
+                                             profileExtension: "icm", isAppBundleProfile: false)
+        let lcc = mask.deletingLastPathComponent().appendingPathComponent("shot.nef.Native Lens.lcc")
+        let icc = mask.deletingLastPathComponent().appendingPathComponent("shot.nef.Native Color.icm")
+        try write(Data([8, 7, 6]), to: lcc)
+        try write(Data([9, 8, 7]), to: icc)
+        try execute("UPDATE ZVARIANTLAYER SET ZMASKUUID=NULL; UPDATE ZVARIANTLAYER SET ZLENSLCC='Native Lens',ZICCPROFILE='Native Color.icm' WHERE Z_PK=200;")
+        let sourceBytes = try Data(contentsOf: sourceURL)
+        let result = try exportResolvedProfiles(lens: lens, color: color)
+        XCTAssertEqual(result.copiedFileCount, 3)
+        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("Adjustments/LCC/Native Lens.lcc")), Data([8, 7, 6]))
+        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("Adjustments/ICC/Native Color.icm")), Data([9, 8, 7]))
+        let reopened = try open(result.databaseURL, readonly: true)
+        let layer = try XCTUnwrap(try DatabaseReader(database: reopened).fetchVariantLayerRows()
+            .first { ($0["Z_PK"] as? Int) == result.transfer.layerIDs[200] })
+        sqlite3_close(reopened)
+        XCTAssertEqual(layer["ZLENSLCC"] as? String, lens.storedKey)
+        XCTAssertEqual(layer["ZICCPROFILE"] as? String, color.storedKey)
+        XCTAssertEqual(try Data(contentsOf: sourceURL), sourceBytes)
+        XCTAssertEqual(try Data(contentsOf: lcc), Data([8, 7, 6]))
+    }
+
+    func testProfileDestinationRenameRequiresRebindingAndDoesNotPublishPartialPackage() throws {
+        try execute("UPDATE ZVARIANTLAYER SET ZMASKUUID=NULL; UPDATE ZVARIANTLAYER SET ZLENSLCC='stored-lens' WHERE Z_PK=200;")
+        let sourceBytes = try Data(contentsOf: sourceURL)
+        let lens = CatalogExportProfiles.LCC(storedKey: "stored-lens", displayName: "Different Destination")
+        XCTAssertThrowsError(try exportResolvedProfiles(lens: lens)) { error in
+            XCTAssertEqual(error as? CatalogExportProfiles.ResolutionError,
+                           .requiresDestinationRebinding(layer: 200, key: "ZLENSLCC"))
+        }
+        XCTAssertFalse(fm.fileExists(atPath: target.path))
+        XCTAssertEqual(try Data(contentsOf: sourceURL), sourceBytes)
+        try assertNoWorkspace()
+    }
+
+    private func exportResolvedProfiles(lens: CatalogExportProfiles.LCC,
+                                        color: CatalogExportProfiles.ICC? = nil) throws -> CatalogExportPackage.Result {
+        try CatalogExportPackage.export(from: source!, sourceDatabaseURL: sourceURL, scope: .collection(7), to: target) { _, graph, finalURL in
+            let locations = try CatalogExportPathPlanner.plan(originals: Dictionary(uniqueKeysWithValues:
+                graph.originals.map { ($0.imageRowID, .init(sourceURL: $0.sourceURL, shouldCopy: $0.shouldCopy)) }),
+                finalPackageURL: finalURL, date: Date(timeIntervalSince1970: 1_700_000_000))
+            let profiles = try CatalogExportProfiles.resolve(graph: graph,
+                sources: [11: .session(captureOneFolderURL: self.original.deletingLastPathComponent().appendingPathComponent("CaptureOne"),
+                                      settingsFoldersByPriority: ["Settings1674"], assumesExistence: true)],
+                nativeKeysByLayer: [200: .init(lcc: lens, icc: color)])
+            return try CatalogExportAssets.plan(graph: graph, originals: locations, inventories: profiles.inventories,
+                profileDestinations: profiles.profileDestinations, profilesVerifiedForImages: profiles.profilesVerifiedForImages)
+        }
+    }
+
     func testExplicitNativeProfileNamesAreCopiedWithoutGuessingAdjacentPrefixNames() throws {
         let lcc = mask.deletingLastPathComponent().appendingPathComponent("shot.nef-camera.lcc")
         let icc = mask.deletingLastPathComponent().appendingPathComponent("shot.nef-camera.icm")
@@ -235,12 +287,29 @@ final class CatalogExportPackageTests: XCTestCase {
         try write(Data([9, 8, 7]), to: icc)
         try execute("UPDATE ZVARIANTLAYER SET ZLENSLCC='native-lcc',ZICCPROFILE='native-icc' WHERE Z_PK=200;")
         XCTAssertThrowsError(try export(options: [.masks, .lccs, .iccs], profilesVerified: [11]))
+        // Source resolution alone cannot certify differently named destination files.
+        XCTAssertThrowsError(try export(options: [.masks, .lccs, .iccs],
+            profileDestinations: [lcc: "Adjustments/LCC/Native Display Name.lcc", icc: "Adjustments/ICC/Native Profile.icm"],
+            profilesVerified: [11]))
+        XCTAssertFalse(fm.fileExists(atPath: target.path))
+        try assertNoWorkspace()
+        try execute("UPDATE ZVARIANTLAYER SET ZLENSLCC='Native Display Name',ZICCPROFILE='Native Profile.icm' WHERE Z_PK=200;")
         let result = try export(options: [.masks, .lccs, .iccs],
             profileDestinations: [lcc: "Adjustments/LCC/Native Display Name.lcc", icc: "Adjustments/ICC/Native Profile.icm"],
             profilesVerified: [11])
         XCTAssertEqual(result.copiedFileCount, 4)
         XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("Adjustments/LCC/Native Display Name.lcc")), Data([8, 7, 6]))
         XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("Adjustments/ICC/Native Profile.icm")), Data([9, 8, 7]))
+    }
+
+    func testICCOnlyDestinationMismatchCannotPublishThroughManualCertification() throws {
+        let icc = mask.deletingLastPathComponent().appendingPathComponent("shot.nef-camera.icm")
+        try write(Data([9, 8, 7]), to: icc)
+        try execute("UPDATE ZVARIANTLAYER SET ZICCPROFILE='stored-profile.icm' WHERE Z_PK=200;")
+        XCTAssertThrowsError(try export(options: [.masks, .iccs],
+            profileDestinations: [icc: "Adjustments/ICC/Different Name.icm"], profilesVerified: [11]))
+        XCTAssertFalse(fm.fileExists(atPath: target.path))
+        try assertNoWorkspace()
     }
 
     func testInternalLayerWithoutBackPointerUsesItsVariantForwardReference() throws {

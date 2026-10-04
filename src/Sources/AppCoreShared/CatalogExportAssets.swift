@@ -35,6 +35,8 @@ public enum CatalogExportAssets {
         }
         var maskedImages = Set<Int>()
         var profiledImages = Set<Int>()
+        var lccKeysByImage: [Int: Set<String>] = [:]
+        var iccKeysByImage: [Int: Set<String>] = [:]
         for layer in graph.layers {
             var images = internalLayerImages[layer["Z_PK"] as? Int ?? -1] ?? []
             if let variant = layer["ZVARIANT"] as? Int, let image = variantImages[variant] { images.insert(image) }
@@ -44,6 +46,10 @@ public enum CatalogExportAssets {
             if nonempty(layer["ZMASKUUID"]) { maskedImages.formUnion(images) }
             if ["ZLENSLCC", "ZLENSLCCBITMAPHASH", "ZICCPROFILE"].contains(where: { nonempty(layer[$0]) }) {
                 profiledImages.formUnion(images)
+            }
+            for image in images {
+                if let key = layer["ZLENSLCC"] as? String, !key.isEmpty { lccKeysByImage[image, default: []].insert(key) }
+                if let key = layer["ZICCPROFILE"] as? String, !key.isEmpty { iccKeysByImage[image, default: []].insert(key) }
             }
         }
         for face in graph.retouchingLayers {
@@ -75,6 +81,18 @@ public enum CatalogExportAssets {
             let masks = inventory.files.filter { $0.kind == .localAdjustmentMask }
             guard masks.count <= 1, !maskedImages.contains(original.imageRowID) || masks.count == 1 else {
                 throw CatalogExportFileIO.failure("A transferred mask requires its original's native .comask file.")
+            }
+            let lccPaths = Set(inventory.files.filter { $0.kind == .lcc }.map { profileDestinations[$0.sourceURL] ?? $0.relativePath })
+            let iccPaths = Set(inventory.files.filter { $0.kind == .icc }.map { profileDestinations[$0.sourceURL] ?? $0.relativePath })
+            guard (lccKeysByImage[original.imageRowID] ?? []).allSatisfy({ lccPaths.contains("Adjustments/LCC/\($0).lcc") }) else {
+                throw CatalogExportFileIO.failure("A copied LCC filename must match its persisted key until native destination rebinding is implemented.")
+            }
+            // An ICC-only built-in graph has no custom files to copy and is certified by
+            // its native resolver. If custom files ARE copied, raw SQL keys must resolve
+            // to them. TODO: carry per-layer built-in certification for mixed custom/bundle
+            // ICC graphs; do not guess that an unmatched key is bundled from its filename.
+            guard iccPaths.isEmpty || (iccKeysByImage[original.imageRowID] ?? []).allSatisfy({ iccPaths.contains("Adjustments/ICC/\($0)") }) else {
+                throw CatalogExportFileIO.failure("Copied ICC filenames must match persisted keys; unresolved custom/bundle mixtures require native rebinding.")
             }
             for file in inventory.files {
                 let path: String?

@@ -115,6 +115,10 @@ be safely produced. A raw database backup is not a scoped catalog export.
   hashing. Every nonempty graph reference requires matching, caller-resolved native
   getter values at the frozen layer revision; adjacent-prefix files never certify
   a profile identity. Raw SQL decoding and destination key rebinding remain unproved.
+  Graph resolution rejects renamed destination profiles until rebinding exists;
+  the asset planner also verifies copied filenames against persisted keys, including
+  explicit caller-certified plans. Mixed custom/bundle ICC graphs fail closed when
+  custom copies cannot account for all keys; per-layer bundle certification is pending.
 - `CatalogExportPathPlanner`: native UTC `YYYY/MM/dd/<counter>` paths (native
   locale/calendar week-year rules, not ISO-calendar assumptions); managed batch
   starts at counter 0, references independently increment the counter before

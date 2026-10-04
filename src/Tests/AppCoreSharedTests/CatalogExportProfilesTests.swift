@@ -179,6 +179,9 @@ final class CatalogExportProfilesTests: XCTestCase {
     }
 
     func testGraphRequiresExactFrozenNativeKeysForAllTransferredLayers() throws {
+        let lens = Profiles.LCC(storedKey: self.lens.storedKey, displayName: self.lens.storedKey)
+        let color = Profiles.ICC(storedKey: self.color.storedKey, profileFilename: self.color.storedKey,
+                                 profileExtension: "icm", isAppBundleProfile: false)
         try write("Source.cocatalog/Adjustments/LCC/persisted-lcc-key.lcc")
         try write("Source.cocatalog/Adjustments/ICC/persisted-icc-key.icm")
         let layers: [[String: Any]] = [
@@ -198,7 +201,7 @@ final class CatalogExportProfilesTests: XCTestCase {
         let plan = try CatalogExportAssets.plan(graph: graph, originals: locations, inventories: result.inventories,
             profileDestinations: result.profileDestinations, profilesVerifiedForImages: result.profilesVerifiedForImages)
         XCTAssertEqual(Set(plan.auxiliaries.map(\.relativePath)),
-                       ["Adjustments/LCC/Lens.v2 Calibration.lcc", "Adjustments/ICC/Custom Color.v2.ICM"])
+                       ["Adjustments/LCC/persisted-lcc-key.lcc", "Adjustments/ICC/persisted-icc-key.icm"])
         XCTAssertThrowsError(try CatalogExportAssets.plan(graph: graph, originals: locations, inventories: result.inventories,
             profileDestinations: result.profileDestinations))
         XCTAssertThrowsError(try Profiles.resolve(graph: graph, sources: [1: catalog])) { error in
@@ -212,6 +215,21 @@ final class CatalogExportProfilesTests: XCTestCase {
         XCTAssertThrowsError(try Profiles.resolve(graph: graph, sources: [1: catalog], nativeKeysByLayer: mismatched)) { error in
             XCTAssertEqual(error as? Profiles.ResolutionError, .mismatchedLayerKey(layer: 20, key: "ZLENSLCC"))
         }
+    }
+
+    func testSourceGetterResolutionDoesNotCertifyRenamedDestinationWithoutSQLRebinding() throws {
+        let lccGraph = graph(layers: [["Z_PK": 20, "ZLENSLCC": lens.storedKey], ["Z_PK": 21]])
+        XCTAssertThrowsError(try Profiles.resolve(graph: lccGraph, sources: [1: catalog],
+            nativeKeysByLayer: [20: .init(lcc: lens)])) { error in
+            XCTAssertEqual(error as? Profiles.ResolutionError, .requiresDestinationRebinding(layer: 20, key: "ZLENSLCC"))
+        }
+        let iccGraph = graph(layers: [["Z_PK": 20, "ZICCPROFILE": color.storedKey], ["Z_PK": 21]])
+        XCTAssertThrowsError(try Profiles.resolve(graph: iccGraph, sources: [1: catalog],
+            nativeKeysByLayer: [20: .init(icc: color)])) { error in
+            XCTAssertEqual(error as? Profiles.ResolutionError, .requiresDestinationRebinding(layer: 20, key: "ZICCPROFILE"))
+        }
+        // Filesystem-only resolveNamed still exposes the proven native destination names.
+        // It is not the complete-graph certification used to publish a raw SQL transfer.
     }
 
     func testUnknownRawShapesAndBitmapHashesRemainExplicitlyUnsupported() throws {

@@ -76,6 +76,7 @@ public enum CatalogExportProfiles {
         case unknownICCClassification(String)
         case unresolvedLayerKey(layer: Int, key: String)
         case mismatchedLayerKey(layer: Int, key: String)
+        case requiresDestinationRebinding(layer: Int, key: String)
         case invalidGraph(String)
         case conflictingDestination(String)
     }
@@ -226,6 +227,16 @@ public enum CatalogExportProfiles {
             let keys = nativeKeysByLayer[id]
             try match(row["ZLENSLCC"], storedKey: keys?.lcc?.storedKey, layer: id, key: "ZLENSLCC")
             try match(row["ZICCPROFILE"], storedKey: keys?.icc?.storedKey, layer: id, key: "ZICCPROFILE")
+            // The raw SQL writer preserves stored keys. Native import registers the
+            // destination profile after copying under its display/profile filename.
+            // TODO: reconstruct that SidecarManager/ModelCore rebinding. A proven source
+            // getter is NOT permission to publish SQL pointing at a differently named file.
+            if let lcc = keys?.lcc, lcc.storedKey != lcc.displayName {
+                throw ResolutionError.requiresDestinationRebinding(layer: id, key: "ZLENSLCC")
+            }
+            if let icc = keys?.icc, icc.isAppBundleProfile == false, icc.storedKey != icc.profileFilename {
+                throw ResolutionError.requiresDestinationRebinding(layer: id, key: "ZICCPROFILE")
+            }
             for image in images {
                 if let lcc = keys?.lcc { lccs[image, default: []].append(lcc) }
                 if let icc = keys?.icc { iccs[image, default: []].append(icc) }
