@@ -83,11 +83,44 @@ be safely produced. A raw database backup is not a scoped catalog export.
 - `CatalogExportAuxiliaries`: proven session/catalog settings, mask, XMP,
   proxy/focus-mask and profile inventory, exact full-filename and ZSIDECARPATH
   matching, explicit errors for missing required masks or unproven layouts.
-  This identifies source files; it is NOT yet the asset copier.
+  This identifies source files; `CatalogExportAssets` now maps resolved inventories
+  to the final package and `CatalogExportPackage` performs physical copies.
+- `CatalogExportPathPlanner`: native UTC `YYYY/MM/dd/<counter>` paths (native
+  locale/calendar week-year rules, not ISO-calendar assumptions); managed batch
+  starts at counter 0, references independently increment the counter before
+  keeping the original filename. RAW collisions append ` N` to the unchanged
+  stem, with an extension only when present. Conservative case/Unicode aliases
+  are reserved; unproved reference/orphan-cache collisions fail without deleting
+  source files. Main `0x10137398c`, framework `0x1a7ff0`, `0x1d71a8`, `0x144df8`.
+- `CatalogExportAssets`: scoped inventories must match every original. Required
+  masks cannot disappear, and nonempty layer LCC/ICC references require an explicit
+  native resolver certification (built-in ICC profiles need no physical copy).
+  Final masks use `Adjustments/LAM/<sidecarPath>.comask`, proxies use
+  `Cache/Previews/<sidecarPath>.cop`, and focus masks retain the native nested
+  `<sidecarPath>/<final original filename>.cof` layout. Copied session `.cos`
+  settings remain adjacent to managed originals in `CaptureOne/Settings1674`;
+  referenced originals/settings/XMP are never modified. Catalog adjustments
+  themselves live in the transferred SQL rows.
+- `CatalogExportPackage`: real backend integration keeps one immutable SQL
+  snapshot while resolving assets, copies originals/auxiliaries into a private
+  sibling package, transfers the scoped database, reopens its complete image
+  graph, checks source-file identity again and publishes by exclusive atomic
+  rename. Interrupted copying, invalid paths, vanished/changed files, conflicting
+  names, SQL failure or an intervening destination leave no exposed partial
+  catalog. An existing catalog/symlink is never replaced. Cleanup is bound to the
+  original destination directory and owned workspace inode, not a replacement
+  path. Files are independent copies including bytes, permissions, dates, xattrs
+  and ACLs; cancellation is checked within large-file copy loops.
 - Integration tests reopen both managed/referenced target databases through the
   application's image loader and compare every adjustment/metadata payload from
   the native session fixture. These validate SQL transfer, not native rendering
   of external mask assets or opening in the proprietary original application.
+- Package integration tests cover copied/referenced same-name originals,
+  native collision names and distinct masks, full settings/cache/XMP mapping,
+  explicit profile names, opaque mask bytes, extended file metadata, cancellation
+  during a multi-megabyte original, source replacement, protected existing targets,
+  destination-parent replacement and source immutability after a SQL failure.
+  These do NOT certify proprietary mask reload/render across fresh variant UUIDs.
 
 ## Still Required Before Enabling The UI
 
@@ -98,14 +131,17 @@ be safely produced. A raw database backup is not a scoped catalog export.
   transfer; remap legacy reconstruction sidecar paths. Verify native folder
   collection materialization and virtual collection/root-role behavior against
   the original import pipeline before exposing the database writer in the UI.
-- Copy inventoried native assets into the target catalog's proven layout.
-  Resolve remaining catalog ICC/session named-LCC, EIP and transient-storage
-  branches. Allocate date/counter original paths with collision-safe filenames;
-  the database writer rejects conflicting paths and mismatched copy/reference
-  or managed sidecar plans, but does not itself copy any physical assets.
+- Automatic catalog ICC/session named-LCC resolution and native SQL profile
+  string decoding/SidecarManager hash registration; EIP and transient-storage
+  branches. Explicit profile destinations are supported but adjacent-prefix
+  filenames are never assumed to be catalog profile identities. Prove later
+  import/saveMasks behavior and original-engine mask reload after fresh variant
+  UUIDs; raw filesystem copying alone proves neither. Verify whether native
+  import removes the redundant copied session `.cos` beside managed originals.
 - Native save-panel bindings, progress/cancellation and missing-image feedback.
-  Stage the new package privately, verify integrity/reopenability, then publish;
-  retain/restore an existing target on any replacement failure.
-- Integration tests reopening a scoped exported `.cocatalogdb`, verifying copied
-  assets, referenced paths, collection hierarchy, all opaque adjustment fields,
-  interrupted transfers and unchanged active source document/connection.
+  The backend exposes file progress/cancellation and missing-image results; the
+  UI is not yet wired. Implement native overwrite approval/`.backup` restoration
+  without weakening current exclusive publication, and crash/power-loss recovery.
+- Full native-engine validation (actual RAW rendering, external masks/profiles,
+  supported relation-table closure) beyond the current SQL/package integration
+  tests, plus UI-level unchanged Browser/document selection during export.

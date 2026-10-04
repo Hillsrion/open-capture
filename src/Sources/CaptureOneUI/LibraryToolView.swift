@@ -604,9 +604,9 @@ struct CollectionNodeView: View {
                         Button("New Project inside") { addChild(type: 3, name: "New Project") }
                         Divider()
                     }
-                    // TODO(original parity): CatalogExportGraph scopes persisted membership/settings;
-                    // wire native filteredImages and showCatalogExportSheet: only after the transfer
-                    // writer remaps the complete graph and copies mask/LCC auxiliaries atomically.
+                    // TODO(original parity): CatalogExportPackage now stages SQL and resolved assets.
+                    // Before showCatalogExportSheet:, wire native filteredImages, complete native
+                    // keyword/local-layer joins and automatic LCC/ICC resolution; validate mask reload.
                     // Never substitute the Browser selection or the rendered-image exporter.
                     Button("Export as Catalog...") { }.disabled(true)
                     Divider()
@@ -744,8 +744,8 @@ struct SystemFolderNodeView: View {
                     FolderImportMenu(folderURL: URL(fileURLWithPath: node.path)).disabled(session.readOnly)
                     // TODO(original parity): showCatalogExportSheet: copies this collection's
                     // original/variant graph into a new catalog, not the image-rendering exporter.
-                    // CatalogExportGraph handles folder/subfolder scope; still synchronize source
-                    // folders, transfer the complete graph/assets, then publish the catalog package.
+                    // CatalogExportPackage handles private copying/publication; still synchronize
+                    // source folders, finish native relation/profile closure and wire the save sheet.
                     Button("Export as Catalog...") { }.disabled(true)
                     Divider()
                     let url = URL(fileURLWithPath: node.path)
