@@ -71,7 +71,7 @@ let package = Package(
         ),
         .testTarget(
             name: "AppCoreSharedTests",
-            dependencies: ["AppCoreShared", "CaptureOneUI"],
+            dependencies: ["AppCoreShared", "CaptureOneUI", "DataCore", "ImageCore"],
             path: "Tests/AppCoreSharedTests"
         ),
         .testTarget(
@@ -81,12 +81,12 @@ let package = Package(
         ),
         .testTarget(
             name: "ImageCoreTests",
-            dependencies: ["ImageCore"],
+            dependencies: ["ImageCore", "AppCoreShared"],
             path: "Tests/ImageCoreTests"
         ),
         .testTarget(
             name: "CaptureOneUITests",
-            dependencies: ["CaptureOneUI", "AppCoreShared", "DataCore"],
+            dependencies: ["CaptureOneUI", "AppCoreShared", "DataCore", "ImageCore"],
             path: "Tests/CaptureOneUITests"
         )
     ]
