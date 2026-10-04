@@ -243,6 +243,56 @@ final class CatalogExportGraphTests: XCTestCase {
         XCTAssertTrue(graph.originals.allSatisfy { !$0.shouldCopy })
     }
 
+    func testSourceSnapshotReadsCommittedWALAndResolvesLocationsAgainstOriginalDocument() throws {
+        try execute("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+        var writer: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(databaseURL.path, &writer), SQLITE_OK)
+        defer { sqlite3_close(writer) }
+        XCTAssertEqual(sqlite3_exec(writer, "UPDATE ZVARIANTLAYER SET ZEXPOSURE=3.75 WHERE Z_PK=10;", nil, nil, nil), SQLITE_OK)
+        let graph = try readSnapshot()
+        XCTAssertEqual(graph.layers.first { ($0["Z_PK"] as? Int) == 10 }?["ZEXPOSURE"] as? Double, 3.75)
+        XCTAssertEqual(graph.originals.first?.sourceURL.path, root.appendingPathComponent("Capture/frame.nef").path)
+        XCTAssertEqual(ids(graph.images), [1])
+        try execute("UPDATE ZVARIANTLAYER SET ZEXPOSURE=4.25 WHERE Z_PK=10;")
+        XCTAssertEqual(graph.layers.first { ($0["Z_PK"] as? Int) == 10 }?["ZEXPOSURE"] as? Double, 3.75)
+        XCTAssertEqual(try DatabaseReader(database: database).fetchVariantLayerRows().first?["ZEXPOSURE"] as? Double, 4.25)
+    }
+
+    func testSourceSnapshotRejectsWrongDocumentEvenWithSameTypeAndRelativeLocations() throws {
+        XCTAssertThrowsError(try CatalogExportSource.read(from: try XCTUnwrap(database),
+            sourceDatabaseURL: root.appendingPathComponent("Other.cosessiondb"), scope: .collection(3),
+            includeSubfolders: false, includeReferencedOriginals: true))
+        XCTAssertEqual(try DatabaseReader(database: database).fetchSessionInfo()["ZDOCUMENTUUID"] as? String, "source-document")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Other.cosessiondb").path))
+    }
+
+    func testSourceSnapshotCannotCommitOrRollBackAnUnfinishedSourceEdit() throws {
+        try execute("BEGIN; UPDATE ZVARIANTLAYER SET ZEXPOSURE=9 WHERE Z_PK=10;")
+        defer { sqlite3_exec(database, "ROLLBACK;", nil, nil, nil) }
+        XCTAssertThrowsError(try readSnapshot())
+        XCTAssertEqual(sqlite3_get_autocommit(database), 0)
+        XCTAssertEqual(try DatabaseReader(database: database).fetchVariantLayerRows().first?["ZEXPOSURE"] as? Double, 9)
+    }
+
+    func testSourceSnapshotReadsAliasWithoutSwitchingTheOriginalConnection() throws {
+        let aliases = root.appendingPathComponent("Aliases")
+        try FileManager.default.createDirectory(at: aliases, withIntermediateDirectories: true)
+        let alias = aliases.appendingPathComponent("Alias.cosessiondb")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: databaseURL)
+        let before = String(cString: sqlite3_db_filename(database, "main"))
+        let graph = try CatalogExportSource.read(from: try XCTUnwrap(database), sourceDatabaseURL: alias,
+            scope: .collection(3), includeSubfolders: false, includeReferencedOriginals: false)
+        XCTAssertEqual(ids(graph.images), [1])
+        XCTAssertEqual(graph.originals.first?.sourceURL.path, root.appendingPathComponent("Capture/frame.nef").path)
+        XCTAssertEqual(String(cString: sqlite3_db_filename(database, "main")), before)
+        XCTAssertEqual(sqlite3_db_readonly(database, "main"), 0)
+    }
+
+    private func readSnapshot() throws -> CatalogExportGraph {
+        try CatalogExportSource.read(from: try XCTUnwrap(database), sourceDatabaseURL: databaseURL,
+            scope: .collection(3), includeSubfolders: false, includeReferencedOriginals: true)
+    }
+
     private var databaseURL: URL { root.appendingPathComponent("Source.cosessiondb") }
     private func read(_ scope: CatalogExportGraph.Scope, subfolders: Bool = false, copy: Bool = true) throws -> CatalogExportGraph {
         try CatalogExportGraph.read(reader: DatabaseReader(database: database), sourceDatabaseURL: databaseURL,

@@ -33,12 +33,21 @@ be safely produced. A raw database backup is not a scoped catalog export.
 - The original session's `ZENTITIES` identifies CatalogInternalImagesCollection
   as 39 and CatalogAllImagesCollection as 40. Neither is entity 2 (Album).
 - AppCoreShared `POFileManager copySettingsAuxiliariesForImagePath:...`
-  (`0x1d82b0` region) enumerates `_auxilliariesForFileAtPath:useSettingsFolder:`
+  (`0x1d8284`) enumerates `_auxilliariesForFileAtPath:useSettingsFolder:`
   and copies individual settings auxiliaries, including masks. Preserving only
   `ZMASKUUID` without those files does not preserve a usable mask.
 
 ## Implemented Foundation
 
+- `DatabaseSnapshot`: complete independent SQLite snapshot including committed
+  WAL and arbitrary native schema/columns/BLOBs/triggers; exclusive destination
+  reservation, bounded contention, source-transaction rejection and owned-file
+  cleanup. Native file-identity checks reject renamed, unlinked or replaced
+  source files instead of accidentally exporting another database at that path.
+- `CatalogExportSource`: reads the scoped graph from a private, read-only
+  snapshot, removes it afterward and never switches the active document. Relative
+  paths resolve against the bound original database, not the staging directory
+  or a caller-provided alias from a different folder.
 - `CatalogExportGraph`: folder path boundaries and optional descendants;
   collection hierarchy/membership; caller-supplied native filtered image UUIDs;
   all variants, referenced internal/default/adjustment/combined layers, local
