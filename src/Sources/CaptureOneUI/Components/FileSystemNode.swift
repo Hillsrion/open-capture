@@ -12,20 +12,25 @@ public class FileSystemNode: ObservableObject, Identifiable {
     @Published public var children: [FileSystemNode]? = nil
     @Published public var isExpanded: Bool = false {
         didSet {
+            guard isExpanded != oldValue else { return }
             if isExpanded {
-                loadChildren()
+                // Reopening a collapsed node must see changes made while its watch was off.
+                reloadChildren()
                 startMonitoring()
             } else {
-                stopMonitoring()
+                children?.forEach { $0.suspendMonitoring() }
+                if !monitorsCollapsedChildren { stopMonitoring() }
             }
         }
     }
     
     public var isLoaded: Bool { children != nil }
+    public var isExpandable: Bool { children?.isEmpty != true }
     
     private var fileDescriptor: CInt = -1
     private var source: DispatchSourceFileSystemObject?
     private var scanGeneration = UUID()
+    private var monitorsCollapsedChildren = false
     
     public init(path: String) {
         self.id = path
@@ -42,12 +47,34 @@ public class FileSystemNode: ObservableObject, Identifiable {
         reloadChildren()
     }
 
+    /// The native directory index observes visible rows even when collapsed: an empty
+    /// directory must acquire its disclosure arrow when another process creates a child.
+    public func observeChildren() {
+        monitorsCollapsedChildren = true
+        reloadChildren()
+        startMonitoring()
+    }
+
+    /// Hidden descendants retain expansion/identity, but do not keep directory watches alive.
+    public func suspendMonitoring() {
+        stopMonitoring()
+        children?.forEach { $0.suspendMonitoring() }
+    }
+
+    public func resumeMonitoring() {
+        guard isExpanded || monitorsCollapsedChildren else { return }
+        reloadChildren()
+        startMonitoring()
+        if isExpanded { children?.forEach { $0.resumeMonitoring() } }
+    }
+
     public func relocateFolderPaths(_ relocation: FolderPathRelocation) {
         if let updated = relocation.relocate(URL(fileURLWithPath: path)), updated.path != path {
+            let wasMonitoring = source != nil
             stopMonitoring()
             path = updated.path
             name = updated.lastPathComponent
-            if isExpanded { startMonitoring() }
+            if wasMonitoring { startMonitoring() }
         }
         children?.forEach { $0.relocateFolderPaths(relocation) }
     }

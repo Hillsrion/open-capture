@@ -57,8 +57,8 @@ public struct LibraryToolView: View {
                 set: { if !$0 { creationParent = nil } }
             )) {
                 if let parent = creationParent {
-                    // TODO(original parity): expose the native Favorite subfolder outline;
-                    // physical creation currently keeps its favorite root selected.
+                    // FavoriteItem is intentionally flat (outlineView:isItemExpandable:
+                    // 0x100faca18-0x100faca38). Subfolder navigation belongs to System Folders.
                     LibraryFolderCreationSheet(parentURL: parent, onCreated: { _ in creationParent = nil })
                 }
             }
@@ -683,9 +683,19 @@ struct SystemFolderNodeView: View {
     @Binding var dropActiveUUID: String?
     var onDrop: ([NSItemProvider], CollectionBase?, CollectionBase?, SessionFolderType?, String?) -> Bool
     var indentLevel: Int = 0
+    var outlineRootPath: String? = nil
     @State private var isEditing = false
     @State private var editedName = ""
     @State private var isCreatingFolder = false
+
+    var persistenceID: String {
+        LibraryOutlinePersistence.directoryID(rootPath: outlineRootPath ?? node.path, path: node.path)
+    }
+
+    private var persistence: LibraryOutlinePersistence {
+        LibraryOutlinePersistence(documentUUID: session.documentUUID,
+                                  autosaveName: LibraryOutlinePersistence.nativeAutosaveName)
+    }
     
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -693,10 +703,10 @@ struct SystemFolderNodeView: View {
                 Image(systemName: "play.fill")
                     .font(.system(size: 6))
                     .rotationEffect(.degrees(node.isExpanded ? 90 : 0))
-                    .foregroundColor(.gray)
+                    .foregroundColor(node.isExpandable ? .gray : .clear)
                     .onTapGesture { 
-                        if !node.isLoaded { node.loadChildren() }
-                        withAnimation { node.isExpanded.toggle() } 
+                        guard node.isExpandable else { return }
+                        withAnimation { setExpanded(!node.isExpanded) }
                     }
                     .frame(width: 12)
                 
@@ -752,7 +762,8 @@ struct SystemFolderNodeView: View {
                         selectedPath: $selectedPath, 
                         dropActiveUUID: $dropActiveUUID,
                         onDrop: onDrop,
-                        indentLevel: indentLevel + 1
+                        indentLevel: indentLevel + 1,
+                        outlineRootPath: outlineRootPath ?? node.path
                     )
                 }
             } else if node.isExpanded && !node.isLoaded {
@@ -764,6 +775,11 @@ struct SystemFolderNodeView: View {
         .sheet(isPresented: $isCreatingFolder) {
             LibraryFolderCreationSheet(parentURL: URL(fileURLWithPath: node.path), onCreated: node.revealCreatedFolder)
         }
+        .onAppear(perform: restoreOutlineState)
+        .onChange(of: node.isExpanded) { expanded in
+            persistOutlineState(expanded)
+        }
+        .onDisappear { node.suspendMonitoring() }
         .onReceive(NotificationCenter.default.publisher(for: .COFolderPathsDidRelocate)) { notification in
             guard notification.object as? SessionBase === session,
                   let source = notification.userInfo?["source"] as? URL,
@@ -782,6 +798,21 @@ struct SystemFolderNodeView: View {
             AppCommandCenter.shared.notice = AppNotice(title: "Rename Failed", message: error.localizedDescription)
         }
         isEditing = false
+    }
+
+    func restoreOutlineState() {
+        node.observeChildren()
+        if persistence.contains(persistenceID) { node.isExpanded = true }
+    }
+
+    func setExpanded(_ expanded: Bool) {
+        node.isExpanded = expanded
+        persistOutlineState(expanded)
+    }
+
+    private func persistOutlineState(_ expanded: Bool) {
+        if expanded { persistence.persist(persistenceID) }
+        else { persistence.unpersist(persistenceID) }
     }
 
     private func assignSystemFolder(_ url: URL, type: SessionFolderType) {

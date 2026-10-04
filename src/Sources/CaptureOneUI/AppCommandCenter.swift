@@ -377,6 +377,9 @@ public final class AppCommandCenter: ObservableObject {
                 openDocumentURLs: NSDocumentController.shared.documents.compactMap(\.fileURL)
             )
             let relocation = FolderPathRelocation(source: url, destination: destination)
+            LibraryOutlinePersistence(documentUUID: session.documentUUID,
+                                      autosaveName: LibraryOutlinePersistence.nativeAutosaveName)
+                .relocateDirectories(relocation)
             if let previousFolder, affectsSelection, let selectedURL = relocation.relocate(previousFolder.url) {
                 selectedFolder = (selectedURL, previousFolder.includeTrashed)
                 observation?.updateWithFolderPath(selectedURL.path, clear: false, synchronizeFS: false)
@@ -387,6 +390,9 @@ public final class AppCommandCenter: ObservableObject {
         } catch {
             if case FolderRenameManager.RenameError.rollbackFailed(_, _, let survivingFolder) = error {
                 let relocation = FolderPathRelocation(source: url, destination: survivingFolder)
+                LibraryOutlinePersistence(documentUUID: session.documentUUID,
+                                          autosaveName: LibraryOutlinePersistence.nativeAutosaveName)
+                    .relocateDirectories(relocation)
                 if let previousFolder, affectsSelection, let selectedURL = relocation.relocate(previousFolder.url) {
                     selectedFolder = (selectedURL, previousFolder.includeTrashed)
                     observation?.folderPath = selectedURL.path
