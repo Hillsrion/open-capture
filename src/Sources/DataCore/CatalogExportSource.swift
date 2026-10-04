@@ -11,6 +11,17 @@ public enum CatalogExportSource {
         from database: OpaquePointer, sourceDatabaseURL: URL, scope: CatalogExportGraph.Scope,
         includeSubfolders: Bool, includeReferencedOriginals: Bool
     ) throws -> CatalogExportGraph {
+        try withSnapshot(from: database, sourceDatabaseURL: sourceDatabaseURL, scope: scope,
+            includeSubfolders: includeSubfolders, includeReferencedOriginals: includeReferencedOriginals) { _, graph in graph }
+    }
+
+    /// Keeps raw native rows and the resolved graph at the SAME revision throughout transfer.
+    /// The snapshot handle is borrowed by `body` and must never escape this synchronous call.
+    public static func withSnapshot<T>(
+        from database: OpaquePointer, sourceDatabaseURL: URL, scope: CatalogExportGraph.Scope,
+        includeSubfolders: Bool, includeReferencedOriginals: Bool,
+        body: (OpaquePointer, CatalogExportGraph) throws -> T
+    ) throws -> T {
         guard sourceDatabaseURL.isFileURL, !sourceDatabaseURL.path.utf8.contains(0) else {
             throw failure("The source database must be a local file.")
         }
@@ -44,9 +55,10 @@ public enum CatalogExportSource {
         }
         defer { sqlite3_close(snapshot) }
         // Relative locations belong to the ORIGINAL document, never to our temporary snapshot.
-        return try CatalogExportGraph.read(reader: DatabaseReader(database: snapshot),
+        let graph = try CatalogExportGraph.read(reader: DatabaseReader(database: snapshot),
             sourceDatabaseURL: boundURL, scope: scope, includeSubfolders: includeSubfolders,
             includeReferencedOriginals: includeReferencedOriginals)
+        return try body(snapshot, graph)
     }
 
     private static func failure(_ message: String) -> NSError {

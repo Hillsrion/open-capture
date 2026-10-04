@@ -166,7 +166,8 @@ public struct CatalogExportGraph {
             originals.append(Original(imageRowID: id, sourceURL: url,
                                       shouldCopy: includeReferencedOriginals || (row["ZISINSIDECATALOG"] as? Int ?? 0) != 0))
         }
-        // POImporter (AppCoreShared 0x21f308-0x21f320) adds ALL source-image variants.
+        // POImporter (AppCoreShared 0x21fb18-0x21fb88) ensures the destination has
+        // the source image's variant count, then applies each source at 0x21f478-0x21f61c.
         let variants = allVariants.filter { imageIDs.contains($0["ZIMAGE"] as? Int ?? -1) }
         let variantIDs = Set(variants.compactMap { $0["Z_PK"] as? Int })
         var layerIDs = Set(allLayers.filter { variantIDs.contains($0["ZVARIANT"] as? Int ?? -1) }
@@ -196,9 +197,10 @@ public struct CatalogExportGraph {
         let collections = allCollections.filter { collectionIDs.contains($0["Z_PK"] as? Int ?? -1) }
         let locationIDs = Set((images.compactMap { $0["ZIMAGELOCATION"] as? Int })
             + collections.compactMap { $0["ZFOLDERLOCATION"] as? Int })
-        // TODO(original parity): the transfer writer must also remap keyword joins,
-        // image-in-collection properties, sidecars and native local-layer links, and copy
-        // mask/LCC auxiliary assets. These rows alone are NOT a publishable catalogue.
+        // TODO(original parity): complete native keyword/local-layer junction closure and
+        // copy mask/LCC assets before publication. CatalogExportDatabase now remaps the core
+        // graph, collection properties and known LCC sidecar records, rejecting unsupported
+        // populated tables. This reader's rows alone are NOT a publishable catalogue.
         return CatalogExportGraph(
             collections: collections, images: images, variants: variants, layers: layers,
             metadata: allMetadata.filter { metadataIDs.contains($0["Z_PK"] as? Int ?? -1) },
