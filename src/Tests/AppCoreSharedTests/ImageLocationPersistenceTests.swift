@@ -21,7 +21,7 @@ final class ImageLocationPersistenceTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    func testImportWritesNativeAbsoluteAndRelativeLocationGraphs() throws {
+    func testImportWritesDocumentRelativeLocationsRegardlessOfInputStyle() throws {
         let absolute = root.appendingPathComponent("Capture/absolute.nef")
         let relative = root.appendingPathComponent("Originals/relative.nef")
         for url in [absolute, relative] { try writeFile(url) }
@@ -41,7 +41,13 @@ final class ImageLocationPersistenceTests: XCTestCase {
         let absoluteRow = try reader.fetchImageSettings(uuid: "absolute")
         let relativeRow = try reader.fetchImageSettings(uuid: "relative")
         let locations = try reader.fetchPathLocationRows()
-        XCTAssertEqual(locations.first { ($0["Z_PK"] as? Int) == (absoluteRow["ZIMAGELOCATION"] as? Int) }?["ZISRELATIVE"] as? Int, 0)
+        let absoluteLocation = try XCTUnwrap(locations.first {
+            ($0["Z_PK"] as? Int) == (absoluteRow["ZIMAGELOCATION"] as? Int)
+        })
+        XCTAssertEqual(absoluteLocation["ZISRELATIVE"] as? Int, 1)
+        XCTAssertEqual(absoluteLocation["ZRELATIVEPATH"] as? String, "Capture")
+        XCTAssertEqual(absoluteLocation["ZMACROOT"] as? String, "")
+        XCTAssertEqual(absoluteLocation["ZVOLUME"] as? String, "")
         XCTAssertEqual(locations.first { ($0["Z_PK"] as? Int) == (relativeRow["ZIMAGELOCATION"] as? Int) }?["ZISRELATIVE"] as? Int, 1)
         XCTAssertTrue(locations.allSatisfy { ($0["Z_ENT"] as? Int) == 38 })
     }
@@ -66,7 +72,7 @@ final class ImageLocationPersistenceTests: XCTestCase {
         XCTAssertNotEqual(moved["ZIMAGELOCATION"] as? Int, originalLocation)
         XCTAssertEqual(moved["ZIMAGEFILENAME"] as? String, "renamed.nef")
         XCTAssertEqual(try reader.fetchCollectionRows().first { ($0["Z_PK"] as? Int) == Int(favoriteID) }?["ZFOLDERLOCATION"] as? Int, originalLocation)
-        XCTAssertEqual(try reader.fetchPathLocationRows().first { ($0["Z_PK"] as? Int) == originalLocation }?["ZRELATIVEPATH"] as? String, folder.path)
+        XCTAssertEqual(try reader.fetchPathLocationRows().first { ($0["Z_PK"] as? Int) == originalLocation }?["ZRELATIVEPATH"] as? String, "Capture")
         try reopen()
         XCTAssertEqual(try images().first { $0.imageUUID == "first.nef" }?.path, renamed.path)
         XCTAssertEqual(try images().first { $0.imageUUID == "second.nef" }?.path, folder.appendingPathComponent("second.nef").path)

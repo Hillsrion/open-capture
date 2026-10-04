@@ -235,34 +235,67 @@ public class DatabaseWriter {
         let folder = relative
             ? (path as NSString).deletingLastPathComponent
             : URL(fileURLWithPath: path).standardizedFileURL.deletingLastPathComponent().path
-        return try folderPathLocationID(folder: folder, relative: relative)
+        return try folderPathLocationID(folder: folder)
     }
 
-    private func folderPathLocationID(folder: String, relative: Bool) throws -> Int64 {
-        // TODO(original parity): MOPathLocation pathLocationForFolderPath:withDocument:
-        // asTransient: (AppCoreShared 0x157f30) first reuses the full-path cache, then makes
-        // paths under document.rootFolder relative (0x157fcc-0x158044). Adopt that policy
-        // for new image/folder locations instead of inferring style only from the input string;
-        // existing absolute/relative/MacRoot rows must retain their shared identities.
-        let storedFolder = folder.isEmpty ? "." : folder
-        let lookup = try prepare("""
-            SELECT Z_PK FROM ZPATHLOCATION WHERE ZRELATIVEPATH = ?
-            AND ZISRELATIVE = ? AND COALESCE(ZMACROOT, '') = '' ORDER BY Z_PK LIMIT 1;
-            """, code: 7)
-        defer { sqlite3_finalize(lookup) }
-        bindText(storedFolder, to: lookup, at: 1)
-        sqlite3_bind_int(lookup, 2, relative ? 1 : 0)
-        let result = sqlite3_step(lookup)
-        if result == SQLITE_ROW { return sqlite3_column_int64(lookup, 0) }
-        guard result == SQLITE_DONE else {
-            throw sqliteError(database: try requireDatabase(), code: 7, operation: "read image folder")
+    private func folderPathLocationID(folder: String) throws -> Int64 {
+        let root = try documentFolderURL()
+        let input = folder.isEmpty ? "." : folder
+        let absolute = (input as NSString).isAbsolutePath
+        let url: URL
+        if absolute {
+            url = URL(fileURLWithPath: input, isDirectory: true).standardizedFileURL
+        } else if let root {
+            url = root.appendingPathComponent(input, isDirectory: true).standardizedFileURL
+        } else {
+            throw NSError(domain: "DataCore", code: 7, userInfo: [
+                NSLocalizedDescriptionKey: "A document folder is required to store a relative location."
+            ])
+        }
+
+        // MOPathLocation 0x157f30 first queries ObjectContext's full-path cache (0x16d334).
+        // Rebuild that lookup from the bound database, not the application's active document.
+        // Never rewrite an existing shared location just because the input uses another style.
+        let reader = DatabaseReader(database: try requireDatabase())
+        let rows = try reader.fetchPathLocationRows().sorted {
+            ($0["Z_PK"] as? Int ?? 0) < ($1["Z_PK"] as? Int ?? 0)
+        }
+        for row in rows {
+            if let id = row["Z_PK"] as? Int,
+               PathLocationResolver.resolve(row, documentFolder: root)?.path == url.path {
+                return Int64(id)
+            }
+        }
+
+        let isRelative = root.map { url.pathComponents.starts(with: $0.pathComponents) } ?? false
+        let storedFolder: String
+        let macRoot: String
+        let volume: String
+        if isRelative, let root {
+            // Native makePathRelativeToDocument: (0x26dd10) stores "." at the root.
+            storedFolder = FolderPathRelocation.relativePath(from: root, to: url)
+            macRoot = ""
+            volume = ""
+        } else if url.pathComponents.count >= 3, url.pathComponents[1] == "Volumes" {
+            // _getRoot:volume:fromLivePath: 0x159380; _calculateRelativePath... 0x159120.
+            volume = url.pathComponents[2]
+            macRoot = "/Volumes/\(volume)"
+            storedFolder = String(url.path.dropFirst(macRoot.count))
+            // TODO(original parity): recover native volume-cache/remount disambiguation for
+            // unavailable or renamed network shares; retain their lexical mount name for now.
+        } else {
+            macRoot = "/"
+            volume = "/"
+            storedFolder = String(url.path.dropFirst())
         }
         let insert = try prepare(
-            "INSERT INTO ZPATHLOCATION (Z_ENT, ZRELATIVEPATH, ZISRELATIVE) VALUES (38, ?, ?);", code: 7
+            "INSERT INTO ZPATHLOCATION (Z_ENT, ZRELATIVEPATH, ZISRELATIVE, ZMACROOT, ZVOLUME) VALUES (38, ?, ?, ?, ?);", code: 7
         )
         defer { sqlite3_finalize(insert) }
         bindText(storedFolder, to: insert, at: 1)
-        sqlite3_bind_int(insert, 2, relative ? 1 : 0)
+        sqlite3_bind_int(insert, 2, isRelative ? 1 : 0)
+        bindText(macRoot, to: insert, at: 3)
+        bindText(volume, to: insert, at: 4)
         try executeDone(insert, code: 7)
         return sqlite3_last_insert_rowid(try requireDatabase())
     }
@@ -338,6 +371,13 @@ public class DatabaseWriter {
                 if relative {
                     guard let root else { continue }
                     newPath = FolderPathRelocation.relativePath(from: root, to: newURL)
+                } else if macRoot.contains("://") || (macRoot.isEmpty && !(row["ZVOLUME"] as? String ?? "").isEmpty) {
+                    var baseRow = row
+                    baseRow["ZRELATIVEPATH"] = ""
+                    guard let mount = PathLocationResolver.resolve(baseRow, documentFolder: root) else { continue }
+                    newPath = FolderPathRelocation.relativePath(from: mount, to: newURL)
+                    // Keep the share's protocol/host and volume identity when renaming a
+                    // directory inside it. Native mount/share renaming remains to be decoded.
                 } else if !macRoot.isEmpty {
                     let oldRoot = URL(fileURLWithPath: macRoot)
                     let updatedRoot = relocation.relocate(oldRoot) ?? oldRoot
@@ -1636,9 +1676,7 @@ public class DatabaseWriter {
     /// Stores a Session Favorite as C1's FolderCollection -> PathLocation link.
     public func createFolderFavorite(uuid: String, name: String, path: String) throws -> Int64 {
         try performTransaction {
-            let locationID = try folderPathLocationID(
-                folder: path, relative: !(path as NSString).isAbsolutePath
-            )
+            let locationID = try folderPathLocationID(folder: path)
             let collectionID = try createUserCollection(
                 uuid: uuid, name: name, entity: 3, parentRowID: nil, criteriaXML: nil
             )

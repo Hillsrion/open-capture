@@ -30,6 +30,9 @@ final class PhysicalFolderMembershipTests: XCTestCase {
         let (image, _, imageID) = try register(path: capture.appendingPathComponent("frame.nef"))
 
         XCTAssertEqual(try imageLinks(imageID: imageID), [absolute, relative])
+        let collections = try DataCoreManager.shared.reader().fetchCollectionRows()
+        let absoluteLocation = try XCTUnwrap(collections.first { ($0["Z_PK"] as? Int) == Int(absolute) }?["ZFOLDERLOCATION"] as? Int)
+        XCTAssertEqual(collections.first { ($0["Z_PK"] as? Int) == Int(relative) }?["ZFOLDERLOCATION"] as? Int, absoluteLocation)
         XCTAssertFalse(try imageLinks(imageID: imageID).contains(nested))
         XCTAssertEqual(try DataCoreManager.shared.reader().fetchImageSettings(uuid: image.imageUUID)["Z_PK"] as? Int, imageID)
         try writer.updateImagePath(imageUUID: image.imageUUID, newPath: image.path)

@@ -183,7 +183,7 @@ class SessionFoldersTests: XCTestCase {
         let resolved = SessionFolderManager.shared.resolvePath(for: .capture, in: session)
         XCTAssertEqual(resolved?.path, newCaptureURL.path)
         let info = try? DataCoreManager.shared.reader().fetchSessionInfo()
-        XCTAssertEqual(info?["ZCAPTUREFOLDER"] as? String, newCaptureURL.path)
+        XCTAssertEqual(info?["ZCAPTUREFOLDER"] as? String, "CustomCapture")
         XCTAssertEqual(session.arrangedUserFavouriteCollections.first?.folderPath, newCaptureURL.path)
     }
 
@@ -227,7 +227,10 @@ class SessionFoldersTests: XCTestCase {
         XCTAssertEqual(root["ZCAPTUREDESTINATIONLOCATION"] as? Int,
                        newCollection["ZFOLDERLOCATION"] as? Int)
         let reloadedInfo = try DataCoreManager.shared.reader().fetchSessionInfo()
-        XCTAssertEqual(reloadedInfo["ZCAPTUREFOLDER"] as? String, custom.path)
+        XCTAssertEqual(reloadedInfo["ZCAPTUREFOLDER"] as? String, "CustomCapture")
+        let reloadedSession = SessionBase(dictionary: reloadedInfo, context: nil)
+        reloadedSession.rootFolder = sessionRoot.path
+        XCTAssertEqual(SessionFolderManager.shared.resolvePath(for: .capture, in: reloadedSession)?.path, custom.path)
         let images = try DatabaseImageLoader.loadImages(
             reader: DataCoreManager.shared.reader(), databaseURL: originalCopy, context: nil
         )

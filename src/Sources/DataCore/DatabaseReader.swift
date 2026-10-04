@@ -284,13 +284,10 @@ public class DatabaseReader {
                   let locationID = collectionByID[collectionID]?["ZFOLDERLOCATION"] as? Int,
                   let location = locationByID[locationID] else { continue }
             let relative = location["ZRELATIVEPATH"] as? String ?? ""
-            let macRoot = location["ZMACROOT"] as? String ?? ""
             if (location["ZISRELATIVE"] as? Int ?? 0) != 0 {
                 info[folderKey] = relative
-            } else if !macRoot.isEmpty {
-                info[folderKey] = (macRoot as NSString).appendingPathComponent(relative)
-            } else if !relative.isEmpty {
-                info[folderKey] = relative
+            } else if let resolved = PathLocationResolver.resolve(location, documentFolder: nil) {
+                info[folderKey] = resolved.path
             }
         }
         return info
