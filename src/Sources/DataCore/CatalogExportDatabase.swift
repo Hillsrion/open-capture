@@ -55,18 +55,14 @@ public enum CatalogExportDatabase {
             "ZIMAGEINCOLLECTIONPROPERTIES", "ZMETADATA", "ZSIDECAR", "ZKEYWORD", "ZDOCUMENTSETTING",
             "ZPROCESSHISTORY", "ZSELECTEDVARIANTS", "ZCOMPAREVARIANTS", "ZCAPTUREPILOT", "ZENABLEDOUTPUTRECIPE"])
         for name in names.subtracting(handled) {
-            // TODO(original parity): add native keyword/local-layer junction transfer rules.
+            // TODO(original parity): migrate historical populated relation tables first.
+            // Native migration 802 drops ZVARIANTLAYERLOCALADJUSTMENTLINK and resolves
+            // local ownership into ZVARIANTLAYER.ZVARIANT; do not invent modern ENT42 joins.
             // Unknown populated tables cannot be silently dropped or copied wholesale outside scope.
             guard try input.rows("SELECT 1 AS present FROM \(quote(name)) LIMIT 1;").isEmpty else {
                 throw failure("Catalog export cannot yet transfer the populated native table \(name).")
             }
         }
-        if names.contains("ZKEYWORD"), !(try input.rows("SELECT 1 AS present FROM ZKEYWORD LIMIT 1;")).isEmpty {
-            // Metadata's raw keyword payload is retained, but its native vocabulary/joins
-            // need a scoped closure (including ancestors/synonyms), not an unrelated library dump.
-            throw failure("The source's native keyword graph still needs scoped catalog transfer.")
-        }
-
         let imageIDs = try map(graph.images)
         let variantIDs = try map(graph.variants)
         let layerIDs = try map(graph.layers)
@@ -156,6 +152,21 @@ public enum CatalogExportDatabase {
         let variantRows = try input.selectedRows("ZVARIANT", IDs: variantIDs.keys)
         let layerRows = try input.selectedRows("ZVARIANTLAYER", IDs: layerIDs.keys)
         let metadataRows = try input.selectedRows("ZVARIANTMETADATA", IDs: metadataIDs.keys)
+        var keywordRows: [CatalogExportKeywordLibrary.Record] = []
+        if names.contains("ZKEYWORD") {
+            let columns = Set(try input.rows("PRAGMA table_info(ZKEYWORD);").compactMap { $0["name"]?.string })
+            let nativeColumns: Set<String> = ["Z_ENT", "Z_PK", "ZNAME", "ZPARENT", "ZLEFT", "ZRIGHT", "ZISEXPORTABLE", "ZDESCRIPTION"]
+            if nativeColumns.isSubset(of: columns) {
+                // New catalog cache = effective imported variant paths + their ancestors.
+                // Native catalog import applies variant settings, NOT the unrelated source
+                // vocabulary/description/synonym library. Save derives a fresh ZKEYWORD tree.
+                keywordRows = try CatalogExportKeywordLibrary.records(from: source, imageIDs: Set(imageIDs.keys))
+            } else if !(try input.rows("SELECT 1 AS present FROM ZKEYWORD LIMIT 1;")).isEmpty {
+                // TODO: migrate the reconstruction's legacy UUID keyword table to native
+                // nested-set persistence before exporting its populated vocabulary.
+                throw failure("Legacy keyword vocabulary requires native schema migration before catalog export.")
+            }
+        }
         // Neither rehydrate through MC* models nor whitelist adjustment keys: preserve every
         // source SQLite value, including NULL, invalid UTF-8 text bytes and opaque mask payloads.
         let oldForeignKeys = try output.rows("PRAGMA foreign_keys;").first?.values.first?.integer ?? 0
@@ -249,6 +260,14 @@ public enum CatalogExportDatabase {
             row["Z_PK"] = .integer(Int64(metadataIDs[id]!))
             try remap(&row, columns: ["ZLAYER"], through: layerIDs)
             try output.insert(row, into: "ZVARIANTMETADATA")
+        }
+        for keyword in keywordRows {
+            // KeywordTreeFromPath 0x74e04 initializes isExcluded=false; native RowsFromTree
+            // 0x6ee60 XORs that flag to persist ZISEXPORTABLE=true. Roots have NULL parents.
+            try output.insert(["Z_PK": .integer(Int64(keyword.id)), "Z_ENT": .integer(44),
+                "ZNAME": .bytes(keyword.name, isText: true), "ZPARENT": keyword.parent.map { .integer(Int64($0)) } ?? .null,
+                "ZLEFT": .integer(Int64(keyword.left)), "ZRIGHT": .integer(Int64(keyword.right)),
+                "ZISEXPORTABLE": .integer(1), "ZDESCRIPTION": .null], into: "ZKEYWORD")
         }
         if names.contains("ZIMAGEINCOLLECTION") {
             for (index, link) in graph.imageMembership.enumerated() {

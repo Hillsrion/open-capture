@@ -288,6 +288,93 @@ final class CatalogExportDatabaseTests: XCTestCase {
         XCTAssertEqual(try reader.fetchSessionInfo()["ZDOCUMENTUUID"] as? String, "4397CD33-AC37-4D3E-9DEB-8FBEDAFFA0CE")
     }
 
+    func testNativeKeywordCacheIsDerivedFromImportedMetadataNotSourceVocabulary() throws {
+        try installNativeKeywordSchema()
+        try execute(source, """
+            INSERT INTO ZKEYWORD (Z_PK,Z_ENT,ZNAME,ZPARENT,ZLEFT,ZRIGHT,ZISEXPORTABLE,ZDESCRIPTION) VALUES
+                (700,44,'Nature',NULL,1,6,0,'private source description'),
+                (800,44,'Birds',700,2,5,0,'private child description'),
+                (850,45,'Unused synonym',800,3,4,0,'private synonym'),
+                (900,44,'Unassigned library keyword',NULL,7,8,1,NULL);
+            UPDATE ZVARIANTMETADATA SET ZCONTENT_KEYWORDS='Nature|Birds||0,People|Mary' WHERE Z_PK=302;
+            UPDATE ZVARIANTMETADATA SET ZCONTENT_KEYWORDS='Art||opaque suffix' WHERE Z_PK=301;
+            UPDATE ZVARIANTMETADATA SET ZCONTENT_KEYWORDS='Outside|Secret' WHERE Z_PK=900;
+            """)
+        let result = try transfer()
+        XCTAssertEqual(try scalar(destination, "SELECT group_concat(ZNAME) FROM (SELECT ZNAME FROM ZKEYWORD ORDER BY ZLEFT);"), "Art,Nature,Birds,People,Mary")
+        XCTAssertEqual(try scalar(destination, "SELECT group_concat(Z_PK) FROM (SELECT Z_PK FROM ZKEYWORD ORDER BY ZLEFT);"), "1,2,3,4,5")
+        XCTAssertEqual(try scalar(destination, "SELECT group_concat(ZISEXPORTABLE) FROM ZKEYWORD;"), "1,1,1,1,1")
+        XCTAssertEqual(try scalar(destination, "SELECT count(*) FROM ZKEYWORD WHERE ZDESCRIPTION IS NOT NULL OR Z_ENT<>44;"), "0")
+        XCTAssertEqual(try scalar(destination, "SELECT ZPARENT FROM ZKEYWORD WHERE ZNAME='Birds';"), "2")
+        XCTAssertEqual(try scalar(destination, "SELECT ZPARENT FROM ZKEYWORD WHERE ZNAME='Mary';"), "4")
+        XCTAssertEqual(try scalar(destination, "SELECT ZLEFT || ':' || ZRIGHT FROM ZKEYWORD WHERE ZNAME='Nature';"), "3:6")
+        XCTAssertEqual(try scalar(destination, "SELECT ZLEFT || ':' || ZRIGHT FROM ZKEYWORD WHERE ZNAME='Birds';"), "4:5")
+        XCTAssertEqual(try scalar(destination, "SELECT ZCONTENT_KEYWORDS FROM ZVARIANTMETADATA WHERE Z_PK=\(result.metadataIDs[302]!);"), "Nature|Birds||0,People|Mary")
+        XCTAssertEqual(try scalar(source, "SELECT count(*) FROM ZKEYWORD;"), "4")
+        XCTAssertEqual(try scalar(destination, "PRAGMA integrity_check;"), "ok")
+    }
+
+    func testNativeKeywordCacheDoesNotUnconditionallyUnionDefaultAndLocalLayerValues() throws {
+        try installNativeKeywordSchema()
+        try execute(source, """
+            UPDATE ZVARIANTMETADATA SET ZCONTENT_KEYWORDS='DefaultOnly' WHERE Z_PK=300;
+            UPDATE ZVARIANTMETADATA SET ZCONTENT_KEYWORDS='' WHERE Z_PK=301;
+            UPDATE ZVARIANTMETADATA SET ZCONTENT_KEYWORDS='EffectiveCombined' WHERE Z_PK=302;
+            UPDATE ZVARIANTMETADATA SET ZCONTENT_KEYWORDS='Local|Selected' WHERE Z_PK=304;
+            """)
+        _ = try transfer()
+        XCTAssertEqual(try scalar(destination, "SELECT group_concat(ZNAME) FROM (SELECT ZNAME FROM ZKEYWORD ORDER BY ZLEFT);"), "EffectiveCombined,Local,Selected")
+        XCTAssertEqual(try scalar(destination, "SELECT count(*) FROM ZKEYWORD WHERE ZNAME IN ('DefaultOnly','outside keywords');"), "0")
+        // Default metadata remains untouched; only the native cache's effective query differs.
+        XCTAssertEqual(try scalar(destination, "SELECT count(*) FROM ZVARIANTMETADATA WHERE ZCONTENT_KEYWORDS='DefaultOnly';"), "1")
+    }
+
+    func testNativeKeywordNamesRemainCaseSensitiveAndPreserveSpacesApostrophesAndByteOrdering() throws {
+        try installNativeKeywordSchema()
+        try execute(source, """
+            UPDATE ZVARIANTMETADATA SET ZCONTENT_KEYWORDS=' Zoo,Zoo,AA|Leaf,A|Leaf,Case,case,O''Brien' WHERE Z_PK=302;
+            """)
+        _ = try transfer()
+        // The complete payload is trimmed once. Interior entry whitespace and case survive.
+        XCTAssertEqual(try scalar(destination, "SELECT group_concat(ZNAME) FROM (SELECT ZNAME FROM ZKEYWORD ORDER BY ZLEFT);"), "AA,Leaf,A,Leaf,Case,O'Brien,Zoo,case")
+        XCTAssertEqual(try scalar(destination, "SELECT count(*) FROM ZKEYWORD WHERE ZNAME='Zoo';"), "1")
+        XCTAssertEqual(try scalar(destination, "SELECT count(*) FROM ZKEYWORD WHERE ZNAME IN ('Case','case');"), "2")
+    }
+
+    func testInvalidNativeKeywordPathsAreIgnoredWithoutRewritingMetadata() throws {
+        try installNativeKeywordSchema()
+        let payload = "Valid|Child,Invalid;,Bad<Arrow,Trailing|,|Leading,,Valid|Child||opaque"
+        try execute(source, "UPDATE ZVARIANTMETADATA SET ZCONTENT_KEYWORDS='\(payload)' WHERE Z_PK=302;")
+        let result = try transfer()
+        XCTAssertEqual(try scalar(destination, "SELECT group_concat(ZNAME) FROM (SELECT ZNAME FROM ZKEYWORD ORDER BY ZLEFT);"), "Valid,Child")
+        XCTAssertEqual(try scalar(destination, "SELECT ZCONTENT_KEYWORDS FROM ZVARIANTMETADATA WHERE Z_PK=\(result.metadataIDs[302]!);"), payload)
+    }
+
+    func testNativeKeywordCacheUsesCStringBoundaryButTransferPreservesOpaqueMetadataBytes() throws {
+        try installNativeKeywordSchema()
+        try execute(source, "UPDATE ZVARIANTMETADATA SET ZCONTENT_KEYWORDS=CAST(X'FF007C616263' AS TEXT) WHERE Z_PK=301;")
+        let result = try transfer()
+        XCTAssertEqual(try scalar(destination, "SELECT hex(ZNAME) FROM ZKEYWORD;"), "FF")
+        XCTAssertEqual(try scalar(destination, "SELECT hex(ZCONTENT_KEYWORDS) FROM ZVARIANTMETADATA WHERE Z_PK=\(result.metadataIDs[301]!);"), "FF007C616263")
+    }
+
+    func testPopulatedLegacyKeywordTableStillRequiresMigrationNotNativeGuessing() throws {
+        try execute(source, "INSERT INTO ZKEYWORD (Z_PK,ZNAME,ZUUID) VALUES (91,'Legacy','legacy-keyword');")
+        XCTAssertThrowsError(try transfer())
+        XCTAssertEqual(try scalar(destination, "SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%';"), "0")
+        XCTAssertEqual(try scalar(source, "SELECT ZNAME FROM ZKEYWORD;"), "Legacy")
+    }
+
+    private func installNativeKeywordSchema() throws {
+        try execute(source, """
+            DROP TABLE ZKEYWORD;
+            CREATE TABLE ZKEYWORD (Z_ENT INTEGER,Z_PK INTEGER PRIMARY KEY,ZNAME VARCHAR,ZPARENT INTEGER,
+                ZLEFT INTEGER UNIQUE,ZRIGHT INTEGER UNIQUE,ZISEXPORTABLE BOOLEAN,ZDESCRIPTION VARCHAR,
+                FOREIGN KEY(ZPARENT) REFERENCES ZKEYWORD(Z_PK),UNIQUE(ZNAME,ZPARENT),CHECK(ZLEFT<ZRIGHT),CHECK(Z_ENT IN (44,45)));
+            CREATE INDEX ZKEYWORD_ZLEFT_INDEX ON ZKEYWORD(ZLEFT);
+            """)
+    }
+
     private func transfer(copy: Bool = true) throws -> CatalogExportDatabase.Transfer {
         try withGraph(copy: copy) { snapshot, graph in
             let target = copy ? catalogURL.appendingPathComponent("Originals/2026/10/04/1/frame.nef") : root.appendingPathComponent("Capture/frame.nef")

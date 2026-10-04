@@ -72,8 +72,10 @@ public enum CatalogExportAssets {
                 case .localAdjustmentMask:
                     // Final native resolver 0xd2d78-0xd2dbc uses sidecarPath for both
                     // managed and referenced images. Preserve ZMASKUUID and opaque bytes.
-                    // TODO: verify original-engine reload/render after fresh variant UUIDs;
-                    // the generic copy helper proves byte copying, not later saveMasks behavior.
+                    // TODO(original parity): applyLayerByLayer clones masks with options=1
+                    // (0x266350), creating fresh mask AND compound-submask UUIDs. This opaque
+                    // copy policy is NOT that native import branch. Implement the .comask codec
+                    // and consistent SQL/archive rebinding; never regenerate SQL UUIDs alone.
                     path = "Adjustments/LAM/\(sidecar).comask"
                 case .proxy:
                     path = "Cache/Previews/\(sidecar).cop"

@@ -45,6 +45,21 @@ be safely produced. A raw database backup is not a scoped catalog export.
   (`0x1d8284`) enumerates `_auxilliariesForFileAtPath:useSettingsFolder:`
   and copies individual settings auxiliaries, including masks. Preserving only
   `ZMASKUUID` without those files does not preserve a usable mask.
+- Modern local layers are ENT23 rows in `ZVARIANTLAYER`, owned by `ZVARIANT`.
+  DataCore migration 802 (`0x429a8`) assigns stack/variant ownership and drops
+  the obsolete `ZVARIANTLAYERLOCALADJUSTMENTLINK`; ENT42 in `ZENTITIES` does not
+  prove a current junction table. Historical ENT43 was a layer subtype with
+  `ZCLONE`, not a separate clone table. Its migration/reload needs separate proof.
+- Native `applyLayerByLayerToVariant:` (`0x2646c0`) clones source masks using
+  `cloneWithOptions:1` (`0x266350`). ImageProcessing `LocalAdjustmentMask`
+  (`0x41ac`) regenerates the mask UUID and compound-submask userdata identities.
+  Generic byte copying proves the immediate file operation, NOT native mask import.
+- Native new-document keyword cache derives from imported effective metadata,
+  not the source's unassigned dictionary. DataCore `GetAllKeywordsFromVariants`
+  (`0x49444`) uses its exact layer-effective SQL query, comma splitting, the first
+  `||` suffix boundary, then byte-sorted unique paths. Native AddKeyword validates
+  pipe-delimited components and ignores invalid paths; save (`0x1754d0`) rebuilds
+  the nested-set `ZKEYWORD` table from that cache.
 
 ## Implemented Foundation
 
@@ -76,8 +91,10 @@ be safely produced. A raw database backup is not a scoped catalog export.
   identities and remapped relations, retains exact SQLite NULL/TEXT/BLOB payloads,
   and recreates catalog root/system collections. Source credentials, document
   settings, selection and output history are not transplanted. Known collection
-  properties and LCC sidecar records are scoped; unsupported populated native
-  keyword/junction tables fail closed rather than losing edits or leaking data.
+  properties and LCC sidecar records are scoped. Native keyword persistence is
+  regenerated from imported metadata paths/ancestors, without cloning unrelated
+  source synonyms/descriptions. Populated legacy keyword/junction shapes still
+  require migration rather than guessing their relations.
   Schema and data roll back together on failure. Unknown native columns, indexes
   and triggers survive; triggers are installed after row transfer.
 - `CatalogExportAuxiliaries`: proven session/catalog settings, mask, XMP,
@@ -92,6 +109,14 @@ be safely produced. A raw database backup is not a scoped catalog export.
   stem, with an extension only when present. Conservative case/Unicode aliases
   are reserved; unproved reference/orphan-cache collisions fail without deleting
   source files. Main `0x10137398c`, framework `0x1a7ff0`, `0x1d71a8`, `0x144df8`.
+- `CatalogExportKeywordLibrary`: scoped native effective-keyword extraction,
+  complete-payload ASCII trimming, native C-string NUL boundary, comma/`||`
+  parsing, case-sensitive raw-byte ordering/identities, path validation and
+  fresh ENT44 nested-set rows with NULL root parents/default exportability.
+  Invalid paths are ignored for the cache but their metadata remains untouched;
+  embedded-NUL/invalid-UTF8 metadata bytes still transfer exactly. Source dictionary
+  rows, unused synonyms, export flags and descriptions are not blindly cloned
+  into an otherwise new catalog's derived cache.
 - `CatalogExportAssets`: scoped inventories must match every original. Required
   masks cannot disappear, and nonempty layer LCC/ICC references require an explicit
   native resolver certification (built-in ICC profiles need no physical copy).
@@ -127,16 +152,19 @@ be safely produced. A raw database backup is not a scoped catalog export.
 - Source folder discovery/synchronization without changing Browser selection,
   and complete native filteredImages evaluation (including nested smart
   collections, arbitrary filter XML, trash rules, project-relative scope).
-- Complete scoped keyword ancestor/synonym/junction and native local-layer link
-  transfer; remap legacy reconstruction sidecar paths. Verify native folder
+- Migrate populated legacy keyword and historical ENT42/43 shapes before accepting
+  them; current native local ownership/metadata already transfers in the layer
+  graph. Remap legacy reconstruction sidecar paths. Verify native folder
   collection materialization and virtual collection/root-role behavior against
   the original import pipeline before exposing the database writer in the UI.
 - Automatic catalog ICC/session named-LCC resolution and native SQL profile
   string decoding/SidecarManager hash registration; EIP and transient-storage
   branches. Explicit profile destinations are supported but adjacent-prefix
   filenames are never assumed to be catalog profile identities. Prove later
-  import/saveMasks behavior and original-engine mask reload after fresh variant
-  UUIDs; raw filesystem copying alone proves neither. Verify whether native
+  .comask serialization and native fresh mask/compound-submask UUID cloning,
+  with matching SQL rebinding and original-engine reload. Current opaque copying
+  deliberately preserves source mask IDs and is NOT native clone semantics.
+  Verify whether native
   import removes the redundant copied session `.cos` beside managed originals.
 - Native save-panel bindings, progress/cancellation and missing-image feedback.
   The backend exposes file progress/cancellation and missing-image results; the
