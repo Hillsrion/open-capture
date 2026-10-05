@@ -1,12 +1,11 @@
 import Foundation
 
-/// Lossless UUID rebinding for the native little-endian, version-3 XCon mask pack.
-/// Raster data, metadata, numeric indices, unknown chunks, and framing are opaque.
+/// Structural cloning for the native little-endian, version-3 XCon mask pack.
+/// Raster data, type-1 metadata, and unknown chunk payloads remain opaque.
 /// ImageCore IC_MaskSave64 0x11d8868 -> saveDrawBuf 0x126cdf8 -> writeDrawBufList
 /// 0x126df9c. SetUserBlock 0x1257000 binds type-0 Info / type-1 Name separately.
-/// TODO(original parity): selective per-variant extraction, distinct clones of shared
-/// masks, native composite recompilation and matching SQL UUID rebinding. This whole-
-/// archive fixed-width transformation alone is not the native import pipeline.
+/// TODO(original parity): native composite recompilation and raster-loader/visual
+/// validation. Keeping existing compiled buffers is not claiming to recompute them.
 public struct NativeMaskArchive {
     public enum ArchiveError: Error, Equatable {
         case malformedContainer
@@ -16,6 +15,8 @@ public struct NativeMaskArchive {
         case invalidMaskID
         case duplicateMaskID
         case invalidReplacementID
+        case maskNotFound(UUID)
+        case submaskSelectionUnsupported(UUID)
     }
 
     public struct Mask: Equatable {
@@ -28,6 +29,13 @@ public struct NativeMaskArchive {
         public let archive: NativeMaskArchive
         /// Includes both local-layer masks and compound submasks.
         public let idMap: [UUID: UUID]
+    }
+
+    public struct RequestedCloneResult {
+        public let archive: NativeMaskArchive
+        /// One root/submask map per local request, including repeated source roots.
+        /// Retained retouch roots are not part of these rewrite maps.
+        public let idMaps: [[UUID: UUID]]
     }
 
     public let masks: [Mask]
@@ -70,6 +78,7 @@ public struct NativeMaskArchive {
 
     /// Matches clone option 1's fresh UUID userdata; does not clear type-1 metadata.
     /// The caller must rebind SQL ZMASKUUID using the returned map, not MaskIndex.
+    /// This whole-archive helper must not be used to regenerate retouch identities.
     public func cloningMaskIDs(makeUUID: () -> UUID = { UUID() }) throws -> CloneResult {
         var copy = root
         var idMap: [UUID: UUID] = [:]
@@ -93,6 +102,78 @@ public struct NativeMaskArchive {
         var data = Data()
         copy.append(to: &data)
         return CloneResult(archive: try NativeMaskArchive(data: data), idMap: idMap)
+    }
+
+    /// Clones ordered local-layer roots; each occurrence gets disjoint fresh IDs.
+    /// Retouch roots in preservingMaskIDs are additionally retained exactly once,
+    /// even when that same source root is also a local clone request. Output roots
+    /// are clones in request order, then retained roots in source order.
+    /// Only top-level roots are selectable; promoting a submask is not proven.
+    /// Global Blk/ZoneBlk and unknown data are retained, not garbage-collected.
+    /// Container selection/identity transformation, not composite recomputation.
+    public func cloningMasks(
+        _ maskIDs: [UUID], preservingMaskIDs: Set<UUID> = [],
+        makeUUID: () -> UUID = { UUID() }
+    ) throws -> RequestedCloneResult {
+        let infoIndex = try root.onlyChildIndex("MaskInfo")
+        let sourceRoots = root.children[infoIndex].children.filter { $0.isNamed("MaskIndex") }
+        let rootsByID = Dictionary(uniqueKeysWithValues: zip(masks.map(\.id), sourceRoots))
+        var used = Set<UUID>()
+        func collect(_ masks: [Mask]) {
+            for mask in masks {
+                used.insert(mask.id)
+                collect(mask.submasks)
+            }
+        }
+        collect(masks)
+        // Validate the entire selection before invoking the caller's UUID source.
+        for id in maskIDs + preservingMaskIDs.sorted(by: { $0.uuidString < $1.uuidString }) {
+            guard rootsByID[id] != nil else {
+                if used.contains(id) { throw ArchiveError.submaskSelectionUnsupported(id) }
+                throw ArchiveError.maskNotFound(id)
+            }
+        }
+        guard let count = UInt32(exactly: maskIDs.count + preservingMaskIDs.count) else {
+            throw ArchiveError.invalidMaskTree
+        }
+        var selected: [Chunk] = []
+        var idMaps: [[UUID: UUID]] = []
+        for id in maskIDs {
+            // Selection was checked above; no source tree is mutated.
+            var clone = rootsByID[id]!
+            var map: [UUID: UUID] = [:]
+            try Self.rebind(&clone, makeUUID: makeUUID, used: &used, idMap: &map)
+            clone.payload = Self.uint32Data(UInt32(selected.count))
+            selected.append(clone)
+            idMaps.append(map)
+        }
+        for (mask, source) in zip(masks, sourceRoots) where preservingMaskIDs.contains(mask.id) {
+            var retained = source
+            retained.payload = Self.uint32Data(UInt32(selected.count))
+            selected.append(retained)
+        }
+        var copy = root
+        var info = copy.children[infoIndex]
+        let headerIndex = try info.onlyChildIndex("Hdr")
+        info.children[headerIndex].payload = Self.uint32Data(count) + info.children[headerIndex].payload.dropFirst(4)
+        var children: [Chunk] = []
+        var inserted = false
+        for child in info.children {
+            if child.isNamed("MaskIndex") {
+                if !inserted { children.append(contentsOf: selected); inserted = true }
+            } else {
+                children.append(child)
+            }
+        }
+        if !inserted { children.append(contentsOf: selected) }
+        info.children = children
+        copy.children[infoIndex] = info
+        // TODO(native parity): cloneWithUUID calls compileCompositeMask (0x44c0),
+        // which calls IC_MaskCompositeBuild (helper 0xb1d0). Here the existing
+        // compiled raster/cache bytes are preserved; nothing is recomputed.
+        return RequestedCloneResult(
+            archive: try NativeMaskArchive(data: copy.encoded()), idMaps: idMaps
+        )
     }
 
     private static func mask(from chunk: Chunk, ids: inout Set<UUID>) throws -> Mask {
@@ -164,6 +245,10 @@ public struct NativeMaskArchive {
         return data.enumerated().reduce(0) { $0 | UInt32($1.element) << ($1.offset * 8) }
     }
 
+    private static func uint32Data(_ value: UInt32) -> Data {
+        Data((0..<4).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) })
+    }
+
     private struct Chunk {
         let identifier: Data
         let flags: UInt8
@@ -192,6 +277,54 @@ public struct NativeMaskArchive {
             data.append(payload)
             for child in children { child.append(to: &data) }
             data.append(suffix)
+        }
+
+        // xconWriteChunk 0x767370 / Data 0x7677e0 / Done 0x767af8.
+        // Alignment is relative to each chunk's start, not the file's offset.
+        func encoded() throws -> Data {
+            var data = Self.encodeNumber(identifier.count)
+            data.append(identifier)
+            data.append(contentsOf: [flags, alignment])
+            let length = Self.encodeNumber(payload.count)
+            if !payload.isEmpty {
+                Self.align(&data, exponent: Int(alignment & 0x0f), extra: length.count)
+            }
+            data.append(length)
+            data.append(payload)
+            for child in children {
+                let parentAlignment = Int(alignment >> 4)
+                guard parentAlignment >= Int(child.alignment >> 4),
+                      parentAlignment >= Int(child.alignment & 0x0f) else {
+                    throw ArchiveError.unsupportedFormat
+                }
+                Self.align(&data, exponent: Int(child.alignment >> 4), extra: 0)
+                data.append(try child.encoded())
+            }
+            data.append(0xfe)
+            let span = data.count
+            data.append(Self.encodeNumber(span))
+            return data
+        }
+
+        private static func align(_ data: inout Data, exponent: Int, extra: Int) {
+            let mask = (1 << exponent) - 1
+            let count = (-(data.count + extra)) & mask
+            data.append(Data(repeating: 0xff, count: count))
+        }
+
+        // Native encodeNum 0x768464: six-bit digits, high digit first, with
+        // 0x40 on both ends of multi-byte numbers (not a LEB128 continuation).
+        private static func encodeNumber(_ value: Int) -> Data {
+            var value = value
+            var digits = [UInt8(value & 0x3f)]
+            value >>= 6
+            while value != 0 { digits.append(UInt8(value & 0x3f)); value >>= 6 }
+            digits.reverse()
+            if digits.count > 1 {
+                digits[0] |= 0x40
+                digits[digits.count - 1] |= 0x40
+            }
+            return Data(digits)
         }
     }
 
