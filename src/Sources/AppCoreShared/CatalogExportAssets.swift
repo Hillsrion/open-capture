@@ -13,7 +13,8 @@ public enum CatalogExportAssets {
         graph: CatalogExportGraph,
         originals: [Int: CatalogExportDatabase.OriginalLocation],
         inventories: [Int: CatalogExportAuxiliaries.Inventory],
-        profileDestinations: [URL: String] = [:], profilesVerifiedForImages: Set<Int> = []
+        profileDestinations: [URL: String] = [:], profilesVerifiedForImages: Set<Int> = [],
+        maskPolicy: CatalogExportPackage.MaskPolicy = .cloneLocalMasks
     ) throws -> CatalogExportPackage.Plan {
         let imageIDs = Set(graph.originals.map(\.imageRowID))
         guard Set(inventories.keys) == imageIDs, Set(originals.keys) == imageIDs,
@@ -99,13 +100,11 @@ public enum CatalogExportAssets {
                 switch file.kind {
                 case .localAdjustmentMask:
                     // Final native resolver 0xd2d78-0xd2dbc uses sidecarPath for both
-                    // managed and referenced images. Preserve ZMASKUUID and opaque bytes.
-                    // TODO(original parity): applyLayerByLayer clones masks with options=1
-                    // (0x266350), creating fresh mask AND compound-submask UUIDs. This opaque
-                    // copy policy is NOT that native import branch. NativeMaskArchive supports
-                    // a proven version-3 XCon subset; finish per-layer cloning and consistent
-                    // SQL/archive rebinding, including shared masks, before using it here.
-                    // Never regenerate SQL UUIDs alone.
+                    // managed and referenced images. Package's native default clones ENT23
+                    // masks per layer and rebinds SQL; retouch masks retain their UUIDs.
+                    // preserveOpaque is explicitly diagnostic, not native cloning.
+                    // TODO(original parity): IC_MaskCompositeBuild recompilation and native
+                    // raster-loader/visual goldens beyond the proven XCon container subset.
                     path = "Adjustments/LAM/\(sidecar).comask"
                 case .proxy:
                     path = "Cache/Previews/\(sidecar).cop"
@@ -144,7 +143,7 @@ public enum CatalogExportAssets {
                 }
             }
         }
-        return .init(originals: originals, auxiliaries: assets)
+        return .init(originals: originals, auxiliaries: assets, maskPolicy: maskPolicy)
     }
 
     private static func nonempty(_ value: Any?) -> Bool {

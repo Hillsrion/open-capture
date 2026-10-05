@@ -163,18 +163,25 @@ public enum CatalogExportDatabase {
         }
         let metadataRows = try input.selectedRows("ZVARIANTMETADATA", IDs: metadataIDs.keys)
         if let maskBindings {
-            var sourceMaskIDs: [Int: UUID] = [:]
+            let variantImages = Dictionary(uniqueKeysWithValues: try variantRows.map { row -> (Int, Int) in
+                guard let image = row["ZIMAGE"]?.integer else { throw CatalogExportMaskBindings.BindingError.invalidReference }
+                return (try identity(row), Int(image))
+            })
+            var sourceReferences: [Int: CatalogExportMaskBindings.Reference] = [:]
             for row in layerRows {
                 let value = row["ZMASKUUID"] ?? .null
                 if value == .null || value == .text("") { continue }
-                guard let text = value.string, let id = try CatalogExportMaskBindings.uuid(text) else {
+                guard let text = value.string, let id = try CatalogExportMaskBindings.uuid(text),
+                      row["Z_ENT"]?.integer == 23, let variant = row["ZVARIANT"]?.integer,
+                      let image = variantImages[Int(variant)] else {
                     throw CatalogExportMaskBindings.BindingError.invalidReference
                 }
-                sourceMaskIDs[try identity(row)] = id
+                let layer = try identity(row)
+                sourceReferences[layer] = .init(layerRowID: layer, variantRowID: Int(variant), imageRowID: image, sourceID: id)
             }
             // Validate against raw snapshot values, not the reader's lossy UTF-8 view.
             // Wrong/stale/incomplete bindings fail before destination schema is created.
-            try maskBindings.validate(sourceMaskIDs: sourceMaskIDs)
+            try maskBindings.validate(sourceReferences: sourceReferences)
         }
         var keywordRows: [CatalogExportKeywordLibrary.Record] = []
         if names.contains("ZKEYWORD") {

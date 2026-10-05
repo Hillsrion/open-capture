@@ -21,7 +21,7 @@ public struct CatalogExportMaskBindings {
     }
 
     public let replacements: [Int: UUID]
-    let expectedSourceIDs: [Int: UUID]
+    private let expectedReferences: [Int: Reference]
 
     public init(graph: CatalogExportGraph, replacements: [Int: UUID]) throws {
         let references = try Self.references(in: graph)
@@ -37,7 +37,7 @@ public struct CatalogExportMaskBindings {
         }
         guard sourceIDs.isDisjoint(with: replacements.values) else { throw BindingError.reusedSourceID }
         guard Set(replacements.values).count == replacements.count else { throw BindingError.duplicateDestinationID }
-        self.expectedSourceIDs = expected
+        self.expectedReferences = Dictionary(uniqueKeysWithValues: references.map { ($0.layerRowID, $0) })
         self.replacements = replacements
     }
 
@@ -64,8 +64,8 @@ public struct CatalogExportMaskBindings {
         return result.sorted { $0.layerRowID < $1.layerRowID }
     }
 
-    func validate(sourceMaskIDs: [Int: UUID]) throws {
-        guard sourceMaskIDs == expectedSourceIDs else { throw BindingError.sourceRevisionMismatch }
+    func validate(sourceReferences: [Int: Reference]) throws {
+        guard sourceReferences == expectedReferences else { throw BindingError.sourceRevisionMismatch }
     }
 
     static func uuid(_ value: Any?) throws -> UUID? {

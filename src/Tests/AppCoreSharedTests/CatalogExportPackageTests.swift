@@ -185,7 +185,7 @@ final class CatalogExportPackageTests: XCTestCase {
 
     func testSharedProfileSourceIsCopiedOnlyOnce() throws {
         let result = try export(transform: { plan in
-            .init(originals: plan.originals, auxiliaries: plan.auxiliaries + plan.auxiliaries)
+            .init(originals: plan.originals, auxiliaries: plan.auxiliaries + plan.auxiliaries, maskPolicy: plan.maskPolicy)
         })
         XCTAssertEqual(result.copiedFileCount, 2)
     }
@@ -462,7 +462,7 @@ final class CatalogExportPackageTests: XCTestCase {
                     options: options, requiresMask: false)
             }
             return try transform(CatalogExportAssets.plan(graph: graph, originals: locations, inventories: inventories,
-                profileDestinations: profileDestinations, profilesVerifiedForImages: profilesVerified))
+                profileDestinations: profileDestinations, profilesVerifiedForImages: profilesVerified, maskPolicy: .preserveOpaque))
         }
     }
 

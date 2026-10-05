@@ -22,12 +22,13 @@ enum CatalogExportFileIO {
         return Identity(url: url, information: try information(descriptor))
     }
 
-    static func copy(_ source: URL, to destination: URL, cancelled: () -> Bool) throws -> Identity {
+    static func copy(_ source: URL, to destination: URL, cancelled: () -> Bool,
+                     transform: ((Data) throws -> Data)? = nil) throws -> Identity {
         try checkCancellation(cancelled)
         let input = try openSource(source)
         defer { close(input) }
         let before = try information(input)
-        let output = open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        let output = open(destination.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard output >= 0 else { throw posix("Cannot reserve an exported file", destination) }
         defer { close(output) }
         var buffer = [UInt8](repeating: 0, count: 1024 * 1024)
@@ -56,6 +57,42 @@ enum CatalogExportFileIO {
         }
         guard total == before.st_size, matches(before, try information(input)) else {
             throw failure("An export source changed during copying: \(source.path)")
+        }
+        if let transform {
+            // Keep the owned destination descriptor open while decoding/rewriting. No
+            // pathname reopen can follow a replaced staged file, and read-only source
+            // permissions are applied only AFTER the derived mask has been written.
+            guard lseek(output, 0, SEEK_SET) == 0 else { throw posix("Cannot read the copied mask", destination) }
+            var data = Data()
+            while true {
+                try checkCancellation(cancelled)
+                let count = buffer.withUnsafeMutableBytes { Darwin.read(output, $0.baseAddress, $0.count) }
+                if count < 0 {
+                    if errno == EINTR { continue }
+                    throw posix("Cannot read the copied mask", destination)
+                }
+                if count == 0 { break }
+                data.append(contentsOf: buffer.prefix(count))
+            }
+            guard Int64(data.count) == total else { throw failure("A copied mask changed before native cloning.") }
+            let transformed = try transform(data)
+            try checkCancellation(cancelled)
+            guard lseek(output, 0, SEEK_SET) == 0, ftruncate(output, 0) == 0 else {
+                throw posix("Cannot prepare the cloned mask", destination)
+            }
+            try transformed.withUnsafeBytes { bytes in
+                var offset = 0
+                while offset < bytes.count {
+                    try checkCancellation(cancelled)
+                    let count = Darwin.write(output, bytes.baseAddress!.advanced(by: offset), min(bytes.count - offset, buffer.count))
+                    if count < 0 {
+                        if errno == EINTR { continue }
+                        throw posix("Cannot write the cloned mask", destination)
+                    }
+                    guard count > 0 else { throw failure("A cloned mask could not be written.") }
+                    offset += count
+                }
+            }
         }
         // Native NSFileManager copy retains extended metadata too (ICC/resource forks,
         // Finder information and ACLs). Never hard-link originals or auxiliaries.

@@ -116,22 +116,36 @@ be safely produced. A raw database backup is not a scoped catalog export.
   fields transfer without reinterpretation. Any nonempty `*MASKUUID` field also
   requires the owning image's `.comask` asset, even without local adjustment masks.
   Populated historical face layouts fail until migrated. This preserves SQL/assets;
-  it does not implement face rendering or native fresh-mask cloning in the loader.
+  it does not implement face rendering in the loader.
 - `CatalogExportMaskBindings`: explicit per-local-layer UUID replacements, including
   distinct clones when layers within/across variants share a source mask. Exact
   coverage, unique fresh destination IDs, supported ENT23 ownership and canonical
   UUID references are validated; retouch source UUIDs are reserved and unchanged.
-  The raw SQL writer checks the same frozen source revision before creating schema,
+  The raw SQL writer checks UUIDs, variant/image ownership and the same frozen source revision before creating schema,
   rewrites only local `ZMASKUUID` slots and exposes the replacements in its result.
   This binding boundary alone does not certify that a cloned mask file was written.
 - `NativeMaskArchive`: structural parsing and exact round-trip of the proven
   little-endian version-3 XCon mask pack; fresh UUID userdata for both masks and
-  compound submasks, preserving raster/metadata/unknown chunk bytes and padding.
+  compound submasks, preserving raster/metadata/unknown chunk payloads. Selective
+  cloning produces separate ordered root/submask maps even for repeated source
+  requests, retains retouch roots/IDs once, removes unused top-level roots, and
+  rebuilds native counts, indices, alignment and lengths. A 2,303-byte output
+  matches an independent native-writer golden exactly; native XCon also accepted
+  empty, retained-only and 7,744-byte outputs. Exact round-trip preserves source padding;
+  rebuilt variable-length outputs follow native writer alignment instead.
   Truncation, invalid counts/indices/UUIDs, references, duplicate IDs and unsupported
   formats fail closed. Its golden is an original-engine-generated XCon container,
-  not a full IC_MaskSave64 raster/render fixture. Whole-archive UUID mapping is not
-  yet wired into per-layer importer cloning or SQL; shared-mask references can
-  require distinct destination clones rather than a single source-to-target map.
+  not a full IC_MaskSave64 raster/render fixture. Submask promotion is unsupported;
+  native composite recomputation and global Blk/ZoneBlk garbage collection remain
+  unimplemented. Existing compiled buffers/global data are preserved, not recomputed.
+- `CatalogExportMasks` connects the codec to real package copying and SQL binding.
+  Native-default plans clone each local-layer root independently and retain retouch
+  roots, even when the same source UUID serves both roles. An owned writable file
+  descriptor remains open through private mask transformation; original read-only
+  permissions are applied afterward. All required archives must be written before
+  the frozen SQL transfer accepts bindings. Unsupported/missing masks, inconsistent
+  UUID coverage or cancellation leave no published package or source modification.
+  `preserveOpaque` remains an explicitly requested diagnostic policy, not a fallback.
 - `CatalogExportAuxiliaries`: proven session/catalog settings, mask, XMP,
   proxy/focus-mask and profile inventory, exact full-filename and ZSIDECARPATH
   matching, explicit errors for missing required masks or unproven layouts.
@@ -206,10 +220,11 @@ be safely produced. A raw database backup is not a scoped catalog export.
   string decoding/SidecarManager hash registration; EIP and transient-storage
   branches. Explicit profile destinations are supported but adjacent-prefix
   filenames are never assumed to be catalog profile identities. Prove later
-  .comask raster serialization and per-layer native fresh mask/compound-submask
-  cloning beyond the proven XCon subset, with matching SQL rebinding and
-  original-engine mask reload/render. Current opaque copying
-  deliberately preserves source mask IDs and is NOT native clone semantics.
+  .comask raster serialization/composite recompilation beyond the proven XCon subset,
+  submask promotion, fresh empty-mask fallback for missing sources, and original-
+  engine mask reload/render. Default package exports now clone local-mask identities
+  and bind matching SQL. Explicit diagnostic opaque copying preserves source IDs
+  and is NOT native clone semantics.
   Verify whether native
   import removes the redundant copied session `.cos` beside managed originals.
 - Native save-panel bindings, progress/cancellation and missing-image feedback.

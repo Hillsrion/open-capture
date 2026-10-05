@@ -116,6 +116,19 @@ final class CatalogExportMaskBindingsTests: XCTestCase {
         }
     }
 
+    func testSameUUIDWithWrongVariantOwnerAlsoRejectsStaleBindings() throws {
+        try withGraph { snapshot, graph in
+            var layers = graph.layers
+            layers[0]["ZVARIANT"] = 101
+            let bindings = try CatalogExportMaskBindings(graph: replacingLayers(in: graph, with: layers),
+                replacements: [50: firstID, 51: secondID, 52: thirdID])
+            XCTAssertThrowsError(try transfer(snapshot: snapshot, graph: graph, bindings: bindings)) {
+                XCTAssertEqual($0 as? CatalogExportMaskBindings.BindingError, .sourceRevisionMismatch)
+            }
+            XCTAssertEqual(try scalar(destination, "SELECT COUNT(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%';"), "0")
+        }
+    }
+
     private func replacingLayers(in graph: CatalogExportGraph, with layers: [[String: Any]]) -> CatalogExportGraph {
         CatalogExportGraph(collections: graph.collections, images: graph.images, variants: graph.variants,
             layers: layers, retouchingLayers: graph.retouchingLayers, metadata: graph.metadata, locations: graph.locations,

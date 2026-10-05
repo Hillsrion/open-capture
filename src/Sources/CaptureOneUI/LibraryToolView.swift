@@ -607,7 +607,7 @@ struct CollectionNodeView: View {
                     // TODO(original parity): CatalogExportPackage now stages SQL and resolved assets.
                     // Before showCatalogExportSheet:, wire native filteredImages, complete native
                     // historical relation migrations and automatic LCC/ICC resolution;
-                    // implement native mask UUID cloning/archive rebinding, not opaque copying.
+                    // validate native mask raster/composite reload beyond container/SQL cloning.
                     // Never substitute the Browser selection or the rendered-image exporter.
                     Button("Export as Catalog...") { }.disabled(true)
                     Divider()

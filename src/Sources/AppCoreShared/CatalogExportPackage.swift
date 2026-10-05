@@ -6,6 +6,13 @@ import SQLite3
 /// Publishes a scoped native database AND its resolved physical assets as one new package.
 /// This backend does not change the active document or enable an incomplete Library action.
 public enum CatalogExportPackage {
+    public enum MaskPolicy {
+        /// Native per-local-layer fresh masks; retouch masks retain their source UUIDs.
+        /// Unsupported archive formats fail, never silently switch to opaque copying.
+        case cloneLocalMasks
+        /// Explicit diagnostic/lossless-copy mode, NOT native import semantics.
+        case preserveOpaque
+    }
     public struct Asset {
         public let sourceURL: URL
         /// Relative to the final catalog package, never to a source directory.
@@ -20,14 +27,17 @@ public enum CatalogExportPackage {
     public struct Plan {
         public let originals: [Int: CatalogExportDatabase.OriginalLocation]
         public let auxiliaries: [Asset]
+        public let maskPolicy: MaskPolicy
 
         /// The resolver must cover all transferred native mask/profile references. SQL rows
         /// alone cannot prove external-asset closure. Prefer CatalogExportAssets.plan, which
         /// enforces required masks and rejects unresolved native profile references.
         /// Do not supply guessed UUID mask paths.
-        public init(originals: [Int: CatalogExportDatabase.OriginalLocation], auxiliaries: [Asset]) {
+        public init(originals: [Int: CatalogExportDatabase.OriginalLocation], auxiliaries: [Asset],
+                    maskPolicy: MaskPolicy = .cloneLocalMasks) {
             self.originals = originals
             self.auxiliaries = auxiliaries
+            self.maskPolicy = maskPolicy
         }
     }
 
@@ -81,6 +91,7 @@ public enum CatalogExportPackage {
             try CatalogExportFileIO.checkCancellation(cancelled)
             let plan = try resolveAssets(snapshot, graph, finalURL)
             let copies = try validate(plan, graph: graph, finalURL: finalURL, databaseName: databaseName)
+            let masks = plan.maskPolicy == .cloneLocalMasks ? try CatalogExportMasks(graph: graph, plan: plan) : nil
             var identities = try graph.originals.filter { !$0.shouldCopy }.map {
                 try CatalogExportFileIO.inspect($0.sourceURL)
             }
@@ -88,15 +99,17 @@ public enum CatalogExportPackage {
             for (index, asset) in copies.enumerated() {
                 let target = stagedPackage.appendingPathComponent(asset.relativePath)
                 try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                identities.append(try CatalogExportFileIO.copy(asset.sourceURL, to: target, cancelled: cancelled))
+                identities.append(try CatalogExportFileIO.copy(asset.sourceURL, to: target, cancelled: cancelled,
+                    transform: masks?.transform(for: asset)))
                 progress(index + 1, copies.count)
             }
             try CatalogExportFileIO.checkCancellation(cancelled)
+            let maskBindings = try masks?.finish()
             let database = try openDatabase(stagedDatabase, readonly: false)
             let transfer: CatalogExportDatabase.Transfer
             do {
                 transfer = try CatalogExportDatabase.transfer(from: snapshot, graph: graph, into: database,
-                    catalogDatabaseURL: finalDatabase, originals: plan.originals, date: date)
+                    catalogDatabaseURL: finalDatabase, originals: plan.originals, date: date, maskBindings: maskBindings)
             } catch {
                 sqlite3_close(database)
                 throw error
