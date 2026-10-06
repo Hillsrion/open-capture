@@ -23,13 +23,18 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
     public var type: LayerType
     /// Database identity is separate from the mask asset's UUID.
     public var databaseRowID: Int64?
-    public var maskUUID: String?
+    public var maskUUID: String? {
+        didSet { if maskUUID == nil { maskLoadingError = nil } }
+    }
+    /// Runtime diagnostic; missing/unsupported native masks stay unrendered, not filled.
+    public internal(set) var maskLoadingError: String?
     
     // MARK: - Mask Data (AI-001)
     /// The grayscale mask data for this layer.
     /// In original C1, this is an ICMask object pointing to a GPU texture.
     public var mask: [Float]? {
         didSet {
+            if mask != nil { maskLoadingError = nil }
             if mask == nil {
                 maskWidth = 0
                 maskHeight = 0

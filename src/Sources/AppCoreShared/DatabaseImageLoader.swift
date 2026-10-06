@@ -1,5 +1,6 @@
 import DataCore
 import Foundation
+import ImageCore
 
 /// Rebuilds the Browser's image/variant graph from persisted Capture One rows.
 public enum DatabaseImageLoader {
@@ -9,6 +10,7 @@ public enum DatabaseImageLoader {
         context: ObjectContext?
     ) throws -> [ImageBase] {
         let root = databaseURL.deletingLastPathComponent()
+        let documentType = try reader.fetchSessionInfo()["ZDOCUMENTTYPE"] as? Int
         let locations = try reader.fetchPathLocationRows().reduce(into: [Int: URL]()) { result, row in
             guard let id = row["Z_PK"] as? Int,
                   let location = resolveLocation(row, relativeTo: root) else { return }
@@ -37,6 +39,29 @@ public enum DatabaseImageLoader {
             image.isPacked = path.pathExtension.lowercased() == "eip"
             image.isMissing = !FileManager.default.fileExists(atPath: path.path)
             image.isOffline = image.isMissing
+
+            var maskArchive: Result<NativeMaskArchive, Error>?
+            func hydrateMask(_ layer: LayerBase) {
+                guard let text = layer.maskUUID, !text.isEmpty else { return }
+                guard let id = UUID(uuidString: text) else {
+                    layer.maskLoadingError = "Invalid native mask UUID: \(text)"
+                    return
+                }
+                if maskArchive == nil {
+                    maskArchive = Result {
+                        try PersistedMaskLoader.load(imageRow: row, originalURL: path,
+                                                     databaseURL: databaseURL, documentType: documentType)
+                    }
+                }
+                do {
+                    let raster = try maskArchive!.get().raster(for: id)
+                    layer.setMask(raster.pixels.map { Float($0) / 255 }, width: raster.width, height: raster.height)
+                } catch {
+                    // Preserve SQL controls/visibility/UUID and keep the Browser usable.
+                    // RawImageEngine skips missing masks; never substitute a filled mask.
+                    layer.maskLoadingError = String(describing: error)
+                }
+            }
 
             image.variants = try (variantsByImage[imageID] ?? []).compactMap { variantRow in
                 guard let uuid = variantRow["ZVARIANTUUID"] as? String, !uuid.isEmpty else { return nil }
@@ -87,8 +112,11 @@ public enum DatabaseImageLoader {
                     layer.isVisible = (row["ZENABLED"] as? Int ?? 1) != 0
                     layer.mcLayer = MCAdjLayer(dictionary: row)
                     layer.mcLayer?.layerKey = String(rowID)
-                    // TODO(original parity): resolve ZMASKUUID's sidecar texture and
-                    // decode clone/heal spot payloads before rendering masked edits.
+                    hydrateMask(layer)
+                    // TODO(original parity): decode clone/heal spot payloads,
+                    // parametric/composite/face masks and persist edited native packs.
+                    // LayerInspector exposes maskLoadingError for missing/unsupported assets
+                    // rather than silently hiding incomplete effects.
                     return layer
                 }
                 variant.layers = [background] + localLayers

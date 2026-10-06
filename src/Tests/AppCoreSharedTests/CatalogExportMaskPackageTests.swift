@@ -144,6 +144,26 @@ final class CatalogExportMaskPackageTests: XCTestCase {
                     let retouch = try XCTUnwrap(try scalar(database, "SELECT ZBLEMISHREMOVALMASKUUID FROM ZRETOUCHINGLAYER;"))
                     XCTAssertEqual(retouch, sourceID.uuidString)
                     expectedIDs.append(retouch)
+                    let images = try DatabaseImageLoader.loadImages(
+                        reader: DatabaseReader(database: database), databaseURL: result.databaseURL, context: nil
+                    )
+                    let locals = images.flatMap(\.variants).flatMap(\.layers).filter { $0.maskUUID != nil }
+                    XCTAssertEqual(locals.count, 3)
+                    let extent = mode == "pattern" ? 128 : 8
+                    let expectedPixels = (0..<extent).flatMap { y in
+                        (0..<extent).map { x -> Float in
+                            let value: UInt8 = mode == "pattern"
+                                ? UInt8(truncatingIfNeeded: x * 17 + y * 29 + (x / 16) * 23 + (y / 16) * 37)
+                                : (mode == "filled" ? 255 : 0)
+                            return Float(value) / 255
+                        }
+                    }
+                    for local in locals {
+                        XCTAssertNil(local.maskLoadingError)
+                        XCTAssertEqual(local.maskWidth, extent)
+                        XCTAssertEqual(local.maskHeight, extent)
+                        XCTAssertEqual(local.mask, expectedPixels)
+                    }
                 }
                 let file = target.appendingPathComponent("Adjustments/LAM/\(sidecar).comask")
                 try runOracle(oracle, arguments: [framework, "check-\(mode)", file.path] + expectedIDs)

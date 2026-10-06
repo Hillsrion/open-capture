@@ -155,6 +155,19 @@ be safely produced. A raw database backup is not a scoped catalog export.
   are bounded; unknown formats/categories fail explicitly instead of becoming
   empty masks. Parametric/compound/face effects and Delta categories 6...14 still
   need native goldens; the decoder is not a composite generator or mask writer.
+  `DatabaseImageLoader` now uses this decoder at session/catalog reopen, resolves
+  exact current session full-filename Settings1674 masks or persisted nested
+  catalog LAM sidecar paths, and binds Gray8/255 Float coverage plus dimensions
+  to local layers by ZMASKUUID. One source archive load is shared across variants.
+  `VariantProcessSettingsBuilder` supplies the restored pixels to RawImageEngine.
+  Missing, corrupt, unsupported or unsafe packs do not prevent Browser hydration
+  or change stored visibility/controls; they remain unrendered with a runtime
+  diagnostic shown by LayerInspector, never a filled/guessed replacement.
+  Offline tests cover these paths and render settings; opt-in package tests also
+  reopen every cloned patterned layer and compare the application's pixels.
+  Older settings priorities, temporary mirrors, EIP members, parametric/composite/
+  face effects, clone/heal payload decoding and durable edited-mask saving remain
+  explicitly pending. Loading drawing masks is not full original RAW rendering.
   Submask promotion is unsupported;
   native composite recomputation and global Blk/ZoneBlk garbage collection remain
   unimplemented. Existing compiled buffers/global data are preserved, not recomputed.

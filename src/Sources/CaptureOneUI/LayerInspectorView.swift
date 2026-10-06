@@ -508,6 +508,15 @@ private struct LayerRow: View {
                 .foregroundColor(isSelected ? .white : .gray)
             
             Spacer()
+
+            if let error = layer.maskLoadingError {
+                // Diagnostic, not a claim of native rendering parity for this mask type.
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 10))
+                    .foregroundColor(.orange)
+                    .help("Mask could not be loaded. Masked adjustments on this layer are not rendered.\n\(error)")
+                    .accessibilityLabel("Mask unavailable")
+            }
             
             if layer.mask != nil {
                 Image(systemName: "circle.dotted")

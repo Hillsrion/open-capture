@@ -52,6 +52,9 @@ retained source use 11,855 bytes and share the original block table. Every one
 of the 16,384 pixels per root is checked, including through both published
 package layouts and their reopened SQL identities. The bitmap input ABI is
 a narrowly inspected read-only scalar view, not a general C++ object factory.
+The independent Swift decoder also restores the golden's pixels without this
+framework. Package tests now reopen the application image graph and compare
+the loaded local-layer Float coverage/dimensions with the same expected pixels.
 
 Remaining parity: gradients, compound
 submasks and composite recompilation, and face masks. Constant-mask loading
