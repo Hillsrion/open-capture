@@ -98,6 +98,26 @@ final class MaskRefinementSessionTests: XCTestCase {
         XCTAssertEqual(layer.mask, original)
     }
 
+    func testReopeningDatabaseInvalidatesDialogVisibilityRestoreEvenIfVariantAndModeAreUnchanged() throws {
+        let controller = AdjustmentToolController.shared
+        let previous = controller.currentVariant, mode = controller.maskVisibilityMode, overlay = controller.showMaskOverlay
+        defer {
+            controller.currentVariant = previous
+            controller.maskVisibilityMode = mode
+            controller.showMaskOverlay = overlay
+        }
+        controller.currentVariant = variant
+        controller.maskVisibilityMode = 0
+        let display = MaskRefinementMaskDisplaySession(controller: controller)
+        display.update(showMask: true)
+        try DataCoreManager.shared.openDatabase(at: databaseURL)
+        display.update(showMask: false)
+        XCTAssertEqual(controller.maskVisibilityMode, 1)
+        display.restore()
+        XCTAssertEqual(controller.maskVisibilityMode, 1)
+        XCTAssertTrue(controller.showMaskOverlay)
+    }
+
     func testApplyFreezesRequestsAndPersistsFeatherOnceWithDurableUndoRedo() throws {
         let session = try makeSession()
         let preview = try request(session, amount: 1)

@@ -227,6 +227,14 @@ be safely produced. A raw database backup is not a scoped catalog export.
   POSliderControl keyboard/Shift increments remain pending. Refine's original
   0...300 range/preference is documented in code, not enabled against an unproven
   RAW-guided amount mapping.
+  Temporary dialog display also snapshots the actual showMaskOverlay state:
+  restoring OnlyWhenBrushing must not leave a dialog's overlay active. Cleanup
+  is idempotent, does not overwrite a distinct intervening mode/overlay state and
+  rejects late changes after variant replacement or reopening the same database
+  (a new generation). Concurrent nonmodal windows with identical display values
+  still need shared display ownership; the original modal window excludes this race.
+  Original-engine Feather pixel comparisons additionally pass in optimized Release
+  builds; the reconstructed runtime does not load the original framework.
   Refine/Feather preview samples are now separate viewer-only data, not mutations
   of a layer's canonical mask. The viewer and overlay explicitly opt in; immutable
   process/export settings, history/clipboard snapshots and durable writes use only

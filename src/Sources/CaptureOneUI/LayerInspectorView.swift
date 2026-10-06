@@ -313,6 +313,7 @@ private struct MaskRefinementPopover: View {
     @State private var amount: Double = 0
     @State private var showMask = true
     @State private var session: MaskRefinementSession?
+    @State private var maskDisplay: MaskRefinementMaskDisplaySession?
     @State private var originalMaskVisibilityMode = 0
     @State private var isProcessing = false
     @State private var isApplying = false
@@ -380,17 +381,19 @@ private struct MaskRefinementPopover: View {
         .onChange(of: showMask) { _ in updateMaskVisibility() }
         .onDisappear {
             session?.cancel()
-            controller.maskVisibilityMode = originalMaskVisibilityMode
+            maskDisplay?.restore()
             controller.notifyMaskUpdated()
         }
     }
 
     private func beginPreview() {
         session?.cancel()
+        maskDisplay?.restore()
         session = MaskRefinementSession(variant: variant, layer: layer)
         isProcessing = false
         isApplying = false
-        originalMaskVisibilityMode = controller.maskVisibilityMode
+        maskDisplay = MaskRefinementMaskDisplaySession(controller: controller)
+        originalMaskVisibilityMode = maskDisplay?.originalMode ?? controller.maskVisibilityMode
         showMask = MaskRefinementDialogSettings.initiallyDisplaysMask(originalMode: originalMaskVisibilityMode)
         updateMaskVisibility()
         if amount > 0 { updatePreview() }
@@ -413,8 +416,7 @@ private struct MaskRefinementPopover: View {
     }
 
     private func updateMaskVisibility() {
-        controller.maskVisibilityMode = MaskRefinementDialogSettings.displayedMaskMode(
-            showMask: showMask, originalMode: originalMaskVisibilityMode)
+        maskDisplay?.update(showMask: showMask)
         controller.notifyMaskUpdated()
     }
 
@@ -432,7 +434,7 @@ private struct MaskRefinementPopover: View {
                 MaskRefinementDialogSettings().recordApply(amount: request.amount, mode: request.mode, succeeded: saved)
                 isProcessing = false
                 isApplying = false
-                controller.maskVisibilityMode = originalMaskVisibilityMode
+                maskDisplay?.restore()
                 controller.notifyMaskUpdated()
                 onDismiss()
             }
@@ -443,7 +445,7 @@ private struct MaskRefinementPopover: View {
         session?.cancel()
         isProcessing = false
         isApplying = false
-        controller.maskVisibilityMode = originalMaskVisibilityMode
+        maskDisplay?.restore()
         controller.notifyMaskUpdated()
         onDismiss()
     }
