@@ -14,7 +14,7 @@ clang -Wall -Wextra -Werror src/Tools/NativeMaskReference/main.c \
 CAPTURE_NATIVE_MASK_REFERENCE=/private/tmp/capture-native-mask-reference \
 CAPTURE_NATIVE_IMAGECORE="$imagecore" \
   swift test --package-path src --disable-automatic-resolution \
-  --filter 'NativeMaskEngineGoldenTests|CatalogExportMaskPackageTests'
+  --filter 'NativeMaskEngineGoldenTests|NativeMaskWriterTests|CatalogExportMaskPackageTests|LayerMaskPersistenceTests'
 ```
 
 The executable needs the framework search path for the original engine's
@@ -60,6 +60,15 @@ bitmap. Its 3,726-byte native save covers partial right/bottom tiles (including
 a single-column tile), different compressed block lengths and clipped row strides.
 All 4,550 pixels are checked by both engines, before/after cloning and through
 both published package layouts. The scalar bitmap oracle refuses non-arm64 builds.
+
+`NativeMaskWriterTests` additionally checks independently written Swift raw/RLE
+packs and new roots added to genuine Delta packs, not just cloned native bytes.
+Constant 8x8 Swift saves match the original save goldens byte-for-byte.
+`LayerMaskPersistenceTests` checks a drawing saved through real file publication,
+SQL UUID binding and application reopen before the original engine verifies all
+16,384 pixels. The production writer has no dependency on this oracle. Native
+Delta encoder candidate selection and stale history-block/root collection remain
+pending; successful coverage reload is not compression byte parity.
 
 Remaining parity: gradients, compound
 submasks and composite recompilation, and face masks. Constant-mask loading

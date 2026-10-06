@@ -1,12 +1,21 @@
 import Foundation
+import DataCore
 
 /// Completes a mask interaction before its history group closes. Detached preview
 /// variants remain in-memory; attached variants must publish their native assets.
 public enum MaskEditPersistence {
     @discardableResult
-    public static func commit(_ variant: VariantBase, restoring previous: COVariantHistorySnapshot) -> Bool {
+    public static func commit(_ variant: VariantBase, restoring previous: COVariantHistorySnapshot,
+                              expectedDatabaseGeneration: UUID? = nil) -> Bool {
         do {
-            _ = try LayerStackPersistence.synchronize(variant)
+            if variant.hasLoadedPersistedLayers, let expectedDatabaseGeneration,
+               expectedDatabaseGeneration != DataCoreManager.shared.databaseGeneration {
+                throw failure("The active document changed before the mask edit finished.")
+            }
+            let saved = try LayerStackPersistence.synchronize(variant)
+            guard saved || !variant.hasLoadedPersistedLayers else {
+                throw failure("The edited variant is no longer in the active document.")
+            }
             return true
         } catch {
             previous.apply(to: variant)
@@ -14,5 +23,9 @@ public enum MaskEditPersistence {
                                             userInfo: ["message": error.localizedDescription])
             return false
         }
+    }
+
+    private static func failure(_ message: String) -> NSError {
+        NSError(domain: "NativeMaskPersistence", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
 }

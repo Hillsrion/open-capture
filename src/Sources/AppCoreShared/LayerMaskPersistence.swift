@@ -45,6 +45,9 @@ enum LayerMaskPersistence {
                 // formats and resampling between differing per-image mask dimensions.
                 throw failure("Only finite drawing masks with known dimensions can be saved as native rasters.")
             }
+            // Gray8 storage is proven. TODO(native brush parity): compare the
+            // reconstructed Float kernel's coverage/rounding with native stamps;
+            // a save/load pixel match does not prove identical brush mathematics.
             let pixels = samples.map { UInt8((min(max($0, 0), 1) * 255).rounded()) }
             let raster = NativeMaskArchive.Raster(width: layer.maskWidth, height: layer.maskHeight, pixels: pixels)
             if let id = layer.maskUUID.flatMap(UUID.init(uuidString:)), let archive,

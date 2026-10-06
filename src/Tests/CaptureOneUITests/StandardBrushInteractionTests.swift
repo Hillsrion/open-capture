@@ -243,6 +243,32 @@ final class StandardBrushInteractionTests: XCTestCase {
         XCTAssertEqual(try reopened().mask, Array(repeating: 0, count: 41 * 21))
         history.redo(for: variant)
         XCTAssertEqual(try reopened().mask, painted)
+        // A failed second gesture must not record a successful stroke in history.
+        AppCommandCenter.shared.notice = nil
+        try DataCoreManager.shared.execute(query: "CREATE TRIGGER reject_brush_write BEFORE UPDATE OF ZISMODIFIED ON ZVARIANT BEGIN SELECT RAISE(ABORT,'injected brush save failure'); END;")
+        brush.handleMouseDown(at: CGPoint(x: 85, y: 50), in: image, canvasSize: CGSize(width: 100, height: 100), mode: .draw)
+        // beginGrouping may first synchronize SQL row identities restored by Redo;
+        // the FAILED stroke itself must not append a post-operation history item.
+        let failureBaseline = history.stack(for: variant).currentItem?.id
+        brush.handleMouseUp(to: variant)
+        XCTAssertEqual(variant.layers.last?.mask, painted)
+        XCTAssertEqual(try reopened().mask, painted)
+        XCTAssertEqual(history.stack(for: variant).currentItem?.id, failureBaseline)
+        XCTAssertEqual(AppCommandCenter.shared.notice?.title, "Layer Save Error")
+        AppCommandCenter.shared.notice = nil
+        try DataCoreManager.shared.execute(query: "DROP TRIGGER reject_brush_write;")
+
+        // Reopening even the SAME database invalidates the in-flight edit. A
+        // matching UUID is not sufficient evidence that this is the same document run.
+        brush.handleMouseDown(at: CGPoint(x: 85, y: 50), in: image, canvasSize: CGSize(width: 100, height: 100), mode: .draw)
+        let generationBaseline = history.stack(for: variant).currentItem?.id
+        try DataCoreManager.shared.openDatabase(at: document)
+        brush.handleMouseUp(to: variant)
+        XCTAssertEqual(variant.layers.last?.mask, painted)
+        XCTAssertEqual(try reopened().mask, painted)
+        XCTAssertEqual(history.stack(for: variant).currentItem?.id, generationBaseline)
+        XCTAssertTrue(AppCommandCenter.shared.notice?.message.contains("document changed") == true)
+        AppCommandCenter.shared.notice = nil
         XCTAssertEqual(try Data(contentsOf: original), Data([0]))
     }
 

@@ -14,6 +14,7 @@ public class COStandardBrushController: ObservableObject {
     private var lastCanvasPoint: CGPoint?
     private var strokeDidChange = false
     private var strokeSnapshot: COVariantHistorySnapshot?
+    private var strokeDatabaseGeneration: UUID?
     
     private init() {}
     
@@ -27,6 +28,7 @@ public class COStandardBrushController: ObservableObject {
         guard let variant = AdjustmentToolController.shared.currentVariant else { return }
         finishOpenStrokeIfNeeded()
         strokeSnapshot = COVariantHistorySnapshot(variant: variant)
+        strokeDatabaseGeneration = variant.hasLoadedPersistedLayers ? DataCoreManager.shared.databaseGeneration : nil
         COUndoRedoManager.shared.beginGrouping(
             for: variant,
             actionName: mode == .draw ? "Draw Mask" : "Erase Mask"
@@ -61,7 +63,7 @@ public class COStandardBrushController: ObservableObject {
         mode: BrushMode,
         pressure: Float = 1
     ) {
-        guard let variant = strokeVariant ?? AdjustmentToolController.shared.currentVariant else { return }
+        guard let variant = strokeVariant else { return }
         guard let layer = variant.activeLayer else { return }
         applyBrush(
             at: point,
@@ -104,7 +106,10 @@ public class COStandardBrushController: ObservableObject {
         guard let strokeVariant else { return }
         if strokeDidChange {
             strokeVariant.isModified = true
-            if let strokeSnapshot { MaskEditPersistence.commit(strokeVariant, restoring: strokeSnapshot) }
+            if let strokeSnapshot {
+                MaskEditPersistence.commit(strokeVariant, restoring: strokeSnapshot,
+                                           expectedDatabaseGeneration: strokeDatabaseGeneration)
+            }
             AdjustmentToolController.shared.refreshToolValues()
             AdjustmentToolController.shared.notifyMaskUpdated()
         }
@@ -115,6 +120,7 @@ public class COStandardBrushController: ObservableObject {
         lastCanvasPoint = nil
         strokeDidChange = false
         strokeSnapshot = nil
+        strokeDatabaseGeneration = nil
     }
     
     private func applyBrush(

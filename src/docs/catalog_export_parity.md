@@ -191,6 +191,10 @@ be safely produced. A raw database backup is not a scoped catalog export.
   boundary before history groups close. Real interaction tests reopen stroke pixels
   and persist Undo/Redo; injected SQL failures restore the old file and bindings.
   The original engine verifies a published 128x128 edited pack against reopened SQL.
+  Failed brush gestures restore the pre-stroke model and do not append a successful
+  post-operation history item. Stroke commits capture the active database generation;
+  reopening even the same database during a gesture invalidates it rather than
+  writing an old variant into a new document run. Orphan mouse drags are ignored.
   Unreachable history-root collection, parametric/composite/face/clone/heal formats,
   broader interaction wiring and exact native Delta compression remain pending.
   Submask promotion is unsupported;
