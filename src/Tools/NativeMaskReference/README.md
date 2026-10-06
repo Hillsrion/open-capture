@@ -1,0 +1,46 @@
+# Native Mask Reference Oracle
+
+Optional macOS arm64 test tool. Loads the original ImageCore in an isolated
+process; never launches Capture One or opens a session/catalog database. The
+reconstructed application has no dependency on this tool or the private framework.
+
+From the repository root, with the original application available:
+
+```sh
+frameworks="$PWD/Capture One.app/Contents/Frameworks"
+imagecore="$frameworks/ImageCore.framework/Versions/A/ImageCore"
+clang -Wall -Wextra -Werror src/Tools/NativeMaskReference/main.c \
+  -Wl,-rpath,"$frameworks" -o /private/tmp/capture-native-mask-reference
+CAPTURE_NATIVE_MASK_REFERENCE=/private/tmp/capture-native-mask-reference \
+CAPTURE_NATIVE_IMAGECORE="$imagecore" \
+  swift test --package-path src --disable-automatic-resolution \
+  --filter NativeMaskEngineGoldenTests
+```
+
+The executable needs the framework search path for the original engine's
+`@rpath` dependencies. Symbols and ABI addresses are recorded in `main.c`.
+The tests normally run without this engine; only the explicitly opt-in oracle
+test is skipped when neither environment variable is supplied.
+
+`generate-empty` and `generate-filled` produce genuine `IC_MaskSave64` goldens,
+315 and 327 bytes respectively, from an 8x8 draw buffer with UUID
+`11111111-1111-4111-8111-111111111111`. Generated output is opened exclusively;
+an existing file is never overwritten. `check-empty` / `check-filled` load a
+provided synthetic mask pack read-only and require the exact ordered UUID list,
+root count, constant coverage, and all 64 pixel samples per root. A wrong expected
+UUID is also tested to ensure the oracle does more than accept the container.
+
+```sh
+/private/tmp/capture-native-mask-reference "$imagecore" generate-empty /private/tmp/new-empty.comask
+/private/tmp/capture-native-mask-reference "$imagecore" check-empty /private/tmp/new-empty.comask \
+  11111111-1111-4111-8111-111111111111
+```
+
+Native-generated fixture bytes live in `NativeMaskEngineGoldenTests.swift`.
+The Swift codec's repeated-clone-plus-retained-root outputs are 627/655 bytes,
+and the original engine confirms three distinct roots with unchanged pixels.
+
+Remaining parity: nonconstant brush raster compression, gradients, compound
+submasks and composite recompilation, and face masks. Constant-mask loading
+does not establish visual equivalence or cover those cases. Do not replace the
+reconstructed renderer with calls into this reference framework.

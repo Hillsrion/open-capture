@@ -1,0 +1,140 @@
+// Optional reference oracle, never linked into the reconstructed app.
+// Proven arm64 ImageCore ABI: create 0x11d4d40, fill 0x11d68b4,
+// save/load64 0x11d8868/0x11d8228, userdata 0x11d7d14/0x11d7f04,
+// next 0x11d902c, constant/sample 0x11d7ad4/0x11d7318.
+#include <dlfcn.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef int (*InitFn)(void);
+typedef int (*CreateFn)(uint32_t, uint32_t, uint32_t *);
+typedef int (*HandleFn)(uint32_t);
+typedef int (*NextFn)(uint32_t, uint32_t *);
+typedef int (*SetFn)(uint32_t, uint32_t, uint64_t, const void *);
+typedef int (*GetFn)(uint32_t, uint32_t, uint64_t *, uint64_t, void *);
+typedef int (*SaveFn)(uint64_t *, void **, uint32_t, uint32_t);
+typedef int (*SaveFreeFn)(void *);
+typedef int (*LoadFn)(uint64_t, void *, uint32_t *, uint32_t);
+typedef int (*ConstantFn)(uint32_t, int *, float *);
+typedef int (*SampleFn)(uint32_t, int, int, int *);
+
+#define LOAD(name, type) \
+    type name = (type)dlsym(library, #name); \
+    if (!name) { fprintf(stderr, "Missing native symbol: %s\n", #name); return 2; }
+#define REQUIRE(call) \
+    do { int code = (call); if (code) { \
+        fprintf(stderr, "%s failed: %d\n", #call, code); goto cleanup; \
+    } } while (0)
+
+int main(int argc, char **argv) {
+    if (argc < 4) {
+        fprintf(stderr, "Usage: %s ImageCore generate-empty|generate-filled output\n"
+                        "       %s ImageCore check-empty|check-filled input UUID...\n", argv[0], argv[0]);
+        return 2;
+    }
+    int generate = !strcmp(argv[2], "generate-empty") || !strcmp(argv[2], "generate-filled");
+    int check = !strcmp(argv[2], "check-empty") || !strcmp(argv[2], "check-filled");
+    int filled = !strcmp(argv[2], "generate-filled") || !strcmp(argv[2], "check-filled");
+    if ((!generate && !check) || (generate && argc != 4) || (check && argc < 5)) return 2;
+    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    if (!library) { fprintf(stderr, "%s\n", dlerror()); return 2; }
+    LOAD(IC_StaticInit, InitFn);
+    LOAD(IC_MaskCreate, CreateFn);
+    LOAD(IC_MaskFill, NextFn);
+    LOAD(IC_MaskFree, HandleFn);
+    LOAD(IC_GetNextMask, NextFn);
+    LOAD(IC_MaskSetDataBlock64, SetFn);
+    LOAD(IC_MaskGetDataBlock64, GetFn);
+    LOAD(IC_MaskSave64, SaveFn);
+    LOAD(IC_MaskSaveFree, SaveFreeFn);
+    LOAD(IC_MaskLoad64, LoadFn);
+    LOAD(IC_MaskIsConstant, ConstantFn);
+    LOAD(IC_MaskSampleInt, SampleFn);
+    // Keep ImageCore loaded until process exit; it owns global threads/state.
+    uint32_t mask = 0, created = 0;
+    uint64_t size = 0;
+    void *bytes = NULL;
+    int nativeAllocation = 0, result = 1;
+    FILE *file = NULL;
+    const char *seed = "11111111-1111-4111-8111-111111111111";
+    REQUIRE(IC_StaticInit());
+    if (generate) {
+        REQUIRE(IC_MaskCreate(8, 8, &created));
+        REQUIRE(IC_MaskSetDataBlock64(created, 0, strlen(seed), seed));
+        if (filled) {
+            // IC_MaskFill returns a NEW handle, not an in-place float fill.
+            REQUIRE(IC_MaskFill(created, &mask));
+            REQUIRE(IC_MaskFree(created));
+            created = 0;
+        } else { mask = created; created = 0; }
+        REQUIRE(IC_MaskSave64(&size, &bytes, mask, 0));
+        nativeAllocation = 1;
+        REQUIRE(IC_MaskFree(mask));
+        mask = 0;
+        REQUIRE(IC_MaskLoad64(size, bytes, &mask, 0));
+    } else {
+        file = fopen(argv[3], "rb");
+        if (!file || fseek(file, 0, SEEK_END)) goto cleanup;
+        long length = ftell(file);
+        // Synthetic oracle inputs are small; bound hostile accidental inputs.
+        if (length <= 0 || length > 64 * 1024 * 1024 || fseek(file, 0, SEEK_SET)) goto cleanup;
+        size = (uint64_t)length;
+        bytes = malloc((size_t)size);
+        if (!bytes || fread(bytes, 1, (size_t)size, file) != size) goto cleanup;
+        fclose(file); file = NULL;
+        REQUIRE(IC_MaskLoad64(size, bytes, &mask, 0));
+    }
+    unsigned count = 0;
+    while (mask) {
+        if (count >= (generate ? 1U : (unsigned)(argc - 4))) goto cleanup;
+        char uuid[37] = {0};
+        uint64_t length = 0;
+        int constant = 0;
+        float value = -1;
+        REQUIRE(IC_MaskGetDataBlock64(mask, 0, &length, 36, uuid));
+        const char *expected = generate ? seed : argv[4 + count];
+        if (length != 36 || strcmp(uuid, expected)) {
+            fprintf(stderr, "Wrong UUID: %s, expected %s\n", uuid, expected); goto cleanup;
+        }
+        REQUIRE(IC_MaskIsConstant(mask, &constant, &value));
+        if (constant != 1 || value != (filled ? 1.0f : 0.0f)) goto cleanup;
+        // Check every pixel, not just a successful load or one representative sample.
+        for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
+            int sample = -1;
+            REQUIRE(IC_MaskSampleInt(mask, x, y, &sample));
+            if (sample != (filled ? 255 : 0)) goto cleanup;
+        }
+        printf("mask[%u] uuid=%s constant=%g pixels=64 value=%d\n", count, uuid, value, filled ? 255 : 0);
+        uint32_t next = 0;
+        REQUIRE(IC_GetNextMask(mask, &next));
+        REQUIRE(IC_MaskFree(mask));
+        mask = next;
+        count++;
+    }
+    if (count != (generate ? 1U : (unsigned)(argc - 4))) goto cleanup;
+    if (generate) {
+        // Never overwrite an existing file; no writes to original apps or databases.
+        file = fopen(argv[3], "wbx");
+        if (!file || fwrite(bytes, 1, (size_t)size, file) != size) goto cleanup;
+        int code = fclose(file); file = NULL;
+        if (code) goto cleanup;
+    }
+    printf("verified masks=%u bytes=%llu\n", count, (unsigned long long)size);
+    result = 0;
+cleanup:
+    if (file) fclose(file);
+    // Free every linked handle, including those not verified after a failure.
+    while (mask) {
+        uint32_t next = 0;
+        if (IC_GetNextMask(mask, &next)) next = 0;
+        IC_MaskFree(mask); mask = next;
+    }
+    if (created) IC_MaskFree(created);
+    if (bytes) {
+        if (nativeAllocation) IC_MaskSaveFree(bytes);
+        else free(bytes);
+    }
+    return result;
+}

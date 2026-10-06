@@ -134,8 +134,15 @@ be safely produced. A raw database backup is not a scoped catalog export.
   empty, retained-only and 7,744-byte outputs. Exact round-trip preserves source padding;
   rebuilt variable-length outputs follow native writer alignment instead.
   Truncation, invalid counts/indices/UUIDs, references, duplicate IDs and unsupported
-  formats fail closed. Its golden is an original-engine-generated XCon container,
-  not a full IC_MaskSave64 raster/render fixture. Submask promotion is unsupported;
+  formats fail closed. Compound fixtures remain native-writer XCon containers,
+  not full raster/render fixtures. Additional genuine IC_MaskSave64 goldens now
+  cover 8x8 empty/filled masks (315/327 bytes). The original IC_MaskLoad64 reloads
+  both repeated clones plus retained roots (627/655 bytes), with the expected
+  ordered UUIDs, constant values and all 64 pixel samples checked for each root.
+  The optional isolated Tools/NativeMaskReference oracle is reproducible and
+  rejects wrong expected UUIDs; normal tests/app do not depend on the private binary.
+  This does NOT prove nonconstant rasters, gradients, face masks or compounds.
+  Submask promotion is unsupported;
   native composite recomputation and global Blk/ZoneBlk garbage collection remain
   unimplemented. Existing compiled buffers/global data are preserved, not recomputed.
 - `CatalogExportMasks` connects the codec to real package copying and SQL binding.
