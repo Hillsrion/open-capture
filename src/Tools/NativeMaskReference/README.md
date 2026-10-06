@@ -14,7 +14,7 @@ clang -Wall -Wextra -Werror src/Tools/NativeMaskReference/main.c \
 CAPTURE_NATIVE_MASK_REFERENCE=/private/tmp/capture-native-mask-reference \
 CAPTURE_NATIVE_IMAGECORE="$imagecore" \
   swift test --package-path src --disable-automatic-resolution \
-  --filter NativeMaskEngineGoldenTests
+  --filter 'NativeMaskEngineGoldenTests|CatalogExportMaskPackageTests'
 ```
 
 The executable needs the framework search path for the original engine's
@@ -39,6 +39,10 @@ UUID is also tested to ensure the oracle does more than accept the container.
 Native-generated fixture bytes live in `NativeMaskEngineGoldenTests.swift`.
 The Swift codec's repeated-clone-plus-retained-root outputs are 627/655 bytes,
 and the original engine confirms three distinct roots with unchanged pixels.
+The package integration test additionally creates genuine native inputs, exports
+both managed and referenced catalog packages, reopens their SQL and checks the
+published archive's three fresh local roots plus retained retouch root against
+those persisted UUIDs. Source archives/database bytes must remain unchanged.
 
 Remaining parity: nonconstant brush raster compression, gradients, compound
 submasks and composite recompilation, and face masks. Constant-mask loading

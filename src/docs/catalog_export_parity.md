@@ -153,6 +153,12 @@ be safely produced. A raw database backup is not a scoped catalog export.
   the frozen SQL transfer accepts bindings. Unsupported/missing masks, inconsistent
   UUID coverage or cancellation leave no published package or source modification.
   `preserveOpaque` remains an explicitly requested diagnostic policy, not a fallback.
+  An opt-in end-to-end test starts with genuine native empty/filled masks, exports
+  managed AND referenced packages, reopens the target SQL, then asks the original
+  engine to verify the published archive against those persisted UUIDs and all
+  pixels. Three local clones and one retained retouch root reload correctly;
+  source database/archive bytes remain unchanged. Retaining a constant retouch root
+  does not establish face-effect rendering or compound-mask recomputation.
 - `CatalogExportAuxiliaries`: proven session/catalog settings, mask, XMP,
   proxy/focus-mask and profile inventory, exact full-filename and ZSIDECARPATH
   matching, explicit errors for missing required masks or unproven layouts.

@@ -110,6 +110,50 @@ final class CatalogExportMaskPackageTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: maskURL), maskBytes)
     }
 
+    /// Genuine native save -> package copy/clone -> reopened SQL -> native load.
+    /// Native engine use is opt-in; production remains independent of ImageCore.
+    /// TODO(original parity): repeat with patterned/compound/face-effect raster masks.
+    func testNativeEngineReloadsPublishedPackageMasksUsingReopenedSQLUUIDsWhenConfigured() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CAPTURE_NATIVE_MASK_REFERENCE"] != nil || env["CAPTURE_NATIVE_IMAGECORE"] != nil else {
+            throw XCTSkip("Optional original-engine oracle is not configured")
+        }
+        let oracle = try XCTUnwrap(env["CAPTURE_NATIVE_MASK_REFERENCE"])
+        let framework = try XCTUnwrap(env["CAPTURE_NATIVE_IMAGECORE"])
+        let sourceDatabase = try Data(contentsOf: sourceURL)
+        for filled in [false, true] {
+            // Only disposable test files are regenerated; no fixture/database is altered.
+            try FileManager.default.removeItem(at: maskURL)
+            try runOracle(oracle, arguments: [framework, filled ? "generate-filled" : "generate-empty", maskURL.path])
+            let nativeSource = try Data(contentsOf: maskURL)
+            for copy in [true, false] {
+                let result = try export(copy: copy)
+                let database = try open(result.databaseURL)
+                let sidecar: String
+                var expectedIDs: [String] = []
+                do {
+                    defer { sqlite3_close(database) }
+                    sidecar = try XCTUnwrap(try scalar(database, "SELECT ZSIDECARPATH FROM ZIMAGE;"))
+                    for sourceRow in [50, 51, 52] {
+                        let newRow = try XCTUnwrap(result.transfer.layerIDs[sourceRow])
+                        let persisted = try XCTUnwrap(try scalar(database, "SELECT ZMASKUUID FROM ZVARIANTLAYER WHERE Z_PK=\(newRow);"))
+                        XCTAssertEqual(persisted, result.transfer.maskUUIDs[sourceRow]?.uuidString)
+                        XCTAssertNotEqual(persisted, sourceID.uuidString)
+                        expectedIDs.append(persisted)
+                    }
+                    let retouch = try XCTUnwrap(try scalar(database, "SELECT ZBLEMISHREMOVALMASKUUID FROM ZRETOUCHINGLAYER;"))
+                    XCTAssertEqual(retouch, sourceID.uuidString)
+                    expectedIDs.append(retouch)
+                }
+                let file = target.appendingPathComponent("Adjustments/LAM/\(sidecar).comask")
+                try runOracle(oracle, arguments: [framework, filled ? "check-filled" : "check-empty", file.path] + expectedIDs)
+                XCTAssertEqual(try Data(contentsOf: maskURL), nativeSource)
+                XCTAssertEqual(try Data(contentsOf: sourceURL), sourceDatabase)
+                try FileManager.default.removeItem(at: target)
+            }
+        }
+    }
+
     func testMissingReferencedMaskAbortsRatherThanSilentlyPreservingOrInventingAMask() throws {
         let missing = UUID()
         try execute("UPDATE ZVARIANTLAYER SET ZMASKUUID='\(missing.uuidString)' WHERE Z_PK=50;")
@@ -170,6 +214,20 @@ final class CatalogExportMaskPackageTests: XCTestCase {
     private func assertUnpublished() throws {
         XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: root.path).filter { $0.hasPrefix(".capture-export-") }.isEmpty)
+    }
+
+    private func runOracle(_ executable: String, arguments: [String]) throws {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        let bytes = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationReason, .exit)
+        XCTAssertEqual(process.terminationStatus, 0, String(decoding: bytes, as: UTF8.self))
     }
 
     private func execute(_ query: String) throws {
