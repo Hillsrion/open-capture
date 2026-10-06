@@ -14,8 +14,10 @@ public enum COMaskRefinementEngine {
             return mask
         }
 
-        // Three box passes closely approximate the Gaussian falloff used by the
-        // original while remaining linear for full-resolution raster masks.
+        // CPU preview approximation, not yet native pixel parity. TODO(original
+        // parity): reconstruct IC_MaskFeather (0x11d750c), CDrawBuf::Feather
+        // (0x1258d40), including its small-radius branch, kernel and Gray8 rounding.
+        // Three box passes keep this provisional path linear at full resolution.
         let boxRadius = max(1, Int((radius * 0.58).rounded()))
         var result = mask.map(clamp)
         for _ in 0..<3 {

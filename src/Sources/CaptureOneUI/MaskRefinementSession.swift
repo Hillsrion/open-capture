@@ -1,0 +1,157 @@
+import AppCoreShared
+import DataCore
+import Foundation
+
+/// Main-thread ownership of a Refine/Feather preview. Workers receive only values,
+/// never a live layer; dismissal invalidates both preview and Apply completions.
+final class MaskRefinementSession {
+    enum Mode { case refine, feather }
+
+    struct Request {
+        fileprivate let id = UUID()
+        fileprivate let applying: Bool
+        let mode: Mode
+        let amount: Double
+        let mask: [Float]
+        let width: Int
+        let height: Int
+        let luminanceGuide: [Float]?
+
+        func process() -> [Float] {
+            switch mode {
+            case .feather:
+                return COMaskRefinementEngine.feather(mask: mask, width: width, height: height,
+                                                     radius: Float(amount))
+            case .refine:
+                return COMaskRefinementEngine.refine(mask: mask, width: width, height: height,
+                                                    amount: Float(amount), luminanceGuide: luminanceGuide)
+            }
+        }
+    }
+
+    private weak var variant: VariantBase?
+    private weak var layer: LayerBase?
+    private let databaseGeneration: UUID?
+    private let originalMask: [Float]
+    private let width: Int
+    private let height: Int
+    private let maskUUID: String?
+    private var displayedMask: [Float]
+    private var hasPreview = false
+    private var requestID: UUID?
+    private(set) var isFinished = false
+    private(set) var isApplying = false
+
+    init?(variant: VariantBase, layer: LayerBase) {
+        precondition(Thread.isMainThread)
+        guard variant.isAlive, variant.layers.contains(where: { $0 === layer }),
+              let mask = layer.mask, layer.maskWidth > 0, layer.maskHeight > 0,
+              mask.count <= 64 * 1024 * 1024, mask.allSatisfy(\.isFinite) else { return nil }
+        let size = layer.maskWidth.multipliedReportingOverflow(by: layer.maskHeight)
+        guard !size.overflow, size.partialValue == mask.count else { return nil }
+        self.variant = variant
+        self.layer = layer
+        databaseGeneration = variant.hasLoadedPersistedLayers ? DataCoreManager.shared.databaseGeneration : nil
+        originalMask = mask
+        displayedMask = mask
+        width = layer.maskWidth
+        height = layer.maskHeight
+        maskUUID = layer.maskUUID
+    }
+
+    func request(mode: Mode, amount: Double, applying: Bool,
+                 luminanceGuide: [Float]?) -> Request? {
+        precondition(Thread.isMainThread)
+        guard !isFinished, !isApplying else { return nil }
+        guard hasValidTarget, amount.isFinite, (0...100).contains(amount) else {
+            cancel()
+            return nil
+        }
+        let request = Request(applying: applying, mode: mode, amount: amount, mask: originalMask,
+                              width: width, height: height, luminanceGuide: luminanceGuide)
+        requestID = request.id
+        isApplying = applying
+        return request
+    }
+
+    func isCurrent(_ request: Request) -> Bool {
+        !isFinished && requestID == request.id
+    }
+
+    @discardableResult
+    func showPreview(_ samples: [Float], for request: Request) -> Bool {
+        precondition(Thread.isMainThread)
+        guard isCurrent(request), !request.applying else { return false }
+        guard hasValidTarget, valid(samples), let layer else {
+            cancel()
+            return false
+        }
+        layer.setMask(samples, width: width, height: height)
+        displayedMask = samples
+        hasPreview = true
+        layer.objectWillChange.send()
+        return true
+    }
+
+    /// nil means an obsolete completion, false means a cancelled/failed Apply.
+    @discardableResult
+    func apply(_ samples: [Float], for request: Request) -> Bool? {
+        precondition(Thread.isMainThread)
+        guard isCurrent(request), request.applying else { return nil }
+        guard hasValidTarget, valid(samples), let variant, let layer else {
+            cancel()
+            return false
+        }
+        restoreOwnedPreview()
+        let previous = COVariantHistorySnapshot(variant: variant)
+        var saved = false
+        COUndoRedoManager.shared.performGrouped(for: variant,
+                                               actionName: request.mode == .refine ? "Refine Mask" : "Feather Mask") {
+            layer.setMask(samples, width: width, height: height)
+            layer.objectWillChange.send()
+            variant.isModified = true
+            saved = MaskEditPersistence.commit(variant, restoring: previous,
+                                               expectedDatabaseGeneration: databaseGeneration)
+        }
+        // A failed save restores the whole graph, possibly replacing this layer.
+        // Never let onDisappear restore an old preview over either outcome.
+        finish()
+        return saved
+    }
+
+    func cancel() {
+        precondition(Thread.isMainThread)
+        guard !isFinished else { return }
+        restoreOwnedPreview()
+        finish()
+    }
+
+    private var ownsDisplayedMask: Bool {
+        guard let variant, let layer else { return false }
+        return variant.layers.contains(where: { $0 === layer }) && layer.maskUUID == maskUUID
+            && layer.maskWidth == width && layer.maskHeight == height && layer.mask == displayedMask
+    }
+
+    private var hasValidTarget: Bool {
+        guard let variant, variant.isAlive, ownsDisplayedMask else { return false }
+        return databaseGeneration == nil || databaseGeneration == DataCoreManager.shared.databaseGeneration
+    }
+
+    private func valid(_ samples: [Float]) -> Bool {
+        samples.count == originalMask.count && samples.allSatisfy(\.isFinite)
+    }
+
+    private func restoreOwnedPreview() {
+        guard hasPreview, ownsDisplayedMask, let layer else { return }
+        layer.setMask(originalMask, width: width, height: height)
+        displayedMask = originalMask
+        hasPreview = false
+        layer.objectWillChange.send()
+    }
+
+    private func finish() {
+        isFinished = true
+        isApplying = false
+        requestID = nil
+    }
+}

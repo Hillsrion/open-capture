@@ -296,10 +296,7 @@ public struct LayerInspectorView: View {
 }
 
 private struct MaskOperation: Identifiable {
-    enum Mode {
-        case refine
-        case feather
-    }
+    typealias Mode = MaskRefinementSession.Mode
 
     let id = UUID()
     let mode: Mode
@@ -315,11 +312,10 @@ private struct MaskRefinementPopover: View {
 
     @State private var amount: Double = 0
     @State private var showMask = true
-    @State private var originalMask: [Float]?
+    @State private var session: MaskRefinementSession?
     @State private var originalMaskVisibilityMode = 0
-    @State private var didCommit = false
-    @State private var previewGeneration = 0
     @State private var isProcessing = false
+    @State private var isApplying = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -328,6 +324,7 @@ private struct MaskRefinementPopover: View {
 
             HStack(spacing: 8) {
                 Slider(value: $amount, in: 0...100, step: 1)
+                    .disabled(isApplying)
                 Text("\(Int(amount))")
                     .font(.system(size: 11, design: .monospaced))
                     .frame(width: 28, alignment: .trailing)
@@ -348,7 +345,7 @@ private struct MaskRefinementPopover: View {
                     .keyboardShortcut(.cancelAction)
                 Button("Apply", action: apply)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(amount <= 0 || originalMask == nil)
+                    .disabled(amount <= 0 || session == nil || session?.isFinished == true || isApplying)
             }
         }
         .padding(14)
@@ -357,39 +354,29 @@ private struct MaskRefinementPopover: View {
         .onChange(of: amount) { _ in updatePreview() }
         .onChange(of: showMask) { _ in updateMaskVisibility() }
         .onDisappear {
-            if !didCommit { restoreOriginalMask() }
+            session?.cancel()
             controller.maskVisibilityMode = originalMaskVisibilityMode
+            controller.notifyMaskUpdated()
         }
     }
 
     private func beginPreview() {
-        originalMask = layer.mask
+        session?.cancel()
+        session = MaskRefinementSession(variant: variant, layer: layer)
         originalMaskVisibilityMode = controller.maskVisibilityMode
         updateMaskVisibility()
     }
 
     private func updatePreview() {
-        guard let originalMask else { return }
-        previewGeneration += 1
-        let requestedGeneration = previewGeneration
-        let requestedAmount = amount
-        let width = layer.maskWidth
-        let height = layer.maskHeight
-        let guide = variant.luminanceData
+        guard let session, !isApplying,
+              let request = session.request(mode: mode, amount: amount, applying: false,
+                                            luminanceGuide: variant.luminanceData) else { return }
         isProcessing = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let processed = process(
-                originalMask,
-                mode: mode,
-                amount: requestedAmount,
-                width: width,
-                height: height,
-                luminanceGuide: guide
-            )
+            let processed = request.process()
             DispatchQueue.main.async {
-                guard requestedGeneration == previewGeneration, !didCommit else { return }
-                layer.setMask(processed, width: width, height: height)
-                layer.objectWillChange.send()
+                guard self.session === session, session.isCurrent(request) else { return }
+                session.showPreview(processed, for: request)
                 isProcessing = false
                 controller.notifyMaskUpdated()
             }
@@ -402,39 +389,18 @@ private struct MaskRefinementPopover: View {
     }
 
     private func apply() {
-        guard let originalMask else { return }
-        previewGeneration += 1
-        let requestedGeneration = previewGeneration
-        let requestedAmount = amount
-        let width = layer.maskWidth
-        let height = layer.maskHeight
-        let guide = variant.luminanceData
+        guard let session,
+              let request = session.request(mode: mode, amount: amount, applying: true,
+                                            luminanceGuide: variant.luminanceData) else { return }
         isProcessing = true
+        isApplying = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let processed = process(
-                originalMask,
-                mode: mode,
-                amount: requestedAmount,
-                width: width,
-                height: height,
-                luminanceGuide: guide
-            )
+            let processed = request.process()
             DispatchQueue.main.async {
-                guard requestedGeneration == previewGeneration else { return }
-                restoreOriginalMask()
-                let previous = COVariantHistorySnapshot(variant: variant)
-                COUndoRedoManager.shared.performGrouped(
-                    for: variant,
-                    actionName: mode == .refine ? "Refine Mask" : "Feather Mask"
-                ) {
-                    layer.setMask(processed, width: width, height: height)
-                    layer.objectWillChange.send()
-                    variant.isModified = true
-                    MaskEditPersistence.commit(variant, restoring: previous)
-                }
-                didCommit = true
+                guard self.session === session, session.isCurrent(request) else { return }
+                session.apply(processed, for: request)
                 isProcessing = false
-                self.originalMask = nil
+                isApplying = false
                 controller.maskVisibilityMode = originalMaskVisibilityMode
                 controller.notifyMaskUpdated()
                 onDismiss()
@@ -443,47 +409,14 @@ private struct MaskRefinementPopover: View {
     }
 
     private func cancel() {
-        previewGeneration += 1
+        session?.cancel()
         isProcessing = false
-        restoreOriginalMask()
-        originalMask = nil
+        isApplying = false
         controller.maskVisibilityMode = originalMaskVisibilityMode
         controller.notifyMaskUpdated()
         onDismiss()
     }
 
-    private func restoreOriginalMask() {
-        guard let originalMask else { return }
-        layer.setMask(originalMask, width: layer.maskWidth, height: layer.maskHeight)
-        layer.objectWillChange.send()
-    }
-
-    private func process(
-        _ mask: [Float],
-        mode: MaskOperation.Mode,
-        amount: Double,
-        width: Int,
-        height: Int,
-        luminanceGuide: [Float]?
-    ) -> [Float] {
-        switch mode {
-        case .feather:
-            return COMaskRefinementEngine.feather(
-                mask: mask,
-                width: width,
-                height: height,
-                radius: Float(amount)
-            )
-        case .refine:
-            return COMaskRefinementEngine.refine(
-                mask: mask,
-                width: width,
-                height: height,
-                amount: Float(amount),
-                luminanceGuide: luminanceGuide
-            )
-        }
-    }
 }
 
 private struct LayerRow: View {

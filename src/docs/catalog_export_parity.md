@@ -195,6 +195,15 @@ be safely produced. A raw database backup is not a scoped catalog export.
   post-operation history item. Stroke commits capture the active database generation;
   reopening even the same database during a gesture invalidates it rather than
   writing an old variant into a new document run. Orphan mouse drags are ignored.
+  Refine/Feather requests now carry immutable source samples and a main-thread
+  preview owner. Only the latest request can update the same live layer; Apply
+  freezes requests and checks the captured database generation before history or
+  publication. Dismissal invalidates pending Apply/preview completions. Cancellation
+  restores only an owned preview, never a replaced layer or another edit's mask.
+  Tests cover reopening the same database, dismissal, out-of-order completion,
+  failed SQL Apply, persisted Undo/Redo and avoiding cumulative preview refinement.
+  This lifecycle/persistence proof does not certify native Refine/Feather pixels;
+  CDrawBuf::Feather's kernel/Gray8 rounding and RAW-guided refinement remain pending.
   Unreachable history-root collection, parametric/composite/face/clone/heal formats,
   broader interaction wiring and exact native Delta compression remain pending.
   Submask promotion is unsupported;
