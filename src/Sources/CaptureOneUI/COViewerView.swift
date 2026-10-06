@@ -547,13 +547,13 @@ public struct COViewerView: View {
             maskImage = nil
             return
         }
-        guard let mask = adjustmentController.currentVariant?.activeLayer?.mask else {
+        guard let mask = adjustmentController.currentVariant?.activeLayer?.renderingMask else {
             maskImage = nil
             return
         }
         guard let rawMask = maskImageFromMask(
             mask,
-            size: adjustmentController.currentVariant?.activeLayer?.resolvedMaskSize(
+            size: adjustmentController.currentVariant?.activeLayer?.resolvedRenderingMaskSize(
                 imageSize: adjustmentController.currentVariant?.image?.size
             )
         ) else {
@@ -607,7 +607,7 @@ public struct COViewerView: View {
         guard let cgImage = image.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil) else {
             return image
         }
-        var settings = VariantProcessSettingsBuilder.makeSettings(for: variant)
+        var settings = VariantProcessSettingsBuilder.makeSettings(for: variant, includeMaskPreviews: true)
         if commands.selectedCursorToolID == "Crop" {
             settings.geometry.cropRect = .zero
         }

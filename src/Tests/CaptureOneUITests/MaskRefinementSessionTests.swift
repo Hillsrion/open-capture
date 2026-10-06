@@ -48,7 +48,8 @@ final class MaskRefinementSessionTests: XCTestCase {
         let latest = try request(session, amount: 5)
         XCTAssertFalse(session.showPreview(first.process(), for: first))
         XCTAssertTrue(session.showPreview(latest.process(), for: latest))
-        XCTAssertNotEqual(layer.mask, original)
+        XCTAssertNotEqual(layer.renderingMask, original)
+        XCTAssertEqual(layer.mask, original)
         session.cancel()
         XCTAssertEqual(layer.mask, original)
         XCTAssertEqual(layer.maskSize, CGSize(width: 9, height: 5))
@@ -199,6 +200,61 @@ final class MaskRefinementSessionTests: XCTestCase {
         XCTAssertEqual(second.apply(apply.process(), for: apply), false)
         XCTAssertNil(MaskRefinementSession(variant: variant, layer: layer))
         XCTAssertEqual(try savedLayer().mask, original)
+    }
+
+    func testSavingOpacityDuringPreviewCannotPublishTemporaryMaskPixels() throws {
+        let session = try makeSession()
+        let bytes = try Data(contentsOf: file), id = layer.maskUUID
+        let preview = try request(session)
+        XCTAssertTrue(session.showPreview(preview.process(), for: preview))
+        XCTAssertNotEqual(layer.renderingMask, original)
+        XCTAssertEqual(layer.mask, original)
+        layer.opacity = 0.35
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        XCTAssertEqual(try savedLayer().mask, original)
+        XCTAssertEqual(try savedLayer().opacity, 0.35)
+        XCTAssertEqual(layer.maskUUID, id)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        session.cancel()
+        XCTAssertEqual(layer.mask, original)
+        XCTAssertEqual(layer.opacity, 0.35)
+    }
+
+    func testPreviewOwnershipCannotBeTakenOrClearedByAnotherSession() throws {
+        let first = try makeSession(), second = try makeSession()
+        let firstRequest = try request(first), secondRequest = try request(second)
+        XCTAssertTrue(first.showPreview(firstRequest.process(), for: firstRequest))
+        let displayed = layer.renderingMask
+        XCTAssertNil(MaskRefinementSession(variant: variant, layer: layer))
+        XCTAssertFalse(second.showPreview(secondRequest.process(), for: secondRequest))
+        second.cancel()
+        XCTAssertEqual(layer.renderingMask, displayed)
+        first.cancel()
+        XCTAssertEqual(layer.renderingMask, original)
+    }
+
+    func testBackgroundApplyCompletionAfterDismissalCannotReintroducePreviewOrSave() async throws {
+        let session = try makeSession()
+        let preview = try request(session)
+        XCTAssertTrue(session.showPreview(preview.process(), for: preview))
+        let apply = try request(session, applying: true)
+        let bytes = try Data(contentsOf: file)
+        session.cancel()
+        let completed = expectation(description: "Dismissed worker completed")
+        DispatchQueue.global(qos: .userInitiated).async {
+            XCTAssertFalse(Thread.isMainThread)
+            let processed = apply.process()
+            DispatchQueue.main.async {
+                XCTAssertNil(session.apply(processed, for: apply))
+                completed.fulfill()
+            }
+        }
+        await fulfillment(of: [completed], timeout: 5)
+        XCTAssertEqual(layer.renderingMask, original)
+        XCTAssertNil(layer.maskPreviewOwner)
+        XCTAssertEqual(try savedLayer().mask, original)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
     }
 
     private func makeSession() throws -> MaskRefinementSession {

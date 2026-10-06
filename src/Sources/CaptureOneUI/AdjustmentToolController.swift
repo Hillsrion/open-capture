@@ -951,7 +951,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     /// This is the "Bridge" between the UI and the RAW rendering engine.
     public func toProcessSettings() -> IC_ProcessSettings {
         guard let currentVariant else { return IC_ProcessSettings() }
-        var settings = VariantProcessSettingsBuilder.makeSettings(for: currentVariant)
+        var settings = VariantProcessSettingsBuilder.makeSettings(for: currentVariant, includeMaskPreviews: true)
         settings.isSoftProofingEnabled = isSoftProofingEnabled
         settings.proofingProfileID = proofingProfileID
         settings.showGamutWarning = showGamutWarning

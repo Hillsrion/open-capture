@@ -199,11 +199,18 @@ be safely produced. A raw database backup is not a scoped catalog export.
   preview owner. Only the latest request can update the same live layer; Apply
   freezes requests and checks the captured database generation before history or
   publication. Dismissal invalidates pending Apply/preview completions. Cancellation
-  restores only an owned preview, never a replaced layer or another edit's mask.
+  clears only an owned preview, never a replaced layer or another edit's mask.
   Tests cover reopening the same database, dismissal, out-of-order completion,
   failed SQL Apply, persisted Undo/Redo and avoiding cumulative preview refinement.
   This lifecycle/persistence proof does not certify native Refine/Feather pixels;
   CDrawBuf::Feather's kernel/Gray8 rounding and RAW-guided refinement remain pending.
+  Refine/Feather preview samples are now separate viewer-only data, not mutations
+  of a layer's canonical mask. The viewer and overlay explicitly opt in; immutable
+  process/export settings, history/clipboard snapshots and durable writes use only
+  the canonical mask. An unrelated opacity save during preview cannot publish its
+  temporary pixels. Owner-specific cleanup cannot clear another session's preview;
+  canonical mask/UUID changes invalidate transient data. An actual background
+  completion after dismissal is tested in addition to deterministic request ordering.
   Unreachable history-root collection, parametric/composite/face/clone/heal formats,
   broader interaction wiring and exact native Delta compression remain pending.
   Submask promotion is unsupported;

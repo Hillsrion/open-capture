@@ -6,7 +6,7 @@ import AppKit
 /// Builds the immutable ImageCore settings snapshot stored by an original `BatchJob`.
 /// Export must not depend on whichever adjustment tool happens to be mounted in the UI.
 public enum VariantProcessSettingsBuilder {
-    public static func makeSettings(for variant: VariantBase) -> IC_ProcessSettings {
+    public static func makeSettings(for variant: VariantBase, includeMaskPreviews: Bool = false) -> IC_ProcessSettings {
         guard let model = variant.mcVariant else { return IC_ProcessSettings() }
         let source = PropertySource { model.objectForKey($0) }
         var settings = IC_ProcessSettings()
@@ -106,6 +106,7 @@ public enum VariantProcessSettingsBuilder {
                 for: layer,
                 index: targetIndex,
                 imageSize: variant.image?.size,
+                includeMaskPreviews: includeMaskPreviews,
                 globalRetouching: globalRetouching,
                 useGlobalRetouchingFallback: !hasGeneratedRetouchLayers && targetIndex == 0
             )
@@ -117,6 +118,7 @@ public enum VariantProcessSettingsBuilder {
         for layer: LayerBase,
         index: Int,
         imageSize: CGSize?,
+        includeMaskPreviews: Bool,
         globalRetouching: IC_RetouchingSettings,
         useGlobalRetouchingFallback: Bool
     ) -> IC_LocalAdjustCfg {
@@ -124,8 +126,11 @@ public enum VariantProcessSettingsBuilder {
         var config = IC_LocalAdjustCfg(layerId: UInt32(index))
         config.opacity = min(max(layer.opacity > 1 ? layer.opacity / 100 : layer.opacity, 0), 1)
         config.isVisible = layer.isVisible
-        config.maskData = layer.mask
-        if let maskSize = layer.resolvedMaskSize(imageSize: imageSize) {
+        // Preview opt-in belongs to the viewer, never an immutable export job.
+        config.maskData = includeMaskPreviews ? layer.renderingMask : layer.mask
+        let maskSize = includeMaskPreviews ? layer.resolvedRenderingMaskSize(imageSize: imageSize)
+            : layer.resolvedMaskSize(imageSize: imageSize)
+        if let maskSize {
             config.maskWidth = Int(maskSize.width)
             config.maskHeight = Int(maskSize.height)
         }

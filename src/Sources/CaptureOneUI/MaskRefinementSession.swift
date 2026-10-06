@@ -36,8 +36,7 @@ final class MaskRefinementSession {
     private let width: Int
     private let height: Int
     private let maskUUID: String?
-    private var displayedMask: [Float]
-    private var hasPreview = false
+    private let previewOwner = UUID()
     private var requestID: UUID?
     private(set) var isFinished = false
     private(set) var isApplying = false
@@ -45,6 +44,7 @@ final class MaskRefinementSession {
     init?(variant: VariantBase, layer: LayerBase) {
         precondition(Thread.isMainThread)
         guard variant.isAlive, variant.layers.contains(where: { $0 === layer }),
+              layer.maskPreviewOwner == nil,
               let mask = layer.mask, layer.maskWidth > 0, layer.maskHeight > 0,
               mask.count <= 64 * 1024 * 1024, mask.allSatisfy(\.isFinite) else { return nil }
         let size = layer.maskWidth.multipliedReportingOverflow(by: layer.maskHeight)
@@ -53,7 +53,6 @@ final class MaskRefinementSession {
         self.layer = layer
         databaseGeneration = variant.hasLoadedPersistedLayers ? DataCoreManager.shared.databaseGeneration : nil
         originalMask = mask
-        displayedMask = mask
         width = layer.maskWidth
         height = layer.maskHeight
         maskUUID = layer.maskUUID
@@ -86,10 +85,10 @@ final class MaskRefinementSession {
             cancel()
             return false
         }
-        layer.setMask(samples, width: width, height: height)
-        displayedMask = samples
-        hasPreview = true
-        layer.objectWillChange.send()
+        guard layer.setMaskPreview(samples, width: width, height: height, owner: previewOwner) else {
+            cancel()
+            return false
+        }
         return true
     }
 
@@ -102,7 +101,7 @@ final class MaskRefinementSession {
             cancel()
             return false
         }
-        restoreOwnedPreview()
+        clearOwnedPreview()
         let previous = COVariantHistorySnapshot(variant: variant)
         var saved = false
         COUndoRedoManager.shared.performGrouped(for: variant,
@@ -122,18 +121,19 @@ final class MaskRefinementSession {
     func cancel() {
         precondition(Thread.isMainThread)
         guard !isFinished else { return }
-        restoreOwnedPreview()
+        clearOwnedPreview()
         finish()
     }
 
-    private var ownsDisplayedMask: Bool {
+    private var ownsSourceMask: Bool {
         guard let variant, let layer else { return false }
         return variant.layers.contains(where: { $0 === layer }) && layer.maskUUID == maskUUID
-            && layer.maskWidth == width && layer.maskHeight == height && layer.mask == displayedMask
+            && layer.maskWidth == width && layer.maskHeight == height && layer.mask == originalMask
+            && (layer.maskPreviewOwner == nil || layer.maskPreviewOwner == previewOwner)
     }
 
     private var hasValidTarget: Bool {
-        guard let variant, variant.isAlive, ownsDisplayedMask else { return false }
+        guard let variant, variant.isAlive, ownsSourceMask else { return false }
         return databaseGeneration == nil || databaseGeneration == DataCoreManager.shared.databaseGeneration
     }
 
@@ -141,12 +141,8 @@ final class MaskRefinementSession {
         samples.count == originalMask.count && samples.allSatisfy(\.isFinite)
     }
 
-    private func restoreOwnedPreview() {
-        guard hasPreview, ownsDisplayedMask, let layer else { return }
-        layer.setMask(originalMask, width: width, height: height)
-        displayedMask = originalMask
-        hasPreview = false
-        layer.objectWillChange.send()
+    private func clearOwnedPreview() {
+        layer?.clearMaskPreview(owner: previewOwner)
     }
 
     private func finish() {

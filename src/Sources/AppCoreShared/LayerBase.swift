@@ -24,7 +24,10 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
     /// Database identity is separate from the mask asset's UUID.
     public var databaseRowID: Int64?
     public var maskUUID: String? {
-        didSet { if maskUUID == nil { maskLoadingError = nil } }
+        didSet {
+            maskPreview = nil
+            if maskUUID == nil { maskLoadingError = nil }
+        }
     }
     /// Runtime diagnostic; missing/unsupported native masks stay unrendered, not filled.
     public internal(set) var maskLoadingError: String?
@@ -34,6 +37,7 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
     /// In original C1, this is an ICMask object pointing to a GPU texture.
     public var mask: [Float]? {
         didSet {
+            maskPreview = nil
             if mask != nil { maskLoadingError = nil }
             if mask == nil {
                 maskWidth = 0
@@ -46,6 +50,41 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
     /// parametric/composite/face formats still require their semantic implementation.
     public private(set) var maskWidth: Int = 0
     public private(set) var maskHeight: Int = 0
+
+    private struct MaskPreview {
+        let owner: UUID
+        let samples: [Float]
+        let width: Int
+        let height: Int
+    }
+    private var maskPreview: MaskPreview?
+
+    /// Viewer-only transient samples. History, clipboard, persistence and exports
+    /// continue to use `mask`; merely showing a preview is not an adjustment edit.
+    public var renderingMask: [Float]? { maskPreview?.samples ?? mask }
+    public var maskPreviewOwner: UUID? { maskPreview?.owner }
+
+    @discardableResult
+    public func setMaskPreview(_ samples: [Float], width: Int, height: Int, owner: UUID) -> Bool {
+        let size = width.multipliedReportingOverflow(by: height)
+        guard width > 0, height > 0, !size.overflow, size.partialValue == samples.count,
+              samples.count <= 64 * 1024 * 1024, samples.allSatisfy(\.isFinite),
+              maskPreview == nil || maskPreview?.owner == owner else { return false }
+        maskPreview = MaskPreview(owner: owner, samples: samples, width: width, height: height)
+        objectWillChange.send()
+        return true
+    }
+
+    public func clearMaskPreview(owner: UUID) {
+        guard maskPreview?.owner == owner else { return }
+        maskPreview = nil
+        objectWillChange.send()
+    }
+
+    public func resolvedRenderingMaskSize(imageSize: CGSize? = nil) -> CGSize? {
+        if let maskPreview { return CGSize(width: maskPreview.width, height: maskPreview.height) }
+        return resolvedMaskSize(imageSize: imageSize)
+    }
 
     public var maskSize: CGSize? {
         guard maskWidth > 0, maskHeight > 0 else { return nil }

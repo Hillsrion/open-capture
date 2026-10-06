@@ -363,6 +363,8 @@ private struct MaskRefinementPopover: View {
     private func beginPreview() {
         session?.cancel()
         session = MaskRefinementSession(variant: variant, layer: layer)
+        isProcessing = false
+        isApplying = false
         originalMaskVisibilityMode = controller.maskVisibilityMode
         updateMaskVisibility()
     }
