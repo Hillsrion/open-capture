@@ -1,7 +1,8 @@
 import Foundation
 
 /// Structural cloning for the native little-endian, version-3 XCon mask pack.
-/// Raster data, type-1 metadata, and unknown chunk payloads remain opaque.
+/// Cloning preserves raster data, type-1 metadata and unknown chunks verbatim.
+/// raster(for:) independently decodes supported Gray8 drawing blocks.
 /// ImageCore IC_MaskSave64 0x11d8868 -> saveDrawBuf 0x126cdf8 -> writeDrawBufList
 /// 0x126df9c. SetUserBlock 0x1257000 binds type-0 Info / type-1 Name separately.
 /// Real IC_MaskSave64 empty/filled and 128x128 patterned goldens and repeated clones
@@ -25,6 +26,21 @@ public struct NativeMaskArchive {
         public let id: UUID
         public let index: UInt32
         public let submasks: [Mask]
+    }
+
+    public enum RasterError: Error, Equatable {
+        case malformedRaster
+        case unsupportedRaster
+        case pixelLimitExceeded
+        case unsupportedCompression(UInt8)
+        case unsupportedDeltaCategory(Int)
+    }
+
+    public struct Raster: Equatable {
+        public let width: Int
+        public let height: Int
+        /// Row-major Gray8 coverage; 0 is transparent, 255 is fully masked.
+        public let pixels: [UInt8]
     }
 
     public struct CloneResult {
@@ -76,6 +92,111 @@ public struct NativeMaskArchive {
         var data = Data()
         root.append(to: &data)
         return data
+    }
+
+    /// Decodes the stored drawing mask, not a recomputed composite/gradient/face effect.
+    /// Native v3 MaskInfo header, parse_single_buffer Map (0x1274120), and
+    /// parse_blk (0x1270960) share 64x64 Gray8 blocks across all roots.
+    public func raster(for maskID: UUID, maximumPixels: Int = 64 * 1024 * 1024) throws -> Raster {
+        let info = try root.onlyChild("MaskInfo")
+        let header = Array(try info.onlyChild("Hdr").payload)
+        func word(_ offset: Int) -> UInt32 {
+            (0..<4).reduce(0) { $0 | UInt32(header[offset + $1]) << ($1 * 8) }
+        }
+        guard word(12) == 12, word(16) == 0, word(20) == 0 else { throw RasterError.unsupportedRaster }
+        let width = Int(word(4)), height = Int(word(8))
+        guard width > 0, height > 0, width <= Int(Int32.max), height <= Int(Int32.max) else {
+            throw RasterError.malformedRaster
+        }
+        let (count, overflow) = width.multipliedReportingOverflow(by: height)
+        guard !overflow, maximumPixels > 0, count <= maximumPixels else { throw RasterError.pixelLimitExceeded }
+        let roots = info.children.filter { $0.isNamed("MaskIndex") }
+        guard let index = masks.firstIndex(where: { $0.id == maskID }) else {
+            // TODO(native parity): select nested composite submasks with their own
+            // dimensions/parameters; a top-level drawing raster is proven here.
+            if Self.contains(maskID, in: masks) { throw ArchiveError.submaskSelectionUnsupported(maskID) }
+            throw ArchiveError.maskNotFound(maskID)
+        }
+        let mask = roots[index]
+        let accepted = ["UserInfo", "MaskType", "CompParam", "Map"]
+        guard try Self.uint32(mask.onlyChild("MaskType").payload) == 0,
+              mask.children.allSatisfy({ child in accepted.contains(where: child.isNamed) }) else {
+            // TODO(native parity): ConstantFill float, parametric gradients, clone/heal,
+            // ZoneBlk and compound masks need semantic decoding, not an empty fallback.
+            throw RasterError.unsupportedRaster
+        }
+        let maps = mask.children.filter { $0.isNamed("Map") }
+        guard maps.count <= 1 else { throw RasterError.malformedRaster }
+        let blocks = try rasterBlocks()
+        var pixels = Array(repeating: UInt8(0), count: count)
+        // Native saves omit Map entirely for a newly created empty drawing mask.
+        guard let map = maps.first else { return Raster(width: width, height: height, pixels: pixels) }
+        let bytes = Array(map.payload)
+        var position = 0, lastConstant: UInt8 = 0, lastBlock = 0
+        var decoded: [Int: [UInt8]] = [:]
+        func byte() throws -> UInt8 {
+            guard position < bytes.count else { throw RasterError.malformedRaster }
+            defer { position += 1 }
+            return bytes[position]
+        }
+        let columns = (width + 63) / 64, rows = (height + 63) / 64
+        for y in 0..<rows {
+            for x in 0..<columns {
+                let tag = try byte()
+                let tile: [UInt8]?
+                switch tag {
+                case 0: lastConstant = try byte(); tile = nil
+                case 1: tile = nil
+                case 8...11:
+                    let block: Int
+                    if tag == 8 { block = lastBlock + 1 } else {
+                        var value: UInt32 = 0
+                        for _ in 0..<Int(tag - 7) { value = (value << 8) | UInt32(try byte()) }
+                        guard value <= UInt32(Int32.max) else { throw RasterError.malformedRaster }
+                        block = Int(value)
+                    }
+                    guard blocks.indices.contains(block) else { throw RasterError.malformedRaster }
+                    if decoded[block] == nil { decoded[block] = try NativeMaskTileDecoder.decode(blocks[block]) }
+                    tile = decoded[block]!
+                    lastBlock = block
+                default: throw RasterError.unsupportedRaster
+                }
+                for row in 0..<min(64, height - y * 64) {
+                    let start = (y * 64 + row) * width + x * 64
+                    for column in 0..<min(64, width - x * 64) {
+                        pixels[start + column] = tile?[row * 64 + column] ?? lastConstant
+                    }
+                }
+            }
+        }
+        guard position == bytes.count else { throw RasterError.malformedRaster }
+        return Raster(width: width, height: height, pixels: pixels)
+    }
+
+    private func rasterBlocks() throws -> [Data] {
+        let packs = root.children.filter { $0.isNamed("Blk") }
+        guard packs.count == 1 else { throw RasterError.unsupportedRaster }
+        let pack = packs[0]
+        let header = try pack.onlyChild("Hdr").payload
+        guard header.count == 16 else { throw RasterError.malformedRaster }
+        let count = Int(try Self.uint32(Data(header.prefix(4))))
+        let index = Array(try pack.onlyChild("Idx").payload)
+        let data = try pack.onlyChild("dat").payload
+        guard count <= index.count / 2, index.count == count * 2 else { throw RasterError.malformedRaster }
+        var offset = 0
+        var result: [Data] = []
+        for block in 0..<count {
+            let length = Int(index[block * 2]) | Int(index[block * 2 + 1]) << 8
+            guard length > 1, length <= data.count - offset else { throw RasterError.malformedRaster }
+            result.append(Data(data.dropFirst(offset).prefix(length)))
+            offset += length
+        }
+        guard offset == data.count else { throw RasterError.malformedRaster }
+        return result
+    }
+
+    private static func contains(_ id: UUID, in masks: [Mask]) -> Bool {
+        masks.contains { $0.id == id || contains(id, in: $0.submasks) }
     }
 
     /// Matches clone option 1's fresh UUID userdata; does not clear type-1 metadata.

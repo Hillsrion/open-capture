@@ -30,6 +30,10 @@ final class NativeMaskEngineGoldenTests: XCTestCase {
             XCTAssertEqual(archive.masks.map(\.index), [0])
             XCTAssertTrue(archive.masks[0].submasks.isEmpty)
             XCTAssertEqual(archive.serialized(), bytes)
+            let raster = try archive.raster(for: seed)
+            XCTAssertEqual(raster.width, 8)
+            XCTAssertEqual(raster.height, 8)
+            XCTAssertEqual(raster.pixels, Array(repeating: filled ? 255 : 0, count: 64))
         }
     }
 
@@ -80,6 +84,18 @@ final class NativeMaskEngineGoldenTests: XCTestCase {
         XCTAssertEqual(clone.serialized().count, 11_855)
         XCTAssertEqual(try NativeMaskArchive(data: clone.serialized()).serialized(), clone.serialized())
         XCTAssertEqual(source.serialized(), data)
+    }
+
+    func testIndependentDecoderRestoresEveryNativePatternedPixelBeforeAndAfterCloning() throws {
+        let source = try NativeMaskArchive(data: NativeMaskPatternFixture.data)
+        let expected = (0..<128).flatMap { y in (0..<128).map { x in NativeMaskPatternFixture.pixel(x: x, y: y) } }
+        let original = try source.raster(for: seed)
+        XCTAssertEqual(original.width, 128)
+        XCTAssertEqual(original.height, 128)
+        XCTAssertEqual(original.pixels, expected)
+        let cloned = try repeatedClone(source).archive
+        for id in [first, second, seed] { XCTAssertEqual(try cloned.raster(for: id), original) }
+        XCTAssertEqual(try source.raster(for: seed), original)
     }
 
     /// Opt-in external oracle. Normal tests and production never need the private binary.

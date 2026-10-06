@@ -146,6 +146,15 @@ be safely produced. A raw database backup is not a scoped catalog export.
   bytes and share the unchanged block table. The original loader verifies all
   16,384 pixel samples per root, not just the container or representative pixels.
   This does NOT prove gradients, face masks or compounds.
+  `NativeMaskArchive.raster(for:)` now independently decodes native Gray8 drawing
+  roots, constant/sequential/explicit block map entries, and raw/RLE/Delta 64x64
+  blocks. Swift restores every pixel of the real patterned golden before and
+  after repeated cloning. Delta uses the native 16/4/1-lane bit planes, run
+  baselines, inverse 4x4 traversal, first-row horizontal/remaining-row vertical
+  differences and optional transpose. Sizes, references and byte consumption
+  are bounded; unknown formats/categories fail explicitly instead of becoming
+  empty masks. Parametric/compound/face effects and Delta categories 6...14 still
+  need native goldens; the decoder is not a composite generator or mask writer.
   Submask promotion is unsupported;
   native composite recomputation and global Blk/ZoneBlk garbage collection remain
   unimplemented. Existing compiled buffers/global data are preserved, not recomputed.
