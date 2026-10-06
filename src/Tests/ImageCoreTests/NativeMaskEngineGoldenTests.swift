@@ -51,6 +51,14 @@ final class NativeMaskEngineGoldenTests: XCTestCase {
         }
     }
 
+    func testSwiftWritesEmptyAndFilledPacksExactlyLikeNativeSave() throws {
+        for filled in [false, true] {
+            let raster = NativeMaskArchive.Raster(width: 8, height: 8, pixels: Array(repeating: filled ? 255 : 0, count: 64))
+            let written = try NativeMaskArchive.drawingMasks([.init(id: seed, raster: raster)])
+            XCTAssertEqual(written.serialized(), fixture(filled: filled))
+        }
+    }
+
     func testRepeatedNativeRootsAndRetainedSourceHaveDistinctOrderedIdentities() throws {
         for filled in [false, true] {
             let source = try NativeMaskArchive(data: fixture(filled: filled))

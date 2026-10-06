@@ -41,6 +41,24 @@ public struct NativeMaskArchive {
         public let height: Int
         /// Row-major Gray8 coverage; 0 is transparent, 255 is fully masked.
         public let pixels: [UInt8]
+
+        public init(width: Int, height: Int, pixels: [UInt8]) {
+            self.width = width
+            self.height = height
+            self.pixels = pixels
+        }
+    }
+
+    public struct DrawingMask {
+        public let id: UUID
+        public let raster: Raster
+        /// Native type-1 userdata is independent from type-0 UUID userdata.
+        public let nameData: Data
+        public init(id: UUID, raster: Raster, nameData: Data = Data()) {
+            self.id = id
+            self.raster = raster
+            self.nameData = nameData
+        }
     }
 
     public struct CloneResult {
@@ -197,6 +215,164 @@ public struct NativeMaskArchive {
 
     private static func contains(_ id: UUID, in masks: [Mask]) -> Bool {
         masks.contains { $0.id == id || contains(id, in: $0.submasks) }
+    }
+
+    /// Creates a genuine native v3 drawing pack; all roots share the image dimensions.
+    /// Constant tiles use Map entries; nonconstant tiles use native raw/RLE blocks.
+    /// No proprietary engine is linked into this writer.
+    public static func drawingMasks(_ drawings: [DrawingMask], maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
+        guard let first = drawings.first, drawings.count <= Int(Int32.max) else { throw RasterError.malformedRaster }
+        try validate(first.raster, maximumPixels: maximumPixels)
+        var ids = Set<UUID>(), blocks: [Data] = [], roots: [Chunk] = []
+        for drawing in drawings {
+            try validate(drawing.raster, maximumPixels: maximumPixels)
+            guard drawing.raster.width == first.raster.width, drawing.raster.height == first.raster.height else {
+                throw RasterError.unsupportedRaster
+            }
+            guard ids.insert(drawing.id).inserted else { throw ArchiveError.duplicateMaskID }
+            let map = try drawingMap(drawing.raster, blocks: &blocks)
+            let user = chunk("UserInfo", children: [chunk("Info", Data(drawing.id.uuidString.utf8)), chunk("Name", drawing.nameData)])
+            let parameters = [UInt32(1), 0x3f800000, 0, 0].reduce(into: Data()) { $0.append(uint32Data($1)) }
+            var children = [user, chunk("MaskType", uint32Data(0)), chunk("CompParam", parameters)]
+            if let map { children.append(chunk("Map", map, alignment: 0)) }
+            roots.append(chunk("MaskIndex", uint32Data(UInt32(roots.count)), children: children))
+        }
+        let header = [UInt32(roots.count), UInt32(first.raster.width), UInt32(first.raster.height), 12, 0, 0]
+            .reduce(into: Data()) { $0.append(uint32Data($1)) }
+        let container = chunk("XCon", Data([0xbe, 0xba, 0xfe, 0xca, 0, 2]), flags: 0xc0, alignment: 0x42,
+                              children: [chunk("TYPE", Data("CaptureOne Mask".utf8), flags: 0xc0, alignment: 0),
+                                         chunk("VER", Data([3, 0]), alignment: 0),
+                                         chunk("MaskInfo", children: [chunk("Hdr", header)] + roots),
+                                         try blockPack(blocks)])
+        return try NativeMaskArchive(data: container.encoded())
+    }
+
+    /// Changes/adds one drawing root without rewriting any other root's identity or
+    /// raster references. Existing unknown/root/retouch data and old blocks survive.
+    /// The caller must handle shared SQL ownership before changing a referenced UUID.
+    public func settingDrawingMask(_ drawing: DrawingMask, maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
+        try Self.validate(drawing.raster, maximumPixels: maximumPixels)
+        let infoIndex = try root.onlyChildIndex("MaskInfo")
+        let headerIndex = try root.children[infoIndex].onlyChildIndex("Hdr")
+        let header = root.children[infoIndex].children[headerIndex].payload
+        guard try Self.uint32(Data(header.dropFirst(12).prefix(4))) == 12,
+              header.suffix(8).allSatisfy({ $0 == 0 }) else { throw RasterError.unsupportedRaster }
+        guard try Self.uint32(Data(header.dropFirst(4).prefix(4))) == UInt32(drawing.raster.width),
+              try Self.uint32(Data(header.dropFirst(8).prefix(4))) == UInt32(drawing.raster.height) else {
+            // TODO(native parity): image/mask coordinate transforms and resampling;
+            // changing the common dimensions would reinterpret every retained root.
+            throw RasterError.unsupportedRaster
+        }
+        let existing = masks.first(where: { $0.id == drawing.id })
+        if existing != nil {
+            let old = try raster(for: drawing.id, maximumPixels: maximumPixels)
+            if old == drawing.raster { return self } // No new blocks for opacity-only saves.
+        } else if Self.contains(drawing.id, in: masks) {
+            throw ArchiveError.submaskSelectionUnsupported(drawing.id)
+        }
+        var blocks = try rasterBlocks()
+        let map = try Self.drawingMap(drawing.raster, blocks: &blocks)
+        var copy = root
+        var info = copy.children[infoIndex]
+        if existing != nil {
+            let index = try info.children.firstIndex { child in
+                guard child.isNamed("MaskIndex") else { return false }
+                return try Self.maskID(child.onlyChild("UserInfo").onlyChild("Info")) == drawing.id
+            }!
+            info.children[index].children.removeAll { $0.isNamed("Map") }
+            if let map { info.children[index].children.append(Self.chunk("Map", map, alignment: 0)) }
+            // Keep the existing type-1 data (not a SQL layer name).
+        } else {
+            guard masks.count < Int(Int32.max) else { throw RasterError.pixelLimitExceeded }
+            let user = Self.chunk("UserInfo", children: [Self.chunk("Info", Data(drawing.id.uuidString.utf8)), Self.chunk("Name", drawing.nameData)])
+            let parameters = [UInt32(1), 0x3f800000, 0, 0].reduce(into: Data()) { $0.append(Self.uint32Data($1)) }
+            var children = [user, Self.chunk("MaskType", Self.uint32Data(0)), Self.chunk("CompParam", parameters)]
+            if let map { children.append(Self.chunk("Map", map, alignment: 0)) }
+            let newRoot = Self.chunk("MaskIndex", Self.uint32Data(UInt32(masks.count)), children: children)
+            info.children.append(newRoot)
+            info.children[headerIndex].payload = Self.uint32Data(UInt32(masks.count + 1)) + header.dropFirst(4)
+        }
+        copy.children[infoIndex] = info
+        // TODO(native parity): garbage-collect obsolete blocks only when every
+        // retained root/unknown/ZoneBlk reference is proven. Never discard blocks
+        // used by an unrelated composite or retouch root to make a smaller file.
+        let blockIndex = try copy.onlyChildIndex("Blk")
+        let replacement = try Self.blockPack(blocks)
+        var pack = copy.children[blockIndex]
+        for name in ["Hdr", "Idx", "dat"] {
+            let index = try pack.onlyChildIndex(name)
+            let payload = try replacement.onlyChild(name).payload
+            pack.children[index].payload = name == "Hdr"
+                ? Data(payload.prefix(4)) + pack.children[index].payload.dropFirst(4)
+                : payload
+        }
+        copy.children[blockIndex] = pack
+        return try NativeMaskArchive(data: copy.encoded())
+    }
+
+    private static func validate(_ raster: Raster, maximumPixels: Int) throws {
+        guard raster.width > 0, raster.height > 0, raster.width <= Int(Int32.max), raster.height <= Int(Int32.max) else {
+            throw RasterError.malformedRaster
+        }
+        let (count, overflow) = raster.width.multipliedReportingOverflow(by: raster.height)
+        guard !overflow, maximumPixels > 0, count <= maximumPixels else { throw RasterError.pixelLimitExceeded }
+        guard raster.pixels.count == count else { throw RasterError.malformedRaster }
+    }
+
+    private static func drawingMap(_ raster: Raster, blocks: inout [Data]) throws -> Data? {
+        if raster.pixels.allSatisfy({ $0 == 0 }) { return nil }
+        var map = Data(), lastConstant: UInt8?, lastBlock = 0
+        var blockIndices: [Data: Int] = [:]
+        for (index, block) in blocks.enumerated() where blockIndices[block] == nil { blockIndices[block] = index }
+        for y in stride(from: 0, to: raster.height, by: 64) {
+            for x in stride(from: 0, to: raster.width, by: 64) {
+                var tile = Array(repeating: UInt8(0), count: 4096)
+                var constant: UInt8? = raster.pixels[y * raster.width + x]
+                for row in 0..<min(64, raster.height - y) {
+                    for column in 0..<min(64, raster.width - x) {
+                        let pixel = raster.pixels[(y + row) * raster.width + x + column]
+                        tile[row * 64 + column] = pixel
+                        if pixel != constant { constant = nil }
+                    }
+                }
+                if let constant {
+                    if constant == lastConstant { map.append(1) } else { map.append(contentsOf: [0, constant]); lastConstant = constant }
+                } else {
+                    let encoded = try NativeMaskTileEncoder.encode(tile)
+                    let index: Int
+                    if let existing = blockIndices[encoded] { index = existing } else {
+                        index = blocks.count
+                        guard index < Int(Int32.max) else { throw RasterError.pixelLimitExceeded }
+                        blocks.append(encoded); blockIndices[encoded] = index
+                    }
+                    if index == lastBlock + 1 { map.append(8) } else {
+                        let width = index <= 0xffff ? 2 : (index <= 0xffffff ? 3 : 4)
+                        map.append(UInt8(width + 7))
+                        for shift in (0..<width).reversed() { map.append(UInt8(truncatingIfNeeded: index >> (shift * 8))) }
+                    }
+                    lastBlock = index
+                }
+            }
+        }
+        return map
+    }
+
+    private static func blockPack(_ blocks: [Data]) throws -> Chunk {
+        guard blocks.count <= Int(Int32.max) else { throw RasterError.pixelLimitExceeded }
+        var lengths = Data(), bytes = Data()
+        for block in blocks {
+            guard let length = UInt16(exactly: block.count), length > 1 else { throw RasterError.malformedRaster }
+            lengths.append(contentsOf: [UInt8(truncatingIfNeeded: length), UInt8(truncatingIfNeeded: length >> 8)])
+            bytes.append(block)
+        }
+        return chunk("Blk", children: [chunk("Hdr", uint32Data(UInt32(blocks.count)) + Data(repeating: 0, count: 12)),
+                                      chunk("Idx", lengths), chunk("dat", bytes, alignment: 0)])
+    }
+
+    private static func chunk(_ name: String, _ payload: Data = Data(), flags: UInt8 = 0,
+                              alignment: UInt8 = 0x22, children: [Chunk] = []) -> Chunk {
+        Chunk(identifier: Data(name.utf8), flags: flags, alignment: alignment,
+              prefix: Data(), payload: payload, children: children, suffix: Data())
     }
 
     /// Matches clone option 1's fresh UUID userdata; does not clear type-1 metadata.

@@ -172,6 +172,13 @@ be safely produced. A raw database backup is not a scoped catalog export.
   Older settings priorities, temporary mirrors, EIP members, parametric/composite/
   face effects, clone/heal payload decoding and durable edited-mask saving remain
   explicitly pending. Loading drawing masks is not full original RAW rendering.
+  The native drawing writer now creates packs and changes/adds individual roots
+  while retaining unrelated roots, UUIDs, metadata and compressed block references.
+  Empty/filled 8x8 output matches IC_MaskSave64 byte-for-byte; the original engine
+  also checks Swift-written patterned/nonsquare packs and added roots pixel-by-pixel.
+  Raw and native CompressTile RLE encoding are implemented with constant tiles and
+  cross-root block reuse. Delta candidate selection/encoding and safe unreachable
+  block collection remain pending; writing coverage is not compression byte parity.
   Submask promotion is unsupported;
   native composite recomputation and global Blk/ZoneBlk garbage collection remain
   unimplemented. Existing compiled buffers/global data are preserved, not recomputed.
