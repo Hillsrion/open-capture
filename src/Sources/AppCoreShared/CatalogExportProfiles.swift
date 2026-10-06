@@ -61,11 +61,78 @@ public enum CatalogExportProfiles {
         public let profileDestinations: [URL: String]
     }
 
+    /// Issued only by resolve(graph:...). Getter classifications remain the explicit native
+    /// boundary; callers cannot construct a certification or transplant it to another graph.
+    public struct LayerCertification: Equatable, Sendable {
+        public let imageRowIDs: Set<Int>
+        public let lccStoredKey: String?
+        public let iccStoredKey: String?
+        public let isAppBundleICC: Bool?
+
+        fileprivate init(imageRowIDs: Set<Int>, keys: LayerKeys?) {
+            self.imageRowIDs = imageRowIDs
+            lccStoredKey = keys?.lcc?.storedKey
+            iccStoredKey = keys?.icc?.storedKey
+            isAppBundleICC = keys?.icc?.isAppBundleProfile
+        }
+    }
+
     public struct Resolution: Sendable {
         /// Profile-only inventories; combine with non-profile auxiliaries before asset planning.
         public let inventories: [Int: CatalogExportAuxiliaries.Inventory]
         public let profileDestinations: [URL: String]
-        public let profilesVerifiedForImages: Set<Int>
+        public let certificationsByLayer: [Int: LayerCertification]
+        fileprivate let revision: GraphRevision
+
+        /// Legacy callers may inspect this set; new planning uses the sealed layer evidence.
+        public var profilesVerifiedForImages: Set<Int> { Set(inventories.keys) }
+
+        public var bundledICCKeysByLayer: [Int: String] {
+            certificationsByLayer.compactMapValues { $0.isAppBundleICC == true ? $0.iccStoredKey : nil }
+        }
+
+        public var bundledICCKeysByImage: [Int: Set<String>] {
+            var result: [Int: Set<String>] = [:]
+            for certification in certificationsByLayer.values where certification.isAppBundleICC == true {
+                if let key = certification.iccStoredKey {
+                    for image in certification.imageRowIDs { result[image, default: []].insert(key) }
+                }
+            }
+            return result
+        }
+
+        fileprivate init(inventories: [Int: CatalogExportAuxiliaries.Inventory], profileDestinations: [URL: String],
+                         certificationsByLayer: [Int: LayerCertification], revision: GraphRevision) {
+            self.inventories = inventories
+            self.profileDestinations = profileDestinations
+            self.certificationsByLayer = certificationsByLayer
+            self.revision = revision
+        }
+
+        /// Pure validation: never rereads a live database or infers a bundle identity from paths.
+        func validate(graph: CatalogExportGraph) throws {
+            guard try GraphRevision(graph) == revision else { throw ResolutionError.staleResolution }
+            let scope = try CatalogExportProfiles.scope(graph)
+            guard Set(scope.originals.keys) == Set(inventories.keys),
+                  Set(scope.layerImages.keys) == Set(certificationsByLayer.keys) else {
+                throw ResolutionError.staleResolution
+            }
+            for row in graph.layers {
+                let id = row["Z_PK"] as! Int // scope validated identities and ownership.
+                guard let certification = certificationsByLayer[id],
+                      certification.imageRowIDs == scope.layerImages[id] else { throw ResolutionError.staleResolution }
+                try CatalogExportProfiles.match(row["ZLENSLCC"], storedKey: certification.lccStoredKey,
+                                                layer: id, key: "ZLENSLCC")
+                try CatalogExportProfiles.match(row["ZICCPROFILE"], storedKey: certification.iccStoredKey,
+                                                layer: id, key: "ZICCPROFILE")
+                if certification.iccStoredKey != nil, certification.isAppBundleICC == nil {
+                    throw ResolutionError.unresolvedLayerKey(layer: id, key: "ZICCPROFILE")
+                }
+                if CatalogExportProfiles.nonempty(row["ZLENSLCCBITMAPHASH"]) {
+                    throw ResolutionError.unresolvedLayerKey(layer: id, key: "ZLENSLCCBITMAPHASH")
+                }
+            }
+        }
     }
 
     public enum ResolutionError: Error, Equatable {
@@ -79,6 +146,7 @@ public enum CatalogExportProfiles {
         case requiresDestinationRebinding(layer: Int, key: String)
         case invalidGraph(String)
         case conflictingDestination(String)
+        case staleResolution
     }
 
     /// AppCoreShared 0xa159c-0xa16d8: bundle path resolves symlinks; profile.path does not.
@@ -186,39 +254,17 @@ public enum CatalogExportProfiles {
     public static func resolve(graph: CatalogExportGraph, sources: [Int: Source],
                                nativeKeysByLayer: [Int: LayerKeys] = [:],
                                fileManager: FileManager = .default) throws -> Resolution {
-        var originals: [Int: URL] = [:]
-        for original in graph.originals {
-            guard originals.updateValue(original.sourceURL, forKey: original.imageRowID) == nil else {
-                throw ResolutionError.invalidGraph("Duplicate original identity")
-            }
-        }
+        let scope = try scope(graph)
+        let originals = scope.originals
         guard Set(sources.keys) == Set(originals.keys) else {
             throw ResolutionError.invalidGraph("Every original needs an exact native profile source")
         }
-        var variants: [Int: Int] = [:]
-        var layerImages: [Int: Set<Int>] = [:]
-        for row in graph.variants {
-            guard let id = row["Z_PK"] as? Int, id > 0, let image = row["ZIMAGE"] as? Int,
-                  originals[image] != nil, variants.updateValue(image, forKey: id) == nil else {
-                throw ResolutionError.invalidGraph("Missing, foreign or duplicate variant identity")
-            }
-            for key in ["ZDEFAULTLAYER", "ZADJUSTMENTLAYER", "ZCOMBINEDSETTINGS"] {
-                if let layer = row[key] as? Int, layer > 0 { layerImages[layer, default: []].insert(image) }
-            }
-        }
         var lccs: [Int: [LCC]] = [:]
         var iccs: [Int: [ICC]] = [:]
-        var seenLayers = Set<Int>()
+        var certifications: [Int: LayerCertification] = [:]
         for row in graph.layers {
-            guard let id = row["Z_PK"] as? Int, id > 0, seenLayers.insert(id).inserted else {
-                throw ResolutionError.invalidGraph("Missing or duplicate layer identity")
-            }
-            var images = layerImages[id] ?? []
-            if let variant = row["ZVARIANT"] as? Int, variant > 0 {
-                guard let image = variants[variant] else { throw ResolutionError.invalidGraph("Foreign layer owner") }
-                images.insert(image)
-            }
-            guard !images.isEmpty else { throw ResolutionError.invalidGraph("Orphan transferred layer") }
+            let id = row["Z_PK"] as! Int // scope validated identities and ownership.
+            let images = scope.layerImages[id]!
             // Bitmap hashes are a distinct getter at 0xeff90, NOT SidecarManager.data.sha1Digest.
             // TODO: legacy bitmap-hash -> LCC identity reconstruction. Never equate the hashes.
             if nonempty(row["ZLENSLCCBITMAPHASH"]) {
@@ -231,20 +277,24 @@ public enum CatalogExportProfiles {
             // destination profile after copying under its display/profile filename.
             // TODO: reconstruct that SidecarManager/ModelCore rebinding. A proven source
             // getter is NOT permission to publish SQL pointing at a differently named file.
-            if let lcc = keys?.lcc, lcc.storedKey != lcc.displayName {
+            if let lcc = keys?.lcc, !lcc.storedKey.utf8.elementsEqual(lcc.displayName.utf8) {
                 throw ResolutionError.requiresDestinationRebinding(layer: id, key: "ZLENSLCC")
             }
-            if let icc = keys?.icc, icc.isAppBundleProfile == false, icc.storedKey != icc.profileFilename {
+            if let icc = keys?.icc, icc.isAppBundleProfile == false,
+               !icc.storedKey.utf8.elementsEqual(icc.profileFilename.utf8) {
                 throw ResolutionError.requiresDestinationRebinding(layer: id, key: "ZICCPROFILE")
             }
+            certifications[id] = LayerCertification(imageRowIDs: images, keys: keys)
             for image in images {
                 if let lcc = keys?.lcc { lccs[image, default: []].append(lcc) }
                 if let icc = keys?.icc { iccs[image, default: []].append(icc) }
             }
         }
-        guard Set(layerImages.keys).isSubset(of: seenLayers), Set(nativeKeysByLayer.keys).isSubset(of: seenLayers) else {
-            throw ResolutionError.invalidGraph("Missing internal layer or out-of-scope native keys")
+        guard Set(nativeKeysByLayer.keys).isSubset(of: scope.layerImages.keys) else {
+            throw ResolutionError.invalidGraph("Out-of-scope native keys")
         }
+        // Copy primitive values, not references to mutable NSDictionary/NSData instances.
+        let revision = try GraphRevision(graph)
         var inventories: [Int: CatalogExportAuxiliaries.Inventory] = [:]
         var destinations: [URL: String] = [:]
         var owners: [String: URL] = [:]
@@ -257,7 +307,94 @@ public enum CatalogExportProfiles {
             }
         }
         return Resolution(inventories: inventories, profileDestinations: destinations,
-                          profilesVerifiedForImages: Set(originals.keys))
+                          certificationsByLayer: certifications, revision: revision)
+    }
+
+    private struct Scope {
+        let originals: [Int: URL]
+        let layerImages: [Int: Set<Int>]
+    }
+
+    private static func scope(_ graph: CatalogExportGraph) throws -> Scope {
+        var originals: [Int: URL] = [:]
+        for original in graph.originals {
+            guard original.imageRowID > 0, originals.updateValue(original.sourceURL, forKey: original.imageRowID) == nil else {
+                throw ResolutionError.invalidGraph("Invalid or duplicate original identity")
+            }
+        }
+        var variants: [Int: Int] = [:]
+        var internalLayers: [Int: Set<Int>] = [:]
+        for row in graph.variants {
+            guard let id = row["Z_PK"] as? Int, id > 0, let image = row["ZIMAGE"] as? Int,
+                  originals[image] != nil, variants.updateValue(image, forKey: id) == nil else {
+                throw ResolutionError.invalidGraph("Missing, foreign or duplicate variant identity")
+            }
+            for key in ["ZDEFAULTLAYER", "ZADJUSTMENTLAYER", "ZCOMBINEDSETTINGS"] {
+                if let layer = row[key] as? Int, layer > 0 { internalLayers[layer, default: []].insert(image) }
+            }
+        }
+        var layerImages: [Int: Set<Int>] = [:]
+        for row in graph.layers {
+            guard let id = row["Z_PK"] as? Int, id > 0, layerImages[id] == nil else {
+                throw ResolutionError.invalidGraph("Missing or duplicate layer identity")
+            }
+            var images = internalLayers[id] ?? []
+            if let variant = row["ZVARIANT"] as? Int, variant > 0 {
+                guard let image = variants[variant], images.isEmpty || images == Set([image]) else {
+                    throw ResolutionError.invalidGraph("Foreign layer owner or internal image reference")
+                }
+                images.insert(image)
+            }
+            guard !images.isEmpty else { throw ResolutionError.invalidGraph("Orphan transferred layer") }
+            layerImages[id] = images
+        }
+        guard Set(internalLayers.keys).isSubset(of: layerImages.keys) else {
+            throw ResolutionError.invalidGraph("Missing internal layer")
+        }
+        return Scope(originals: originals, layerImages: layerImages)
+    }
+
+    /// Bind the evidence to ALL frozen SQL rows, including opaque bytes and unrelated settings.
+    /// Supported inputs are DatabaseReader's SQLite primitives; unknown shapes fail explicitly.
+    fileprivate struct GraphRevision: Equatable, Sendable {
+        private struct Column: Equatable, Sendable {
+            let name: String
+            let value: Value
+        }
+        private enum Value: Equatable, Sendable {
+            case null, text([UInt8]), blob([UInt8]), integer(Int64), real(UInt64)
+
+            init(_ value: Any) throws {
+                if value is NSNull { self = .null }
+                // Swift String equality normalizes Unicode; SQL revision evidence must
+                // distinguish canonically equivalent but byte-distinct TEXT payloads.
+                else if let string = value as? String { self = .text(Array(string.utf8)) }
+                else if let data = value as? Data { self = .blob(Array(data)) }
+                else if let number = value as? NSNumber {
+                    let type = String(cString: number.objCType)
+                    self = ["f", "d"].contains(type) ? .real(number.doubleValue.bitPattern) : .integer(number.int64Value)
+                } else { throw ResolutionError.invalidGraph("Unsupported frozen SQL value") }
+            }
+        }
+        private struct Original: Equatable, Sendable {
+            let id: Int
+            let url: String
+            let shouldCopy: Bool
+        }
+        private let tables: [[[Column]]]
+        private let originals: [Original]
+        private let missingOriginals: [String]
+
+        init(_ graph: CatalogExportGraph) throws {
+            tables = try [graph.collections, graph.images, graph.variants, graph.layers, graph.retouchingLayers,
+                          graph.metadata, graph.locations, graph.imageMembership, graph.variantMembership].map { rows in
+                try rows.map { row in
+                    try row.keys.sorted().map { Column(name: $0, value: try Value(row[$0]!)) }
+                }
+            }
+            originals = graph.originals.map { Original(id: $0.imageRowID, url: $0.sourceURL.absoluteString, shouldCopy: $0.shouldCopy) }
+            missingOriginals = graph.missingOriginals.map(\.absoluteString)
+        }
     }
 
     /// Proven SidecarManager registration hash: uppercase SHA-1 of profile.data (0x27f8a8,
@@ -275,7 +412,9 @@ public enum CatalogExportProfiles {
         guard let string = value as? String, let storedKey else {
             throw ResolutionError.unresolvedLayerKey(layer: layer, key: key)
         }
-        guard string == storedKey else { throw ResolutionError.mismatchedLayerKey(layer: layer, key: key) }
+        guard string.utf8.elementsEqual(storedKey.utf8) else {
+            throw ResolutionError.mismatchedLayerKey(layer: layer, key: key)
+        }
     }
 
     private static func nonempty(_ value: Any?) -> Bool {

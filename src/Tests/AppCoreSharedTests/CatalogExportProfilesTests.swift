@@ -285,10 +285,175 @@ final class CatalogExportProfilesTests: XCTestCase {
         XCTAssertEqual(try fm.attributesOfItem(atPath: profile.path)[.modificationDate] as? Date, modified)
     }
 
-    private func graph(layers: [[String: Any]]) -> CatalogExportGraph {
+    func testSealedResolutionPlansMixedCustomBundleAndEmbeddedICCs() throws {
+        let custom = Profiles.ICC(storedKey: "custom.icm", profileFilename: "custom.icm",
+                                  profileExtension: "icm", isAppBundleProfile: false)
+        let bundle = Profiles.ICC(storedKey: "Camera-ProStandard.icm", profileFilename: "Camera-ProStandard.icm",
+                                  profileExtension: "icm", isAppBundleProfile: true)
+        let embedded = Profiles.ICC(storedKey: "EMBEDDED", profileFilename: "EMBEDDED",
+                                    profileExtension: "", isAppBundleProfile: true)
+        let file = try write("Source.cocatalog/Adjustments/ICC/custom.icm")
+        let graph = graph(layers: [
+            ["Z_PK": 20, "ZICCPROFILE": custom.storedKey],
+            ["Z_PK": 21, "ZICCPROFILE": bundle.storedKey],
+            ["Z_PK": 22, "ZVARIANT": 10, "ZICCPROFILE": embedded.storedKey]
+        ])
+        let resolution = try Profiles.resolve(graph: graph, sources: [1: catalog], nativeKeysByLayer: [
+            20: .init(icc: custom), 21: .init(icc: bundle), 22: .init(icc: embedded)
+        ])
+        XCTAssertEqual(resolution.bundledICCKeysByLayer, [21: bundle.storedKey, 22: embedded.storedKey])
+        XCTAssertEqual(resolution.bundledICCKeysByImage, [1: [bundle.storedKey, embedded.storedKey]])
+        let plan = try CatalogExportAssets.plan(graph: graph, originals: finalLocations,
+            inventories: resolution.inventories, profileResolution: resolution)
+        XCTAssertEqual(plan.auxiliaries.map(\.sourceURL), [file])
+        XCTAssertEqual(plan.auxiliaries.map(\.relativePath), ["Adjustments/ICC/custom.icm"])
+        // The legacy image-level assertion must not infer which unmatched keys are bundled.
+        XCTAssertThrowsError(try CatalogExportAssets.plan(graph: graph, originals: finalLocations,
+            inventories: resolution.inventories, profileDestinations: resolution.profileDestinations,
+            profilesVerifiedForImages: resolution.profilesVerifiedForImages))
+    }
+
+    func testBundleLookingFilenameStillRequiresExactCustomFileAndClassification() throws {
+        let key = "Camera-ProStandard.icm"
+        let graph = graph(layers: [["Z_PK": 20, "ZICCPROFILE": key], ["Z_PK": 21]])
+        let custom = Profiles.ICC(storedKey: key, profileFilename: key,
+                                  profileExtension: "icm", isAppBundleProfile: false)
+        XCTAssertThrowsError(try Profiles.resolve(graph: graph, sources: [1: catalog],
+            nativeKeysByLayer: [20: .init(icc: custom)])) { error in
+            XCTAssertEqual(error as? Profiles.ResolutionError,
+                .missingProfile(self.root.appendingPathComponent("Source.cocatalog/Adjustments/ICC/\(key)")))
+        }
+        try write("Source.cocatalog/Adjustments/ICC/\(key)")
+        let unknown = Profiles.ICC(storedKey: key, profileFilename: key,
+                                   profileExtension: "icm", isAppBundleProfile: nil)
+        XCTAssertThrowsError(try Profiles.resolve(graph: graph, sources: [1: catalog],
+            nativeKeysByLayer: [20: .init(icc: unknown)]))
+        let resolution = try Profiles.resolve(graph: graph, sources: [1: catalog], nativeKeysByLayer: [20: .init(icc: custom)])
+        XCTAssertTrue(resolution.bundledICCKeysByImage.isEmpty)
+        XCTAssertEqual(try CatalogExportAssets.plan(graph: graph, originals: finalLocations,
+            inventories: resolution.inventories, profileResolution: resolution).auxiliaries.count, 1)
+    }
+
+    func testSealedResolutionRejectsChangedReferencesSettingsAndOriginal() throws {
+        let layers: [[String: Any]] = [["Z_PK": 20, "ZEXPOSURE": 0.0], ["Z_PK": 21]]
+        let originalGraph = graph(layers: layers)
+        let resolution = try Profiles.resolve(graph: originalGraph, sources: [1: catalog])
+        for revised in [
+            graph(layers: [["Z_PK": 20, "ZEXPOSURE": 1.0], ["Z_PK": 21]]),
+            graph(layers: [["Z_PK": 20, "ZICCPROFILE": "EMBEDDED"], ["Z_PK": 21]]),
+            graph(layers: layers, sourceURL: root.appendingPathComponent("other.CR3")),
+            graph(layers: layers, variants: [["Z_PK": 10, "ZIMAGE": 1, "ZDEFAULTLAYER": 21, "ZCOMBINEDSETTINGS": 20]])
+        ] {
+            XCTAssertThrowsError(try CatalogExportAssets.plan(graph: revised, originals: finalLocations,
+                inventories: resolution.inventories, profileResolution: resolution)) { error in
+                XCTAssertEqual(error as? Profiles.ResolutionError, .staleResolution)
+            }
+        }
+    }
+
+    func testSealedRevisionDistinguishesUnicodeTextBytesAndMetadata() throws {
+        let layers: [[String: Any]] = [["Z_PK": 20], ["Z_PK": 21]]
+        let composed = "caf\u{00e9}"
+        let decomposed = "cafe\u{0301}"
+        XCTAssertEqual(composed, decomposed) // Swift text equality is insufficient for SQL evidence.
+        let originalGraph = graph(layers: layers, metadata: [["Z_PK": 30, "ZCAPTION": composed, "ZOPAQUE": Data([0, 255])]])
+        let resolution = try Profiles.resolve(graph: originalGraph, sources: [1: catalog])
+        try resolution.validate(graph: originalGraph)
+        for metadata: [[String: Any]] in [
+            [["Z_PK": 30, "ZCAPTION": decomposed, "ZOPAQUE": Data([0, 255])]],
+            [["Z_PK": 30, "ZCAPTION": composed, "ZOPAQUE": Data([0, 254])]],
+            [["Z_PK": 30, "ZCAPTION": composed, "ZOPAQUE": NSNull()]]
+        ] {
+            XCTAssertThrowsError(try resolution.validate(graph: graph(layers: layers, metadata: metadata))) { error in
+                XCTAssertEqual(error as? Profiles.ResolutionError, .staleResolution)
+            }
+        }
+    }
+
+    func testSealedPlanRejectsMissingDuplicatedForeignAndInventedProfiles() throws {
+        let key = "custom.icm"
+        try write("Source.cocatalog/Adjustments/ICC/\(key)")
+        let graph = graph(layers: [["Z_PK": 20, "ZICCPROFILE": key], ["Z_PK": 21]])
+        let resolution = try Profiles.resolve(graph: graph, sources: [1: catalog], nativeKeysByLayer: [
+            20: .init(icc: .init(storedKey: key, profileFilename: key, profileExtension: "icm", isAppBundleProfile: false))
+        ])
+        let inventory = resolution.inventories[1]!
+        let profile = inventory.files[0]
+        let fake = CatalogExportAuxiliaries.File(kind: .icc, sourceURL: root.appendingPathComponent("foreign.icm"),
+            rootURL: profile.rootURL, relativePath: profile.relativePath)
+        for files in [[], [profile, profile], [fake]] {
+            let altered = CatalogExportAuxiliaries.Inventory(originalURL: inventory.originalURL,
+                settingsFolderURL: inventory.settingsFolderURL, files: files)
+            XCTAssertThrowsError(try CatalogExportAssets.plan(graph: graph, originals: finalLocations,
+                inventories: [1: altered], profileResolution: resolution))
+        }
+        let foreign = CatalogExportAuxiliaries.Inventory(originalURL: root.appendingPathComponent("other.CR3"),
+            settingsFolderURL: inventory.settingsFolderURL, files: inventory.files)
+        XCTAssertThrowsError(try CatalogExportAssets.plan(graph: graph, originals: finalLocations,
+            inventories: [1: foreign], profileResolution: resolution))
+        XCTAssertThrowsError(try CatalogExportAssets.plan(graph: graph, originals: finalLocations,
+            inventories: [2: inventory], profileResolution: resolution))
+    }
+
+    func testNativeStoredKeyMatchingAndDestinationRebindingAreByteExact() throws {
+        let composed = "caf\u{00e9}.icc"
+        let decomposed = "cafe\u{0301}.icc"
+        let graph = graph(layers: [["Z_PK": 20, "ZICCPROFILE": composed], ["Z_PK": 21]])
+        let wrongKey = Profiles.ICC(storedKey: decomposed, profileFilename: decomposed,
+                                    profileExtension: "icc", isAppBundleProfile: true)
+        XCTAssertThrowsError(try Profiles.resolve(graph: graph, sources: [1: catalog],
+            nativeKeysByLayer: [20: .init(icc: wrongKey)])) { error in
+            XCTAssertEqual(error as? Profiles.ResolutionError, .mismatchedLayerKey(layer: 20, key: "ZICCPROFILE"))
+        }
+        let renamed = Profiles.ICC(storedKey: composed, profileFilename: decomposed,
+                                   profileExtension: "icc", isAppBundleProfile: false)
+        XCTAssertThrowsError(try Profiles.resolve(graph: graph, sources: [1: catalog],
+            nativeKeysByLayer: [20: .init(icc: renamed)])) { error in
+            XCTAssertEqual(error as? Profiles.ResolutionError, .requiresDestinationRebinding(layer: 20, key: "ZICCPROFILE"))
+        }
+    }
+
+    func testSealedProfileInventoryCanBeCombinedWithNonProfileAuxiliaries() throws {
+        let graph = graph(layers: [["Z_PK": 20], ["Z_PK": 21]])
+        let resolution = try Profiles.resolve(graph: graph, sources: [1: catalog])
+        let inventory = resolution.inventories[1]!
+        let proxy = CatalogExportAuxiliaries.File(kind: .proxy, sourceURL: root.appendingPathComponent("shot.CR3.cop"),
+            rootURL: root, relativePath: "Cache/Proxies/shot.CR3.cop")
+        let combined = CatalogExportAuxiliaries.Inventory(originalURL: original,
+            settingsFolderURL: inventory.settingsFolderURL, files: [proxy])
+        let plan = try CatalogExportAssets.plan(graph: graph, originals: finalLocations,
+            inventories: [1: combined], profileResolution: resolution)
+        XCTAssertEqual(plan.auxiliaries.map(\.relativePath), ["Cache/Previews/date/shot.CR3.cop"])
+    }
+
+    func testResolutionCannotCertifyCrossImageLayerOwnerOrMissingVariant() throws {
+        let graph = graph(layers: [["Z_PK": 20, "ZVARIANT": 11], ["Z_PK": 21]])
+        XCTAssertThrowsError(try Profiles.resolve(graph: graph, sources: [1: catalog]))
+        let foreign = graphWithTwoImagesAndCrossOwnedLayer()
+        XCTAssertThrowsError(try Profiles.resolve(graph: foreign, sources: [1: catalog, 2: catalog])) { error in
+            XCTAssertEqual(error as? Profiles.ResolutionError,
+                .invalidGraph("Foreign layer owner or internal image reference"))
+        }
+    }
+
+    private var finalLocations: [Int: CatalogExportDatabase.OriginalLocation] {
+        [1: .init(url: root.appendingPathComponent("Final/Originals/date/shot.CR3"),
+                  isManaged: true, sidecarPath: "date/shot.CR3")]
+    }
+
+    private func graphWithTwoImagesAndCrossOwnedLayer() -> CatalogExportGraph {
+        CatalogExportGraph(collections: [], images: [["Z_PK": 1], ["Z_PK": 2]],
+            variants: [["Z_PK": 10, "ZIMAGE": 1, "ZDEFAULTLAYER": 20], ["Z_PK": 11, "ZIMAGE": 2]],
+            layers: [["Z_PK": 20, "ZVARIANT": 11]], metadata: [], locations: [], imageMembership: [], variantMembership: [],
+            originals: [.init(imageRowID: 1, sourceURL: original, shouldCopy: true),
+                        .init(imageRowID: 2, sourceURL: root.appendingPathComponent("other.CR3"), shouldCopy: true)], missingOriginals: [])
+    }
+
+    private func graph(layers: [[String: Any]], metadata: [[String: Any]] = [],
+                       sourceURL: URL? = nil, variants: [[String: Any]]? = nil) -> CatalogExportGraph {
         CatalogExportGraph(collections: [], images: [["Z_PK": 1]],
-            variants: [["Z_PK": 10, "ZIMAGE": 1, "ZDEFAULTLAYER": 20, "ZCOMBINEDSETTINGS": 21]],
-            layers: layers, metadata: [], locations: [], imageMembership: [], variantMembership: [],
-            originals: [.init(imageRowID: 1, sourceURL: original, shouldCopy: true)], missingOriginals: [])
+            variants: variants ?? [["Z_PK": 10, "ZIMAGE": 1, "ZDEFAULTLAYER": 20, "ZCOMBINEDSETTINGS": 21]],
+            layers: layers, metadata: metadata, locations: [], imageMembership: [], variantMembership: [],
+            originals: [.init(imageRowID: 1, sourceURL: sourceURL ?? original, shouldCopy: true)], missingOriginals: [])
     }
 }

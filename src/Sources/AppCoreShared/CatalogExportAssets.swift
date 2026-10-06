@@ -3,6 +3,39 @@ import Foundation
 
 /// Maps a resolved native auxiliary inventory onto FINAL catalog paths, without touching disk.
 public enum CatalogExportAssets {
+    /// Preferred profile-aware entrypoint. The resolver seals classifications to one exact
+    /// graph revision; inventories may add non-profile auxiliaries, never substitute profiles.
+    /// Proven bundle ICC references need no copy even alongside custom ICCs in the same image.
+    public static func plan(
+        graph: CatalogExportGraph,
+        originals: [Int: CatalogExportDatabase.OriginalLocation],
+        inventories: [Int: CatalogExportAuxiliaries.Inventory],
+        profileResolution: CatalogExportProfiles.Resolution,
+        maskPolicy: CatalogExportPackage.MaskPolicy = .cloneLocalMasks
+    ) throws -> CatalogExportPackage.Plan {
+        try profileResolution.validate(graph: graph)
+        guard Set(inventories.keys) == Set(profileResolution.inventories.keys) else {
+            throw CatalogExportFileIO.failure("Profile resolution and auxiliary inventories must belong to the same scoped images.")
+        }
+        for (image, resolved) in profileResolution.inventories {
+            let inventory = inventories[image]!
+            let profiles = inventory.files.filter { $0.kind == .lcc || $0.kind == .icc }
+            // resolveNamed deduplicates its files, so count plus exact containment also
+            // rejects duplicated, foreign or invented profile entries without reading disk.
+            guard inventory.originalURL.standardizedFileURL == resolved.originalURL.standardizedFileURL,
+                  profiles.count == resolved.files.count, resolved.files.allSatisfy(profiles.contains) else {
+                throw CatalogExportFileIO.failure("Auxiliary profiles must match their image's sealed native resolution exactly.")
+            }
+        }
+        return try planAssets(graph: graph, originals: originals, inventories: inventories,
+            profileDestinations: profileResolution.profileDestinations,
+            profilesVerifiedForImages: profileResolution.profilesVerifiedForImages,
+            bundledICCKeysByImage: profileResolution.bundledICCKeysByImage, requireExactICCFiles: true,
+            maskPolicy: maskPolicy)
+    }
+
+    /// Legacy explicit boundary. It cannot certify a mixed custom/bundle ICC graph;
+    /// use the structured profileResolution overload rather than expanding this image set.
     /// `profileDestinations` contains proven catalog-relative names from native LCC displayName /
     /// custom ICC profileFilename resolution, not names guessed from adjacent-prefix filenames.
     /// `profilesVerifiedForImages` certifies that all layer profile references were resolved,
@@ -15,6 +48,19 @@ public enum CatalogExportAssets {
         inventories: [Int: CatalogExportAuxiliaries.Inventory],
         profileDestinations: [URL: String] = [:], profilesVerifiedForImages: Set<Int> = [],
         maskPolicy: CatalogExportPackage.MaskPolicy = .cloneLocalMasks
+    ) throws -> CatalogExportPackage.Plan {
+        try planAssets(graph: graph, originals: originals, inventories: inventories,
+            profileDestinations: profileDestinations, profilesVerifiedForImages: profilesVerifiedForImages,
+            bundledICCKeysByImage: [:], requireExactICCFiles: false, maskPolicy: maskPolicy)
+    }
+
+    private static func planAssets(
+        graph: CatalogExportGraph,
+        originals: [Int: CatalogExportDatabase.OriginalLocation],
+        inventories: [Int: CatalogExportAuxiliaries.Inventory],
+        profileDestinations: [URL: String], profilesVerifiedForImages: Set<Int>,
+        bundledICCKeysByImage: [Int: Set<String>], requireExactICCFiles: Bool,
+        maskPolicy: CatalogExportPackage.MaskPolicy
     ) throws -> CatalogExportPackage.Plan {
         let imageIDs = Set(graph.originals.map(\.imageRowID))
         guard Set(inventories.keys) == imageIDs, Set(originals.keys) == imageIDs,
@@ -88,12 +134,13 @@ public enum CatalogExportAssets {
             guard (lccKeysByImage[original.imageRowID] ?? []).allSatisfy({ lccPaths.contains("Adjustments/LCC/\($0).lcc") }) else {
                 throw CatalogExportFileIO.failure("A copied LCC filename must match its persisted key until native destination rebinding is implemented.")
             }
-            // An ICC-only built-in graph has no custom files to copy and is certified by
-            // its native resolver. If custom files ARE copied, raw SQL keys must resolve
-            // to them. TODO: carry per-layer built-in certification for mixed custom/bundle
-            // ICC graphs; do not guess that an unmatched key is bundled from its filename.
-            guard iccPaths.isEmpty || (iccKeysByImage[original.imageRowID] ?? []).allSatisfy({ iccPaths.contains("Adjustments/ICC/\($0)") }) else {
-                throw CatalogExportFileIO.failure("Copied ICC filenames must match persisted keys; unresolved custom/bundle mixtures require native rebinding.")
+            // Only sealed, graph-revalidated native getter evidence excludes a bundle key.
+            // Remaining custom keys must retain their exact persisted filenames for raw SQL.
+            let customICCKeys = (iccKeysByImage[original.imageRowID] ?? [])
+                .subtracting(bundledICCKeysByImage[original.imageRowID] ?? [])
+            guard (!requireExactICCFiles && iccPaths.isEmpty)
+                || customICCKeys.allSatisfy({ iccPaths.contains("Adjustments/ICC/\($0)") }) else {
+                throw CatalogExportFileIO.failure("Custom ICC files must match persisted keys; bundle exclusions require sealed native classification.")
             }
             for file in inventory.files {
                 let path: String?
@@ -104,7 +151,7 @@ public enum CatalogExportAssets {
                     // masks per layer and rebinds SQL; retouch masks retain their UUIDs.
                     // preserveOpaque is explicitly diagnostic, not native cloning.
                     // TODO(original parity): IC_MaskCompositeBuild recompilation and native
-                    // raster-loader/visual goldens beyond the proven XCon container subset.
+                    // patterned-raster/visual goldens beyond verified native constant masks.
                     path = "Adjustments/LAM/\(sidecar).comask"
                 case .proxy:
                     path = "Cache/Previews/\(sidecar).cop"

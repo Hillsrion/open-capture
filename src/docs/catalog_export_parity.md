@@ -166,8 +166,15 @@ be safely produced. A raw database backup is not a scoped catalog export.
   a profile identity. Raw SQL decoding and destination key rebinding remain unproved.
   Graph resolution rejects renamed destination profiles until rebinding exists;
   the asset planner also verifies copied filenames against persisted keys, including
-  explicit caller-certified plans. Mixed custom/bundle ICC graphs fail closed when
-  custom copies cannot account for all keys; per-layer bundle certification is pending.
+  explicit caller-certified plans. Mixed custom/bundle/embedded ICC graphs are now
+  supported through the structured profileResolution asset entrypoint: immutable
+  per-layer native getter classifications are bound to the complete frozen graph,
+  scoped image owners and original URLs. Bundle references need no physical copy;
+  all remaining custom keys require the exact resolved files. Changed rows/settings,
+  Unicode TEXT bytes, foreign owners or substituted/missing/duplicated profile
+  inventories reject stale certification. No filename infers bundledness. The
+  legacy image-level assertion cannot certify mixed ICC references. Automatic
+  native getter resolution remains required before wiring this boundary to the UI.
 - `CatalogExportPathPlanner`: native UTC `YYYY/MM/dd/<counter>` paths (native
   locale/calendar week-year rules, not ISO-calendar assumptions); managed batch
   starts at counter 0, references independently increment the counter before
@@ -229,7 +236,8 @@ be safely produced. A raw database backup is not a scoped catalog export.
   filenames are never assumed to be catalog profile identities. Prove later
   .comask raster serialization/composite recompilation beyond the proven XCon subset,
   submask promotion, fresh empty-mask fallback for missing sources, and original-
-  engine mask reload/render. Default package exports now clone local-mask identities
+  engine patterned/compound mask reload/render (constant mask reload is verified).
+  Default package exports now clone local-mask identities
   and bind matching SQL. Explicit diagnostic opaque copying preserves source IDs
   and is NOT native clone semantics.
   Verify whether native
