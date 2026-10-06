@@ -70,10 +70,22 @@ final class NativeMaskEngineGoldenTests: XCTestCase {
         XCTAssertEqual(three.masks.count, 3)
     }
 
+    func testNativePatternedRasterRoundTripsAndSharesBlocksAcrossClonedRoots() throws {
+        let data = NativeMaskPatternFixture.data
+        let source = try NativeMaskArchive(data: data)
+        XCTAssertEqual(data.count, 11_519)
+        XCTAssertEqual(source.serialized(), data)
+        let clone = try repeatedClone(source).archive
+        XCTAssertEqual(clone.masks.map(\.id), [first, second, seed])
+        XCTAssertEqual(clone.serialized().count, 11_855)
+        XCTAssertEqual(try NativeMaskArchive(data: clone.serialized()).serialized(), clone.serialized())
+        XCTAssertEqual(source.serialized(), data)
+    }
+
     /// Opt-in external oracle. Normal tests and production never need the private binary.
-    /// Checks count, order, UUID userdata, constant coverage AND every 8x8 pixel.
-    /// TODO(original parity): patterned raster, gradients, compound masks, face masks,
-    /// and native composite recompilation; constant masks do not prove these cases.
+    /// Checks count, order, UUID userdata and every pixel, including 128x128 Delta tiles.
+    /// TODO(original parity): gradients, compound masks, face masks and native
+    /// composite recompilation; patterned rasters do not prove these cases.
     func testOriginalEngineReloadsClonesWithUnchangedPixelsWhenOracleConfigured() throws {
         let env = ProcessInfo.processInfo.environment
         guard env["CAPTURE_NATIVE_MASK_REFERENCE"] != nil || env["CAPTURE_NATIVE_IMAGECORE"] != nil else {
@@ -84,12 +96,13 @@ final class NativeMaskEngineGoldenTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("NativeMaskOracle-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        for filled in [false, true] {
-            let source = try NativeMaskArchive(data: fixture(filled: filled))
+        for mode in ["empty", "filled", "pattern"] {
+            let data = mode == "pattern" ? NativeMaskPatternFixture.data : fixture(filled: mode == "filled")
+            let source = try NativeMaskArchive(data: data)
             let archive = try repeatedClone(source).archive
-            let file = root.appendingPathComponent("\(filled).comask")
+            let file = root.appendingPathComponent("\(mode).comask")
             try archive.serialized().write(to: file, options: .withoutOverwriting)
-            let args = [framework, filled ? "check-filled" : "check-empty", file.path]
+            let args = [framework, "check-\(mode)", file.path]
             try run(oracle, arguments: args + [first.uuidString, second.uuidString, seed.uuidString], status: 0)
             // Ensure the oracle is not a load-only check that ignores wrong expected IDs.
             try run(oracle, arguments: args + [seed.uuidString, second.uuidString, seed.uuidString], status: 1)

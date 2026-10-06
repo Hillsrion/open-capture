@@ -112,7 +112,7 @@ final class CatalogExportMaskPackageTests: XCTestCase {
 
     /// Genuine native save -> package copy/clone -> reopened SQL -> native load.
     /// Native engine use is opt-in; production remains independent of ImageCore.
-    /// TODO(original parity): repeat with patterned/compound/face-effect raster masks.
+    /// TODO(original parity): repeat with compound/face-effect masks and regenerated composites.
     func testNativeEngineReloadsPublishedPackageMasksUsingReopenedSQLUUIDsWhenConfigured() throws {
         let env = ProcessInfo.processInfo.environment
         guard env["CAPTURE_NATIVE_MASK_REFERENCE"] != nil || env["CAPTURE_NATIVE_IMAGECORE"] != nil else {
@@ -121,10 +121,10 @@ final class CatalogExportMaskPackageTests: XCTestCase {
         let oracle = try XCTUnwrap(env["CAPTURE_NATIVE_MASK_REFERENCE"])
         let framework = try XCTUnwrap(env["CAPTURE_NATIVE_IMAGECORE"])
         let sourceDatabase = try Data(contentsOf: sourceURL)
-        for filled in [false, true] {
+        for mode in ["empty", "filled", "pattern"] {
             // Only disposable test files are regenerated; no fixture/database is altered.
             try FileManager.default.removeItem(at: maskURL)
-            try runOracle(oracle, arguments: [framework, filled ? "generate-filled" : "generate-empty", maskURL.path])
+            try runOracle(oracle, arguments: [framework, "generate-\(mode)", maskURL.path])
             let nativeSource = try Data(contentsOf: maskURL)
             for copy in [true, false] {
                 let result = try export(copy: copy)
@@ -146,7 +146,7 @@ final class CatalogExportMaskPackageTests: XCTestCase {
                     expectedIDs.append(retouch)
                 }
                 let file = target.appendingPathComponent("Adjustments/LAM/\(sidecar).comask")
-                try runOracle(oracle, arguments: [framework, filled ? "check-filled" : "check-empty", file.path] + expectedIDs)
+                try runOracle(oracle, arguments: [framework, "check-\(mode)", file.path] + expectedIDs)
                 XCTAssertEqual(try Data(contentsOf: maskURL), nativeSource)
                 XCTAssertEqual(try Data(contentsOf: sourceURL), sourceDatabase)
                 try FileManager.default.removeItem(at: target)

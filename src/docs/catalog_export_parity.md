@@ -141,7 +141,11 @@ be safely produced. A raw database backup is not a scoped catalog export.
   ordered UUIDs, constant values and all 64 pixel samples checked for each root.
   The optional isolated Tools/NativeMaskReference oracle is reproducible and
   rejects wrong expected UUIDs; normal tests/app do not depend on the private binary.
-  This does NOT prove nonconstant rasters, gradients, face masks or compounds.
+  A genuine 128x128 nonconstant bitmap additionally saves as 11,519 bytes with
+  four Delta-compressed tiles; its two clones plus retained source use 11,855
+  bytes and share the unchanged block table. The original loader verifies all
+  16,384 pixel samples per root, not just the container or representative pixels.
+  This does NOT prove gradients, face masks or compounds.
   Submask promotion is unsupported;
   native composite recomputation and global Blk/ZoneBlk garbage collection remain
   unimplemented. Existing compiled buffers/global data are preserved, not recomputed.
@@ -153,11 +157,11 @@ be safely produced. A raw database backup is not a scoped catalog export.
   the frozen SQL transfer accepts bindings. Unsupported/missing masks, inconsistent
   UUID coverage or cancellation leave no published package or source modification.
   `preserveOpaque` remains an explicitly requested diagnostic policy, not a fallback.
-  An opt-in end-to-end test starts with genuine native empty/filled masks, exports
+  An opt-in end-to-end test starts with genuine native empty/filled/patterned masks, exports
   managed AND referenced packages, reopens the target SQL, then asks the original
   engine to verify the published archive against those persisted UUIDs and all
   pixels. Three local clones and one retained retouch root reload correctly;
-  source database/archive bytes remain unchanged. Retaining a constant retouch root
+  source database/archive bytes remain unchanged. Retaining a retouch root
   does not establish face-effect rendering or compound-mask recomputation.
 - `CatalogExportAuxiliaries`: proven session/catalog settings, mask, XMP,
   proxy/focus-mask and profile inventory, exact full-filename and ZSIDECARPATH

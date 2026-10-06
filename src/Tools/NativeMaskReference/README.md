@@ -44,7 +44,16 @@ both managed and referenced catalog packages, reopens their SQL and checks the
 published archive's three fresh local roots plus retained retouch root against
 those persisted UUIDs. Source archives/database bytes must remain unchanged.
 
-Remaining parity: nonconstant brush raster compression, gradients, compound
+`generate-pattern` / `check-pattern` additionally cover a nonconstant 128x128
+Gray8 input with four native 64x64 Delta-compressed tiles. The formula is
+`UInt8(x*17 + y*29 + (x/16)*23 + (y/16)*37)`. The genuine 11,519-byte save
+is embedded in `NativeMaskPatternFixture.swift`; repeated clones with the
+retained source use 11,855 bytes and share the original block table. Every one
+of the 16,384 pixels per root is checked, including through both published
+package layouts and their reopened SQL identities. The bitmap input ABI is
+a narrowly inspected read-only scalar view, not a general C++ object factory.
+
+Remaining parity: gradients, compound
 submasks and composite recompilation, and face masks. Constant-mask loading
 does not establish visual equivalence or cover those cases. Do not replace the
 reconstructed renderer with calls into this reference framework.

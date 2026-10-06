@@ -4,9 +4,9 @@ import Foundation
 /// Raster data, type-1 metadata, and unknown chunk payloads remain opaque.
 /// ImageCore IC_MaskSave64 0x11d8868 -> saveDrawBuf 0x126cdf8 -> writeDrawBufList
 /// 0x126df9c. SetUserBlock 0x1257000 binds type-0 Info / type-1 Name separately.
-/// Real IC_MaskSave64 8x8 empty/filled goldens and repeated clones are reloaded
-/// by the optional original-engine oracle, including all pixels and UUIDs.
-/// TODO(original parity): patterned rasters, gradients, face masks, native composite
+/// Real IC_MaskSave64 empty/filled and 128x128 patterned goldens and repeated clones
+/// are reloaded by the optional original-engine oracle, including all pixels and UUIDs.
+/// TODO(original parity): gradients, face masks, native composite
 /// recompilation and visual validation. Existing buffers are not recomputed.
 public struct NativeMaskArchive {
     public enum ArchiveError: Error, Equatable {

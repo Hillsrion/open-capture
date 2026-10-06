@@ -4,6 +4,7 @@
 // next 0x11d902c, constant/sample 0x11d7ad4/0x11d7318.
 #include <dlfcn.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,24 @@ typedef int (*LoadFn)(uint64_t, void *, uint32_t *, uint32_t);
 typedef int (*ConstantFn)(uint32_t, int *, float *);
 typedef int (*SampleFn)(uint32_t, int, int, int *);
 
+// Read-only bitmap view: IC_MaskCreateFromBitmap (0x11d4f68) -> MaskFromImage
+// (0x1252928) reads scalar fields only. Not an owned/private CImageBuffer object.
+typedef struct {
+    uint8_t reserved[0x10];
+    int32_t outerWidth, outerHeight, originX, originY, width, height;
+    uint32_t format, reserved2;
+    uint64_t capacity, stride;
+    const uint8_t *pixels;
+} BitmapView;
+_Static_assert(offsetof(BitmapView, width) == 0x20, "width ABI");
+_Static_assert(offsetof(BitmapView, stride) == 0x38, "stride ABI");
+_Static_assert(offsetof(BitmapView, pixels) == 0x40, "pixels ABI");
+typedef int (*BitmapFn)(const BitmapView *, uint32_t *);
+
+static uint8_t patternPixel(int x, int y) {
+    return (uint8_t)(x * 17 + y * 29 + (x / 16) * 23 + (y / 16) * 37);
+}
+
 #define LOAD(name, type) \
     type name = (type)dlsym(library, #name); \
     if (!name) { fprintf(stderr, "Missing native symbol: %s\n", #name); return 2; }
@@ -30,18 +49,20 @@ typedef int (*SampleFn)(uint32_t, int, int, int *);
 
 int main(int argc, char **argv) {
     if (argc < 4) {
-        fprintf(stderr, "Usage: %s ImageCore generate-empty|generate-filled output\n"
-                        "       %s ImageCore check-empty|check-filled input UUID...\n", argv[0], argv[0]);
+        fprintf(stderr, "Usage: %s ImageCore generate-empty|generate-filled|generate-pattern output\n"
+                        "       %s ImageCore check-empty|check-filled|check-pattern input UUID...\n", argv[0], argv[0]);
         return 2;
     }
-    int generate = !strcmp(argv[2], "generate-empty") || !strcmp(argv[2], "generate-filled");
-    int check = !strcmp(argv[2], "check-empty") || !strcmp(argv[2], "check-filled");
+    int pattern = !strcmp(argv[2], "generate-pattern") || !strcmp(argv[2], "check-pattern");
+    int generate = !strcmp(argv[2], "generate-empty") || !strcmp(argv[2], "generate-filled") || !strcmp(argv[2], "generate-pattern");
+    int check = !strcmp(argv[2], "check-empty") || !strcmp(argv[2], "check-filled") || !strcmp(argv[2], "check-pattern");
     int filled = !strcmp(argv[2], "generate-filled") || !strcmp(argv[2], "check-filled");
     if ((!generate && !check) || (generate && argc != 4) || (check && argc < 5)) return 2;
     void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!library) { fprintf(stderr, "%s\n", dlerror()); return 2; }
     LOAD(IC_StaticInit, InitFn);
     LOAD(IC_MaskCreate, CreateFn);
+    LOAD(IC_MaskCreateFromBitmap, BitmapFn);
     LOAD(IC_MaskFill, NextFn);
     LOAD(IC_MaskFree, HandleFn);
     LOAD(IC_GetNextMask, NextFn);
@@ -61,7 +82,19 @@ int main(int argc, char **argv) {
     const char *seed = "11111111-1111-4111-8111-111111111111";
     REQUIRE(IC_StaticInit());
     if (generate) {
-        REQUIRE(IC_MaskCreate(8, 8, &created));
+        if (pattern) {
+            uint8_t pixels[128 * 128];
+            for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++) {
+                pixels[y * 128 + x] = patternPixel(x, y);
+            }
+            BitmapView view = {0};
+            view.outerWidth = view.width = 128;
+            view.outerHeight = view.height = 128;
+            view.format = 12; view.stride = 128; view.pixels = pixels;
+            REQUIRE(IC_MaskCreateFromBitmap(&view, &created));
+        } else {
+            REQUIRE(IC_MaskCreate(8, 8, &created));
+        }
         REQUIRE(IC_MaskSetDataBlock64(created, 0, strlen(seed), seed));
         if (filled) {
             // IC_MaskFill returns a NEW handle, not an in-place float fill.
@@ -99,14 +132,19 @@ int main(int argc, char **argv) {
             fprintf(stderr, "Wrong UUID: %s, expected %s\n", uuid, expected); goto cleanup;
         }
         REQUIRE(IC_MaskIsConstant(mask, &constant, &value));
-        if (constant != 1 || value != (filled ? 1.0f : 0.0f)) goto cleanup;
+        if (pattern ? constant != 0 : (constant != 1 || value != (filled ? 1.0f : 0.0f))) goto cleanup;
         // Check every pixel, not just a successful load or one representative sample.
-        for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
+        int extent = pattern ? 128 : 8;
+        for (int y = 0; y < extent; y++) for (int x = 0; x < extent; x++) {
             int sample = -1;
             REQUIRE(IC_MaskSampleInt(mask, x, y, &sample));
-            if (sample != (filled ? 255 : 0)) goto cleanup;
+            int expectedSample = pattern ? patternPixel(x, y) : (filled ? 255 : 0);
+            if (sample != expectedSample) {
+                fprintf(stderr, "Wrong pixel (%d,%d): %d, expected %d\n", x, y, sample, expectedSample);
+                goto cleanup;
+            }
         }
-        printf("mask[%u] uuid=%s constant=%g pixels=64 value=%d\n", count, uuid, value, filled ? 255 : 0);
+        printf("mask[%u] uuid=%s isConstant=%d coverage=%g pixels=%d\n", count, uuid, constant, value, extent * extent);
         uint32_t next = 0;
         REQUIRE(IC_GetNextMask(mask, &next));
         REQUIRE(IC_MaskFree(mask));
