@@ -137,6 +137,38 @@ final class MaskRefinementSessionTests: XCTestCase {
         XCTAssertEqual(try savedLayer().mask, expected)
     }
 
+    func testNativeFeatherGoldenSurvivesApplyUndoRedoAndDatabaseReopen() throws {
+        // Genuine IC_MaskFeather Gray8 output for the fixture's 9x5 vertical
+        // stripe, radius 3. This expectation is not derived from Request.process().
+        let pixels = try XCTUnwrap(Data(base64Encoded: "FRgfJikmHxgVFRggJyonIBgVFRggJyonIBgVFRggJyonIBgVFRgfJikmHxgV"))
+        let expected = pixels.map { Float($0) / 255 }
+        let source = try XCTUnwrap(original)
+        let originalID = try XCTUnwrap(layer.maskUUID)
+        let session = try makeSession()
+        let preview = try request(session, amount: 3)
+        XCTAssertEqual(preview.process(), expected)
+        XCTAssertTrue(session.showPreview(preview.process(), for: preview))
+        XCTAssertEqual(layer.renderingMask, expected)
+        XCTAssertEqual(try savedLayer().mask, source)
+        let apply = try request(session, amount: 3, applying: true)
+        XCTAssertEqual(session.apply(apply.process(), for: apply), true)
+        let appliedID = try XCTUnwrap(layer.maskUUID)
+        XCTAssertNotEqual(appliedID, originalID)
+        XCTAssertEqual(try savedLayer().mask, expected)
+        COUndoRedoManager.shared.undo(for: variant)
+        XCTAssertEqual(try savedLayer().mask, source)
+        XCTAssertEqual(try savedLayer().maskUUID, originalID)
+        COUndoRedoManager.shared.redo(for: variant)
+        XCTAssertEqual(try savedLayer().mask, expected)
+        XCTAssertEqual(try savedLayer().maskUUID, appliedID)
+        DataCoreManager.shared.closeDatabase()
+        try DataCoreManager.shared.openDatabase(at: databaseURL)
+        let reopened = try savedLayer()
+        XCTAssertEqual(reopened.mask, expected)
+        XCTAssertEqual(reopened.maskSize, CGSize(width: 9, height: 5))
+        XCTAssertEqual(reopened.maskUUID, appliedID)
+    }
+
     func testFailedApplyRestoresBaselineRatherThanPreviewAndDoesNotCreateHistoryStep() throws {
         let session = try makeSession()
         let bytes = try Data(contentsOf: file), id = layer.maskUUID

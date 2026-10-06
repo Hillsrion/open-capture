@@ -81,4 +81,16 @@ final class MaskRefinementEngineTests: XCTestCase {
             mask
         )
     }
+
+    func testFeatherUsesNativeGray8CoverageAndRejectsInvalidRequests() {
+        // Genuine native 1x1 filled-mask Feather output, not clamped-border blur.
+        XCTAssertEqual(COMaskRefinementEngine.feather(mask: [1], width: 1, height: 1, radius: 1),
+                       [Float(37) / 255])
+        for radius: Float in [-1, 0, .nan, .infinity, 2000] {
+            XCTAssertEqual(COMaskRefinementEngine.feather(mask: [0.6], width: 1, height: 1, radius: radius),
+                           [0.6])
+        }
+        XCTAssertEqual(COMaskRefinementEngine.feather(mask: [1], width: Int.max, height: 2, radius: 1), [1])
+        XCTAssertEqual(COMaskRefinementEngine.feather(mask: [.infinity], width: 1, height: 1, radius: 1), [.infinity])
+    }
 }

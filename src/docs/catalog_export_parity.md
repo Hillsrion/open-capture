@@ -202,8 +202,17 @@ be safely produced. A raw database backup is not a scoped catalog export.
   clears only an owned preview, never a replaced layer or another edit's mask.
   Tests cover reopening the same database, dismissal, out-of-order completion,
   failed SQL Apply, persisted Undo/Redo and avoiding cumulative preview refinement.
-  This lifecycle/persistence proof does not certify native Refine/Feather pixels;
-  CDrawBuf::Feather's kernel/Gray8 rounding and RAW-guided refinement remain pending.
+  Feather now reconstructs CDrawBuf's integrated Gaussian, piecewise radius/sigma,
+  native CNumUtil::erfcx approximation and cancellation selection, Float kernel
+  normalization, two separately rounded Gray16 passes, single edge reflection,
+  and Gray16-to-Gray8 conversion bias. Seventeen genuine offline pixel hashes
+  include 513x513 random masks crossing the native tile boundary; an isolated
+  opt-in IC_MaskFeather oracle compares every pixel at additional fractional radii
+  and requires unchanged source coverage. A genuine nonsquare 9x5 golden also traverses
+  Preview/Apply, persisted UUIDs, Undo/Redo and database close/reopen. This is
+  tested Gray8 drawing-mask parity, not proof for all native formats or radii.
+  Native sparse 512x512 scheduling/parallel performance, Gray16/Float document
+  formats, upstream UI radius scaling and RAW-guided Refine remain pending.
   Refine/Feather preview samples are now separate viewer-only data, not mutations
   of a layer's canonical mask. The viewer and overlay explicitly opt in; immutable
   process/export settings, history/clipboard snapshots and durable writes use only

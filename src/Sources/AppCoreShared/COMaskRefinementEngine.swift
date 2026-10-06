@@ -1,4 +1,5 @@
 import Foundation
+import ImageCore
 
 /// CPU reconstruction of the raster operations exposed by
 /// `LocalAdjustmentMask.maskByFeatheringWithRadius` and
@@ -10,21 +11,17 @@ public enum COMaskRefinementEngine {
         height: Int,
         radius: Float
     ) -> [Float] {
-        guard isValid(mask: mask, width: width, height: height), radius > 0 else {
+        guard isValid(mask: mask, width: width, height: height), radius.isFinite, radius > 0,
+              mask.allSatisfy(\.isFinite) else {
             return mask
         }
 
-        // CPU preview approximation, not yet native pixel parity. TODO(original
-        // parity): reconstruct IC_MaskFeather (0x11d750c), CDrawBuf::Feather
-        // (0x1258d40), including its small-radius branch, kernel and Gray8 rounding.
-        // Three box passes keep this provisional path linear at full resolution.
-        let boxRadius = max(1, Int((radius * 0.58).rounded()))
-        var result = mask.map(clamp)
-        for _ in 0..<3 {
-            result = horizontalBoxBlur(result, width: width, height: height, radius: boxRadius)
-            result = verticalBoxBlur(result, width: width, height: height, radius: boxRadius)
-        }
-        return result.map(clamp)
+        // Persisted drawing coverage is Gray8. TODO(original parity): retain native
+        // Gray16/Float precision if those mask formats are added to the document model.
+        let raster = NativeMaskArchive.Raster(width: width, height: height,
+                                              pixels: mask.map { UInt8((clamp($0) * 255).rounded()) })
+        guard let result = try? NativeDrawingMaskFeather.feather(raster, radius: radius) else { return mask }
+        return result.pixels.map { Float($0) / 255 }
     }
 
     public static func refine(
@@ -86,57 +83,9 @@ public enum COMaskRefinementEngine {
         return result
     }
 
-    private static func horizontalBoxBlur(
-        _ input: [Float],
-        width: Int,
-        height: Int,
-        radius: Int
-    ) -> [Float] {
-        let divisor = Float(radius * 2 + 1)
-        var output = [Float](repeating: 0, count: input.count)
-        for y in 0..<height {
-            let row = y * width
-            var sum: Float = 0
-            for x in -radius...radius where x >= 0 && x < width {
-                sum += input[row + x]
-            }
-            for x in 0..<width {
-                output[row + x] = sum / divisor
-                let leaving = x - radius
-                let entering = x + radius + 1
-                if leaving >= 0 { sum -= input[row + leaving] }
-                if entering < width { sum += input[row + entering] }
-            }
-        }
-        return output
-    }
-
-    private static func verticalBoxBlur(
-        _ input: [Float],
-        width: Int,
-        height: Int,
-        radius: Int
-    ) -> [Float] {
-        let divisor = Float(radius * 2 + 1)
-        var output = [Float](repeating: 0, count: input.count)
-        for x in 0..<width {
-            var sum: Float = 0
-            for y in -radius...radius where y >= 0 && y < height {
-                sum += input[y * width + x]
-            }
-            for y in 0..<height {
-                output[y * width + x] = sum / divisor
-                let leaving = y - radius
-                let entering = y + radius + 1
-                if leaving >= 0 { sum -= input[leaving * width + x] }
-                if entering < height { sum += input[entering * width + x] }
-            }
-        }
-        return output
-    }
-
     private static func isValid(mask: [Float], width: Int, height: Int) -> Bool {
-        width > 0 && height > 0 && width * height == mask.count
+        let size = width.multipliedReportingOverflow(by: height)
+        return width > 0 && height > 0 && !size.overflow && size.partialValue == mask.count
     }
 
     private static func clamp(_ value: Float) -> Float {
