@@ -55,6 +55,11 @@ a narrowly inspected read-only scalar view, not a general C++ object factory.
 The independent Swift decoder also restores the golden's pixels without this
 framework. Package tests now reopen the application image graph and compare
 the loaded local-layer Float coverage/dimensions with the same expected pixels.
+`generate-edge` / `check-edge` use the same formula on a non-square 65x70
+bitmap. Its 3,726-byte native save covers partial right/bottom tiles (including
+a single-column tile), different compressed block lengths and clipped row strides.
+All 4,550 pixels are checked by both engines, before/after cloning and through
+both published package layouts. The scalar bitmap oracle refuses non-arm64 builds.
 
 Remaining parity: gradients, compound
 submasks and composite recompilation, and face masks. Constant-mask loading

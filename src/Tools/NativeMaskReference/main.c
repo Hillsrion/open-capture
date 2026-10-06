@@ -9,6 +9,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if !defined(__aarch64__) && !defined(__arm64__)
+#error "This reference oracle requires the inspected arm64 ImageCore bitmap ABI"
+#endif
+
 typedef int (*InitFn)(void);
 typedef int (*CreateFn)(uint32_t, uint32_t, uint32_t *);
 typedef int (*HandleFn)(uint32_t);
@@ -49,15 +53,18 @@ static uint8_t patternPixel(int x, int y) {
 
 int main(int argc, char **argv) {
     if (argc < 4) {
-        fprintf(stderr, "Usage: %s ImageCore generate-empty|generate-filled|generate-pattern output\n"
-                        "       %s ImageCore check-empty|check-filled|check-pattern input UUID...\n", argv[0], argv[0]);
+        fprintf(stderr, "Usage: %s ImageCore generate-empty|generate-filled|generate-pattern|generate-edge output\n"
+                        "       %s ImageCore check-empty|check-filled|check-pattern|check-edge input UUID...\n", argv[0], argv[0]);
         return 2;
     }
-    int pattern = !strcmp(argv[2], "generate-pattern") || !strcmp(argv[2], "check-pattern");
-    int generate = !strcmp(argv[2], "generate-empty") || !strcmp(argv[2], "generate-filled") || !strcmp(argv[2], "generate-pattern");
-    int check = !strcmp(argv[2], "check-empty") || !strcmp(argv[2], "check-filled") || !strcmp(argv[2], "check-pattern");
+    int edge = !strcmp(argv[2], "generate-edge") || !strcmp(argv[2], "check-edge");
+    int pattern = edge || !strcmp(argv[2], "generate-pattern") || !strcmp(argv[2], "check-pattern");
+    int generate = !strcmp(argv[2], "generate-empty") || !strcmp(argv[2], "generate-filled") || !strcmp(argv[2], "generate-pattern") || !strcmp(argv[2], "generate-edge");
+    int check = !strcmp(argv[2], "check-empty") || !strcmp(argv[2], "check-filled") || !strcmp(argv[2], "check-pattern") || !strcmp(argv[2], "check-edge");
     int filled = !strcmp(argv[2], "generate-filled") || !strcmp(argv[2], "check-filled");
     if ((!generate && !check) || (generate && argc != 4) || (check && argc < 5)) return 2;
+    int width = pattern ? (edge ? 65 : 128) : 8;
+    int height = pattern ? (edge ? 70 : 128) : 8;
     void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!library) { fprintf(stderr, "%s\n", dlerror()); return 2; }
     LOAD(IC_StaticInit, InitFn);
@@ -84,13 +91,13 @@ int main(int argc, char **argv) {
     if (generate) {
         if (pattern) {
             uint8_t pixels[128 * 128];
-            for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++) {
-                pixels[y * 128 + x] = patternPixel(x, y);
+            for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
+                pixels[y * width + x] = patternPixel(x, y);
             }
             BitmapView view = {0};
-            view.outerWidth = view.width = 128;
-            view.outerHeight = view.height = 128;
-            view.format = 12; view.stride = 128; view.pixels = pixels;
+            view.outerWidth = view.width = width;
+            view.outerHeight = view.height = height;
+            view.format = 12; view.stride = (uint64_t)width; view.pixels = pixels;
             REQUIRE(IC_MaskCreateFromBitmap(&view, &created));
         } else {
             REQUIRE(IC_MaskCreate(8, 8, &created));
@@ -134,8 +141,7 @@ int main(int argc, char **argv) {
         REQUIRE(IC_MaskIsConstant(mask, &constant, &value));
         if (pattern ? constant != 0 : (constant != 1 || value != (filled ? 1.0f : 0.0f))) goto cleanup;
         // Check every pixel, not just a successful load or one representative sample.
-        int extent = pattern ? 128 : 8;
-        for (int y = 0; y < extent; y++) for (int x = 0; x < extent; x++) {
+        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
             int sample = -1;
             REQUIRE(IC_MaskSampleInt(mask, x, y, &sample));
             int expectedSample = pattern ? patternPixel(x, y) : (filled ? 255 : 0);
@@ -144,7 +150,7 @@ int main(int argc, char **argv) {
                 goto cleanup;
             }
         }
-        printf("mask[%u] uuid=%s isConstant=%d coverage=%g pixels=%d\n", count, uuid, constant, value, extent * extent);
+        printf("mask[%u] uuid=%s isConstant=%d coverage=%g pixels=%d\n", count, uuid, constant, value, width * height);
         uint32_t next = 0;
         REQUIRE(IC_GetNextMask(mask, &next));
         REQUIRE(IC_MaskFree(mask));

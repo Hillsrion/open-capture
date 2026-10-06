@@ -146,6 +146,10 @@ be safely produced. A raw database backup is not a scoped catalog export.
   bytes and share the unchanged block table. The original loader verifies all
   16,384 pixel samples per root, not just the container or representative pixels.
   This does NOT prove gradients, face masks or compounds.
+  A separate genuine 65x70 patterned save (3,726 bytes) covers non-square
+  dimensions, one-column and partial-height tiles, unequal block lengths and
+  edge clipping. Both engines compare all 4,550 pixels, including cloned roots
+  and both published package layouts reopened by DatabaseImageLoader.
   `NativeMaskArchive.raster(for:)` now independently decodes native Gray8 drawing
   roots, constant/sequential/explicit block map entries, and raw/RLE/Delta 64x64
   blocks. Swift restores every pixel of the real patterned golden before and

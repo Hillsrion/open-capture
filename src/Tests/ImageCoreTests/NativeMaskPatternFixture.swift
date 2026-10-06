@@ -174,6 +174,64 @@ enum NativeMaskPatternFixture {
         QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCHR3+Qi5u/kIvaP5CM3w=
         """, options: .ignoreUnknownCharacters)!
 
+    /// Genuine non-square 65x70 save: four tiles with partial right/bottom edges.
+    static let edgeData = Data(base64Encoded: """
+        BFhDb27AQga+uv7KAAIEVFlQRcAAD0NhcHR1cmVPbmUgTWFza/4YA1ZFUgAAAgMA/gr//whNYXNrSW5mbwAiAANIZHIA
+        Iv8YAQAAAEEAAABGAAAADAAAAAAAAAAAAAAA/iH//wlNYXNrSW5kZXgAIv///wQAAAAACFVzZXJJbmZvACIABEluZm8A
+        IiQxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTH+Lf//BE5hbWUAIgD+Cf5BR////whNYXNrVHlwZQAi
+        BAAAAAD+Ef//CUNvbXBQYXJhbQAi////EAEAAAAAAIA/AAAAAAAAAAD+IQNNYXAAAAYJAAAICAj+Dv5CZv5DWf8DQmxr
+        ACIA/wNIZHIAIv8QBAAAAAAAAAAAAAAAAAAAAP4Z//8DSWR4ACL/COkKjgCsARQA/hEDZGF0AAB0dwIA9T7p9T3p9T3p
+        9YM96Yvri+uL64vri+uL64vri+uL64vri+uL64vri+uL64vr9YL96Yvri+uL64vri+uL64vri+uL64vri+uL64vri+uL
+        64vr9YL96Yvri+uL64vri+uL64vri+uL64vri+uL64vri+uL64vr9YL9/v/+/u7/////////////////7/7/////////
+        ////////////////////////////////////////////////////////////////////////////////////////////
+        /////////////////////////////////////////////u////d///u///3f//7v/d///u////f///v///3/////////
+        ////////////////////////////////////////////////////////////////////////////////////////////
+        ////////3////////3///7///9/////93//+7///93//+7///d/7///9///+////////////////////////////////
+        //////////////////////////////////////////////////////////////////////////////////////+////f
+        ///v///3f//7v//9//u///3f//7v///3///7v///////////////////////////////////////////////////////
+        /////////////////////////////////////////////////////////////////////z+AiO7u7u7u7u7u7u7u7oiI
+        iIju7u7u7u7u7u7u7u6IiIDu7u7u7u7u7u7u7u6IiIiI7u7u7u7u7u7u7u7uiIgI7u7u7u7u7u7u7u7uiIiIiO7u7u7u
+        7u7u7u7u7oiICOju7u7u7u7u7u7u7oiIiIju7u7u7u7u7u7u7u6IiOjo7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7g7u7u7u7u7u7u4O7u7g7u7u7u7uDu7u4O7u7u7u7u7u7g7u7u7u7u7u7u4O7u7g7u7u7u7uDu7u4O7u
+        7u7u7u7u7g7u7u7u7u7u7u4O7u7g7u7u7u7uDu7u4O7u7u7u7u7u7uDu7u7u7u7u7u7u7u7g7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7g7u7uDu7u7u7u4O7u7g7u7u7u7u7u7u4O7u7u7u7u7u7g7u7uDu7u7u7u4O7u7g7u7u
+        7u7u7u7u4O7u7u7u7u7u7g7u7uDu7u7u7u4O7u7g7u7u7u7u7u7u4O7u7u7u7u7u7g7u7uDu7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7uDu7u7u7u7u7u7g7u7uDu7u7u7u7u7u7g7u7u7u7u7u7uDu7u4O7u7u7u7g7u7uDu7u7u
+        7u4O7u7g7u7u7u7u7u7uDu7u7u7u7u7u7g7u7uDu7u7u7u4O7u7g7u7u7u7u7u7uDu7u7u7u7u7u7u7u7uDu7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u
+        7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7igRKBEoEUJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJC
+        QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkIdHUJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJC
+        QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkIdHUJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJC
+        QkJCQkJCQkJCQkJCQkJCQkJCQkIdHQKc7PCA+YXwgPmF8ID5hfCA+e3wgPmF8ID5hfCA+YXwgPnt8ID5hfCA+YXwgPmF
+        8ID57fCA+YXwgPmF8ID5hfCA+VyX5Lguy3Jcl8vlAA7g4O4O7gAO4ODuDu4ADu4O7gAO4ODuDu4ADuDg7g7u4ADu4ADu
+        DuDuZAAdHR1CAAAdHR1CAAAdHR1CAAAdHR0C1PU+6fU96fU96fVB74fvi+uH74fvh++H74fvh+yN7Ifvh++H74fvh++H
+        /wvwjf/+//7+7v/////////////////v/v///////////////7/fX9/b/vf/7b39ff/73tfv3z+AiO7u7u7u7u7u7u7u
+        7oiIiIju7u7u7u7u7u7u7u6IiIDu7u7u7u7u7u7u7u6IiIiI7u7u7u7u7u7u7u7uiIgI7u7u7u7u7u7u7u7uiIiIiO7u
+        7u7u7u7u7u7u7oiICOju7u7u7u7u7u7u7oiIiIju7u7u7u7u7u7u7u6IiOjo7u7g7p4ODh4O7u7g7u7u7u7g7g7u7u7u
+        7u7g7g7u7u7u3u7u7uDu7u7uTg4ODuDg4O7u7u7u4O4O7u7u7u7u4O7g7u7u7uDu7u4oESgRKBGbAACKeQAAaFcAAEY1
+        AAAk8QAA4M8AAL6tAACcdAAAY1IAAEEwAAAfDgAA/ewAANvKAAC5qAAAl4YAAHVNAAA8K/jnAADWxQAAtKMAAJKBAABw
+        XwAATiYAABUEAADz4gAA0cAAAK+eAACNfAAAa1oAAEk4AAAnHR0dHQJw7PCA+YTwjvrSAPAAD5AAHR0d/nVA/nV5/npM
+        """, options: .ignoreUnknownCharacters)!
+
     static func pixel(x: Int, y: Int) -> UInt8 {
         UInt8(truncatingIfNeeded: x * 17 + y * 29 + (x / 16) * 23 + (y / 16) * 37)
     }

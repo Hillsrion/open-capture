@@ -98,6 +98,21 @@ final class NativeMaskEngineGoldenTests: XCTestCase {
         XCTAssertEqual(try source.raster(for: seed), original)
     }
 
+    func testNativeNonsquareMaskDecodesPartialTilesWithoutStrideOrPaddingLeaks() throws {
+        let data = NativeMaskPatternFixture.edgeData
+        let source = try NativeMaskArchive(data: data)
+        XCTAssertEqual(data.count, 3_726)
+        XCTAssertEqual(source.serialized(), data)
+        let expected = (0..<70).flatMap { y in (0..<65).map { x in NativeMaskPatternFixture.pixel(x: x, y: y) } }
+        let original = try source.raster(for: seed)
+        XCTAssertEqual(original.width, 65)
+        XCTAssertEqual(original.height, 70)
+        XCTAssertEqual(original.pixels, expected)
+        let cloned = try repeatedClone(source).archive
+        for id in [first, second, seed] { XCTAssertEqual(try cloned.raster(for: id), original) }
+        XCTAssertEqual(source.serialized(), data)
+    }
+
     /// Opt-in external oracle. Normal tests and production never need the private binary.
     /// Checks count, order, UUID userdata and every pixel, including 128x128 Delta tiles.
     /// TODO(original parity): gradients, compound masks, face masks and native
@@ -112,8 +127,13 @@ final class NativeMaskEngineGoldenTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("NativeMaskOracle-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        for mode in ["empty", "filled", "pattern"] {
-            let data = mode == "pattern" ? NativeMaskPatternFixture.data : fixture(filled: mode == "filled")
+        for mode in ["empty", "filled", "pattern", "edge"] {
+            let data: Data
+            switch mode {
+            case "pattern": data = NativeMaskPatternFixture.data
+            case "edge": data = NativeMaskPatternFixture.edgeData
+            default: data = fixture(filled: mode == "filled")
+            }
             let source = try NativeMaskArchive(data: data)
             let archive = try repeatedClone(source).archive
             let file = root.appendingPathComponent("\(mode).comask")

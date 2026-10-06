@@ -121,7 +121,7 @@ final class CatalogExportMaskPackageTests: XCTestCase {
         let oracle = try XCTUnwrap(env["CAPTURE_NATIVE_MASK_REFERENCE"])
         let framework = try XCTUnwrap(env["CAPTURE_NATIVE_IMAGECORE"])
         let sourceDatabase = try Data(contentsOf: sourceURL)
-        for mode in ["empty", "filled", "pattern"] {
+        for mode in ["empty", "filled", "pattern", "edge"] {
             // Only disposable test files are regenerated; no fixture/database is altered.
             try FileManager.default.removeItem(at: maskURL)
             try runOracle(oracle, arguments: [framework, "generate-\(mode)", maskURL.path])
@@ -149,10 +149,11 @@ final class CatalogExportMaskPackageTests: XCTestCase {
                     )
                     let locals = images.flatMap(\.variants).flatMap(\.layers).filter { $0.maskUUID != nil }
                     XCTAssertEqual(locals.count, 3)
-                    let extent = mode == "pattern" ? 128 : 8
-                    let expectedPixels = (0..<extent).flatMap { y in
-                        (0..<extent).map { x -> Float in
-                            let value: UInt8 = mode == "pattern"
+                    let width = mode == "edge" ? 65 : (mode == "pattern" ? 128 : 8)
+                    let height = mode == "edge" ? 70 : width
+                    let expectedPixels = (0..<height).flatMap { y in
+                        (0..<width).map { x -> Float in
+                            let value: UInt8 = mode == "pattern" || mode == "edge"
                                 ? UInt8(truncatingIfNeeded: x * 17 + y * 29 + (x / 16) * 23 + (y / 16) * 37)
                                 : (mode == "filled" ? 255 : 0)
                             return Float(value) / 255
@@ -160,8 +161,8 @@ final class CatalogExportMaskPackageTests: XCTestCase {
                     }
                     for local in locals {
                         XCTAssertNil(local.maskLoadingError)
-                        XCTAssertEqual(local.maskWidth, extent)
-                        XCTAssertEqual(local.maskHeight, extent)
+                        XCTAssertEqual(local.maskWidth, width)
+                        XCTAssertEqual(local.maskHeight, height)
                         XCTAssertEqual(local.mask, expectedPixels)
                     }
                 }
