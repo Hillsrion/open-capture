@@ -212,7 +212,21 @@ be safely produced. A raw database backup is not a scoped catalog export.
   Preview/Apply, persisted UUIDs, Undo/Redo and database close/reopen. This is
   tested Gray8 drawing-mask parity, not proof for all native formats or radii.
   Native sparse 512x512 scheduling/parallel performance, Gray16/Float document
-  formats, upstream UI radius scaling and RAW-guided Refine remain pending.
+  formats and RAW-guided Refine remain pending. The original Feather dialog reads
+  POSliderControl.value.floatValue directly into requestedFeatherAmount, widens it
+  to Double and passes it unchanged to ImageCoreCommandManager; its operation
+  casts directly back to Float. There is no intervening image-size/radius scaling
+  on this proven dialog path (0x100f152cc..0x100f15488, 0x27c498).
+  Its original nib specifies Radius 0...100 and one fractional digit. The UI now
+  accepts fractional slider/text entry, starts at the original default 10 (native
+  NSNumber at 0x101b0b1f0), previews immediately and remembers successfully applied
+  Float radii under kPOFeatheringInitialValueKey. Failed/obsolete saves and Cancel
+  do not change that preference. Display Mask can temporarily hide an Always-visible
+  mask, preserves grayscale when re-enabled and restores the prior mode on dismissal.
+  Settings tests use isolated preferences suites. Original modal-window layout and
+  POSliderControl keyboard/Shift increments remain pending. Refine's original
+  0...300 range/preference is documented in code, not enabled against an unproven
+  RAW-guided amount mapping.
   Refine/Feather preview samples are now separate viewer-only data, not mutations
   of a layer's canonical mask. The viewer and overlay explicitly opt in; immutable
   process/export settings, history/clipboard snapshots and durable writes use only

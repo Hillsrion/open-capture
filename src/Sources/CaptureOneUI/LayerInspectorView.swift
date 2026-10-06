@@ -317,20 +317,45 @@ private struct MaskRefinementPopover: View {
     @State private var isProcessing = false
     @State private var isApplying = false
 
+    init(variant: VariantBase, layer: LayerBase, mode: MaskOperation.Mode,
+         controller: AdjustmentToolController, onDismiss: @escaping () -> Void) {
+        self.variant = variant
+        self.layer = layer
+        self.mode = mode
+        self.controller = controller
+        self.onDismiss = onDismiss
+        _amount = State(initialValue: MaskRefinementDialogSettings().initialAmount(for: mode))
+    }
+
+    private var amountBinding: Binding<Double> {
+        Binding(get: { amount }, set: { value in
+            guard value.isFinite else { return }
+            amount = min(100, max(0, value))
+        })
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(mode == .refine ? "Refine Mask" : "Feather Mask")
                 .font(.system(size: 13, weight: .semibold))
 
             HStack(spacing: 8) {
-                Slider(value: $amount, in: 0...100, step: 1)
+                Text("Radius")
+                    .font(.system(size: 11))
+                Slider(value: amountBinding, in: 0...100)
                     .disabled(isApplying)
-                Text("\(Int(amount))")
+                TextField("Radius", value: amountBinding,
+                          format: .number.precision(.fractionLength(0...(mode == .feather ? 1 : 0))))
                     .font(.system(size: 11, design: .monospaced))
-                    .frame(width: 28, alignment: .trailing)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 50)
+                    .disabled(isApplying)
+                // TODO(original parity): POSliderControl keyboard increments are
+                // 1 (Shift: 10). Restore its key handling alongside the original
+                // 347x100 modal window; this view still uses a SwiftUI popover.
             }
 
-            Toggle("Show Mask While \(mode == .refine ? "Refining" : "Feathering")", isOn: $showMask)
+            Toggle(originalMaskVisibilityMode == 3 ? "Display Grayscale Mask" : "Display Mask", isOn: $showMask)
                 .font(.system(size: 11))
 
             if isProcessing {
@@ -366,7 +391,9 @@ private struct MaskRefinementPopover: View {
         isProcessing = false
         isApplying = false
         originalMaskVisibilityMode = controller.maskVisibilityMode
+        showMask = MaskRefinementDialogSettings.initiallyDisplaysMask(originalMode: originalMaskVisibilityMode)
         updateMaskVisibility()
+        if amount > 0 { updatePreview() }
     }
 
     private func updatePreview() {
@@ -386,7 +413,8 @@ private struct MaskRefinementPopover: View {
     }
 
     private func updateMaskVisibility() {
-        controller.maskVisibilityMode = showMask ? 1 : originalMaskVisibilityMode
+        controller.maskVisibilityMode = MaskRefinementDialogSettings.displayedMaskMode(
+            showMask: showMask, originalMode: originalMaskVisibilityMode)
         controller.notifyMaskUpdated()
     }
 
@@ -400,7 +428,8 @@ private struct MaskRefinementPopover: View {
             let processed = request.process()
             DispatchQueue.main.async {
                 guard self.session === session, session.isCurrent(request) else { return }
-                session.apply(processed, for: request)
+                let saved = session.apply(processed, for: request) == true
+                MaskRefinementDialogSettings().recordApply(amount: request.amount, mode: request.mode, succeeded: saved)
                 isProcessing = false
                 isApplying = false
                 controller.maskVisibilityMode = originalMaskVisibilityMode

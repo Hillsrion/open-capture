@@ -20,9 +20,9 @@ final class MaskRefinementSession {
         func process() -> [Float] {
             switch mode {
             case .feather:
-                // Native ImageCoreFeatherOperation.main 0x27c498 casts its Double
-                // amount directly to Float radius. TODO(original parity): trace
-                // upstream UI callers for any image-resolution/radius scaling.
+                // Original dialog 0x100f152cc..0x100f15488 reads floatValue,
+                // stores requestedFeatherAmount and widens to Double unchanged.
+                // ImageCoreFeatherOperation.main 0x27c498 casts back to Float radius.
                 return COMaskRefinementEngine.feather(mask: mask, width: width, height: height,
                                                      radius: Float(amount))
             case .refine:
