@@ -119,6 +119,7 @@ private struct LayerSnapshot {
     let type: LayerBase.LayerType
     let databaseRowID: Int64?
     let maskUUID: String?
+    let maskLoadingError: String?
     let mask: [Float]?
     let maskWidth: Int
     let maskHeight: Int
@@ -138,6 +139,7 @@ private struct LayerSnapshot {
         type = layer.type
         databaseRowID = layer.databaseRowID
         maskUUID = layer.maskUUID
+        maskLoadingError = layer.maskLoadingError
         mask = layer.mask
         maskWidth = layer.maskWidth
         maskHeight = layer.maskHeight
@@ -180,6 +182,7 @@ private struct LayerSnapshot {
         } else {
             layer.mask = mask
         }
+        layer.maskLoadingError = replacementUUID == nil ? maskLoadingError : nil
         let restoredRepairArrows = repairArrows.flatMap {
             try? JSONDecoder().decode([RepairArrow].self, from: $0)
         } ?? []

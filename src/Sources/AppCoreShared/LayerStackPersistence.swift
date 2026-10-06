@@ -12,21 +12,54 @@ public enum LayerStackPersistence {
             return false
         }
         let locals = variant.layers.filter { $0.type != .background }
-        let records = locals.enumerated().map { index, layer in
-            LocalLayerRecord(
+        guard Set(locals.map(\.id)).count == locals.count else {
+            throw NSError(domain: "NativeMaskPersistence", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Local layers must have distinct runtime identities."])
+        }
+        let writer = DataCoreManager.shared.writer()
+        let hasMasks = locals.contains { $0.mask != nil }
+        if hasMasks { try writer.requireIndependentTransaction() }
+        var plan: LayerMaskPersistence.Plan?
+        let rowIDs: [Int64]
+        do {
+            rowIDs = try writer.performTransaction {
+                if hasMasks {
+                    guard let databaseURL = DataCoreManager.shared.documentURL else {
+                        throw NSError(domain: "NativeMaskPersistence", code: 1,
+                                      userInfo: [NSLocalizedDescriptionKey: "Native mask saving requires the active document path."])
+                    }
+                    plan = try LayerMaskPersistence.prepare(variant: variant, locals: locals,
+                                                           reader: DataCoreManager.shared.reader(), databaseURL: databaseURL,
+                                                           documentType: DataCoreManager.shared.documentType.map(Int.init))
+                    try plan?.file?.publish()
+                }
+                let bindings = Dictionary(uniqueKeysWithValues: (plan?.bindings ?? []).map { ($0.layer.id, $0.id) })
+                let records = locals.enumerated().map { index, layer in LocalLayerRecord(
                 rowID: layer.databaseRowID,
                 index: index,
                 name: layer.name,
                 opacity: Double(layer.opacity),
                 isVisible: layer.isVisible,
-                maskUUID: layer.maskUUID
-            )
+                maskUUID: bindings[layer.id] ?? layer.maskUUID
+                ) }
+                return try writer.synchronizeLocalLayers(variantUUID: variant.variantUUID, layers: records,
+                                                         isModified: variant.isModified)
+            }
+        } catch {
+            do { try plan?.file?.rollback() } catch let rollbackError {
+                throw NSError(domain: "NativeMaskPersistence", code: 2, userInfo: [
+                    NSLocalizedDescriptionKey: "Layer save failed and the mask backup needs recovery: \(rollbackError.localizedDescription)",
+                    NSUnderlyingErrorKey: error
+                ])
+            }
+            throw error
         }
-        let rowIDs = try DataCoreManager.shared.writer().synchronizeLocalLayers(
-            variantUUID: variant.variantUUID,
-            layers: records,
-            isModified: variant.isModified
-        )
+        plan?.file?.finish()
+        for binding in plan?.bindings ?? [] {
+            binding.layer.maskUUID = binding.id
+            binding.layer.setMask(binding.raster.pixels.map { Float($0) / 255 },
+                                  width: binding.raster.width, height: binding.raster.height)
+        }
         for (layer, rowID) in zip(locals, rowIDs) {
             layer.databaseRowID = rowID
             if layer.mcLayer == nil { layer.mcLayer = MCAdjLayer(dictionary: [:]) }
@@ -40,8 +73,8 @@ public enum LayerStackPersistence {
             background.mcLayer = MCAdjLayer(dictionary: variant.mcVariant?.properties ?? [:])
         }
         variant.mcVariant?.layers = variant.layers.compactMap(\.mcLayer)
-        // TODO(original parity): persist raster mask assets and local repair-arrow
-        // payloads before treating every layer operation as durable.
+        // TODO(original parity): native parametric/composite/face masks, repair-arrow
+        // payloads and cross-resolution masks still require their own durable formats.
         return true
     }
 }

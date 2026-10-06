@@ -356,7 +356,8 @@ final class UndoRedoTests: XCTestCase {
         XCTAssertEqual(variant.layers[1].opacity, 0.35)
         XCTAssertFalse(variant.layers[1].isVisible)
         XCTAssertEqual(variant.layers[1].maskUUID, "edited-mask")
-        XCTAssertEqual(variant.layers[2].mask ?? [], [0, 0.5, 1])
+        // A durable native Gray8 mask quantizes half coverage to 128/255.
+        XCTAssertEqual(variant.layers[2].mask ?? [], [0, Float(128) / 255, 1])
         XCTAssertEqual(variant.activeLayerIndex, 2)
         XCTAssertTrue(variant.isModified)
         XCTAssertTrue(variant.annotations === originalAnnotations)

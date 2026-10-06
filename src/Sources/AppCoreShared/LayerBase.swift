@@ -42,7 +42,8 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
         }
     }
     /// Dimensions carried by the original opaque `ICMaskHandle`.
-    /// Kept separately while mask-asset persistence is still reconstructed.
+    /// Native drawing-mask loading/saving preserves these dimensions; other native
+    /// parametric/composite/face formats still require their semantic implementation.
     public private(set) var maskWidth: Int = 0
     public private(set) var maskHeight: Int = 0
 

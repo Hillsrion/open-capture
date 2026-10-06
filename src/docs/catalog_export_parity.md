@@ -170,7 +170,7 @@ be safely produced. A raw database backup is not a scoped catalog export.
   Offline tests cover these paths and render settings; opt-in package tests also
   reopen every cloned patterned layer and compare the application's pixels.
   Older settings priorities, temporary mirrors, EIP members, parametric/composite/
-  face effects, clone/heal payload decoding and durable edited-mask saving remain
+  face effects and clone/heal payload decoding remain
   explicitly pending. Loading drawing masks is not full original RAW rendering.
   The native drawing writer now creates packs and changes/adds individual roots
   while retaining unrelated roots, UUIDs, metadata and compressed block references.
@@ -179,6 +179,20 @@ be safely produced. A raw database backup is not a scoped catalog export.
   Raw and native CompressTile RLE encoding are implemented with constant tiles and
   cross-root block reuse. Delta candidate selection/encoding and safe unreachable
   block collection remain pending; writing coverage is not compression byte parity.
+  `LayerStackPersistence` now publishes edited drawing assets before their SQL
+  UUID bindings commit, with Gray8 quantization and per-layer copy-on-write roots.
+  Other variants, retouch references and undo snapshots keep their old UUID/pixels;
+  old roots remain valid even if the process stops between file publication and
+  SQL COMMIT. Descriptor-bound staging, exclusive creation/atomic swaps, directory
+  fsync, metadata preservation and guarded rollback avoid truncating source packs
+  or overwriting intervening files. Joined transactions, read-only/corrupt/unsafe
+  sources, unknown dimensions and unproven cross-resolution changes fail explicitly.
+  Standard brush stroke completion, Fill/Invert and Refine/Feather use this commit
+  boundary before history groups close. Real interaction tests reopen stroke pixels
+  and persist Undo/Redo; injected SQL failures restore the old file and bindings.
+  The original engine verifies a published 128x128 edited pack against reopened SQL.
+  Unreachable history-root collection, parametric/composite/face/clone/heal formats,
+  broader interaction wiring and exact native Delta compression remain pending.
   Submask promotion is unsupported;
   native composite recomputation and global Blk/ZoneBlk garbage collection remain
   unimplemented. Existing compiled buffers/global data are preserved, not recomputed.

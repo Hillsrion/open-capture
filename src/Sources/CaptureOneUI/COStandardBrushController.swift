@@ -13,6 +13,7 @@ public class COStandardBrushController: ObservableObject {
     private var strokeLayerID: String?
     private var lastCanvasPoint: CGPoint?
     private var strokeDidChange = false
+    private var strokeSnapshot: COVariantHistorySnapshot?
     
     private init() {}
     
@@ -25,6 +26,7 @@ public class COStandardBrushController: ObservableObject {
     ) {
         guard let variant = AdjustmentToolController.shared.currentVariant else { return }
         finishOpenStrokeIfNeeded()
+        strokeSnapshot = COVariantHistorySnapshot(variant: variant)
         COUndoRedoManager.shared.beginGrouping(
             for: variant,
             actionName: mode == .draw ? "Draw Mask" : "Erase Mask"
@@ -73,14 +75,9 @@ public class COStandardBrushController: ObservableObject {
     }
     
     public func handleMouseUp(to variant: VariantBase) {
-        let targetVariant = strokeVariant ?? variant
         print("[Brush] Mouse Up")
         endMaskOverlayIfNeeded()
-        if strokeDidChange {
-            targetVariant.isModified = true
-            AdjustmentToolController.shared.notifyMaskUpdated()
-            AdjustmentToolController.shared.refreshToolValues()
-        }
+        // Publication (or rollback) happens before the grouped history snapshot.
         finishOpenStrokeIfNeeded()
     }
     
@@ -105,12 +102,19 @@ public class COStandardBrushController: ObservableObject {
 
     private func finishOpenStrokeIfNeeded() {
         guard let strokeVariant else { return }
+        if strokeDidChange {
+            strokeVariant.isModified = true
+            if let strokeSnapshot { MaskEditPersistence.commit(strokeVariant, restoring: strokeSnapshot) }
+            AdjustmentToolController.shared.refreshToolValues()
+            AdjustmentToolController.shared.notifyMaskUpdated()
+        }
         COUndoRedoManager.shared.endGrouping(for: strokeVariant)
         self.strokeVariant = nil
         strokeInitialMask = nil
         strokeLayerID = nil
         lastCanvasPoint = nil
         strokeDidChange = false
+        strokeSnapshot = nil
     }
     
     private func applyBrush(

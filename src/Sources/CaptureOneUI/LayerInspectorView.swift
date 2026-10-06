@@ -235,11 +235,9 @@ public struct LayerInspectorView: View {
     }
     
     private func fillMask(_ layer: LayerBase) {
-        // TODO(original parity): serialize newly painted/filled raster masks to
-        // the sidecar asset referenced by ZMASKUUID before treating this as durable.
         let count = maskSampleCount(for: layer)
         guard count > 0 else { return }
-        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Fill Mask") {
+        performPersistedLayerEdit("Fill Mask") {
             layer.setMask(
                 [Float](repeating: 1.0, count: count),
                 preferredSize: layer.maskSize ?? variant.luminanceSize
@@ -251,9 +249,8 @@ public struct LayerInspectorView: View {
     }
     
     private func invertMask(_ layer: LayerBase) {
-        // TODO(original parity): write the inverted raster mask sidecar on commit.
         guard let mask = layer.mask else { return }
-        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Invert Mask") {
+        performPersistedLayerEdit("Invert Mask") {
             layer.setMask(mask.map { 1.0 - $0 }, preferredSize: layer.maskSize)
             layer.objectWillChange.send()
             variant.isModified = true
@@ -425,6 +422,7 @@ private struct MaskRefinementPopover: View {
             DispatchQueue.main.async {
                 guard requestedGeneration == previewGeneration else { return }
                 restoreOriginalMask()
+                let previous = COVariantHistorySnapshot(variant: variant)
                 COUndoRedoManager.shared.performGrouped(
                     for: variant,
                     actionName: mode == .refine ? "Refine Mask" : "Feather Mask"
@@ -432,6 +430,7 @@ private struct MaskRefinementPopover: View {
                     layer.setMask(processed, width: width, height: height)
                     layer.objectWillChange.send()
                     variant.isModified = true
+                    MaskEditPersistence.commit(variant, restoring: previous)
                 }
                 didCommit = true
                 isProcessing = false

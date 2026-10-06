@@ -1,5 +1,6 @@
 import XCTest
 import AppCoreShared
+import DataCore
 @testable import CaptureOneUI
 
 @MainActor
@@ -201,6 +202,48 @@ final class StandardBrushInteractionTests: XCTestCase {
         let mask = try XCTUnwrap(layer.mask)
         XCTAssertGreaterThan(mask[5 * 41 + 20], 0)
         XCTAssertEqual(mask[10 * 41 + 30], 0, accuracy: 0.001)
+    }
+
+    func testAttachedBrushStrokeReopensWithSamePixelsAndUndoRedoPersistsTheGroup() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("DurableBrush-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let document = root.appendingPathComponent("Session.cosessiondb")
+        let original = root.appendingPathComponent("frame.nef")
+        try Data([0]).write(to: original)
+        try DataCoreManager.shared.createDatabase(at: document, for: 0)
+        defer { DataCoreManager.shared.closeDatabase(); try? FileManager.default.removeItem(at: root) }
+        let writer = DataCoreManager.shared.writer()
+        let id = try writer.registerImportedImage(uuid: "durable-image", path: original.path, fileName: original.lastPathComponent, copyIntoCatalog: false)
+        try writer.createVariant(uuid: "durable-variant", imagePK: id)
+        let image = try XCTUnwrap(try DatabaseImageLoader.loadImages(reader: DataCoreManager.shared.reader(), databaseURL: document, context: nil).first)
+        image.mcImage = MCImage(dictionary: ["ZWIDTH": 200, "ZHEIGHT": 100])
+        let variant = try XCTUnwrap(image.primaryVariant)
+        let layer = LayerBase(uuid: "durable-layer", name: "Drawing", context: nil)
+        layer.setMask(Array(repeating: 0, count: 41 * 21), width: 41, height: 21)
+        variant.layers.append(layer)
+        variant.activeLayerIndex = 1
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        defer { history.clearHistory(for: variant) }
+        AdjustmentToolController.shared.bind(to: variant)
+        let brush = COStandardBrushController.shared
+        brush.handleMouseDown(at: CGPoint(x: 30, y: 50), in: image, canvasSize: CGSize(width: 100, height: 100), mode: .draw)
+        brush.handleMouseDrag(at: CGPoint(x: 70, y: 50), in: image, canvasSize: CGSize(width: 100, height: 100), mode: .draw)
+        brush.handleMouseUp(to: variant)
+        let painted = try XCTUnwrap(layer.mask)
+        XCTAssertNotNil(layer.maskUUID)
+        XCTAssertTrue(painted.contains { $0 > 0 })
+        func reopened() throws -> LayerBase {
+            try XCTUnwrap(DatabaseImageLoader.loadImages(reader: DataCoreManager.shared.reader(), databaseURL: document, context: nil).first?.primaryVariant?.layers.last)
+        }
+        XCTAssertEqual(try reopened().mask, painted)
+        XCTAssertEqual(try reopened().maskUUID, layer.maskUUID)
+        XCTAssertEqual(try reopened().maskSize, CGSize(width: 41, height: 21))
+        history.undo(for: variant)
+        XCTAssertEqual(try reopened().mask, Array(repeating: 0, count: 41 * 21))
+        history.redo(for: variant)
+        XCTAssertEqual(try reopened().mask, painted)
+        XCTAssertEqual(try Data(contentsOf: original), Data([0]))
     }
 
     private func makeVariant(initialMask: [Float]) -> (ImageBase, VariantBase, LayerBase) {

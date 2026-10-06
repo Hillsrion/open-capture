@@ -114,7 +114,7 @@ public enum DatabaseImageLoader {
                     layer.mcLayer?.layerKey = String(rowID)
                     hydrateMask(layer)
                     // TODO(original parity): decode clone/heal spot payloads,
-                    // parametric/composite/face masks and persist edited native packs.
+                    // parametric/composite/face masks and persist those native formats.
                     // LayerInspector exposes maskLoadingError for missing/unsupported assets
                     // rather than silently hiding incomplete effects.
                     return layer
@@ -132,7 +132,7 @@ public enum DatabaseImageLoader {
         PathLocationResolver.resolve(row, documentFolder: root)
     }
 
-    private static func resolveImagePath(
+    static func resolveImagePath(
         _ row: [String: Any],
         root: URL,
         locations: [Int: URL]
