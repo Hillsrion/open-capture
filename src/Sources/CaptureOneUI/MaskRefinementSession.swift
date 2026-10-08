@@ -1,6 +1,7 @@
 import AppCoreShared
 import DataCore
 import Foundation
+import ImageCore
 
 /// Main-thread ownership of a Refine/Feather preview. Workers receive only values,
 /// never a live layer; dismissal invalidates both preview and Apply completions.
@@ -16,6 +17,7 @@ final class MaskRefinementSession {
         let width: Int
         let height: Int
         let luminanceGuide: [Float]?
+        let guideRGB16: [UInt16]?
 
         func process() -> [Float] {
             switch mode {
@@ -27,7 +29,8 @@ final class MaskRefinementSession {
                                                      radius: Float(amount))
             case .refine:
                 return COMaskRefinementEngine.refine(mask: mask, width: width, height: height,
-                                                    amount: Float(amount), luminanceGuide: luminanceGuide)
+                                                    amount: Float(amount), luminanceGuide: luminanceGuide,
+                                                    guideRGB16: guideRGB16)
             }
         }
     }
@@ -62,15 +65,29 @@ final class MaskRefinementSession {
     }
 
     func request(mode: Mode, amount: Double, applying: Bool,
-                 luminanceGuide: [Float]?) -> Request? {
+                 luminanceGuide: [Float]?, guideRGB16: [UInt16]? = nil) -> Request? {
         precondition(Thread.isMainThread)
         guard !isFinished, !isApplying else { return nil }
-        guard hasValidTarget, amount.isFinite, (0...100).contains(amount) else {
+        let maximumAmount: Double = mode == .refine && guideRGB16 != nil ? 300 : 100
+        guard hasValidTarget, amount.isFinite, (0...maximumAmount).contains(amount) else {
             cancel()
             return nil
         }
+        if mode == .refine, let guideRGB16,
+           let plan = NativeMaskRefinePlan(radius: Float(amount)), plan.radius > 0,
+           guideRGB16.count != originalMask.count * 3 {
+            // Known-invalid RGB must not become a successful unchanged Apply.
+            // The native rounded-radius-zero branch does not read the guide.
+            cancel()
+            return nil
+        }
+        // Swift arrays are value snapshots (copy-on-write), held immutably by
+        // the worker request even if the caller changes its mask/guide arrays.
+        // TODO(RAW guide/UI): supply ProcessHighresImage(type 20) RGB16 with
+        // current/later layers disabled; do not synthesize RGB from luminance.
         let request = Request(applying: applying, mode: mode, amount: amount, mask: originalMask,
-                              width: width, height: height, luminanceGuide: luminanceGuide)
+                              width: width, height: height, luminanceGuide: luminanceGuide,
+                              guideRGB16: guideRGB16)
         requestID = request.id
         isApplying = applying
         return request

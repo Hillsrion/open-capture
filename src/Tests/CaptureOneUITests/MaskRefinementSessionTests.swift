@@ -1,5 +1,6 @@
 import AppCoreShared
 import DataCore
+import ImageCore
 import XCTest
 @testable import CaptureOneUI
 
@@ -189,6 +190,174 @@ final class MaskRefinementSessionTests: XCTestCase {
         XCTAssertEqual(reopened.maskUUID, appliedID)
     }
 
+    func testNativeRGBRefineGoldenSurvivesPreviewApplyUndoRedoAndDatabaseReopen() throws {
+        try installRGBRefineSource()
+        let pixels = try rgbRefineGolden()
+        let expected = pixels.map { Float($0) / 255 }
+        let source = try XCTUnwrap(original)
+        let sourcePixels = source.map { UInt8(($0 * 255).rounded()) }
+        let originalID = try XCTUnwrap(layer.maskUUID)
+        let originalBytes = try Data(contentsOf: file)
+        let rgb = [UInt16](repeating: 8192, count: 81 * 3)
+        let session = try makeSession()
+        let preview = try request(session, mode: .refine, amount: 1, guideRGB16: rgb)
+        let processedPreview = preview.process()
+        XCTAssertEqual(processedPreview, expected)
+        XCTAssertTrue(session.showPreview(processedPreview, for: preview))
+        XCTAssertEqual(layer.renderingMask, expected)
+        XCTAssertEqual(layer.mask, source)
+        XCTAssertEqual(try Data(contentsOf: file), originalBytes)
+        try assertPublishedMask(sourcePixels, maskUUID: originalID)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+
+        let apply = try request(session, mode: .refine, amount: 1, applying: true, guideRGB16: rgb)
+        XCTAssertEqual(apply.mask, source) // Apply starts from the original, not preview.
+        XCTAssertEqual(apply.process(), expected)
+        XCTAssertEqual(session.apply(apply.process(), for: apply), true)
+        XCTAssertNil(session.apply(expected, for: apply))
+        XCTAssertNil(layer.maskPreviewOwner)
+        XCTAssertEqual(layer.mask, expected)
+        let appliedID = try XCTUnwrap(layer.maskUUID)
+        XCTAssertNotEqual(appliedID, originalID)
+        try assertPublishedMask(Array(pixels), maskUUID: appliedID)
+        let appliedBytes = try Data(contentsOf: file)
+        XCTAssertNotEqual(appliedBytes, originalBytes)
+
+        COUndoRedoManager.shared.undo(for: variant)
+        XCTAssertEqual(variant.layers.last?.mask, source)
+        try assertPublishedMask(sourcePixels, maskUUID: originalID)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo) // Exactly one Apply history step.
+        COUndoRedoManager.shared.redo(for: variant)
+        XCTAssertEqual(variant.layers.last?.mask, expected)
+        try assertPublishedMask(Array(pixels), maskUUID: appliedID)
+        XCTAssertEqual(try Data(contentsOf: file), appliedBytes)
+
+        DataCoreManager.shared.closeDatabase()
+        try DataCoreManager.shared.openDatabase(at: databaseURL)
+        try assertPublishedMask(Array(pixels), maskUUID: appliedID)
+        let reopenedVariant = try XCTUnwrap(try images().first?.primaryVariant)
+        let reopenedLayer = try XCTUnwrap(reopenedVariant.layers.last)
+        let reopenedSession = try XCTUnwrap(MaskRefinementSession(variant: reopenedVariant, layer: reopenedLayer))
+        let reopenedRequest = try request(reopenedSession, mode: .refine, amount: 1, guideRGB16: rgb)
+        XCTAssertEqual(reopenedRequest.mask, expected)
+        reopenedSession.cancel()
+        XCTAssertEqual(try Data(contentsOf: file), appliedBytes)
+    }
+
+    func testRGBRefineRequestFreezesMaskAndBothGuideArrays() throws {
+        try installRGBRefineSource()
+        var callerMask = try XCTUnwrap(original)
+        layer.setMask(callerMask, width: 9, height: 9)
+        var rgb = [UInt16](repeating: 8192, count: 81 * 3)
+        var luminance = [Float](repeating: 0.25, count: 81)
+        let session = try makeSession()
+        let snapshot = try XCTUnwrap(session.request(mode: .refine, amount: 1, applying: false,
+                                                     luminanceGuide: luminance, guideRGB16: rgb))
+        callerMask[0] = 1
+        rgb[0] = 65535
+        rgb.removeLast()
+        luminance[0] = .nan
+        luminance.removeLast()
+        XCTAssertEqual(snapshot.mask, original)
+        XCTAssertEqual(snapshot.guideRGB16, [UInt16](repeating: 8192, count: 81 * 3))
+        XCTAssertEqual(snapshot.luminanceGuide, [Float](repeating: 0.25, count: 81))
+        XCTAssertEqual(snapshot.process(), try rgbRefineGolden().map { Float($0) / 255 })
+        XCTAssertTrue(session.showPreview(snapshot.process(), for: snapshot))
+        session.cancel()
+        XCTAssertEqual(layer.mask, original)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+    }
+
+    func testRGBRefineRequestsAcceptNativeRadiusRangeWithoutWideningLegacyUI() throws {
+        let rgb = [UInt16](repeating: 8192, count: 45 * 3)
+        let session = try makeSession()
+        for amount: Double in [0, 0.49, 100, 100.01, 150, 300] {
+            let snapshot = try request(session, mode: .refine, amount: amount, guideRGB16: rgb)
+            XCTAssertEqual(snapshot.amount, amount)
+            XCTAssertEqual(snapshot.guideRGB16, rgb)
+        }
+        session.cancel()
+        for mode: MaskRefinementSession.Mode in [.refine, .feather] {
+            let legacy = try makeSession()
+            XCTAssertNotNil(legacy.request(mode: mode, amount: 100, applying: false, luminanceGuide: nil))
+            XCTAssertNil(legacy.request(mode: mode, amount: 100.01, applying: false, luminanceGuide: nil))
+            XCTAssertTrue(legacy.isFinished)
+        }
+        let featherWithRGB = try makeSession()
+        XCTAssertNil(featherWithRGB.request(mode: .feather, amount: 150, applying: false,
+                                           luminanceGuide: nil, guideRGB16: rgb))
+        for amount: Double in [-1, 300.01, .nan, .infinity] {
+            let invalid = try makeSession()
+            XCTAssertNil(invalid.request(mode: .refine, amount: amount, applying: false,
+                                        luminanceGuide: nil, guideRGB16: rgb))
+            XCTAssertTrue(invalid.isFinished)
+        }
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+    }
+
+    func testInvalidRGBRequestsRejectPreviewAndApplyWithoutPublicationOrHistory() throws {
+        let bytes = try Data(contentsOf: file)
+        let id = layer.maskUUID
+        let rgb = [UInt16](repeating: 8192, count: 45 * 3)
+        for applying in [false, true] {
+            for invalid: [UInt16] in [[], [8192], Array(rgb.dropLast()), rgb + [8192]] {
+                let session = try makeSession()
+                let preview = try request(session, mode: .refine, amount: 1, guideRGB16: rgb)
+                XCTAssertTrue(session.showPreview(preview.process(), for: preview))
+                XCTAssertNotEqual(layer.renderingMask, original)
+                XCTAssertNil(session.request(mode: .refine, amount: 1, applying: applying,
+                                             luminanceGuide: nil, guideRGB16: invalid))
+                XCTAssertTrue(session.isFinished)
+                XCTAssertFalse(session.isApplying)
+                XCTAssertFalse(session.showPreview(preview.process(), for: preview))
+                XCTAssertEqual(layer.mask, original)
+                XCTAssertEqual(layer.renderingMask, original)
+                XCTAssertNil(layer.maskPreviewOwner)
+                XCTAssertEqual(layer.maskUUID, id)
+                XCTAssertEqual(try savedLayer().mask, original)
+                XCTAssertEqual(try savedLayer().maskUUID, id)
+                XCTAssertEqual(try Data(contentsOf: file), bytes)
+                XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+            }
+        }
+    }
+
+    func testRGBRefineRoundedCopyRequestDoesNotReadMalformedGuide() throws {
+        let bytes = try Data(contentsOf: file)
+        let session = try makeSession()
+        for radius: Double in [0, 0.1, Double(Float(0.5).nextDown)] {
+            let preview = try request(session, mode: .refine, amount: radius, guideRGB16: [])
+            XCTAssertEqual(preview.process(), original)
+            XCTAssertTrue(session.showPreview(preview.process(), for: preview))
+            XCTAssertEqual(layer.renderingMask, original)
+        }
+        session.cancel()
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+    }
+
+    func testRGBRefineFailedSQLPublicationRestoresOriginalFileAndCreatesNoUndoStep() throws {
+        try installRGBRefineSource()
+        let session = try makeSession()
+        let rgb = [UInt16](repeating: 8192, count: 81 * 3)
+        let bytes = try Data(contentsOf: file)
+        let id = try XCTUnwrap(layer.maskUUID)
+        let source = try XCTUnwrap(original)
+        let preview = try request(session, mode: .refine, amount: 1, guideRGB16: rgb)
+        XCTAssertTrue(session.showPreview(preview.process(), for: preview))
+        XCTAssertNotEqual(layer.renderingMask, source)
+        try DataCoreManager.shared.execute(query: "CREATE TRIGGER deny_rgb_refine BEFORE UPDATE ON ZVARIANTLAYER BEGIN SELECT RAISE(ABORT, 'RGB refine denied'); END;")
+        let apply = try request(session, mode: .refine, amount: 1, applying: true, guideRGB16: rgb)
+        XCTAssertEqual(apply.process(), try rgbRefineGolden().map { Float($0) / 255 })
+        XCTAssertEqual(session.apply(apply.process(), for: apply), false)
+        XCTAssertTrue(session.isFinished)
+        XCTAssertEqual(variant.layers.last?.mask, source)
+        try assertPublishedMask(source.map { UInt8(($0 * 255).rounded()) }, maskUUID: id)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+        XCTAssertNotNil(AppCommandCenter.shared.notice)
+    }
+
     func testFailedApplyRestoresBaselineRatherThanPreviewAndDoesNotCreateHistoryStep() throws {
         let session = try makeSession()
         let bytes = try Data(contentsOf: file), id = layer.maskUUID
@@ -314,8 +483,48 @@ final class MaskRefinementSessionTests: XCTestCase {
     }
 
     private func request(_ session: MaskRefinementSession, mode: MaskRefinementSession.Mode = .feather,
-                         amount: Double = 3, applying: Bool = false) throws -> MaskRefinementSession.Request {
-        try XCTUnwrap(session.request(mode: mode, amount: amount, applying: applying, luminanceGuide: nil))
+                         amount: Double = 3, applying: Bool = false,
+                         guideRGB16: [UInt16]? = nil) throws -> MaskRefinementSession.Request {
+        try XCTUnwrap(session.request(mode: mode, amount: amount, applying: applying,
+                                     luminanceGuide: nil, guideRGB16: guideRGB16))
+    }
+
+    private func installRGBRefineSource() throws {
+        // Native packs share one image geometry. Seed this temporary fixture
+        // afresh at 9x9 rather than trying to resize its existing 9x5 archive.
+        try FileManager.default.removeItem(at: file)
+        layer.maskUUID = nil
+        original = [Float](repeating: 0, count: 81)
+        for y in 3...5 {
+            for x in 3...5 { original[y * 9 + x] = 1 }
+        }
+        layer.setMask(original, width: 9, height: 9)
+        variant.isModified = true
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        COUndoRedoManager.shared.clearHistory(for: variant)
+    }
+
+    private func rgbRefineGolden() throws -> Data {
+        // Independent original-engine reference, not Request.process() output:
+        // 9x9 central 3x3 Gray8=255, RGB16=8192 in all channels, radius 1.
+        let pixels = try XCTUnwrap(Data(base64Encoded:
+            "AAAAAAAAAAAAAAMJExYTCQMAAAkcOUI5HAkAABM5cYRxORMAABZChJqEQhYAABM5cYRxORMAAAkcOUI5HAkAAAMJExYTCQMAAAAAAAAAAAAA"))
+        XCTAssertEqual(pixels.count, 81)
+        return pixels
+    }
+
+    private func assertPublishedMask(_ pixels: [UInt8], maskUUID: String) throws {
+        let rows = try DataCoreManager.shared.reader().fetchVariantLayerRows()
+        XCTAssertEqual(rows.filter { $0["ZMASKUUID"] as? String == maskUUID }.count, 1)
+        let archive = try NativeMaskArchive(data: Data(contentsOf: file))
+        let raster = try archive.raster(for: XCTUnwrap(UUID(uuidString: maskUUID)))
+        XCTAssertEqual(raster.width, 9)
+        XCTAssertEqual(raster.height, 9)
+        XCTAssertEqual(raster.pixels, pixels)
+        let saved = try savedLayer()
+        XCTAssertEqual(saved.maskUUID, maskUUID)
+        XCTAssertEqual(saved.mask, pixels.map { Float($0) / 255 })
+        XCTAssertEqual(saved.maskSize, CGSize(width: 9, height: 9))
     }
 
     private func images() throws -> [ImageBase] {

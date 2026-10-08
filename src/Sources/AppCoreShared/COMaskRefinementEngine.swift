@@ -1,9 +1,8 @@
 import Foundation
 import ImageCore
 
-/// Independent native Gray8 Feather adapter. Refine's copy branch is native;
-/// positive-radius Refine remains provisional until RGB filtering/guide creation
-/// connects NativeMaskRefineCoefficients to this application operation.
+/// Independent native Gray8 Feather and RGB16-guided Refine adapter.
+/// Without a real RGB guide, the luminance-only UI path remains provisional.
 public enum COMaskRefinementEngine {
     public static func feather(
         mask: [Float],
@@ -29,11 +28,21 @@ public enum COMaskRefinementEngine {
         width: Int,
         height: Int,
         amount: Float,
-        luminanceGuide: [Float]? = nil
+        luminanceGuide: [Float]? = nil,
+        guideRGB16: [UInt16]? = nil
     ) -> [Float] {
         guard isValid(mask: mask, width: width, height: height), mask.allSatisfy(\.isFinite),
               let plan = NativeMaskRefinePlan(radius: amount), plan.radius > 0 else {
             return mask
+        }
+
+        if let guideRGB16 {
+            // Match Feather's persisted Gray8 quantization, not the legacy blur.
+            let raster = NativeMaskArchive.Raster(width: width, height: height,
+                                                  pixels: mask.map { UInt8((clamp($0) * 255).rounded()) })
+            guard let result = try? NativeDrawingMaskRefine.refine(raster, guideRGB16: guideRGB16,
+                                                                  radius: amount) else { return mask }
+            return result.pixels.map { Float($0) / 255 }
         }
 
         if let luminanceGuide,
@@ -80,14 +89,17 @@ public enum COMaskRefinementEngine {
             result = next
         }
 
-        // TODO(original parity): replace this provisional bilateral-like blur;
+        // TODO(original guide/UI): replace this provisional bilateral-like blur
+        // with the native RGB16 path above once a real guide is available;
         // the original is RGB16 guided regression (13 moments, regularized 3x3
         // solve, two spatial box filters), NOT a semantic classifier. `amount` is
         // a pixel radius, not amount/100. NativeMaskRefinePlan proves its rounding
-        // and geometry; only its copy branch is used faithfully here for now.
+        // and geometry; the RGB adapter above also uses the native pixel radius.
         // IC_MaskRefine 0x11d6ae8 obtains the full-resolution RGB guide through
         // ProcessHighresImage(type 20), disabling the current and later layers.
-        // luminanceData cannot stand in for those three RGB channels/settings.
+        // TODO(RAW): implement that ProcessHighresImage(type 20) pipeline with
+        // current/later layers disabled. It is still missing; luminanceData
+        // cannot stand in for those three RGB channels/settings.
         return result
     }
 
