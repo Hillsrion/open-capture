@@ -1,7 +1,12 @@
 /// Independent resampling stages used by CRefineMask (0x1291a70).
-/// This implements the inspected scalar/reference arithmetic, not the ICPP CPU
-/// dispatcher. Its runtime feature mask has not been measured; parity with every
-/// SIMD/AVX branch and a dynamic native resampler oracle remain to be checked.
+/// Implements the inspected scalar/reference graph, not the ICPP dispatcher.
+/// The opt-in NativeMaskRefineResamplingOracleTests validate all output bits in
+/// 350 Float/RGB16 resize cases (74,548 scalar elements) against the original
+/// ICPP wrappers, arm64 ImageCore UUID DFACE8CC-189A-3559-BF5B-A7A652FFCBBB.
+/// Observed ICPP dispatch mask at 0x20cafe8: 0x30000000000000 (not the separate
+/// Refine helper global at 0x20cad80). Coverage includes identity, exact half-size,
+/// odd direct scales 2/4/8, halo upsampling, tails 1...33 and rounding order.
+/// Other CPU masks/AVX branches remain unvalidated; this is not universal parity.
 public enum NativeMaskRefineResampling {
     public enum Failure: Error, Equatable {
         case invalidGeometry
