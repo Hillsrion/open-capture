@@ -118,3 +118,36 @@ is now traced: original POSliderControl.value.floatValue -> requestedFeatherAmou
 0x100f152cc..0x100f15488; AppCoreShared 0x27c498). Its default 10 and remembered
 Float radius are independently reconstructed from loadWindow/applyFeather and
 the nib's 0...100, one-fractional-digit settings, not inferred from blurred pixels.
+
+## Refine Raster Characterization
+
+`refine.cpp` invokes the private static `CRefineMask::Run` raster stage at
+`0x1292bcc`, with genuine constructed/destructed CImageBuffer objects. Its
+private addresses are gated by ImageCore's inspected arm64 LC_UUID
+`DFACE8CC-189A-3559-BF5B-A7A652FFCBBB`. It refuses other builds before any private call.
+Inputs are interleaved little-endian RGB16 (format 3) and Gray8 (format 12);
+the destination is Gray8. Epsilon is 32, as in IC_MaskRefine at 0x11d6eb4;
+the final true argument requests the native square-root guide transfer.
+The executable accepts dimensions 1...1024 and radius 0...300, checks both
+inputs unchanged, and exclusively creates its raw output file.
+
+```sh
+clang++ -std=c++17 -Wall -Wextra -Werror src/Tools/NativeMaskReference/refine.cpp \
+  -Wl,-rpath,"$frameworks" -o /private/tmp/capture-native-refine-reference
+CAPTURE_NATIVE_REFINE_REFERENCE=/private/tmp/capture-native-refine-reference \
+CAPTURE_NATIVE_IMAGECORE="$imagecore" \
+  swift test --package-path src --disable-automatic-resolution \
+  --filter NativeMaskRefineReferenceTests
+```
+
+Direct usage: `capture-native-refine-reference ImageCore guide.rgb16le input.gray
+output.gray width height radius`. Twenty-four genuine SHA-256 goldens freeze
+all pixels across integer rounding, downsampling thresholds, the maximum radius,
+RGB color boundaries and nonsquare buffers. This is reference characterization,
+not verification of the application's still-provisional Refine kernel.
+
+TODO(original parity): implement the independent RGB guided regression and its
+fractional box/downsample/upsample stages. Full `IC_MaskRefine` additionally
+generates the RGB guide through ProcessHighresImage (output type 20), with the
+current and later layers disabled; these synthetic RGB fixtures do not certify
+RAW decoding, that settings pipeline, or CDrawBuf's sparse-mask border/tile path.
