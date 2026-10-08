@@ -56,6 +56,8 @@ static int coefficients(char **argv, uintptr_t base, Construct construct, Destru
     errno = 0;
     long count = strtol(argv[5], &end, 10);
     if (errno || *end || end == argv[5] || count < 1 || count > 1024) return 2;
+    bool simd = strcmp(argv[2], "coefficients-simd") == 0;
+    if (simd && count < 4) return 2;
     std::vector<uint8_t> bytes(static_cast<size_t>(count) * 13 * sizeof(float));
     if (!read(argv[3], bytes)) return 2;
     std::vector<float> values(static_cast<size_t>(count) * 13);
@@ -69,7 +71,7 @@ static int coefficients(char **argv, uintptr_t base, Construct construct, Destru
         for (int i = 0; i < 13; ++i)
             reference(&buffers[i], static_cast<int>(count), 1, 14, count * sizeof(float),
                       reinterpret_cast<uint8_t *>(values.data() + i * count), false);
-        auto fit = reinterpret_cast<Fit>(base + 0x128e27c);
+        auto fit = reinterpret_cast<Fit>(base + (simd ? 0x128f758 : 0x128e27c));
         fit(&buffers[0], &buffers[1], &buffers[2], &buffers[3], &buffers[4], &buffers[5], &buffers[6],
             &buffers[7], &buffers[8], &buffers[9], &buffers[10], &buffers[11], &buffers[12], 1024, 1.0f / 4096);
         bool unchanged = memcmp(values.data() + 4 * count, source.data() + 4 * count,
@@ -101,7 +103,7 @@ static int box(int argc, char **argv, uintptr_t base, Construct construct, Destr
     int halo = static_cast<int>(std::ceil(radius));
     int paddedWidth = static_cast<int>(width) + 2 * halo, paddedHeight = static_cast<int>(height) + 2 * halo;
     int originX = halo, originY = halo;
-    if (argc == 10) {
+    if (argc >= 10) {
         long stride = strtol(argv[8], &end, 10);
         if (errno || *end || end == argv[8] || stride < 1 || stride > 2048) return 2;
         long offset = strtol(argv[9], &end, 10);
@@ -110,10 +112,18 @@ static int box(int argc, char **argv, uintptr_t base, Construct construct, Destr
         if (originX < halo || originY < halo || originX + width + halo > stride || originY > 2048) return 2;
         paddedWidth = static_cast<int>(stride); paddedHeight = originY + static_cast<int>(height) + halo;
     }
+    int shifts[2] = {0, 0};
+    if (argc == 12) {
+        for (int i = 0; i < 2; ++i) {
+            long shift = strtol(argv[10 + i], &end, 10);
+            if (errno || *end || end == argv[10 + i] || shift < 0 || shift > 3) return 2;
+            shifts[i] = static_cast<int>(shift);
+        }
+    }
     size_t count = static_cast<size_t>(paddedWidth) * paddedHeight;
     std::vector<uint8_t> bytes(count * sizeof(float));
     if (!read(argv[3], bytes)) return 2;
-    std::vector<float> values(count), scratch0(count, 0), scratch1(count, 0);
+    std::vector<float> values(count), scratch0(count + shifts[0], 0), scratch1(count + shifts[1], 0);
     memcpy(values.data(), bytes.data(), bytes.size());
     for (float value : values) if (!std::isfinite(value)) return 2;
     Buffer input{}, first{}, second{};
@@ -121,7 +131,7 @@ static int box(int argc, char **argv, uintptr_t base, Construct construct, Destr
     int status = 1;
     try {
         Buffer *buffers[] = {&input, &first, &second};
-        float *data[] = {values.data(), scratch0.data(), scratch1.data()};
+        float *data[] = {values.data(), scratch0.data() + shifts[0], scratch1.data() + shifts[1]};
         for (int i = 0; i < 3; ++i) {
             reference(buffers[i], paddedWidth, paddedHeight, 14, paddedWidth * sizeof(float),
                       reinterpret_cast<uint8_t *>(data[i]), false);
@@ -147,12 +157,12 @@ static int box(int argc, char **argv, uintptr_t base, Construct construct, Destr
 }
 
 int main(int argc, char **argv) {
-    bool fitting = argc == 6 && strcmp(argv[2], "coefficients") == 0;
-    bool boxing = (argc == 8 || argc == 10) && strcmp(argv[2], "box") == 0;
+    bool fitting = argc == 6 && (strcmp(argv[2], "coefficients") == 0 || strcmp(argv[2], "coefficients-simd") == 0);
+    bool boxing = (argc == 8 || argc == 10 || argc == 12) && strcmp(argv[2], "box") == 0;
     if (argc != 8 && !fitting && !boxing) {
         fprintf(stderr, "Usage: %s ImageCore guide.rgb16le input.gray output.gray width height radius\n", argv[0]);
-        fprintf(stderr, "   or: %s ImageCore coefficients moments.float32le output.float32le count\n", argv[0]);
-        fprintf(stderr, "   or: %s ImageCore box padded.float32le output.float32le width height radius [stride offset]\n", argv[0]);
+        fprintf(stderr, "   or: %s ImageCore coefficients[-simd] moments.float32le output.float32le count\n", argv[0]);
+        fprintf(stderr, "   or: %s ImageCore box padded.float32le output.float32le width height radius [stride offset [lowerShift upperShift]]\n", argv[0]);
         return 2;
     }
     char *end;

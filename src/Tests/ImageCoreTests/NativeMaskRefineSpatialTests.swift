@@ -53,9 +53,8 @@ final class NativeMaskRefineSpatialTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("RefineSpatial-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        for (width, height) in [(1, 1), (3, 5), (4, 5), (17, 13), (24, 7), (25, 6), (37, 29), (510, 5)] {
+        for (width, height) in [(1, 1), (3, 5), (4, 5), (17, 1), (17, 3), (17, 13), (24, 7), (25, 6), (37, 29), (510, 5)] {
             for radius: Float in [0, 0.0000005, 0.5, 1, 1.25, 1.9999995, 2, 3, 4, 4.5, 5, 7, 37.5, 64] {
-                if width >= 4 && (width < 8 || height < 4) && radius > 4 { continue }
                 let plane = fixture(width: width, height: height, radius: radius)
                 let input = root.appendingPathComponent("\(width)-\(height)-\(radius).in")
                 let output = root.appendingPathComponent("\(width)-\(height)-\(radius).out")
@@ -118,6 +117,49 @@ final class NativeMaskRefineSpatialTests: XCTestCase {
                 let actual = try Kernel.box(plane, width: width, height: height, radius: radius,
                                             stride: stride, offset: offset)
                 XCTAssertEqual(encode(actual), try Data(contentsOf: output), "stride=\(stride), radius=\(radius)")
+            }
+        }
+    }
+
+    func testIndependentScratchAlignmentsMatchOriginalBits() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let executable = environment["CAPTURE_NATIVE_REFINE_REFERENCE"] else {
+            throw XCTSkip("Set CAPTURE_NATIVE_REFINE_REFERENCE for scratch alignment comparisons")
+        }
+        let library = try XCTUnwrap(environment["CAPTURE_NATIVE_IMAGECORE"])
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("RefineAlignment-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for radius: Float in [5, 5.5] {
+            let halo = Int(radius.rounded(.up)), stride = 17 + 2 * halo
+            let offset = halo * (stride + 1)
+            let plane = fixture(width: 17, height: 13, radius: radius)
+            let source = encode(plane)
+            let input = root.appendingPathComponent("\(radius).in")
+            try source.write(to: input)
+            for lower in 0..<4 {
+                for upper in 0..<4 {
+                    let output = root.appendingPathComponent("\(radius)-\(lower)-\(upper).out")
+                    let process = Process()
+                    process.executableURL = URL(fileURLWithPath: executable)
+                    process.arguments = [library, "box", input.path, output.path, "17", "13", String(radius),
+                                         String(stride), String(offset), String(lower), String(upper)]
+                    let log = Pipe()
+                    process.standardOutput = log
+                    process.standardError = log
+                    try process.run()
+                    process.waitUntilExit()
+                    let message = String(data: log.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                    XCTAssertEqual(process.terminationStatus, 0, message)
+                    guard process.terminationStatus == 0 else { continue }
+                    let actual = try Kernel.box(plane, width: 17, height: 13, radius: radius,
+                                                stride: stride, offset: offset,
+                                                destinationAlignment: (offset + lower) % 4,
+                                                upperDestinationAlignment: (offset + upper) % 4)
+                    XCTAssertEqual(encode(actual), try Data(contentsOf: output),
+                                   "radius=\(radius), scratch shifts=\(lower),\(upper)")
+                    XCTAssertEqual(try Data(contentsOf: input), source)
+                }
             }
         }
     }

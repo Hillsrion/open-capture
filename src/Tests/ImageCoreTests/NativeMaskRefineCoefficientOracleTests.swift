@@ -29,6 +29,14 @@ final class NativeMaskRefineCoefficientOracleTests: XCTestCase {
                                  coefficients.map(\.blue), coefficients.map(\.intercept)])
             // Compare all Float32 bits, not an epsilon or only fitted mask samples.
             XCTAssertEqual(actual, expected, "Native coefficient bits differ for count=\(count)")
+            if count >= 4 {
+                let vectorOutput = root.appendingPathComponent("\(count).simd-coefficients")
+                XCTAssertEqual(try run(oracle, input: input, output: vectorOutput,
+                                       count: String(count), mode: "coefficients-simd"), 0)
+                XCTAssertEqual(try Data(contentsOf: vectorOutput), actual,
+                               "Native SIMD coefficient bits differ for count=\(count)")
+                XCTAssertEqual(try Data(contentsOf: input), source)
+            }
         }
     }
 
@@ -106,10 +114,11 @@ final class NativeMaskRefineCoefficientOracleTests: XCTestCase {
         return root
     }
 
-    private func run(_ oracle: (String, String), input: URL, output: URL, count: String) throws -> Int32 {
+    private func run(_ oracle: (String, String), input: URL, output: URL, count: String,
+                     mode: String = "coefficients") throws -> Int32 {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: oracle.0)
-        process.arguments = [oracle.1, "coefficients", input.path, output.path, count]
+        process.arguments = [oracle.1, mode, input.path, output.path, count]
         let log = Pipe()
         process.standardOutput = log
         process.standardError = log

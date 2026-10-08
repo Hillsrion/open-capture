@@ -6,7 +6,6 @@ public enum NativeMaskRefineSpatial {
         case invalidRadius
         case nonFiniteInput
         case nonFiniteResult
-        case unsupportedGeometry
     }
 
     /// Packed plane with ceil(radius) samples of halo on all four sides.
@@ -28,7 +27,8 @@ public enum NativeMaskRefineSpatial {
     /// Physical stride/origin are retained between the two Refine passes. They
     /// select the native 3x3 branch and seed alignment, even for identical pixels.
     public static func box(
-        _ padded: [Float], width: Int, height: Int, radius: Float, stride: Int, offset: Int
+        _ padded: [Float], width: Int, height: Int, radius: Float, stride: Int, offset: Int,
+        destinationAlignment: Int? = nil, upperDestinationAlignment: Int? = nil
     ) throws -> [Float] {
         guard radius.isFinite, (0...64).contains(radius) else { throw Failure.invalidRadius }
         guard (1...4096).contains(width), (1...4096).contains(height),
@@ -42,13 +42,18 @@ public enum NativeMaskRefineSpatial {
             throw Failure.invalidGeometry
         }
         guard padded.allSatisfy({ $0.isFinite }) else { throw Failure.nonFiniteInput }
+        let alignment = destinationAlignment ?? offset % 4
+        let upperAlignment = upperDestinationAlignment ?? alignment
+        guard (0..<4).contains(alignment), (0..<4).contains(upperAlignment) else { throw Failure.invalidGeometry }
         let lower = Int(radius.rounded(.down))
         let fraction = radius - Float(lower)
-        var result = try integerBox(padded, width: width, height: height, stride: stride, offset: offset, radius: lower)
+        var result = try integerBox(padded, width: width, height: height, stride: stride, offset: offset,
+                                   destinationAlignment: alignment, radius: lower)
         // FilterFractionalBox_32f_C1IR (0x128bf5c) tests the FLOOR distance,
         // not the nearest integer. A near-ceiling radius still takes two passes.
         if fraction >= Float(bitPattern: 0x358637bd) {
-            let upper = try integerBox(padded, width: width, height: height, stride: stride, offset: offset, radius: lower + 1)
+            let upper = try integerBox(padded, width: width, height: height, stride: stride, offset: offset,
+                                       destinationAlignment: upperAlignment, radius: lower + 1)
             let complement: Float = 1 - fraction
             for index in result.indices {
                 result[index] = (complement * result[index]) + (fraction * upper[index])
@@ -59,7 +64,7 @@ public enum NativeMaskRefineSpatial {
     }
 
     private static func integerBox(
-        _ plane: [Float], width: Int, height: Int, stride: Int, offset: Int, radius: Int
+        _ plane: [Float], width: Int, height: Int, stride: Int, offset: Int, destinationAlignment: Int, radius: Int
     ) throws -> [Float] {
         func sample(_ x: Int, _ y: Int) -> Float { plane[offset + y * stride + x] }
         var output = [Float](repeating: 0, count: width * height)
@@ -103,18 +108,33 @@ public enum NativeMaskRefineSpatial {
             }
             return output
         }
-        // TODO(original BASE 0x63d258): the small-region fallback for radii >=5
-        // uses add/output/subtract running sums, not the SIMD delta+sum graph.
-        // Refine's padded working tiles do not use this geometry. Reject it until
-        // independently verified rather than silently substitute an average.
-        if radius >= 5 && (width < 8 || height < 4) { throw Failure.unsupportedGeometry }
+        if radius >= 5 && (width < 8 || height < 4) {
+            // FilterBox_BASE (0x63d258): accumulate all but the final row/column,
+            // then add/output/subtract. Combining the add/subtract changes bits.
+            var columns = [Float](repeating: 0, count: width + 2 * radius)
+            for y in -radius..<radius {
+                for column in columns.indices { columns[column] += sample(column - radius, y) }
+            }
+            for y in 0..<height {
+                for column in columns.indices { columns[column] += sample(column - radius, y + radius) }
+                var sum: Float = 0
+                for column in 0..<(2 * radius) { sum += columns[column] }
+                for x in 0..<width {
+                    sum += columns[x + 2 * radius]
+                    output[y * width + x] = sum * reciprocal
+                    sum -= columns[x]
+                }
+                for column in columns.indices { columns[column] -= sample(column - radius, y - radius) }
+            }
+            return output
+        }
         let stripes = radius < 5 ? 2 : 4
         let stripeHeight = (height + stripes - 1) / stripes
         var columns = [Float](repeating: 0, count: width + 2 * radius)
         // The general SIMD kernel writes four fresh windows, then seeds its
         // horizontal recurrence from the last aligned output / reciprocal. This
         // quantize/unscale step must not be replaced by retaining the exact sum.
-        let prefix = 4 - (offset % 4)
+        let prefix = 4 - destinationAlignment
         let unscale: Float = 1 / reciprocal
         for y in 0..<height {
             if y % stripeHeight == 0 {

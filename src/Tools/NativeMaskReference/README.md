@@ -139,17 +139,25 @@ clang++ -std=c++17 -Wall -Wextra -Werror src/Tools/NativeMaskReference/refine.cp
 CAPTURE_NATIVE_REFINE_REFERENCE=/private/tmp/capture-native-refine-reference \
 CAPTURE_NATIVE_IMAGECORE="$imagecore" \
   swift test --package-path src --disable-automatic-resolution \
-  --filter NativeMaskRefine
+  --filter 'NativeMaskRefine|NativeDrawingMaskRefine'
 ```
 
 Direct usage: `capture-native-refine-reference ImageCore guide.rgb16le input.gray
 output.gray width height radius`. Twenty-four genuine SHA-256 goldens freeze
 all pixels across integer rounding, downsampling thresholds, the maximum radius,
-RGB color boundaries and nonsquare buffers. This is reference characterization,
-not verification of the application's still-provisional Refine kernel.
+RGB color boundaries and nonsquare buffers. `NativeDrawingMaskRefine` now matches
+all those original pixels independently, without loading the private library.
+Seventy-five additional opt-in random RGB/Gray8 cases compare every output byte
+at fifteen radii across scales 1/2/4/8 and native tile boundaries.
 
-TODO(original parity): implement the independent RGB guided regression and its
-fractional box/downsample/upsample stages. Full `IC_MaskRefine` additionally
+The independent pipeline includes thirteen RGB moments, coefficient fitting,
+both fractional/integer spatial passes, reduction and coefficient enlargement.
+It retains native physical strides, contiguous-plane base alignments and buffer
+swaps: even those scratch details can change the final rounded Gray8 pixel.
+Resource bounds permit dimensions up to 16384 and at most 64M raster pixels;
+these are application safety limits, not inferred native image-size rules.
+
+TODO(original parity): full `IC_MaskRefine` additionally
 generates the RGB guide through ProcessHighresImage (output type 20), with the
 current and later layers disabled; these synthetic RGB fixtures do not certify
 RAW decoding, that settings pipeline, or CDrawBuf's sparse-mask border/tile path.
@@ -169,42 +177,51 @@ is rejected; the original const moment planes must remain unchanged. Outputs
 are exclusively created. This entry checks the solve independently of uncertain
 resampling, border scheduling or guide generation; it does not replace the
 complete raster oracle above or link proprietary code into the application.
+`coefficients-simd` selects the inspected f32x4 entry at `0x128f758`, with the
+same planar format and a minimum count of four.
 
 `NativeMaskRefineCoefficients` is now an independent finite-Float32 implementation
 of that fit and nearest-even Gray8 reconstruction. Its offline five-sample golden
 checks four genuine coefficient bit patterns. The opt-in coefficient tests compare
-all 348 coefficient Float32 bit patterns in nine batches (sizes 1, 3, 4, 5, 7,
+all 348 REF coefficient Float32 bit patterns in nine batches (sizes 1, 3, 4, 5, 7,
 8, 9, 17, 33), covering original scalar/vector lanes/tails, constant moments and
-low/high RGB ranges. They additionally reject malformed/oversized/nonfinite oracle
+low/high RGB ranges, plus 332 SIMD bit patterns for the seven batches of at least
+four samples. They additionally reject malformed/oversized/nonfinite oracle
 inputs and protect existing outputs. This certifies the moment-to-coefficient
 stage under the measured default debug/FP state, not the complete Refine operation.
 
 ### Spatial Box Oracle
 
 `capture-native-refine-reference ImageCore box padded.float32le output.float32le
-width height radius [stride offset]` isolates `FilterFractionalBox_32f_C1IR` at `0x128bf5c`.
+width height radius [stride offset [lowerShift upperShift]]` isolates
+`FilterFractionalBox_32f_C1IR` at `0x128bf5c`.
 The input is a packed plane with `ceil(radius)` explicit samples of halo on
 each side; output contains only the width*height valid region. Dimensions are
 1...1024, radius 0...64. Nonfinite/wrong-sized inputs are refused and existing
 outputs cannot be overwritten. Caller-supplied halo is not synthesized.
 The optional physical Float-sample stride and origin offset keep the same
 layout between passes, with an exact-sized input ending after the bottom halo.
+The two optional scratch base shifts (0...3 Float elements) exercise independent
+lower/upper destination alignment, as happens in native contiguous allocations.
 
 `NativeMaskRefineSpatial` independently reconstructs the measured arm64 REF /
 SIMD4 Float32 paths: small-stride 3x3 associations, two/four-stripe vertical
 running sums, horizontal delta updates and the general kernel's rounded output
-unscale. Six offline genuine hashes and 125 opt-in cases compare every output
+unscale and the add/output/subtract BASE fallback for small regions. Six offline
+genuine hashes and 190 opt-in cases compare every output
 Float32 bit across integer/fractional radii, alignment, widths 1...510, and the
 3x3 stride threshold, including retained second-pass layouts with signed Float
-values. The small-region BASE fallback (radius >=5, width 4...7
-or height <4) is explicitly rejected pending reconstruction, not approximated.
-These tests certify a spatial stage, not the still-provisional application Refine.
+values and all sixteen lower/upper scratch alignment combinations for both an
+integer and fractional radius. These tests certify a spatial stage; the full
+RGB raster comparisons above separately certify the assembled operation.
 
 `NativeMaskRefinePlan` reproduces native radius rounding, scale, both distinct
 halos and tile selection. The application now faithfully copies radii below 0.5
-and rejects unsafe processing inputs. Its positive-radius processor still uses
-a provisional luminance blur; the new coefficient stage is intentionally not
-pretended to work without real RGB moments. Refine's native default 10 and
+and rejects unsafe processing inputs. The real RGB16 pipeline is independent of
+the legacy luminance blur. The production dialog must still obtain a faithful
+ProcessHighresImage(type 20) guide before replacing that provisional UI path;
+neither viewer luminance nor an already-adjusted JPEG is an equivalent input.
+Refine's native default 10 and
 separate `kPORefineingInitialValueKey` preference are restored for the current
 0...100 UI subset; a stored native 100...300 value is preserved, not clamped or
 overwritten merely by opening the dialog.
