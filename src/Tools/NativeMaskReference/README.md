@@ -274,6 +274,14 @@ history. RGB requests accept 0...300, while Feather and the legacy UI remain
 at the adapter, request and raster entry points; the dialog is not claimed
 to have full original Refine parity yet.
 
+Validation on the inspected arm64 build (2026-10-09): the full Debug suite passes
+801 tests with all five original-reference environment variables supplied.
+The focused Release suite passes 90 tests (`NativeDrawingMaskRefineTests`,
+`NativeMaskRefine*`, `MaskRefinementEngineTests`, `MaskRefinementSessionTests`),
+including the same exact-pixel/Float-bit comparisons and real document
+publication/rollback cases. Unsupported RGB raster resource geometry is refused
+before Apply so a rejected kernel input cannot create a misleading saved edit.
+
 Remaining implementation sequence: form/filter 13 full-RGB moment planes; smooth
 the four coefficients using the second native box/fractional radius; reproduce
 exact reduction/expansion coordinates and rounding at scale 2/4/8; reproduce

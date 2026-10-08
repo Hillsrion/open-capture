@@ -75,8 +75,9 @@ final class MaskRefinementSession {
         }
         if mode == .refine, let guideRGB16,
            let plan = NativeMaskRefinePlan(radius: Float(amount)), plan.radius > 0,
-           guideRGB16.count != originalMask.count * 3 {
-            // Known-invalid RGB must not become a successful unchanged Apply.
+           (guideRGB16.count != originalMask.count * 3 || width > 16384 || height > 16384) {
+            // Known-invalid RGB/resource geometry must not become an unchanged
+            // successful Apply when the bounded raster engine rejects it.
             // The native rounded-radius-zero branch does not read the guide.
             cancel()
             return nil

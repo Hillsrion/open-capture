@@ -336,6 +336,22 @@ final class MaskRefinementSessionTests: XCTestCase {
         XCTAssertFalse(COUndoRedoManager.shared.canUndo)
     }
 
+    func testUnsupportedRGBRasterGeometryCancelsBeforeApplyWithoutPublishing() throws {
+        let bytes = try Data(contentsOf: file)
+        let id = layer.maskUUID
+        let pixels = [Float](repeating: 0.1234, count: 16385)
+        layer.setMask(pixels, width: 16385, height: 1)
+        let session = try makeSession()
+        XCTAssertNil(session.request(mode: .refine, amount: 1, applying: true,
+                                    luminanceGuide: nil,
+                                    guideRGB16: [UInt16](repeating: 8192, count: pixels.count * 3)))
+        XCTAssertTrue(session.isFinished)
+        XCTAssertEqual(layer.mask, pixels)
+        XCTAssertEqual(layer.maskUUID, id)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+    }
+
     func testRGBRefineFailedSQLPublicationRestoresOriginalFileAndCreatesNoUndoStep() throws {
         try installRGBRefineSource()
         let session = try makeSession()
