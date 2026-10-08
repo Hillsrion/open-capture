@@ -61,7 +61,11 @@ final class NativeDrawingMaskRefineTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("RefineRGB-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        for (width, height) in [(3, 5), (7, 3), (17, 11), (37, 29), (131, 137)] {
+        let radii: [Float] = [1, 3, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 100, 300]
+        let cases = [(3, 5, radii), (7, 3, radii), (17, 11, radii), (37, 29, radii), (131, 137, radii)]
+            + [(1, 17, [Float(1), 5, 100, 300]), (17, 1, [Float(1), 5, 100, 300]),
+               (257, 9, [Float(8)]), (513, 5, [Float(16)]), (1025, 3, [Float(32)])]
+        for (width, height, radii) in cases {
             var seed: UInt32 = 0x956fea31
             func random() -> UInt32 {
                 seed = seed &* 1664525 &+ 1013904223
@@ -70,8 +74,8 @@ final class NativeDrawingMaskRefineTests: XCTestCase {
             let pixels = (0..<(width * height)).map { _ in UInt8(random() >> 24) }
             let guide = (0..<(width * height * 3)).map { _ in UInt16(random() >> 16) }
             let mask = NativeMaskArchive.Raster(width: width, height: height, pixels: pixels)
-            let input = root.appendingPathComponent("\(width).gray")
-            let rgb = root.appendingPathComponent("\(width).rgb16le")
+            let input = root.appendingPathComponent("\(width)-\(height).gray")
+            let rgb = root.appendingPathComponent("\(width)-\(height).rgb16le")
             let maskBytes = Data(pixels)
             var rgbBytes = Data()
             for value in guide {
@@ -80,8 +84,8 @@ final class NativeDrawingMaskRefineTests: XCTestCase {
             }
             try maskBytes.write(to: input)
             try rgbBytes.write(to: rgb)
-            for radius: Float in [1, 3, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 100, 300] {
-                let output = root.appendingPathComponent("\(width)-\(radius).out")
+            for radius in radii {
+                let output = root.appendingPathComponent("\(width)-\(height)-\(radius).out")
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: executable)
                 process.arguments = [library, rgb.path, input.path, output.path, String(width), String(height), String(radius)]

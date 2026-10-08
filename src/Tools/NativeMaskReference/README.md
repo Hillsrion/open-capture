@@ -130,7 +130,7 @@ the destination is Gray8. Epsilon is 32, as in IC_MaskRefine at 0x11d6eb4;
 the final true argument requests the native square-root guide transfer:
 `UInt16(trunc(sqrt(Float(channel) * 65535)))` (0x129377c..0x1293788 sets
 Float bits 0x477fff00; 0x1293b48..0x1293bac multiplies, sqrt then FCVTZU).
-The executable accepts dimensions 1...1024 and radius 0...300, checks both
+The raster executable accepts dimensions 1...2048 and radius 0...300, checks both
 inputs unchanged, and exclusively creates its raw output file.
 
 ```sh
@@ -147,8 +147,9 @@ output.gray width height radius`. Twenty-four genuine SHA-256 goldens freeze
 all pixels across integer rounding, downsampling thresholds, the maximum radius,
 RGB color boundaries and nonsquare buffers. `NativeDrawingMaskRefine` now matches
 all those original pixels independently, without loading the private library.
-Seventy-five additional opt-in random RGB/Gray8 cases compare every output byte
-at fifteen radii across scales 1/2/4/8 and native tile boundaries.
+Eighty-six additional opt-in random RGB/Gray8 cases compare every output byte
+at fifteen radii across scales 1/2/4/8, single-row/column masks and all four
+native tile sizes (128/256/512/1024).
 
 The independent pipeline includes thirteen RGB moments, coefficient fitting,
 both fractional/integer spatial passes, reduction and coefficient enlargement.
@@ -225,6 +226,53 @@ Refine's native default 10 and
 separate `kPORefineingInitialValueKey` preference are restored for the current
 0...100 UI subset; a stored native 100...300 value is preserved, not clamped or
 overwritten merely by opening the dialog.
+
+### Resampling Oracle
+
+`resize.cpp` separately calls the UUID-gated ICPP Float/RGB16 wrappers at
+`0x61e214` / `0x61eb88`, not just their scalar BASE helpers. It accepts a packed
+input with one explicit halo pixel on each side and writes a packed exclusive
+output. All dimensions are limited to 1...1024; Float input must be finite.
+It checks unchanged source pixels, both tile descriptors and output guards.
+
+```sh
+clang++ -std=c++17 -Wall -Wextra -Werror src/Tools/NativeMaskReference/resize.cpp \
+  -Wl,-rpath,"$frameworks" -o /private/tmp/capture-native-resize-oracle
+CAPTURE_NATIVE_RESIZE_REFERENCE=/private/tmp/capture-native-resize-oracle \
+CAPTURE_NATIVE_IMAGECORE="$imagecore" \
+  swift test --package-path src --disable-automatic-resolution \
+  --filter NativeMaskRefineResampling
+```
+
+Direct usage: `capture-native-resize-oracle ImageCore float|rgb16
+padded.input.le exclusive.output.le srcW srcH dstW dstH`.
+The independent `NativeMaskRefineResampling` passes 350 original-wrapper cases
+(74,548 scalar elements), compared bit for bit: identity, exact half-size,
+odd direct scales 2/4/8, halo upsampling, widths/tails 1...33, signed Float,
+subnormal/signed-zero associations and RGB16 extreme/final-tie rounding.
+Five opt-in tests also reject malformed input, incorrect UUIDs, nonfinite halo
+and invalid dimensions while protecting existing outputs. The observed ICPP
+dispatch mask is `0x30000000000000` at `0x20cafe8`, distinct from Refine's helper
+global at `0x20cad80`. Other CPU dispatch masks remain unverified.
+
+### Application RGB Adapter
+
+`COMaskRefinementEngine.refine` accepts an optional full-resolution RGB16 guide;
+when provided it uses the independent raster pipeline with Gray8 document
+quantization and the requested native pixel radius. It does not synthesize RGB
+from luminance and does not fall back to the legacy blur on a failed RGB input.
+`MaskRefinementSession.Request` freezes the source mask and both guide arrays.
+Positive-radius malformed RGB requests are rejected before Apply; rounded-zero
+requests retain the native copy branch without reading guide pixels.
+
+The integration tests compare the genuine 9x9 RGB16=8192/radius=1 reference
+through preview (no disk/history edit), Apply (new mask UUID, actual file/SQL
+publication), one grouped Undo/Redo step and reopening the session database.
+An injected SQL failure must restore the baseline file/graph without creating
+history. RGB requests accept 0...300, while Feather and the legacy UI remain
+0...100. The still-missing native RAW guide producer is explicitly documented
+at the adapter, request and raster entry points; the dialog is not claimed
+to have full original Refine parity yet.
 
 Remaining implementation sequence: form/filter 13 full-RGB moment planes; smooth
 the four coefficients using the second native box/fractional radius; reproduce

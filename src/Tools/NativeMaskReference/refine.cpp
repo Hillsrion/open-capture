@@ -171,9 +171,9 @@ int main(int argc, char **argv) {
     if (!fitting && !boxing) {
         errno = 0;
         width = strtol(argv[5], &end, 10);
-        if (errno || *end || end == argv[5] || width < 1 || width > 1024) return 2;
+        if (errno || *end || end == argv[5] || width < 1 || width > 2048) return 2;
         height = strtol(argv[6], &end, 10);
-        if (errno || *end || end == argv[6] || height < 1 || height > 1024) return 2;
+        if (errno || *end || end == argv[6] || height < 1 || height > 2048) return 2;
         radius = strtof(argv[7], &end);
         if (errno || *end || end == argv[7] || !std::isfinite(radius) || radius < 0 || radius > 300) return 2;
     }
