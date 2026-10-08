@@ -139,7 +139,7 @@ clang++ -std=c++17 -Wall -Wextra -Werror src/Tools/NativeMaskReference/refine.cp
 CAPTURE_NATIVE_REFINE_REFERENCE=/private/tmp/capture-native-refine-reference \
 CAPTURE_NATIVE_IMAGECORE="$imagecore" \
   swift test --package-path src --disable-automatic-resolution \
-  --filter NativeMaskRefineReferenceTests
+  --filter NativeMaskRefine
 ```
 
 Direct usage: `capture-native-refine-reference ImageCore guide.rgb16le input.gray
@@ -197,3 +197,9 @@ the application blur, enable the full 0...300 control and validate durable Apply
 Undo/Redo and reopen against native raster goldens. DEBUG_TEST5's slope cap,
 non-default FPCR/NaN behavior, vector performance and the original modal/keyboard
 control remain explicit parity gaps, not inferred completed features.
+
+Validation on 2026-10-09: the complete Debug suite passed 758 tests with the mask,
+Feather and Refine oracles enabled. The 21 coefficient tests also passed in the
+repository's optimized Release build, including the original bit comparisons.
+All oracle inputs and test documents are synthetic/temporary; no user session
+database or original application preferences are modified by these tests.

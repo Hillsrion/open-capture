@@ -146,8 +146,9 @@ public enum NativeMaskRefineCoefficients {
         return UInt8(min(max(rounded, 0), 255))
     }
 
-    // TODO(SIMD): compare SIMD4 lanes/tails and operation order against the parent
-    // oracle before adding vectorization; the f32x8 symbol alone proves no kernel.
+    // TODO(SIMD): add independent vector acceleration while retaining the verified
+    // coefficient bits (native scalar/vector lanes and tails are covered by the
+    // oracle tests). The original f32x8 symbol alone proves no computing kernel.
     // TODO(FPCR): scalar native FRINTX follows FPCR, SIMD4 FCVTNS is nearest-even.
     // This API fixes nearest-even conversion; arithmetic assumes ordinary Swift
     // FP state, with no FPCR mutation or emulation of non-default modes/flushes.

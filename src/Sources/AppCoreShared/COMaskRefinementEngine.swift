@@ -1,9 +1,9 @@
 import Foundation
 import ImageCore
 
-/// CPU reconstruction of the raster operations exposed by
-/// `LocalAdjustmentMask.maskByFeatheringWithRadius` and
-/// `maskByRefiningWithAmount` in ImageProcessing.framework.
+/// Independent native Gray8 Feather adapter. Refine's copy branch is native;
+/// positive-radius Refine remains provisional until RGB filtering/guide creation
+/// connects NativeMaskRefineCoefficients to this application operation.
 public enum COMaskRefinementEngine {
     public static func feather(
         mask: [Float],
