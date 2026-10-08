@@ -93,4 +93,24 @@ final class MaskRefinementEngineTests: XCTestCase {
         XCTAssertEqual(COMaskRefinementEngine.feather(mask: [1], width: Int.max, height: 2, radius: 1), [1])
         XCTAssertEqual(COMaskRefinementEngine.feather(mask: [.infinity], width: 1, height: 1, radius: 1), [.infinity])
     }
+
+    func testRefineNativeCopyThresholdPreservesExactSourceSamples() {
+        let mask: [Float] = [0, 0.1234, 1]
+        for radius: Float in [0, Float.leastNonzeroMagnitude, 0.1, 0.49, Float(0.5).nextDown] {
+            XCTAssertEqual(COMaskRefinementEngine.refine(mask: mask, width: 3, height: 1, amount: radius), mask)
+        }
+    }
+
+    func testRefineRejectsNonfiniteInputsWithoutTrappingOrInventingMissingGuide() {
+        let mask: [Float] = [0, 1, 0]
+        for radius: Float in [-1, .nan, .infinity, -.infinity, .greatestFiniteMagnitude, 301] {
+            XCTAssertEqual(COMaskRefinementEngine.refine(mask: mask, width: 3, height: 1, amount: radius), mask)
+        }
+        for guide: [Float] in [[0], [0, .nan, 1], [0, .infinity, 1]] {
+            XCTAssertEqual(COMaskRefinementEngine.refine(mask: mask, width: 3, height: 1,
+                                                       amount: 1, luminanceGuide: guide), mask)
+        }
+        XCTAssertEqual(COMaskRefinementEngine.refine(mask: [.infinity], width: 1, height: 1, amount: 1), [.infinity])
+        XCTAssertEqual(COMaskRefinementEngine.refine(mask: [1], width: Int.max, height: 2, amount: 1), [1])
+    }
 }

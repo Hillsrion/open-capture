@@ -31,9 +31,13 @@ public enum COMaskRefinementEngine {
         amount: Float,
         luminanceGuide: [Float]? = nil
     ) -> [Float] {
-        guard isValid(mask: mask, width: width, height: height), amount > 0 else {
+        guard isValid(mask: mask, width: width, height: height), mask.allSatisfy(\.isFinite),
+              let plan = NativeMaskRefinePlan(radius: amount), plan.radius > 0 else {
             return mask
         }
+
+        if let luminanceGuide,
+           luminanceGuide.count != mask.count || !luminanceGuide.allSatisfy(\.isFinite) { return mask }
 
         let guide = luminanceGuide.flatMap {
             $0.count == mask.count ? $0.map(clamp) : nil
@@ -76,10 +80,14 @@ public enum COMaskRefinementEngine {
             result = next
         }
 
-        // TODO(original parity): ImageProcessing's refine operation also receives
-        // the RAW file reference and complete process settings. The luminance-guided
-        // path above preserves image edges, but the proprietary semantic/RAW edge
-        // classifier still needs to be reconstructed from ImageCore.
+        // TODO(original parity): replace this provisional bilateral-like blur;
+        // the original is RGB16 guided regression (13 moments, regularized 3x3
+        // solve, two spatial box filters), NOT a semantic classifier. `amount` is
+        // a pixel radius, not amount/100. NativeMaskRefinePlan proves its rounding
+        // and geometry; only its copy branch is used faithfully here for now.
+        // IC_MaskRefine 0x11d6ae8 obtains the full-resolution RGB guide through
+        // ProcessHighresImage(type 20), disabling the current and later layers.
+        // luminanceData cannot stand in for those three RGB channels/settings.
         return result
     }
 
