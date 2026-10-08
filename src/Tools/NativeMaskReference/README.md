@@ -179,6 +179,27 @@ low/high RGB ranges. They additionally reject malformed/oversized/nonfinite orac
 inputs and protect existing outputs. This certifies the moment-to-coefficient
 stage under the measured default debug/FP state, not the complete Refine operation.
 
+### Spatial Box Oracle
+
+`capture-native-refine-reference ImageCore box padded.float32le output.float32le
+width height radius [stride offset]` isolates `FilterFractionalBox_32f_C1IR` at `0x128bf5c`.
+The input is a packed plane with `ceil(radius)` explicit samples of halo on
+each side; output contains only the width*height valid region. Dimensions are
+1...1024, radius 0...64. Nonfinite/wrong-sized inputs are refused and existing
+outputs cannot be overwritten. Caller-supplied halo is not synthesized.
+The optional physical Float-sample stride and origin offset keep the same
+layout between passes, with an exact-sized input ending after the bottom halo.
+
+`NativeMaskRefineSpatial` independently reconstructs the measured arm64 REF /
+SIMD4 Float32 paths: small-stride 3x3 associations, two/four-stripe vertical
+running sums, horizontal delta updates and the general kernel's rounded output
+unscale. Six offline genuine hashes and 125 opt-in cases compare every output
+Float32 bit across integer/fractional radii, alignment, widths 1...510, and the
+3x3 stride threshold, including retained second-pass layouts with signed Float
+values. The small-region BASE fallback (radius >=5, width 4...7
+or height <4) is explicitly rejected pending reconstruction, not approximated.
+These tests certify a spatial stage, not the still-provisional application Refine.
+
 `NativeMaskRefinePlan` reproduces native radius rounding, scale, both distinct
 halos and tile selection. The application now faithfully copies radii below 0.5
 and rejects unsafe processing inputs. Its positive-radius processor still uses

@@ -26,6 +26,7 @@ using Run = int (*)(const Buffer *, const Buffer *, Buffer *, const Parameters *
 using Fit = void (*)(Buffer *, Buffer *, Buffer *, Buffer *, const Buffer *, const Buffer *,
                     const Buffer *, const Buffer *, const Buffer *, const Buffer *, const Buffer *,
                     const Buffer *, const Buffer *, float, float);
+using FractionalBox = void (*)(Buffer *, Buffer *, Buffer *, float);
 
 static bool inspectedUUID(const mach_header_64 *header) {
     const uint8_t expected[16] = {223,172,232,204,24,154,53,89,191,91,167,166,82,255,203,187};
@@ -88,17 +89,76 @@ static int coefficients(char **argv, uintptr_t base, Construct construct, Destru
     return status;
 }
 
+static int box(int argc, char **argv, uintptr_t base, Construct construct, Destruct destruct, Reference reference) {
+    char *end;
+    errno = 0;
+    long width = strtol(argv[5], &end, 10);
+    if (errno || *end || end == argv[5] || width < 1 || width > 1024) return 2;
+    long height = strtol(argv[6], &end, 10);
+    if (errno || *end || end == argv[6] || height < 1 || height > 1024) return 2;
+    float radius = strtof(argv[7], &end);
+    if (errno || *end || end == argv[7] || !std::isfinite(radius) || radius < 0 || radius > 64) return 2;
+    int halo = static_cast<int>(std::ceil(radius));
+    int paddedWidth = static_cast<int>(width) + 2 * halo, paddedHeight = static_cast<int>(height) + 2 * halo;
+    int originX = halo, originY = halo;
+    if (argc == 10) {
+        long stride = strtol(argv[8], &end, 10);
+        if (errno || *end || end == argv[8] || stride < 1 || stride > 2048) return 2;
+        long offset = strtol(argv[9], &end, 10);
+        if (errno || *end || end == argv[9] || offset < 0 || offset > 2048 * 2048) return 2;
+        originX = static_cast<int>(offset % stride); originY = static_cast<int>(offset / stride);
+        if (originX < halo || originY < halo || originX + width + halo > stride || originY > 2048) return 2;
+        paddedWidth = static_cast<int>(stride); paddedHeight = originY + static_cast<int>(height) + halo;
+    }
+    size_t count = static_cast<size_t>(paddedWidth) * paddedHeight;
+    std::vector<uint8_t> bytes(count * sizeof(float));
+    if (!read(argv[3], bytes)) return 2;
+    std::vector<float> values(count), scratch0(count, 0), scratch1(count, 0);
+    memcpy(values.data(), bytes.data(), bytes.size());
+    for (float value : values) if (!std::isfinite(value)) return 2;
+    Buffer input{}, first{}, second{};
+    construct(&input); construct(&first); construct(&second);
+    int status = 1;
+    try {
+        Buffer *buffers[] = {&input, &first, &second};
+        float *data[] = {values.data(), scratch0.data(), scratch1.data()};
+        for (int i = 0; i < 3; ++i) {
+            reference(buffers[i], paddedWidth, paddedHeight, 14, paddedWidth * sizeof(float),
+                      reinterpret_cast<uint8_t *>(data[i]), false);
+            // Inspected CImageBuffer valid region; leaves caller-supplied halo intact.
+            int32_t region[4] = {originX, originY, static_cast<int32_t>(width), static_cast<int32_t>(height)};
+            memcpy(buffers[i]->storage + 0x18, region, sizeof(region));
+        }
+        auto filter = reinterpret_cast<FractionalBox>(base + 0x128bf5c);
+        filter(&input, &first, &second, radius);
+        FILE *output = fopen(argv[4], "wbx");
+        if (output) {
+            bool written = true;
+            for (int y = 0; y < height; ++y)
+                written &= fwrite(values.data() + (y + originY) * paddedWidth + originX, sizeof(float),
+                                  static_cast<size_t>(width), output) == static_cast<size_t>(width);
+            if (fclose(output)) written = false;
+            status = written ? 0 : 1;
+        }
+    } catch (...) { fprintf(stderr, "Original fractional box filter threw an exception\n"); }
+    destruct(&second); destruct(&first); destruct(&input);
+    if (!status) printf("refine-box width=%ld height=%ld radius=%g\n", width, height, radius);
+    return status;
+}
+
 int main(int argc, char **argv) {
     bool fitting = argc == 6 && strcmp(argv[2], "coefficients") == 0;
-    if (argc != 8 && !fitting) {
+    bool boxing = (argc == 8 || argc == 10) && strcmp(argv[2], "box") == 0;
+    if (argc != 8 && !fitting && !boxing) {
         fprintf(stderr, "Usage: %s ImageCore guide.rgb16le input.gray output.gray width height radius\n", argv[0]);
         fprintf(stderr, "   or: %s ImageCore coefficients moments.float32le output.float32le count\n", argv[0]);
+        fprintf(stderr, "   or: %s ImageCore box padded.float32le output.float32le width height radius [stride offset]\n", argv[0]);
         return 2;
     }
     char *end;
     long width = 0, height = 0;
     float radius = 0;
-    if (!fitting) {
+    if (!fitting && !boxing) {
         errno = 0;
         width = strtol(argv[5], &end, 10);
         if (errno || *end || end == argv[5] || width < 1 || width > 1024) return 2;
@@ -122,6 +182,7 @@ int main(int argc, char **argv) {
     auto run = reinterpret_cast<Run>(base + 0x1292bcc);
     if (initialize()) return 1;
     if (fitting) return coefficients(argv, base, construct, destruct, reference);
+    if (boxing) return box(argc, argv, base, construct, destruct, reference);
     size_t count = static_cast<size_t>(width) * height;
     std::vector<uint8_t> guide(count * 6), source(count), output(count, 0);
     if (!read(argv[2], guide) || !read(argv[3], source)) return 2;
