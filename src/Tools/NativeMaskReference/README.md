@@ -127,7 +127,9 @@ private addresses are gated by ImageCore's inspected arm64 LC_UUID
 `DFACE8CC-189A-3559-BF5B-A7A652FFCBBB`. It refuses other builds before any private call.
 Inputs are interleaved little-endian RGB16 (format 3) and Gray8 (format 12);
 the destination is Gray8. Epsilon is 32, as in IC_MaskRefine at 0x11d6eb4;
-the final true argument requests the native square-root guide transfer.
+the final true argument requests the native square-root guide transfer:
+`UInt16(trunc(sqrt(Float(channel) * 65535)))` (0x129377c..0x1293788 sets
+Float bits 0x477fff00; 0x1293b48..0x1293bac multiplies, sqrt then FCVTZU).
 The executable accepts dimensions 1...1024 and radius 0...300, checks both
 inputs unchanged, and exclusively creates its raw output file.
 
@@ -151,3 +153,47 @@ fractional box/downsample/upsample stages. Full `IC_MaskRefine` additionally
 generates the RGB guide through ProcessHighresImage (output type 20), with the
 current and later layers disabled; these synthetic RGB fixtures do not certify
 RAW decoding, that settings pipeline, or CDrawBuf's sparse-mask border/tile path.
+
+### Coefficient Oracle
+
+`capture-native-refine-reference ImageCore coefficients moments.float32le
+output.float32le count` isolates the optimized REF fit entry at 0x128e27c.
+The inspected ABI has no C++ this pointer despite its mangled symbol: four
+mean buffers are overwritten in place, followed by nine const moment planes,
+with Float32 regularization=1024 and diagonal correction=1/4096.
+
+The exact-sized input has thirteen planar little-endian Float32 arrays, each
+of `count` samples: R, G, B, P, RR, GG, BB, RG, RB, GB, RP, GP, BP. The output
+has four planes: aR, aG, aB, b. Count is limited to 1...1024. Nonfinite input
+is rejected; the original const moment planes must remain unchanged. Outputs
+are exclusively created. This entry checks the solve independently of uncertain
+resampling, border scheduling or guide generation; it does not replace the
+complete raster oracle above or link proprietary code into the application.
+
+`NativeMaskRefineCoefficients` is now an independent finite-Float32 implementation
+of that fit and nearest-even Gray8 reconstruction. Its offline five-sample golden
+checks four genuine coefficient bit patterns. The opt-in coefficient tests compare
+all 348 coefficient Float32 bit patterns in nine batches (sizes 1, 3, 4, 5, 7,
+8, 9, 17, 33), covering original scalar/vector lanes/tails, constant moments and
+low/high RGB ranges. They additionally reject malformed/oversized/nonfinite oracle
+inputs and protect existing outputs. This certifies the moment-to-coefficient
+stage under the measured default debug/FP state, not the complete Refine operation.
+
+`NativeMaskRefinePlan` reproduces native radius rounding, scale, both distinct
+halos and tile selection. The application now faithfully copies radii below 0.5
+and rejects unsafe processing inputs. Its positive-radius processor still uses
+a provisional luminance blur; the new coefficient stage is intentionally not
+pretended to work without real RGB moments. Refine's native default 10 and
+separate `kPORefineingInitialValueKey` preference are restored for the current
+0...100 UI subset; a stored native 100...300 value is preserved, not clamped or
+overwritten merely by opening the dialog.
+
+Remaining implementation sequence: form/filter 13 full-RGB moment planes; smooth
+the four coefficients using the second native box/fractional radius; reproduce
+exact reduction/expansion coordinates and rounding at scale 2/4/8; reproduce
+CDrawBuf border and sparse tile handling; generate the ProcessHighresImage guide
+from a frozen variant with the current and later layers disabled; then replace
+the application blur, enable the full 0...300 control and validate durable Apply,
+Undo/Redo and reopen against native raster goldens. DEBUG_TEST5's slope cap,
+non-default FPCR/NaN behavior, vector performance and the original modal/keyboard
+control remain explicit parity gaps, not inferred completed features.
