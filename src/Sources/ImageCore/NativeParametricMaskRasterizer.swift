@@ -5,7 +5,7 @@ import Foundation
 /// Models GetRectLocked requests, with native
 /// DEBUG_MASK_SHOW_PARAMETRIC_EDGES (0x20caebc) disabled. Dithering depends on
 /// request boundaries: independently rasterized tiles are not interchangeable.
-/// Twelve frozen original save/load goldens and 64 seeded cases in both rectangle
+/// Fourteen frozen original save/load goldens and 64 seeded cases in both rectangle
 /// and public SampleInt modes verify every byte, independently of this evaluator.
 enum NativeParametricMaskRasterizer {
     private typealias Failure = NativeMaskArchive.RasterError
@@ -83,10 +83,14 @@ enum NativeParametricMaskRasterizer {
                 let cube = t * square
                 // 0x124c598...5b4 / 0x124c724...740. Do not factor this
                 // polynomial as 255*256*(3*t*t-2*t*t*t): rounding differs.
-                let positive = square * Float(bitPattern: 0x483f4000) // 195840
-                let negative = cube * Float(bitPattern: 0xc7ff0000) // -130560
+                // Seed 0 selects the native undithered 765/-510 polynomial
+                // (0x124c410 / 0x124c5c4), NOT the noise hash initialized at 0.
+                let positive = square * Float(bitPattern: randomSeed == 0 ? 0x443f4000 : 0x483f4000)
+                let negative = cube * Float(bitPattern: randomSeed == 0 ? 0xc3ff0000 : 0xc7ff0000)
                 let fixedCoverage = positive + negative
-                if sampling == .individualPixels {
+                if randomSeed == 0 {
+                    pixels[y * width + x] = UInt8(truncatingIfNeeded: signedTruncate(fixedCoverage + Float(0.5)))
+                } else if sampling == .individualPixels {
                     var sampleNoise = Dither(seed: randomSeed, originX: originX + x, originY: originY + y)
                     pixels[y * width + x] = sampleNoise.quantize(fixedCoverage)
                 } else {
@@ -206,8 +210,10 @@ enum NativeParametricMaskRasterizer {
         let ratioSquared = ratio * ratio
         let center: UInt8 = inverted ? 0 : 255
         let outside: UInt8 = inverted ? 255 : 0
-        let base = Float(center) * Float(256)
-        let end = Float(outside) * Float(256)
+        // 0x124ca00 / 0x124cae8: seed 0 rounds direct Gray8 coverage; only
+        // the dithered branch scales its span/base by 256 before quantization.
+        let base = Float(center) * Float(randomSeed == 0 ? 1 : 256)
+        let end = Float(outside) * Float(randomSeed == 0 ? 1 : 256)
         let span = end - base
 
         var noise = Dither(seed: randomSeed, originX: originX, originY: originY)
@@ -241,7 +247,9 @@ enum NativeParametricMaskRasterizer {
                     let smooth = positive - twiceCube
                     let scaled = span * smooth
                     let fixedCoverage = base + scaled
-                    if sampling == .individualPixels {
+                    if randomSeed == 0 {
+                        pixels[y * width + x] = UInt8(truncatingIfNeeded: signedTruncate(fixedCoverage + Float(0.5)))
+                    } else if sampling == .individualPixels {
                         var sampleNoise = Dither(seed: randomSeed, originX: originX + x, originY: originY + y)
                         pixels[y * width + x] = sampleNoise.quantize(fixedCoverage)
                     } else {

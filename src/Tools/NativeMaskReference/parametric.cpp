@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <shared_mutex>
 #include <vector>
 
@@ -54,11 +55,22 @@ static bool read(const char *path, std::vector<uint8_t> &bytes) {
     fprintf(stderr, "%s failed: %d\n", #call, code); return 1; } } while (0)
 
 int main(int argc, char **argv) {
-    if (argc != 8 && argc != 9) {
-        fprintf(stderr, "Usage: %s ImageCore linear|radial|constant width height parameters.bin archive.comask raster.gray8 [samples]\n", argv[0]);
+    if (argc < 8 || argc > 10) {
+        fprintf(stderr, "Usage: %s ImageCore linear|radial|constant width height parameters.bin archive.comask raster.gray8 [samples] [seed=UInt32]\n", argv[0]);
         return 2;
     }
-    if (argc == 9 && strcmp(argv[8], "samples")) return 2;
+    bool samples = false, overrideSeed = false;
+    uint32_t requestedSeed = 0;
+    for (int i = 8; i < argc; ++i) {
+        if (!strcmp(argv[i], "samples") && !samples) samples = true;
+        else if (!strncmp(argv[i], "seed=", 5) && !overrideSeed) {
+            char *end;
+            errno = 0;
+            unsigned long long value = strtoull(argv[i] + 5, &end, 10);
+            if (errno || end == argv[i] + 5 || *end || value > UINT32_MAX) return 2;
+            requestedSeed = static_cast<uint32_t>(value); overrideSeed = true;
+        } else return 2;
+    }
     const bool linear = !strcmp(argv[2], "linear"), radial = !strcmp(argv[2], "radial"), constant = !strcmp(argv[2], "constant");
     if (!linear && !radial && !constant) return 2;
     char *end;
@@ -128,11 +140,22 @@ int main(int argc, char **argv) {
     std::vector<uint8_t> archive(static_cast<uint8_t *>(allocation), static_cast<uint8_t *>(allocation) + size);
     REQUIRE(IC_MaskSaveFree(allocation));
     REQUIRE(IC_MaskLoad64(archive.size(), archive.data(), &mask, 0));
+    if (overrideSeed) {
+        // Isolate quantization from the original parser's transient cache-ID
+        // reseeding (MakeLinearGradient 0x1256814..6820, radial 0x125782c..7838).
+        // Set the proven field under its real owned mutex before any raster read,
+        // then native-save the effective state, including RandSeed omission for 0.
+        auto draw = reinterpret_cast<GetDraw>(base + 0x126c624)(manager, mask);
+        if (!draw) return 1;
+        auto *mutex = reinterpret_cast<std::shared_mutex *>(static_cast<uint8_t *>(draw.get()) + 0x28);
+        std::unique_lock<std::shared_mutex> lock(*mutex);
+        memcpy(static_cast<uint8_t *>(draw.get()) + 0x18c, &requestedSeed, sizeof(requestedSeed));
+    }
     REQUIRE(IC_MaskSave64(&size, &allocation, mask, 0));
     archive.assign(static_cast<uint8_t *>(allocation), static_cast<uint8_t *>(allocation) + size);
     REQUIRE(IC_MaskSaveFree(allocation));
     std::vector<uint8_t> pixels(static_cast<size_t>(width) * height);
-    if (argc == 8) {
+    if (!samples) {
         // A full request is not equivalent to SampleInt repeated: each rectangle
         // resets and advances the procedural dithering sequence differently.
         auto draw = reinterpret_cast<GetDraw>(base + 0x126c624)(manager, mask);
@@ -151,7 +174,7 @@ int main(int argc, char **argv) {
     REQUIRE(IC_MaskFree(mask));
     if (!write(argv[6], archive.data(), archive.size()) || !write(argv[7], pixels.data(), pixels.size())) return 1;
     printf("parametric=%s width=%ld height=%ld bytes=%llu pixels=%zu request=%s\n", argv[2], width, height,
-           static_cast<unsigned long long>(size), pixels.size(), argc == 8 ? "full" : "samples");
+           static_cast<unsigned long long>(size), pixels.size(), samples ? "samples" : "full");
     // Leave the library loaded until process exit; it owns global state/threads.
     return 0;
 }

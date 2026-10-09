@@ -156,6 +156,11 @@ public struct NativeMaskArchive {
         let seeds = mask.children.filter { $0.isNamed("RandSeed") }
         guard seeds.count <= 1 else { throw RasterError.malformedRaster }
         var randomSeed: UInt32 = 0
+        // TODO(native lifecycle parity): parse_single_buffer calls Make*Gradient,
+        // which can replace a loaded RandSeed with the transient cacheID
+        // (0x1256814...6820 / 0x125782c...7838). Evaluate the serialized effective
+        // seed deterministically here; native cache-allocation/load-order effects
+        // require a separate document-lifecycle oracle, not guessed global state.
         if let seed = seeds.first {
             // parse_single_buffer 0x127434c...4388: UInt16 version, then
             // reserved UInt16 and UInt32 seed. Unknown versions fail closed.
@@ -169,13 +174,14 @@ public struct NativeMaskArchive {
             let pixels: [UInt8]
             switch type {
             case 1:
-                pixels = try NativeParametricMaskRasterizer.constant(parameters: parameters, width: width, height: height)
+                pixels = try NativeParametricMaskRasterizer.constant(parameters: parameters, width: width, height: height,
+                                                                   maximumPixels: maximumPixels)
             case 3:
                 pixels = try NativeParametricMaskRasterizer.linear(parameters: parameters, width: width, height: height,
-                                                                 randomSeed: randomSeed)
+                                                                 randomSeed: randomSeed, maximumPixels: maximumPixels)
             default:
                 pixels = try NativeParametricMaskRasterizer.radial(parameters: parameters, width: width, height: height,
-                                                                 randomSeed: randomSeed)
+                                                                 randomSeed: randomSeed, maximumPixels: maximumPixels)
             }
             return Raster(width: width, height: height, pixels: pixels)
         }
@@ -283,7 +289,8 @@ public struct NativeMaskArchive {
         return try NativeMaskArchive(data: container.encoded())
     }
 
-    /// Changes/adds one drawing root without rewriting any other root's identity or
+    /// Changes/adds one drawing root (rasterizing a supported procedural root on
+    /// a pixel change) without rewriting any other root's identity or
     /// raster references. Existing unknown/root/retouch data and old blocks survive.
     /// The caller must handle shared SQL ownership before changing a referenced UUID.
     public func settingDrawingMask(_ drawing: DrawingMask, maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
@@ -315,7 +322,14 @@ public struct NativeMaskArchive {
                 guard child.isNamed("MaskIndex") else { return false }
                 return try Self.maskID(child.onlyChild("UserInfo").onlyChild("Info")) == drawing.id
             }!
-            info.children[index].children.removeAll { $0.isNamed("Map") }
+            // A changed procedural mask becomes a drawing, not a procedural
+            // root with an ignored Map. Unchanged pixels returned above retain
+            // their editable parameters. App persistence normally uses a new
+            // UUID instead, preserving the old procedural root for Undo/Redo.
+            let rasterized = ["Map", "ConstantFill", "LinearGradient", "RadialGradient", "RandSeed"]
+            info.children[index].children.removeAll { child in rasterized.contains(where: child.isNamed) }
+            let typeIndex = try info.children[index].onlyChildIndex("MaskType")
+            info.children[index].children[typeIndex].payload = Self.uint32Data(0)
             if let map { info.children[index].children.append(Self.chunk("Map", map, alignment: 0)) }
             // Keep the existing type-1 data (not a SQL layer name).
         } else {

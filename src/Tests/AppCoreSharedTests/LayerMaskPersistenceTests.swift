@@ -84,6 +84,46 @@ final class LayerMaskPersistenceTests: XCTestCase {
         XCTAssertEqual(try savedLayer().opacity, 0.4)
     }
 
+    func testProceduralSourceSurvivesOpacityPaintingOtherVariantAndDurableUndoRedo() throws {
+        let golden = NativeParametricDocumentFixture.goldens[0]
+        let sourceID = NativeParametricDocumentFixture.id
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try golden.archive.write(to: file)
+        layer.setMask(golden.samples, width: golden.width, height: golden.height)
+        layer.maskUUID = sourceID
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        layer.opacity = 0.4
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        XCTAssertEqual(try Data(contentsOf: file), golden.archive)
+        XCTAssertEqual(try savedLayer().mask, golden.samples)
+
+        let imageID = try XCTUnwrap(try DataCoreManager.shared.reader().fetchImageRows().first?["Z_PK"] as? Int)
+        try DataCoreManager.shared.writer().createVariant(uuid: "other", imagePK: imageID)
+        try DataCoreManager.shared.execute(query: "INSERT INTO ZVARIANTLAYER (Z_ENT,ZVARIANT,ZINDEX,ZMASKUUID,ZENABLED,ZOPACITY) SELECT 23,Z_PK,0,'\(sourceID)',1,100 FROM ZVARIANT WHERE ZVARIANTUUID='other';")
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        var changed = golden.samples
+        changed[0] = 1 - changed[0]
+        history.performGrouped(for: variant, actionName: "Paint Procedural Mask") {
+            layer.setMask(changed, width: golden.width, height: golden.height)
+            XCTAssertTrue(try! LayerStackPersistence.synchronize(variant))
+        }
+        let newID = try XCTUnwrap(layer.maskUUID)
+        XCTAssertNotEqual(newID, sourceID)
+        let bytes = try Data(contentsOf: file)
+        let archive = try NativeMaskArchive(data: bytes)
+        XCTAssertEqual(try archive.raster(for: UUID(uuidString: sourceID)!).pixels, golden.pixels)
+        let other = try XCTUnwrap(try images().first?.variants.first { $0.variantUUID == "other" })
+        XCTAssertEqual(other.layers.last?.mask, golden.samples)
+        history.undo(for: variant)
+        XCTAssertEqual(try savedLayer().maskUUID, sourceID)
+        XCTAssertEqual(try savedLayer().mask, golden.samples)
+        history.redo(for: variant)
+        XCTAssertEqual(try savedLayer().maskUUID, newID)
+        XCTAssertEqual(try savedLayer().mask, changed)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+    }
+
     func testSQLFailureRestoresOldAssetUUIDRowsAndLeavesNoStagingFile() throws {
         XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
         let bytes = try Data(contentsOf: file), id = layer.maskUUID

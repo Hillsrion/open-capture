@@ -77,6 +77,24 @@ final class DatabaseNativeMaskLoaderTests: XCTestCase {
         }
     }
 
+    func testOriginalProceduralMasksLoadThroughSQLIntoBothVariantsAndRenderer() throws {
+        for golden in NativeParametricDocumentFixture.goldens {
+            try write(golden.archive, path: "Capture/CaptureOne/Settings1674/frame.nef.comask")
+            for variant in try load().variants {
+                let layer = try XCTUnwrap(variant.layers.last)
+                XCTAssertNil(layer.maskLoadingError, golden.name)
+                XCTAssertEqual(layer.mask, golden.samples, golden.name)
+                XCTAssertEqual(layer.maskSize, CGSize(width: golden.width, height: golden.height), golden.name)
+                let config = VariantProcessSettingsBuilder.makeSettings(for: variant).localAdjustments[0]
+                XCTAssertEqual(config.maskData, golden.samples, golden.name)
+                XCTAssertEqual(config.maskWidth, golden.width, golden.name)
+                XCTAssertEqual(config.maskHeight, golden.height, golden.name)
+                XCTAssertEqual(config.opacity, layer.opacity)
+                XCTAssertEqual(config.isVisible, layer.isVisible)
+            }
+        }
+    }
+
     func testMissingCorruptAndWrongUUIDPacksLeaveLayersIntactWithDiagnostics() throws {
         for data in [nil, Data([0, 1]), filled] as [Data?] {
             if let data { try write(data, path: "Capture/CaptureOne/Settings1674/frame.nef.comask") }

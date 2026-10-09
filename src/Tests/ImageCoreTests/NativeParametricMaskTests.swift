@@ -6,7 +6,7 @@ final class NativeParametricMaskTests: XCTestCase {
     private let seed = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
 
     func testAllOriginalProceduralArchivesRoundTripAndMatchEveryPixel() throws {
-        XCTAssertEqual(NativeParametricMaskFixture.goldens.count, 12)
+        XCTAssertEqual(NativeParametricMaskFixture.goldens.count, 14)
         for golden in NativeParametricMaskFixture.goldens {
             let archive = try NativeMaskArchive(data: golden.archive)
             XCTAssertEqual(archive.serialized(), golden.archive, golden.name)
@@ -44,6 +44,24 @@ final class NativeParametricMaskTests: XCTestCase {
         XCTAssertThrowsError(try archive.raster(for: seed, maximumPixels: 220))
     }
 
+    func testChangingProceduralCoverageMakesADrawingAndPreservesOtherRoots() throws {
+        for golden in NativeParametricMaskFixture.goldens {
+            let archive = try NativeMaskArchive(data: golden.archive)
+            let original = try archive.raster(for: seed)
+            XCTAssertEqual(try archive.settingDrawingMask(.init(id: seed, raster: original)).serialized(), golden.archive)
+            var pixels = original.pixels
+            pixels[0] ^= 255
+            let changed = NativeMaskArchive.Raster(width: original.width, height: original.height, pixels: pixels)
+            let converted = try archive.settingDrawingMask(.init(id: seed, raster: changed))
+            XCTAssertEqual(try converted.raster(for: seed), changed, golden.name)
+            let newID = UUID()
+            let retained = try archive.settingDrawingMask(.init(id: newID, raster: changed))
+            XCTAssertEqual(try retained.raster(for: seed), original, golden.name)
+            XCTAssertEqual(try retained.raster(for: newID), changed, golden.name)
+            XCTAssertEqual(archive.serialized(), golden.archive, golden.name)
+        }
+    }
+
     func testUnsupportedSeedsAndExtraSemanticsAreNotSilentlyIgnored() throws {
         let golden = NativeParametricMaskFixture.goldens[0]
         let name = Data("RandSeed".utf8)
@@ -72,6 +90,7 @@ final class NativeParametricMaskTests: XCTestCase {
             return Float(state & 0xffff) / 65535
         }
         for index in 0..<64 {
+            let requestedSeed: UInt32 = [0, 1, .max, 0x80000000, 7, 0x12345678][(index / 2) % 6]
             let type = index.isMultiple(of: 2) ? "linear" : "radial"
             let width = index == 0 ? 129 : 1 + Int(random() * 75)
             let height = index == 0 ? 70 : 1 + Int(random() * 55)
@@ -95,7 +114,7 @@ final class NativeParametricMaskTests: XCTestCase {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: executable)
                 process.arguments = [library, type, String(width), String(height), input.path, archiveURL.path, pixelsURL.path]
-                    + (pointSamples ? ["samples"] : [])
+                    + (pointSamples ? ["samples"] : []) + ["seed=\(requestedSeed)"]
                 process.standardOutput = FileHandle.nullDevice
                 try process.run(); process.waitUntilExit()
                 XCTAssertEqual(process.terminationStatus, 0, label)
@@ -107,9 +126,12 @@ final class NativeParametricMaskTests: XCTestCase {
                     XCTAssertEqual(try archive.raster(for: seed).pixels, expected, label)
                 } else {
                     // Canonical archive seed is independently read from original serialization.
-                    let end = try XCTUnwrap(bytes.range(of: Data("RandSeed".utf8))).upperBound
-                    let seedBytes = Array(bytes[(end + 7)..<(end + 11)])
-                    let randomSeed = (0..<4).reduce(UInt32(0)) { $0 | UInt32(seedBytes[$1]) << ($1 * 8) }
+                    var randomSeed: UInt32 = 0
+                    if let end = bytes.range(of: Data("RandSeed".utf8))?.upperBound {
+                        let seedBytes = Array(bytes[(end + 7)..<(end + 11)])
+                        randomSeed = (0..<4).reduce(UInt32(0)) { $0 | UInt32(seedBytes[$1]) << ($1 * 8) }
+                    }
+                    XCTAssertEqual(randomSeed, requestedSeed)
                     let actual = type == "linear"
                         ? try NativeParametricMaskRasterizer.linear(parameters: parameters, width: width, height: height,
                                                                   randomSeed: randomSeed, sampling: .individualPixels)

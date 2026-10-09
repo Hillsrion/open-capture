@@ -41,8 +41,11 @@ enum LayerMaskPersistence {
                   layer.linearGradient == nil, layer.radialGradient == nil,
                   layer.maskWidth > 0, layer.maskHeight > 0,
                   samples.allSatisfy(\.isFinite) else {
-                // TODO(native parity): native parametric/composite/face/clone/heal
-                // formats and resampling between differing per-image mask dimensions.
+                // TODO(native parity): serialize newly authored gradient geometry
+                // into native procedural parameters, rather than flattening UI
+                // geometry. Loaded native procedural pixels can be painted copy-on-
+                // write below; unchanged roots retain their original parameters.
+                // Composite/face/clone/heal and differing dimensions remain unproven.
                 throw failure("Only finite drawing masks with known dimensions can be saved as native rasters.")
             }
             // Gray8 storage is proven. TODO(native brush parity): compare the
