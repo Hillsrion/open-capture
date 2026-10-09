@@ -70,10 +70,74 @@ SQL UUID binding and application reopen before the original engine verifies all
 Delta encoder candidate selection and stale history-block/root collection remain
 pending; successful coverage reload is not compression byte parity.
 
-Remaining parity: gradients, compound
-submasks and composite recompilation, and face masks. Constant-mask loading
-does not establish visual equivalence or cover those cases. Do not replace the
-reconstructed renderer with calls into this reference framework.
+Remaining parity: procedural geometry authoring, compound submasks and composite
+recompilation, and face/luma masks. Supported procedural coverage is described
+below; neither that coverage nor constant-mask loading establishes whole-renderer
+visual equivalence. Do not replace the reconstructed renderer with calls into
+this reference framework.
+
+## Procedural Mask Oracle
+
+`parametric.cpp` creates linear/radial masks through the exported APIs and
+fractional ConstantFill masks through the UUID-gated native method on a genuinely
+constructed, manager-owned draw buffer. It saves, loads, then native-saves the
+effective state and evaluates its full-image rectangle under the original owned
+shared mutex. No CDrawBuf objects or mutexes are fabricated. Every private call
+requires arm64 LC_UUID `DFACE8CC-189A-3559-BF5B-A7A652FFCBBB`.
+
+```sh
+clang++ -std=c++17 -Wall -Wextra -Werror src/Tools/NativeMaskReference/parametric.cpp \
+  -Wl,-rpath,"$frameworks" -o /private/tmp/capture-native-parametric-mask-reference
+CAPTURE_NATIVE_PARAMETRIC_MASK_REFERENCE=/private/tmp/capture-native-parametric-mask-reference \
+CAPTURE_NATIVE_IMAGECORE="$imagecore" \
+  swift test --package-path src --disable-automatic-resolution \
+  --filter 'NativeParametricMaskTests|DatabaseNativeMaskLoaderTests|LayerMaskPersistenceTests'
+```
+
+Direct invocation: `parametric ImageCore linear|radial|constant width height
+parameters.bin output.comask output.gray8 [samples] [seed=UInt32]`. Inputs are
+exact-sized little-endian chunks: five Float32 linear values (two pixel-coordinate
+endpoints and midpoint), seven Float32 radial values (center, two relative axis
+vectors, inner ratio) plus UInt32 inversion, or one Float32 constant. Dimensions
+are limited to 1...4096; output files are exclusively created. `samples` uses
+independent public IC_MaskSampleInt 1x1 requests instead of a full rectangle.
+These two contracts intentionally have different noise and Float coordinate
+rounding. `seed=` sets the inspected effective RandSeed field under its owned
+mutex after load, before native serialization/rasterization, isolating arithmetic
+from the native cache allocator.
+
+Fourteen offline original archives and every Gray8 pixel are frozen in
+`NativeParametricMaskFixture.swift`: diagonal midpoint/bias/clamp paths,
+degenerate endpoints, radial inversion, swapped/small axes, undithered seed-zero
+branches, and fractional or unclamped constant fills. Optional tests compare 64
+deterministic randomized geometries in both rectangle and point-sample modes
+(128 comparisons), including
+129x70, single-axis images, and seeds 0, 1, UInt32.max, 0x80000000, 7, 0x12345678.
+Float32 operation order, polynomial quantization and wrapping noise state are
+independent Swift code, not linked native production calls.
+
+Document tests load original linear/radial/constant packs through session SQL into
+both variants and renderer settings. The linear integration case additionally
+verifies that opacity-only saves preserve exact bytes and painting creates a new
+drawing UUID while the procedural source survives for other variants and durable
+Undo/Redo. Radial/constant persistence history still needs its own integration
+cases; all fourteen archives are tested for conversion and retained-root pixels.
+Explicit same-UUID drawing conversion
+updates MaskType and removes procedural chunks instead of writing an ignored Map.
+
+Remaining parity: original transient cache-ID reseeding during gradient load
+(MakeLinearGradient 0x1256814...6820, radial 0x125782c...7838), full original
+document lifecycle/visual validation, UI geometry hydration/authoring and native
+procedural save, composite/face/luma evaluation, Gray16/Float, and extreme axes
+whose derived coefficients overflow. Serialized effective seeds are evaluated
+deterministically; native load-order cache state is not invented. Pixel edits
+flatten only the changed mask into a new drawing version; unchanged parameters
+are retained. Unsupported semantics fail explicitly and remain documented in code.
+
+Validation on 2026-10-09 with the optional original-engine oracles enabled:
+full Debug suite 861 tests, one external RAW fixture skip, zero failures;
+focused Release mask/persistence/refinement suite 171 tests, zero failures.
+Independent read-only review found no actionable regressions in this slice.
 
 ## Feather Pixel Oracle
 

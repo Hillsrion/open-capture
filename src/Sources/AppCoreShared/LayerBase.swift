@@ -46,8 +46,9 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
         }
     }
     /// Dimensions carried by the original opaque `ICMaskHandle`.
-    /// Native drawing-mask loading/saving preserves these dimensions; other native
-    /// parametric/composite/face formats still require their semantic implementation.
+    /// Native drawing and linear/radial/constant coverage loading preserves these
+    /// dimensions. TODO(native parity): hydrate editable gradient geometry from
+    /// native parameters, author procedural saves, and evaluate composite/face masks.
     public private(set) var maskWidth: Int = 0
     public private(set) var maskHeight: Int = 0
 
