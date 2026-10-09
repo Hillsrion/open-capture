@@ -61,6 +61,63 @@ public struct NativeMaskArchive {
         }
     }
 
+    /// Raw native chunk data, including the radial UInt32 inversion flag.
+    public struct ProceduralParameters: Equatable, Codable {
+        public enum Kind: UInt32, Equatable, Codable {
+            case constant = 1, linear = 3, radial = 4
+        }
+
+        public let kind: Kind
+        public let data: Data
+        public let randomSeed: UInt32
+
+        public init(kind: Kind, data: Data, randomSeed: UInt32 = 0) {
+            self.kind = kind
+            self.data = data
+            self.randomSeed = randomSeed
+        }
+
+        public func raster(width: Int, height: Int, maximumPixels: Int = 64 * 1024 * 1024) throws -> Raster {
+            let pixels: [UInt8]
+            switch kind {
+            case .constant:
+                pixels = try NativeParametricMaskRasterizer.constant(parameters: data, width: width, height: height,
+                                                                    maximumPixels: maximumPixels)
+            case .linear:
+                pixels = try NativeParametricMaskRasterizer.linear(parameters: data, width: width, height: height,
+                                                                  randomSeed: randomSeed, maximumPixels: maximumPixels)
+            case .radial:
+                pixels = try NativeParametricMaskRasterizer.radial(parameters: data, width: width, height: height,
+                                                                  randomSeed: randomSeed, maximumPixels: maximumPixels)
+            }
+            return Raster(width: width, height: height, pixels: pixels)
+        }
+
+        fileprivate var chunkName: String {
+            switch kind {
+            case .constant: return "ConstantFill"
+            case .linear: return "LinearGradient"
+            case .radial: return "RadialGradient"
+            }
+        }
+    }
+
+    public struct ProceduralMask {
+        public let id: UUID
+        public let width: Int
+        public let height: Int
+        public let parameters: ProceduralParameters
+        public let nameData: Data
+
+        public init(id: UUID, width: Int, height: Int, parameters: ProceduralParameters, nameData: Data = Data()) {
+            self.id = id
+            self.width = width
+            self.height = height
+            self.parameters = parameters
+            self.nameData = nameData
+        }
+    }
+
     public struct CloneResult {
         public let archive: NativeMaskArchive
         /// Includes both local-layer masks and compound submasks.
@@ -110,6 +167,221 @@ public struct NativeMaskArchive {
         var data = Data()
         root.append(to: &data)
         return data
+    }
+
+    /// Returns editable native parameters, never geometry inferred from coverage.
+    /// Only a validated drawing root returns nil; unsupported semantics throw.
+    public func proceduralParameters(for maskID: UUID) throws -> ProceduralParameters? {
+        let dimensions = try proceduralDimensions()
+        guard let index = masks.firstIndex(where: { $0.id == maskID }) else {
+            if Self.contains(maskID, in: masks) { throw ArchiveError.submaskSelectionUnsupported(maskID) }
+            throw ArchiveError.maskNotFound(maskID)
+        }
+        let info = try root.onlyChild("MaskInfo")
+        let mask = info.children.filter { $0.isNamed("MaskIndex") }[index]
+        let typeChunk = try mask.onlyChild("MaskType")
+        guard typeChunk.children.isEmpty else { throw RasterError.malformedRaster }
+        let type = try Self.uint32(typeChunk.payload)
+        let kind = ProceduralParameters.Kind(rawValue: type)
+        guard type == 0 || kind != nil else { throw RasterError.unsupportedRaster }
+        let name = kind.map { ProceduralParameters(kind: $0, data: Data()).chunkName } ?? "Map"
+        let accepted = ["UserInfo", "MaskType", "CompParam", "RandSeed", name]
+        guard mask.children.allSatisfy({ child in accepted.contains(where: child.isNamed) }) else {
+            throw RasterError.unsupportedRaster
+        }
+        let user = try mask.onlyChild("UserInfo")
+        guard user.payload.isEmpty,
+              user.children.allSatisfy({ ($0.isNamed("Info") || $0.isNamed("Name")) && $0.children.isEmpty }),
+              user.children.filter({ $0.isNamed("Name") }).count <= 1 else {
+            throw RasterError.unsupportedRaster
+        }
+        let comp = try mask.onlyChild("CompParam")
+        guard comp.children.isEmpty, comp.payload.count == 16 else { throw RasterError.malformedRaster }
+        let opacity = try Self.uint32(Data(comp.payload.dropFirst(4).prefix(4)))
+        guard Float(bitPattern: opacity).isFinite else { throw RasterError.malformedRaster }
+        let seeds = mask.children.filter { $0.isNamed("RandSeed") }
+        guard seeds.count <= 1 else { throw RasterError.malformedRaster }
+        var randomSeed: UInt32 = 0
+        if let seed = seeds.first {
+            let bytes = Array(seed.payload)
+            guard seed.children.isEmpty, bytes.count == 8 else { throw RasterError.malformedRaster }
+            guard bytes[0] == 1, bytes[1] == 0, bytes[2] == 0, bytes[3] == 0 else {
+                throw RasterError.unsupportedRaster
+            }
+            randomSeed = try Self.uint32(Data(bytes[4..<8]))
+        }
+        guard let kind else {
+            try validateDrawingMap(mask, width: dimensions.width, height: dimensions.height)
+            return nil
+        }
+        let payload = try mask.onlyChild(name)
+        guard payload.children.isEmpty else { throw RasterError.malformedRaster }
+        let parameters = ProceduralParameters(kind: kind, data: payload.payload, randomSeed: randomSeed)
+        try Self.validate(parameters)
+        return parameters
+    }
+
+    /// Creates native v3 procedural roots with a shared Gray8 header and empty Blk.
+    /// Seed zero is the native undithered mode, represented by an absent RandSeed.
+    public static func proceduralMasks(_ masks: [ProceduralMask], maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
+        guard let first = masks.first, masks.count <= Int(Int32.max) else { throw RasterError.malformedRaster }
+        var ids = Set<UUID>(), roots: [Chunk] = []
+        for mask in masks {
+            try validate(mask, maximumPixels: maximumPixels)
+            guard mask.width == first.width, mask.height == first.height else { throw RasterError.unsupportedRaster }
+            guard ids.insert(mask.id).inserted else { throw ArchiveError.duplicateMaskID }
+            roots.append(proceduralRoot(mask, index: UInt32(roots.count)))
+        }
+        let header = [UInt32(roots.count), UInt32(first.width), UInt32(first.height), 12, 0, 0]
+            .reduce(into: Data()) { $0.append(uint32Data($1)) }
+        let container = chunk("XCon", Data([0xbe, 0xba, 0xfe, 0xca, 0, 2]), flags: 0xc0, alignment: 0x42,
+                              children: [chunk("TYPE", Data("CaptureOne Mask".utf8), flags: 0xc0, alignment: 0),
+                                         chunk("VER", Data([3, 0]), alignment: 0),
+                                         chunk("MaskInfo", children: [chunk("Hdr", header)] + roots),
+                                         try blockPack([])])
+        return try NativeMaskArchive(data: container.encoded())
+    }
+
+    /// Changes/adds one root, preserving other roots, old blocks, type-1 userdata
+    /// and CompParam verbatim. Unsupported or corrupt targets are never flattened.
+    /// A fresh root may inherit validated source userdata/composition metadata;
+    /// its UUID, index, geometry, type and seed are always those of the new mask.
+    /// Existing roots retain their own metadata, not another root's metadata.
+    public func settingProceduralMask(_ mask: ProceduralMask, copyingMetadataFrom sourceID: UUID? = nil,
+                                      maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
+        try Self.validate(mask, maximumPixels: maximumPixels)
+        let dimensions = try proceduralDimensions()
+        guard mask.width == dimensions.width, mask.height == dimensions.height else { throw RasterError.unsupportedRaster }
+        let infoIndex = try root.onlyChildIndex("MaskInfo")
+        var info = root.children[infoIndex]
+        if let rootIndex = masks.firstIndex(where: { $0.id == mask.id }) {
+            guard sourceID == nil || sourceID == mask.id else { throw ArchiveError.invalidReplacementID }
+            let old = try proceduralParameters(for: mask.id)
+            if old == mask.parameters { return self }
+            let index = info.children.indices.filter { info.children[$0].isNamed("MaskIndex") }[rootIndex]
+            var changed = info.children[index]
+            let removed = ["Map", "ConstantFill", "LinearGradient", "RadialGradient", "RandSeed"]
+            changed.children.removeAll { child in removed.contains(where: child.isNamed) }
+            let typeIndex = try changed.onlyChildIndex("MaskType")
+            changed.children[typeIndex].payload = Self.uint32Data(mask.parameters.kind.rawValue)
+            changed.children[typeIndex] = changed.children[typeIndex].rebuilt()
+            if let seed = Self.seedChunk(mask.parameters.randomSeed) {
+                changed.children.insert(seed, at: try changed.onlyChildIndex("CompParam"))
+            }
+            changed.children.append(Self.chunk(mask.parameters.chunkName, mask.parameters.data))
+            info.children[index] = changed.rebuilt()
+        } else {
+            if Self.contains(mask.id, in: masks) { throw ArchiveError.submaskSelectionUnsupported(mask.id) }
+            guard masks.count < Int(Int32.max) else { throw RasterError.pixelLimitExceeded }
+            var added = Self.proceduralRoot(mask, index: UInt32(masks.count))
+            if let sourceID {
+                // This also validates drawing maps without allocating full coverage
+                // and rejects missing/nested/unsupported/corrupt source semantics.
+                _ = try proceduralParameters(for: sourceID)
+                guard let sourceIndex = masks.firstIndex(where: { $0.id == sourceID }) else {
+                    throw ArchiveError.maskNotFound(sourceID)
+                }
+                let source = info.children.filter { $0.isNamed("MaskIndex") }[sourceIndex]
+                var user = try source.onlyChild("UserInfo")
+                let idIndex = try user.onlyChildIndex("Info")
+                // Fixed-width UUID replacement retains userdata framing exactly;
+                // opaque Name bytes (including UUID-shaped decoys) are untouched.
+                user.children[idIndex].payload = Data(mask.id.uuidString.utf8)
+                added.children[try added.onlyChildIndex("UserInfo")] = user
+                added.children[try added.onlyChildIndex("CompParam")] = try source.onlyChild("CompParam")
+            }
+            info.children.append(added)
+            let headerIndex = try info.onlyChildIndex("Hdr")
+            info.children[headerIndex].payload = Self.uint32Data(UInt32(masks.count + 1)) + info.children[headerIndex].payload.dropFirst(4)
+            info.children[headerIndex] = info.children[headerIndex].rebuilt()
+        }
+        // Check the retained block table without decoding unrelated/unknown tiles.
+        _ = try rasterBlocks()
+        var copy = root
+        copy.children[infoIndex] = info.rebuilt()
+        return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
+    }
+
+    private func proceduralDimensions() throws -> (width: Int, height: Int) {
+        let header = try root.onlyChild("MaskInfo").onlyChild("Hdr")
+        guard header.children.isEmpty, header.payload.count == 24 else { throw RasterError.malformedRaster }
+        func word(_ offset: Int) throws -> UInt32 {
+            try Self.uint32(Data(header.payload.dropFirst(offset).prefix(4)))
+        }
+        guard try word(12) == 12, try word(16) == 0, try word(20) == 0 else { throw RasterError.unsupportedRaster }
+        let width = Int(try word(4)), height = Int(try word(8))
+        guard width > 0, height > 0, width <= Int(Int32.max), height <= Int(Int32.max) else {
+            throw RasterError.malformedRaster
+        }
+        return (width, height)
+    }
+
+    private static func validate(_ parameters: ProceduralParameters) throws {
+        // Reuse the proven payload/finite/coefficient checks without allocating a
+        // full raster or duplicating procedural math. Raw bytes remain untouched.
+        _ = try parameters.raster(width: 1, height: 1, maximumPixels: 1)
+    }
+
+    private static func validate(_ mask: ProceduralMask, maximumPixels: Int) throws {
+        guard mask.width > 0, mask.height > 0, mask.width <= Int(Int32.max), mask.height <= Int(Int32.max) else {
+            throw RasterError.malformedRaster
+        }
+        let (count, overflow) = mask.width.multipliedReportingOverflow(by: mask.height)
+        guard !overflow, maximumPixels > 0, count <= maximumPixels else { throw RasterError.pixelLimitExceeded }
+        try validate(mask.parameters)
+    }
+
+    private static func seedChunk(_ seed: UInt32) -> Chunk? {
+        seed == 0 ? nil : chunk("RandSeed", Data([1, 0, 0, 0]) + uint32Data(seed))
+    }
+
+    private static func proceduralRoot(_ mask: ProceduralMask, index: UInt32) -> Chunk {
+        let user = chunk("UserInfo", children: [chunk("Info", Data(mask.id.uuidString.utf8)), chunk("Name", mask.nameData)])
+        var children = [user, chunk("MaskType", uint32Data(mask.parameters.kind.rawValue))]
+        if let seed = seedChunk(mask.parameters.randomSeed) { children.append(seed) }
+        let comp = [UInt32(1), 0x3f800000, 0, 0].reduce(into: Data()) { $0.append(uint32Data($1)) }
+        children.append(chunk("CompParam", comp))
+        children.append(chunk(mask.parameters.chunkName, mask.parameters.data))
+        return chunk("MaskIndex", uint32Data(index), children: children)
+    }
+
+    /// Validate drawing references/tiles without allocating image-sized coverage.
+    private func validateDrawingMap(_ mask: Chunk, width: Int, height: Int) throws {
+        let maps = mask.children.filter { $0.isNamed("Map") }
+        guard maps.count <= 1 else { throw RasterError.malformedRaster }
+        let blocks = try rasterBlocks()
+        guard let map = maps.first else { return }
+        guard map.children.isEmpty else { throw RasterError.malformedRaster }
+        let bytes = Array(map.payload)
+        let (tiles, overflow) = ((width + 63) / 64).multipliedReportingOverflow(by: (height + 63) / 64)
+        guard !overflow, tiles <= bytes.count else { throw RasterError.malformedRaster }
+        var position = 0, lastBlock = 0
+        var checked = Set<Int>()
+        func byte() throws -> UInt8 {
+            guard position < bytes.count else { throw RasterError.malformedRaster }
+            defer { position += 1 }
+            return bytes[position]
+        }
+        for _ in 0..<tiles {
+            let tag = try byte()
+            switch tag {
+            case 0: _ = try byte()
+            case 1: break
+            case 8...11:
+                var block = lastBlock + 1
+                if tag != 8 {
+                    var value: UInt32 = 0
+                    for _ in 0..<Int(tag - 7) { value = (value << 8) | UInt32(try byte()) }
+                    guard value <= UInt32(Int32.max) else { throw RasterError.malformedRaster }
+                    block = Int(value)
+                }
+                guard blocks.indices.contains(block) else { throw RasterError.malformedRaster }
+                if checked.insert(block).inserted { _ = try NativeMaskTileDecoder.decode(blocks[block]) }
+                lastBlock = block
+            default: throw RasterError.unsupportedRaster
+            }
+        }
+        guard position == bytes.count else { throw RasterError.malformedRaster }
     }
 
     /// Decodes drawing coverage or evaluates a supported procedural root over
@@ -628,9 +900,15 @@ public struct NativeMaskArchive {
             data.append(suffix)
         }
 
+        // Mark changed framing while preserving untouched descendants verbatim.
+        func rebuilt() -> Chunk {
+            Chunk(identifier: identifier, flags: flags, alignment: alignment,
+                  prefix: Data(), payload: payload, children: children, suffix: Data())
+        }
+
         // xconWriteChunk 0x767370 / Data 0x7677e0 / Done 0x767af8.
         // Alignment is relative to each chunk's start, not the file's offset.
-        func encoded() throws -> Data {
+        func encoded(preservingChildren: Bool = false) throws -> Data {
             var data = Self.encodeNumber(identifier.count)
             data.append(identifier)
             data.append(contentsOf: [flags, alignment])
@@ -647,7 +925,13 @@ public struct NativeMaskArchive {
                     throw ArchiveError.unsupportedFormat
                 }
                 Self.align(&data, exponent: Int(child.alignment >> 4), extra: 0)
-                data.append(try child.encoded())
+                if preservingChildren, !child.prefix.isEmpty {
+                    var retained = child
+                    retained.leadingPadding = Data()
+                    retained.append(to: &data)
+                } else {
+                    data.append(try child.encoded(preservingChildren: preservingChildren))
+                }
             }
             data.append(0xfe)
             let span = data.count
