@@ -120,24 +120,79 @@ Document tests load original linear/radial/constant packs through session SQL in
 both variants and renderer settings. The linear integration case additionally
 verifies that opacity-only saves preserve exact bytes and painting creates a new
 drawing UUID while the procedural source survives for other variants and durable
-Undo/Redo. Radial/constant persistence history still needs its own integration
-cases; all fourteen archives are tested for conversion and retained-root pixels.
+Undo/Redo. Authored linear/radial geometry, immutable procedural versions and
+durable history across database reopens now have dedicated integration cases;
+all fourteen archives are tested for conversion and retained-root pixels.
 Explicit same-UUID drawing conversion
 updates MaskType and removes procedural chunks instead of writing an ignored Map.
 
 Remaining parity: original transient cache-ID reseeding during gradient load
 (MakeLinearGradient 0x1256814...6820, radial 0x125782c...7838), full original
-document lifecycle/visual validation, UI geometry hydration/authoring and native
-procedural save, composite/face/luma evaluation, Gray16/Float, and extreme axes
+document lifecycle/visual validation, composite/face/luma evaluation, Gray16/Float, and extreme axes
 whose derived coefficients overflow. Serialized effective seeds are evaluated
 deterministically; native load-order cache state is not invented. Pixel edits
 flatten only the changed mask into a new drawing version; unchanged parameters
 are retained. Unsupported semantics fail explicitly and remain documented in code.
 
-Validation on 2026-10-09 with the optional original-engine oracles enabled:
+Procedural-reader baseline on 2026-10-09 with the optional original-engine oracles enabled:
 full Debug suite 861 tests, one external RAW fixture skip, zero failures;
 focused Release mask/persistence/refinement suite 171 tests, zero failures.
 Independent read-only review found no actionable regressions in this slice.
+
+### Editable Procedural Masks
+
+`NativeMaskArchive.ProceduralParameters` retains the exact payload, effective
+seed, signed zeros and arbitrary radial inversion word. The native v3 writer
+reproduces all fourteen frozen archives byte-for-byte. It can append or replace
+procedural roots in mixed drawing/procedural packs without discarding unrelated
+chunks or compressed drawing blocks. Copy-on-write edits preserve source userdata
+and composition parameters while keeping the old root available for shared
+variants and history.
+
+`parametric ImageCore check-linear|check-radial|check-constant width height
+expectedparams.bin input.comask output.gray8 [samples] [seed=UInt32] [uuid=UUID]`
+loads a synthetic Swift-authored pack read-only. It checks the selected native
+UUID, type, dimensions and all raw parameter bytes using native getters, then
+returns every Gray8 pixel. Wrong parameters, UUIDs or dimensions must fail before
+creating output. Seed override isolates arithmetic from transient native load-ID
+reseeding; it is not evidence of original cache-allocation lifecycle parity.
+
+`GradientMaskGeometry` restores source-normalized editable handles from native
+parameters. Linear start/end are 100%/0%; radial `radius` carries normalized
+diameters. No-op edits preserve raw parameters. Translation preserves untouched
+linear midpoint and radial axis/ratio words; radial rotations retain original
+axes except when native minimum-axis correction requires the effective ellipse.
+Pixel painting explicitly rasterizes only the changed mask.
+
+Gradient previews use the native-equivalent evaluator asynchronously without
+changing committed pixels, history, exports or disk. Superseded, cancelled,
+failed or wrong-target results cannot publish stale coverage. Release commits one
+transaction, publishes a fresh immutable root and SQL UUID, and rolls back the
+model/file/history on failure. The viewer projects handles and sampled radial
+guides through the exact ImageCore geometry pipeline, including crop, flips,
+rotation, keystone, fit margins, zoom and pan; off-image handles are not clamped.
+
+TODO(original UI/performance parity): native modifier semantics and arbitrary
+axis resizing, original visual/modal/keyboard validation, mask-cache seed
+allocation, GPU/cooperative preview cancellation, composite/face/luma and
+cross-resolution transforms remain explicit code comments. The original GUI and
+user documents/preferences are never opened or modified by these checks.
+
+Editable-gradient verification on 2026-10-09: the complete Debug suite passes
+938 tests with zero failures; only the explicitly external-camera RAW fixture
+is skipped. All six original-engine reference tools are enabled. The focused
+gradient/writer/loader/document suite passes 96 tests without skips or failures.
+Regressions cover stationary asymmetric clicks, nearest overlapping handles,
+coincident feather controls, immutable file/SQL versions, failed-save rollback,
+raw midpoint/axis/ratio/flag retention and same-UUID graph/document invalidation.
+Zoom, pan, viewer size and all geometry inputs invalidate captured drag mappings.
+Logs: `/private/tmp/capture-gradient-final-debug.log` and
+`/private/tmp/capture-gradient-final-focused.log`.
+The optimized Release mask/gradient/refinement/guide/history suite also passes
+324 tests with zero failures and the same external RAW skip, with all six native
+oracles enabled (`/private/tmp/capture-gradient-final-release.log`). Unverified
+native hit-target tolerance and coincident-handle affordances remain code TODOs,
+not claims of original visual parity.
 
 ## Feather Pixel Oracle
 

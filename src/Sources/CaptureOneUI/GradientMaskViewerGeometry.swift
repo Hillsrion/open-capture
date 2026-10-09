@@ -171,6 +171,8 @@ struct GradientMaskViewerGeometry {
         let others = handles.filter { $0.0 != .feather }.compactMap { viewerPoint($0.1) }
         // Only the handle moves. Its source-space drag still measures displacement
         // from the captured pointer anchor, never from this visual offset.
+        // TODO(original UI parity): verify the native coincident-handle affordance;
+        // this offset keeps both controls accessible without altering mask geometry.
         for distance in stride(from: 24, through: 104, by: 16) {
             for sign in [CGFloat(1), -1] {
                 let candidate = CGPoint(x: origin.x + perpendicular.x * CGFloat(distance) * sign,
@@ -235,6 +237,7 @@ struct GradientMaskViewerGeometry {
     }
 
     private func nearestHandle<Handle>(at viewer: CGPoint, handles: [(Handle, CGPoint)]) -> Handle? {
+        // TODO(original UI parity): recover the exact native hit-target tolerance.
         var nearest: Handle?
         var nearestDistance: CGFloat = .infinity
         for (handle, source) in handles {
