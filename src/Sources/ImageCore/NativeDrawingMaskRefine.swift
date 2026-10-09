@@ -10,6 +10,20 @@ public enum NativeDrawingMaskRefine {
     public static func refine(
         _ raster: NativeMaskArchive.Raster, guideRGB16: [UInt16], radius: Float
     ) throws -> NativeMaskArchive.Raster {
+        try refine(raster, guideRGB16: guideRGB16, radius: radius, drawing: false)
+    }
+
+    /// Flattened Gray8 CDrawBuf path: full-sized edge tiles and sparse mask borders.
+    /// The static raster entry above intentionally retains its distinct contract.
+    public static func refineDrawing(
+        _ raster: NativeMaskArchive.Raster, guideRGB16: [UInt16], radius: Float
+    ) throws -> NativeMaskArchive.Raster {
+        try refine(raster, guideRGB16: guideRGB16, radius: radius, drawing: true)
+    }
+
+    private static func refine(
+        _ raster: NativeMaskArchive.Raster, guideRGB16: [UInt16], radius: Float, drawing: Bool
+    ) throws -> NativeMaskArchive.Raster {
         // Resource bounds are independent of native tile geometry; do not reject
         // ordinary camera images merely because a dimension exceeds 4096.
         guard (1...16384).contains(raster.width), (1...16384).contains(raster.height),
@@ -18,20 +32,31 @@ public enum NativeDrawingMaskRefine {
         guard let plan = NativeMaskRefinePlan(radius: radius) else { throw Failure.invalidRadius }
         if plan.radius == 0 { return raster }
         guard guideRGB16.count == raster.pixels.count * 3 else { throw Failure.invalidGuide }
-        if raster.pixels.allSatisfy({ $0 == raster.pixels[0] }) { return raster }
+        // A uniform nonzero document is NOT a constant sparse window when a
+        // large halo crosses both reflections and reaches implicit zero pixels.
+        if raster.pixels.allSatisfy({ $0 == raster.pixels[0] }), !drawing || raster.pixels[0] == 0 { return raster }
         let guide = guideRGB16.map { channel in
             UInt16((Float(channel) * Float(bitPattern: 0x477fff00)).squareRoot())
         }
         var result = raster.pixels
         for originY in stride(from: 0, to: raster.height, by: plan.tileSize) {
             for originX in stride(from: 0, to: raster.width, by: plan.tileSize) {
+                // CDrawBuf's worker tests the entire preparation window before
+                // shrinking its valid region (0x1268130...0x12681f8). Copying a
+                // constant window avoids guide processing/fit, including all
+                // empty tiles outside the sparse mask's expanded BoundRect.
+                if drawing, isConstantDrawingWindow(raster, originX: originX, originY: originY, plan: plan) {
+                    continue
+                }
                 let width = min(plan.tileSize, raster.width - originX)
                 let height = min(plan.tileSize, raster.height - originY)
                 let tile = try refineTile(raster, guide: guide, originX: originX, originY: originY,
-                                          width: width, height: height, plan: plan)
+                                          width: drawing ? plan.tileSize : width,
+                                          height: drawing ? plan.tileSize : height, plan: plan, drawing: drawing)
+                let tileStride = drawing ? plan.tileSize : width
                 for y in 0..<height {
                     result.replaceSubrange(((y + originY) * raster.width + originX)..<((y + originY) * raster.width + originX + width),
-                                           with: tile[(y * width)..<((y + 1) * width)])
+                                           with: tile[(y * tileStride)..<(y * tileStride + width)])
                 }
             }
         }
@@ -40,7 +65,7 @@ public enum NativeDrawingMaskRefine {
 
     private static func refineTile(
         _ raster: NativeMaskArchive.Raster, guide: [UInt16], originX: Int, originY: Int,
-        width: Int, height: Int, plan: NativeMaskRefinePlan
+        width: Int, height: Int, plan: NativeMaskRefinePlan, drawing: Bool
     ) throws -> [UInt8] {
         let scale = plan.downsample
         let radius = (plan.radius + scale - 1) / scale
@@ -54,7 +79,18 @@ public enum NativeDrawingMaskRefine {
                 let sourceY = reflected(originY + y - halo, length: raster.height)
                 let source = sourceY * raster.width + sourceX
                 let destination = y * stride + x
-                mask[destination] = Float(raster.pixels[source])
+                if drawing {
+                    // GetRectReflectedLocked: one mirror, then GetRectLocked's
+                    // implicit zero outside the document. Guide CopyBorder has
+                    // a different rule: mirror once, then clamp (0x1268238).
+                    let maskX = reflectedOnce(originX + x - halo, length: raster.width)
+                    let maskY = reflectedOnce(originY + y - halo, length: raster.height)
+                    if (0..<raster.width).contains(maskX), (0..<raster.height).contains(maskY) {
+                        mask[destination] = Float(raster.pixels[maskY * raster.width + maskX])
+                    }
+                } else {
+                    mask[destination] = Float(raster.pixels[source])
+                }
                 for channel in 0..<3 { rgb[destination * 3 + channel] = guide[source * 3 + channel] }
             }
         }
@@ -178,7 +214,8 @@ public enum NativeDrawingMaskRefine {
         for y in 0..<height {
             for x in 0..<width {
                 let index = y * width + x
-                let source = (originY + y) * raster.width + originX + x
+                let source = reflected(originY + y, length: raster.height) * raster.width
+                    + reflected(originX + x, length: raster.width)
                 pixels[index] = try NativeMaskRefineCoefficients.reconstruct(
                     .init(red: coefficients[0][index], green: coefficients[1][index],
                           blue: coefficients[2][index], intercept: coefficients[3][index]),
@@ -190,13 +227,32 @@ public enum NativeDrawingMaskRefine {
 
     /// ICPP CopyBorder(Mirror): one reflection, then clamp; NOT periodic mirror.
     private static func reflected(_ coordinate: Int, length: Int) -> Int {
-        let reflected = coordinate < 0 ? -coordinate : coordinate >= length ? 2 * length - 2 - coordinate : coordinate
-        return min(max(reflected, 0), length - 1)
+        min(max(reflectedOnce(coordinate, length: length), 0), length - 1)
     }
 
-    // TODO(original CDrawBuf path): sparse drawing tiles use reflected samples
-    // then zero beyond the one reflection, unlike this static raster entry's clamp.
-    // TODO(original guide): IC_MaskRefine calls ProcessHighresImage(type 20) with
-    // current/later layers disabled. Passing viewer luminance or an adjusted JPEG
-    // is not equivalent; this raster API deliberately requires RGB16 input.
+    private static func reflectedOnce(_ coordinate: Int, length: Int) -> Int {
+        coordinate < 0 ? -coordinate : coordinate >= length ? 2 * length - 2 - coordinate : coordinate
+    }
+
+    private static func isConstantDrawingWindow(
+        _ raster: NativeMaskArchive.Raster, originX: Int, originY: Int, plan: NativeMaskRefinePlan
+    ) -> Bool {
+        let halo = plan.preparationHalo
+        let size = plan.tileSize + 2 * halo
+        var first: UInt8?
+        for row in 0..<size {
+            let y = reflectedOnce(originY + row - halo, length: raster.height)
+            for column in 0..<size {
+                let x = reflectedOnce(originX + column - halo, length: raster.width)
+                let value = (0..<raster.width).contains(x) && (0..<raster.height).contains(y)
+                    ? raster.pixels[y * raster.width + x] : 0
+                if let first, value != first { return false }
+                first = value
+            }
+        }
+        return true
+    }
+
+    // MaskRefineGuideRenderer supplies the recovered type-20 contract. Its
+    // native RAW/CFA/ICC parity remains separate from these RGB raster APIs.
 }
