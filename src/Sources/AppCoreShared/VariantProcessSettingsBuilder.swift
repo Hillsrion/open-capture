@@ -7,6 +7,46 @@ import AppKit
 /// Export must not depend on whichever adjustment tool happens to be mounted in the UI.
 public enum VariantProcessSettingsBuilder {
     public static func makeSettings(for variant: VariantBase, includeMaskPreviews: Bool = false) -> IC_ProcessSettings {
+        makeSettings(for: variant, includeMaskPreviews: includeMaskPreviews, useGlobalRetouchingFallback: true)
+    }
+
+    /// Captures the committed layer stack preceding the mask being refined.
+    public static func makeMaskRefineSettings(for variant: VariantBase, layer: LayerBase) -> IC_ProcessSettings? {
+        let localLayers = variant.layers.filter { $0.type != .background }
+        guard variant.mcVariant != nil,
+              layer.type != .background,
+              let layerIndex = localLayers.firstIndex(where: { $0 === layer }),
+              layerIndex < 16 else { return nil }
+
+        // Only explicit local values/feature roles may contribute to a guide;
+        // the viewer/export legacy fallback can promote unrelated retouching.
+        var settings = makeSettings(
+            for: variant, includeMaskPreviews: false, useGlobalRetouchingFallback: false
+        )
+        // Original IC_MaskRefine 0x11d6cb0...0x11d6cf4 clears the UInt32 maskHdl
+        // at IC_ProcessSettings +0x264 + index*0xca0, current slot through 15.
+        // SettingsToSettingsExternal 0x115b668...0x115b6b4 resolves this handle
+        // via CDrawBufManager; it is NOT visibility. SettingsToSettingsEx
+        // 0x115a678...0x115a694 skips local repairs too when the handle is zero.
+        // Preserve parameters/order/visibility; nil mask plus no repair arrows
+        // models that exclusion in our separate mask/repair representation.
+        // IC_MaskRefine then calls ProcessHighresImage(output: 20, true, false)
+        // at 0x11d6dcc. Its Adobe RGB guide profile and full-resolution/source-
+        // coordinate overrides belong to the guide processor, not this snapshot.
+        for index in layerIndex..<settings.localAdjustments.count {
+            settings.localAdjustments[index].maskData = nil
+            settings.localAdjustments[index].maskWidth = 0
+            settings.localAdjustments[index].maskHeight = 0
+            settings.localAdjustments[index].repairArrows = []
+        }
+        return settings
+    }
+
+    private static func makeSettings(
+        for variant: VariantBase,
+        includeMaskPreviews: Bool,
+        useGlobalRetouchingFallback: Bool
+    ) -> IC_ProcessSettings {
         guard let model = variant.mcVariant else { return IC_ProcessSettings() }
         let source = PropertySource { model.objectForKey($0) }
         var settings = IC_ProcessSettings()
@@ -108,7 +148,7 @@ public enum VariantProcessSettingsBuilder {
                 imageSize: variant.image?.size,
                 includeMaskPreviews: includeMaskPreviews,
                 globalRetouching: globalRetouching,
-                useGlobalRetouchingFallback: !hasGeneratedRetouchLayers && targetIndex == 0
+                useGlobalRetouchingFallback: useGlobalRetouchingFallback && !hasGeneratedRetouchLayers && targetIndex == 0
             )
         }
         return settings
