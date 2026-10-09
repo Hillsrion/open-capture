@@ -53,17 +53,20 @@ final class MaskRefinementDialogSettingsTests: XCTestCase {
     func testRefineFailedAndInvalidAppliesDoNotReplaceRememberedValue() {
         settings.recordApply(amount: 40, mode: .refine, succeeded: true)
         settings.recordApply(amount: 80, mode: .refine, succeeded: false)
-        for amount in [Double.nan, .infinity, -1, 101] {
+        for amount in [Double.nan, .infinity, -1, 301] {
             settings.recordApply(amount: amount, mode: .refine, succeeded: true)
         }
         XCTAssertEqual(settings.initialAmount(for: .refine), 40)
         XCTAssertNil(defaults.object(forKey: MaskRefinementDialogSettings.featherAmountKey))
     }
 
-    func testRefineNativeLargerPreferenceIsPreservedUntilProcessorSupportsItsRange() {
+    func testRefineNativeLargerPreferenceIsRestoredAndAppliedAcrossFullRange() {
         defaults.set(300, forKey: MaskRefinementDialogSettings.refineAmountKey)
-        XCTAssertEqual(settings.initialAmount(for: .refine), 10)
+        XCTAssertEqual(settings.initialAmount(for: .refine), 300)
         XCTAssertEqual(defaults.double(forKey: MaskRefinementDialogSettings.refineAmountKey), 300)
+        settings.recordApply(amount: 137.5, mode: .refine, succeeded: true)
+        XCTAssertEqual(settings.initialAmount(for: .refine), 137.5)
+        XCTAssertEqual(settings.initialAmount(for: .feather), 10)
     }
 
     func testDisplayMaskCanHideAlwaysVisibleMaskAndPreservesGrayscaleOnReenable() {

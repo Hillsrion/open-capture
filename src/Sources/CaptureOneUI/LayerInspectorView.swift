@@ -1,5 +1,6 @@
 import SwiftUI
 import AppCoreShared
+import ImageCore
 
 /// Reconstructed high-fidelity Layers tool (UI-204).
 /// Matches Capture One 16.7.4 specifications for layer management and masking.
@@ -317,6 +318,8 @@ private struct MaskRefinementPopover: View {
     @State private var originalMaskVisibilityMode = 0
     @State private var isProcessing = false
     @State private var isApplying = false
+    @State private var guideSource: MaskRefineGuideRenderer.Source?
+    @State private var processingError: String?
 
     init(variant: VariantBase, layer: LayerBase, mode: MaskOperation.Mode,
          controller: AdjustmentToolController, onDismiss: @escaping () -> Void) {
@@ -331,7 +334,7 @@ private struct MaskRefinementPopover: View {
     private var amountBinding: Binding<Double> {
         Binding(get: { amount }, set: { value in
             guard value.isFinite else { return }
-            amount = min(100, max(0, value))
+            amount = min(mode == .refine ? 300 : 100, max(0, value))
         })
     }
 
@@ -343,7 +346,7 @@ private struct MaskRefinementPopover: View {
             HStack(spacing: 8) {
                 Text("Radius")
                     .font(.system(size: 11))
-                Slider(value: amountBinding, in: 0...100)
+                Slider(value: amountBinding, in: 0...(mode == .refine ? 300 : 100))
                     .disabled(isApplying)
                 TextField("Radius", value: amountBinding,
                           format: .number.precision(.fractionLength(0...(mode == .feather ? 1 : 0))))
@@ -365,13 +368,19 @@ private struct MaskRefinementPopover: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
+            if let processingError {
+                Text(processingError)
+                    .font(.system(size: 11))
+                    .foregroundColor(.red)
+            }
+
             HStack {
                 Spacer()
                 Button("Cancel", action: cancel)
                     .keyboardShortcut(.cancelAction)
                 Button("Apply", action: apply)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(amount <= 0 || session == nil || session?.isFinished == true || isApplying)
+                    .disabled(amount <= 0 || session == nil || session?.isFinished == true || isApplying || processingError != nil)
             }
         }
         .padding(14)
@@ -390,6 +399,17 @@ private struct MaskRefinementPopover: View {
         session?.cancel()
         maskDisplay?.restore()
         session = MaskRefinementSession(variant: variant, layer: layer)
+        guideSource = nil
+        processingError = nil
+        if mode == .refine {
+            if let url = variant.image?.maskingImageURL,
+               let settings = VariantProcessSettingsBuilder.makeMaskRefineSettings(for: variant, layer: layer) {
+                guideSource = MaskRefineGuideRenderer.Source(url: url, width: layer.maskWidth,
+                                                            height: layer.maskHeight, settings: settings)
+            } else {
+                processingError = "The full-resolution source or layer settings are unavailable."
+            }
+        }
         isProcessing = false
         isApplying = false
         maskDisplay = MaskRefinementMaskDisplaySession(controller: controller)
@@ -400,15 +420,21 @@ private struct MaskRefinementPopover: View {
     }
 
     private func updatePreview() {
-        guard let session, !isApplying,
-              let request = session.request(mode: mode, amount: amount, applying: false,
-                                            luminanceGuide: variant.luminanceData) else { return }
+        guard let session, !isApplying, processingError == nil else { return }
+        guard let request = session.request(mode: mode, amount: amount, applying: false,
+                                            luminanceGuide: nil, guideSource: guideSource) else {
+            reportRequestFailure()
+            return
+        }
         isProcessing = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let processed = request.process()
+            let result = Result { try request.processChecked() }
             DispatchQueue.main.async {
                 guard self.session === session, session.isCurrent(request) else { return }
-                session.showPreview(processed, for: request)
+                switch result {
+                case .success(let processed): session.showPreview(processed, for: request)
+                case .failure: reportProcessingFailure(session, request: request)
+                }
                 isProcessing = false
                 controller.notifyMaskUpdated()
             }
@@ -421,15 +447,24 @@ private struct MaskRefinementPopover: View {
     }
 
     private func apply() {
-        guard let session,
-              let request = session.request(mode: mode, amount: amount, applying: true,
-                                            luminanceGuide: variant.luminanceData) else { return }
+        guard let session, processingError == nil else { return }
+        guard let request = session.request(mode: mode, amount: amount, applying: true,
+                                            luminanceGuide: nil, guideSource: guideSource) else {
+            reportRequestFailure()
+            return
+        }
         isProcessing = true
         isApplying = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let processed = request.process()
+            let result = Result { try request.processChecked() }
             DispatchQueue.main.async {
                 guard self.session === session, session.isCurrent(request) else { return }
+                guard case .success(let processed) = result else {
+                    reportProcessingFailure(session, request: request)
+                    isProcessing = false
+                    isApplying = false
+                    return
+                }
                 let saved = session.apply(processed, for: request) == true
                 MaskRefinementDialogSettings().recordApply(amount: request.amount, mode: request.mode, succeeded: saved)
                 isProcessing = false
@@ -448,6 +483,20 @@ private struct MaskRefinementPopover: View {
         maskDisplay?.restore()
         controller.notifyMaskUpdated()
         onDismiss()
+    }
+
+    private func reportProcessingFailure(_ session: MaskRefinementSession, request: MaskRefinementSession.Request) {
+        guard session.fail(request) else { return }
+        processingError = "Refine could not render the full-resolution RGB guide. The mask was not changed."
+        maskDisplay?.restore()
+    }
+
+    private func reportRequestFailure() {
+        isProcessing = false
+        isApplying = false
+        processingError = "The mask or source dimensions are no longer valid. Close this dialog and try again."
+        maskDisplay?.restore()
+        controller.notifyMaskUpdated()
     }
 
 }

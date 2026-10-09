@@ -1,6 +1,8 @@
 import AppCoreShared
+import CoreGraphics
 import DataCore
 import ImageCore
+import ImageIO
 import XCTest
 @testable import CaptureOneUI
 
@@ -336,6 +338,288 @@ final class MaskRefinementSessionTests: XCTestCase {
         XCTAssertFalse(COUndoRedoManager.shared.canUndo)
     }
 
+    func testMissingGuideSourceCheckedFailureClearsOwnedPreviewWithoutPublicationOrHistory() throws {
+        let bytes = try Data(contentsOf: file), id = layer.maskUUID
+        let source = guideSource()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.url.path))
+        for applying in [false, true] {
+            let session = try makeSession()
+            let preview = try request(session)
+            XCTAssertTrue(session.showPreview(try preview.processChecked(), for: preview))
+            XCTAssertNotEqual(layer.renderingMask, original)
+            XCTAssertNotNil(layer.maskPreviewOwner)
+            let failed = try request(session, mode: .refine, amount: 1, applying: applying,
+                                     guideSource: source)
+            XCTAssertEqual(session.isApplying, applying)
+            XCTAssertThrowsError(try failed.processChecked()) {
+                XCTAssertEqual($0 as? FullResolutionImageSource.LoadError, .missingFile(source.url))
+            }
+            XCTAssertTrue(session.isCurrent(failed))
+            XCTAssertTrue(session.fail(failed))
+            XCTAssertFalse(session.fail(failed))
+            XCTAssertTrue(session.isFinished)
+            XCTAssertFalse(session.isApplying)
+            XCTAssertNil(session.apply(original, for: failed))
+            XCTAssertFalse(session.showPreview(original, for: failed))
+            XCTAssertEqual(variant.layers.last?.mask, original)
+            XCTAssertEqual(layer.renderingMask, original)
+            XCTAssertEqual(layer.maskSize, CGSize(width: 9, height: 5))
+            XCTAssertNil(layer.maskPreviewOwner)
+            XCTAssertEqual(layer.maskUUID, id)
+            XCTAssertEqual(try savedLayer().mask, original)
+            XCTAssertEqual(try savedLayer().maskUUID, id)
+            XCTAssertEqual(try Data(contentsOf: file), bytes)
+            XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+            XCTAssertFalse(COUndoRedoManager.shared.canRedo)
+            session.cancel()
+            XCTAssertEqual(layer.renderingMask, original)
+        }
+    }
+
+    func testNonthrowingGuideFailureCannotPublishAnUnchangedSuccessfulEdit() throws {
+        let bytes = try Data(contentsOf: file), id = layer.maskUUID
+        let session = try makeSession()
+        let apply = try request(session, mode: .refine, amount: 1, applying: true, guideSource: guideSource())
+        let result = apply.process()
+        XCTAssertTrue(result.isEmpty)
+        XCTAssertEqual(session.apply(result, for: apply), false)
+        XCTAssertTrue(session.isFinished)
+        XCTAssertEqual(layer.mask, original)
+        XCTAssertEqual(try savedLayer().maskUUID, id)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+    }
+
+    func testStaleGuideSourceFailureCannotClearNewerPreview() throws {
+        let bytes = try Data(contentsOf: file), id = layer.maskUUID
+        let session = try makeSession()
+        let stale = try request(session, mode: .refine, amount: 1, guideSource: guideSource())
+        let latest = try request(session, amount: 5)
+        let expected = try latest.processChecked()
+        XCTAssertTrue(session.showPreview(expected, for: latest))
+        let owner = try XCTUnwrap(layer.maskPreviewOwner)
+        XCTAssertThrowsError(try stale.processChecked())
+        XCTAssertFalse(session.fail(stale))
+        XCTAssertFalse(session.isFinished)
+        XCTAssertTrue(session.isCurrent(latest))
+        XCTAssertEqual(layer.maskPreviewOwner, owner)
+        XCTAssertEqual(layer.renderingMask, expected)
+        XCTAssertEqual(layer.mask, original)
+        XCTAssertEqual(try savedLayer().maskUUID, id)
+        XCTAssertEqual(try savedLayer().mask, original)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+        session.cancel()
+        XCTAssertNil(layer.maskPreviewOwner)
+    }
+
+    func testDismissedGuideSourceFailureCannotClearAnotherSessionsPreview() throws {
+        let first = try makeSession()
+        let stale = try request(first, mode: .refine, amount: 1, applying: true,
+                                guideSource: guideSource())
+        first.cancel()
+        let second = try makeSession()
+        let latest = try request(second, amount: 5)
+        let expected = try latest.processChecked()
+        XCTAssertTrue(second.showPreview(expected, for: latest))
+        let owner = try XCTUnwrap(layer.maskPreviewOwner)
+        XCTAssertThrowsError(try stale.processChecked())
+        XCTAssertFalse(first.fail(stale))
+        XCTAssertEqual(layer.maskPreviewOwner, owner)
+        XCTAssertEqual(layer.renderingMask, expected)
+        XCTAssertTrue(second.isCurrent(latest))
+        XCTAssertFalse(second.isFinished)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+        second.cancel()
+        XCTAssertEqual(layer.renderingMask, original)
+    }
+
+    func testGuideSourceGeometryMismatchCancelsBeforePreviewOrApplyWithoutPublication() throws {
+        let bytes = try Data(contentsOf: file), id = layer.maskUUID
+        for applying in [false, true] {
+            for dimensions in [(5, 9), (9, 6), (0, 5), (16385, 5)] {
+                let session = try makeSession()
+                let preview = try request(session)
+                XCTAssertTrue(session.showPreview(try preview.processChecked(), for: preview))
+                let source = guideSource(width: dimensions.0, height: dimensions.1)
+                XCTAssertNil(session.request(mode: .refine, amount: 0.5, applying: applying,
+                                             luminanceGuide: nil, guideSource: source))
+                XCTAssertTrue(session.isFinished)
+                XCTAssertFalse(session.isApplying)
+                XCTAssertFalse(session.isCurrent(preview))
+                XCTAssertEqual(layer.renderingMask, original)
+                XCTAssertNil(layer.maskPreviewOwner)
+                XCTAssertEqual(layer.mask, original)
+                XCTAssertEqual(layer.maskUUID, id)
+                XCTAssertEqual(try savedLayer().mask, original)
+                XCTAssertEqual(try savedLayer().maskUUID, id)
+                XCTAssertEqual(try Data(contentsOf: file), bytes)
+                XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+            }
+        }
+    }
+
+    func testGuideSourceRoundedCopyDoesNotLoadMissingOrMismatchedGuide() throws {
+        let bytes = try Data(contentsOf: file)
+        let source = guideSource(width: 5, height: 9)
+        for applying in [false, true] {
+            for radius: Double in [0, 0.1, Double(Float(0.5).nextDown)] {
+                let session = try makeSession()
+                let snapshot = try request(session, mode: .refine, amount: radius, applying: applying,
+                                           guideSource: source)
+                XCTAssertTrue(snapshot.guideSource === source)
+                XCTAssertEqual(try snapshot.processChecked(), original)
+                XCTAssertEqual(snapshot.process(), original)
+                XCTAssertEqual(session.isApplying, applying)
+                if applying {
+                    // Exercise checked Apply requests without publishing a no-op.
+                    XCTAssertTrue(session.fail(snapshot))
+                    XCTAssertFalse(session.isApplying)
+                } else {
+                    XCTAssertTrue(session.showPreview(try snapshot.processChecked(), for: snapshot))
+                }
+                session.cancel()
+                XCTAssertEqual(layer.renderingMask, original)
+                XCTAssertNil(layer.maskPreviewOwner)
+            }
+        }
+        XCTAssertEqual(try savedLayer().mask, original)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+    }
+
+    func testFeatherWithGuideSourceIgnoresMissingGuideInBothProcessingPaths() throws {
+        let pixels = try XCTUnwrap(Data(base64Encoded: "FRgfJikmHxgVFRggJyonIBgVFRggJyonIBgVFRggJyonIBgVFRgfJikmHxgV"))
+        let expected = pixels.map { Float($0) / 255 }
+        let bytes = try Data(contentsOf: file)
+        let source = guideSource(width: 5, height: 9)
+        let session = try makeSession()
+        let preview = try request(session, guideSource: source)
+        XCTAssertTrue(preview.guideSource === source)
+        XCTAssertEqual(try preview.processChecked(), expected)
+        XCTAssertEqual(preview.process(), expected)
+        XCTAssertTrue(session.showPreview(try preview.processChecked(), for: preview))
+        let apply = try request(session, applying: true, guideSource: source)
+        XCTAssertEqual(try apply.processChecked(), expected)
+        XCTAssertEqual(apply.process(), expected)
+        XCTAssertTrue(session.isApplying)
+        session.cancel()
+        XCTAssertFalse(session.isApplying)
+        XCTAssertNil(layer.maskPreviewOwner)
+        XCTAssertEqual(layer.renderingMask, original)
+        XCTAssertEqual(try savedLayer().mask, original)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+    }
+
+    func testDecodedPNGGuideGeometryMismatchFailsCheckedApplyWithoutPublication() throws {
+        let url = try writeGuidePNG(width: 5, height: 9)
+        // The declared guide grid matches the mask, but the actual PNG does not.
+        let source = guideSource(url: url)
+        let bytes = try Data(contentsOf: file), id = layer.maskUUID
+        let session = try makeSession()
+        let preview = try request(session)
+        XCTAssertTrue(session.showPreview(try preview.processChecked(), for: preview))
+        let apply = try request(session, mode: .refine, amount: 1, applying: true, guideSource: source)
+        XCTAssertTrue(session.isApplying)
+        XCTAssertThrowsError(try apply.processChecked()) {
+            XCTAssertEqual($0 as? MaskRefineGuideRenderer.Failure, .sourceDimensionsMismatch)
+        }
+        XCTAssertTrue(session.fail(apply))
+        XCTAssertTrue(session.isFinished)
+        XCTAssertFalse(session.isApplying)
+        XCTAssertNil(layer.maskPreviewOwner)
+        XCTAssertEqual(layer.renderingMask, original)
+        XCTAssertEqual(layer.maskUUID, id)
+        XCTAssertEqual(try savedLayer().mask, original)
+        XCTAssertEqual(try savedLayer().maskUUID, id)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+    }
+
+    func testPNGGuideCheckedPreviewApplyReusesCacheAndSurvivesGroupedUndoRedoAndReopen() throws {
+        try installRGBRefineSource()
+        let url = try writeGuidePNG(width: 9, height: 9)
+        let settings = try XCTUnwrap(VariantProcessSettingsBuilder.makeMaskRefineSettings(for: variant, layer: layer))
+        let guide = MaskRefineGuideRenderer.Source(url: url, width: 9, height: 9, settings: settings)
+        let source = try XCTUnwrap(original)
+        let sourcePixels = source.map { UInt8(($0 * 255).rounded()) }
+        let originalID = try XCTUnwrap(layer.maskUUID)
+        let originalBytes = try Data(contentsOf: file)
+        let session = try makeSession()
+        let preview = try request(session, mode: .refine, amount: 1, guideSource: guide)
+        XCTAssertTrue(preview.guideSource === guide)
+        XCTAssertNil(preview.guideRGB16)
+        let processed = try preview.processChecked()
+        let rendered = try guide.load()
+        XCTAssertEqual(rendered.width, 9)
+        XCTAssertEqual(rendered.height, 9)
+        XCTAssertEqual(rendered.rgb16.count, 81 * 3)
+        XCTAssertGreaterThan(Set(rendered.rgb16).count, 3)
+        let expectedPixels = try NativeDrawingMaskRefine.refine(
+            NativeMaskArchive.Raster(width: 9, height: 9, pixels: sourcePixels),
+            guideRGB16: rendered.rgb16, radius: 1
+        ).pixels
+        let expected = expectedPixels.map { Float($0) / 255 }
+        XCTAssertEqual(processed, expected)
+        XCTAssertNotEqual(processed, source)
+        XCTAssertEqual(preview.process(), expected)
+        XCTAssertTrue(session.showPreview(processed, for: preview))
+        XCTAssertEqual(layer.renderingMask, expected)
+        XCTAssertEqual(layer.mask, source)
+        XCTAssertEqual(try Data(contentsOf: file), originalBytes)
+        try assertPublishedMask(sourcePixels, maskUUID: originalID)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+
+        // Later slider and Apply requests must share the first decoded guide.
+        try FileManager.default.removeItem(at: url)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertEqual(try guide.load().rgb16, rendered.rgb16)
+        let latest = try request(session, mode: .refine, amount: 2, guideSource: guide)
+        XCTAssertTrue(latest.guideSource === guide)
+        XCTAssertTrue(session.showPreview(try latest.processChecked(), for: latest))
+        XCTAssertEqual(try Data(contentsOf: file), originalBytes)
+        let apply = try request(session, mode: .refine, amount: 1, applying: true, guideSource: guide)
+        XCTAssertTrue(apply.guideSource === guide)
+        XCTAssertEqual(apply.mask, source)
+        XCTAssertTrue(session.isApplying)
+        XCTAssertEqual(try apply.processChecked(), expected)
+        XCTAssertEqual(session.apply(try apply.processChecked(), for: apply), true)
+        XCTAssertNil(session.apply(expected, for: apply))
+        XCTAssertTrue(session.isFinished)
+        XCTAssertFalse(session.isApplying)
+        XCTAssertNil(layer.maskPreviewOwner)
+        let appliedID = try XCTUnwrap(layer.maskUUID)
+        XCTAssertNotEqual(appliedID, originalID)
+        XCTAssertEqual(layer.mask, expected)
+        try assertPublishedMask(expectedPixels, maskUUID: appliedID)
+        let appliedBytes = try Data(contentsOf: file)
+        XCTAssertNotEqual(appliedBytes, originalBytes)
+
+        COUndoRedoManager.shared.undo(for: variant)
+        XCTAssertEqual(variant.layers.last?.mask, source)
+        try assertPublishedMask(sourcePixels, maskUUID: originalID)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+        XCTAssertTrue(COUndoRedoManager.shared.canRedo)
+        COUndoRedoManager.shared.redo(for: variant)
+        XCTAssertEqual(variant.layers.last?.mask, expected)
+        try assertPublishedMask(expectedPixels, maskUUID: appliedID)
+        XCTAssertFalse(COUndoRedoManager.shared.canRedo)
+        XCTAssertEqual(try Data(contentsOf: file), appliedBytes)
+
+        DataCoreManager.shared.closeDatabase()
+        try DataCoreManager.shared.openDatabase(at: databaseURL)
+        try assertPublishedMask(expectedPixels, maskUUID: appliedID)
+        let reopenedVariant = try XCTUnwrap(try images().first?.primaryVariant)
+        let reopenedLayer = try XCTUnwrap(reopenedVariant.layers.last)
+        let reopenedSession = try XCTUnwrap(MaskRefinementSession(variant: reopenedVariant, layer: reopenedLayer))
+        let reopened = try request(reopenedSession, mode: .refine, amount: 0, guideSource: guide)
+        XCTAssertEqual(reopened.mask, expected)
+        XCTAssertEqual(try reopened.processChecked(), expected)
+        reopenedSession.cancel()
+        XCTAssertEqual(try Data(contentsOf: file), appliedBytes)
+    }
+
     func testUnsupportedRGBRasterGeometryCancelsBeforeApplyWithoutPublishing() throws {
         let bytes = try Data(contentsOf: file)
         let id = layer.maskUUID
@@ -500,9 +784,37 @@ final class MaskRefinementSessionTests: XCTestCase {
 
     private func request(_ session: MaskRefinementSession, mode: MaskRefinementSession.Mode = .feather,
                          amount: Double = 3, applying: Bool = false,
-                         guideRGB16: [UInt16]? = nil) throws -> MaskRefinementSession.Request {
+                         guideRGB16: [UInt16]? = nil,
+                         guideSource: MaskRefineGuideRenderer.Source? = nil) throws -> MaskRefinementSession.Request {
         try XCTUnwrap(session.request(mode: mode, amount: amount, applying: applying,
-                                     luminanceGuide: nil, guideRGB16: guideRGB16))
+                                     luminanceGuide: nil, guideRGB16: guideRGB16, guideSource: guideSource))
+    }
+
+    private func guideSource(url: URL? = nil, width: Int = 9, height: Int = 5) -> MaskRefineGuideRenderer.Source {
+        var settings = IC_ProcessSettings()
+        settings.toneCurveID = "Linear"
+        return MaskRefineGuideRenderer.Source(url: url ?? root.appendingPathComponent("missing-guide.png"),
+                                             width: width, height: height, settings: settings)
+    }
+
+    private func writeGuidePNG(width: Int, height: Int) throws -> URL {
+        var pixels = [UInt8]()
+        for y in 0..<height {
+            for x in 0..<width {
+                pixels.append(contentsOf: [UInt8(32 + x * 12), UInt8(48 + y * 10), UInt8(160 - x * 8), 255])
+            }
+        }
+        let provider = try XCTUnwrap(CGDataProvider(data: Data(pixels) as CFData))
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let image = try XCTUnwrap(CGImage(width: width, height: height, bitsPerComponent: 8,
+                                         bitsPerPixel: 32, bytesPerRow: width * 4, space: space,
+                                         bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                                         provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let url = root.appendingPathComponent("guide-\(UUID().uuidString).png")
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return url
     }
 
     private func installRGBRefineSource() throws {

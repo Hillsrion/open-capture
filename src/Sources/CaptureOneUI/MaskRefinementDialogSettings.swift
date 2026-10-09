@@ -12,17 +12,13 @@ struct MaskRefinementDialogSettings {
         // The native NSNumbers at 0x101b0b1f0 (Feather) and 0x101b0b3a0 (Refine)
         // both contain Double 10. loadWindow reads
         // preferences with floatForKey, not an integer or an image-size transform.
-        // TODO(original parity): Refine's nib supports 0...300. Until its RGB
-        // regression/downsample pipeline replaces the provisional processor, keep
-        // the UI's 0...100 subset. Preserve an out-of-subset preference, rather
-        // than overwriting it with a clamped approximation on opening the dialog.
         guard let value = defaults.object(forKey: key(for: mode)) as? NSNumber,
-              value.doubleValue.isFinite, (0...100).contains(value.doubleValue) else { return 10 }
+              value.doubleValue.isFinite, (0...(mode == .refine ? 300 : 100)).contains(value.doubleValue) else { return 10 }
         return Double(value.floatValue)
     }
 
     func recordApply(amount: Double, mode: MaskRefinementSession.Mode, succeeded: Bool) {
-        guard succeeded, amount.isFinite, (0...100).contains(amount) else { return }
+        guard succeeded, amount.isFinite, (0...(mode == .refine ? 300 : 100)).contains(amount) else { return }
         // Native applyFeather/applyRefine persist their control's Float value; cancelling,
         // previewing or a failed durable save must not replace the last applied value.
         defaults.set(Float(amount), forKey: key(for: mode))

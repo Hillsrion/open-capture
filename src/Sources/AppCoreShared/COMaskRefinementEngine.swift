@@ -2,7 +2,8 @@ import Foundation
 import ImageCore
 
 /// Independent native Gray8 Feather and RGB16-guided Refine adapter.
-/// Without a real RGB guide, the luminance-only UI path remains provisional.
+/// Legacy non-RGB callers retain provisional luminance processing; the dialog
+/// uses MaskRefineGuideRenderer and the checked RGB request path instead.
 public enum COMaskRefinementEngine {
     public static func feather(
         mask: [Float],
@@ -89,17 +90,18 @@ public enum COMaskRefinementEngine {
             result = next
         }
 
-        // TODO(original guide/UI): replace this provisional bilateral-like blur
-        // with the native RGB16 path above once a real guide is available;
+        // Compatibility only: the dialog no longer calls this provisional blur.
+        // Its checked request renders a frozen full-resolution RGB16 guide;
         // the original is RGB16 guided regression (13 moments, regularized 3x3
         // solve, two spatial box filters), NOT a semantic classifier. `amount` is
         // a pixel radius, not amount/100. NativeMaskRefinePlan proves its rounding
         // and geometry; the RGB adapter above also uses the native pixel radius.
         // IC_MaskRefine 0x11d6ae8 obtains the full-resolution RGB guide through
         // ProcessHighresImage(type 20), disabling the current and later layers.
-        // TODO(RAW): implement that ProcessHighresImage(type 20) pipeline with
-        // current/later layers disabled. It is still missing; luminanceData
-        // cannot stand in for those three RGB channels/settings.
+        // TODO(original RAW parity): MaskRefineGuideRenderer implements the recovered
+        // type-20 settings/layer/profile contract using Apple's decoder and the
+        // reconstructed development chain. Native CFA, prepass and ICC bit parity
+        // remain unverified; luminanceData cannot replace its three RGB channels.
         return result
     }
 

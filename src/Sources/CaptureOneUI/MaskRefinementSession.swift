@@ -18,8 +18,29 @@ final class MaskRefinementSession {
         let height: Int
         let luminanceGuide: [Float]?
         let guideRGB16: [UInt16]?
+        let guideSource: MaskRefineGuideRenderer.Source?
+
+        /// The real dialog uses this throwing path: an unavailable guide cannot
+        /// masquerade as a successful unchanged mask or invoke the legacy blur.
+        func processChecked() throws -> [Float] {
+            guard mode == .refine, guideSource != nil || guideRGB16 != nil else { return process() }
+            guard let plan = NativeMaskRefinePlan(radius: Float(amount)) else {
+                throw NativeDrawingMaskRefine.Failure.invalidRadius
+            }
+            if plan.radius == 0 { return mask }
+            let guide = try guideRGB16 ?? guideSource!.load().rgb16
+            let raster = NativeMaskArchive.Raster(width: width, height: height,
+                pixels: mask.map { UInt8((min(1, max(0, $0)) * 255).rounded()) })
+            let result = try NativeDrawingMaskRefine.refine(raster, guideRGB16: guide, radius: Float(amount))
+            return result.pixels.map { Float($0) / 255 }
+        }
 
         func process() -> [Float] {
+            // Compatibility for nonthrowing callers/tests. Production guide
+            // requests must use processChecked() and report errors before Apply.
+            // An empty result is rejected by preview/Apply. Even a compatibility
+            // caller must not save an unchanged mask after guide rendering fails.
+            if mode == .refine, guideSource != nil { return (try? processChecked()) ?? [] }
             switch mode {
             case .feather:
                 // Original dialog 0x100f152cc..0x100f15488 reads floatValue,
@@ -65,11 +86,18 @@ final class MaskRefinementSession {
     }
 
     func request(mode: Mode, amount: Double, applying: Bool,
-                 luminanceGuide: [Float]?, guideRGB16: [UInt16]? = nil) -> Request? {
+                 luminanceGuide: [Float]?, guideRGB16: [UInt16]? = nil,
+                 guideSource: MaskRefineGuideRenderer.Source? = nil) -> Request? {
         precondition(Thread.isMainThread)
         guard !isFinished, !isApplying else { return nil }
-        let maximumAmount: Double = mode == .refine && guideRGB16 != nil ? 300 : 100
+        let maximumAmount: Double = mode == .refine && (guideRGB16 != nil || guideSource != nil) ? 300 : 100
         guard hasValidTarget, amount.isFinite, (0...maximumAmount).contains(amount) else {
+            cancel()
+            return nil
+        }
+        if mode == .refine, let guideSource,
+           let plan = NativeMaskRefinePlan(radius: Float(amount)), plan.radius > 0,
+           (guideSource.width != width || guideSource.height != height || width > 16384 || height > 16384) {
             cancel()
             return nil
         }
@@ -84,11 +112,11 @@ final class MaskRefinementSession {
         }
         // Swift arrays are value snapshots (copy-on-write), held immutably by
         // the worker request even if the caller changes its mask/guide arrays.
-        // TODO(RAW guide/UI): supply ProcessHighresImage(type 20) RGB16 with
-        // current/later layers disabled; do not synthesize RGB from luminance.
+        // guideSource holds only immutable URL/dimensions/settings, never live
+        // variant/layer objects. RGB generation is shared by this dialog's requests.
         let request = Request(applying: applying, mode: mode, amount: amount, mask: originalMask,
                               width: width, height: height, luminanceGuide: luminanceGuide,
-                              guideRGB16: guideRGB16)
+                              guideRGB16: guideRGB16, guideSource: guideSource)
         requestID = request.id
         isApplying = applying
         return request
@@ -96,6 +124,16 @@ final class MaskRefinementSession {
 
     func isCurrent(_ request: Request) -> Bool {
         !isFinished && requestID == request.id
+    }
+
+    /// Obsolete failures cannot clear a newer preview. Current failures leave
+    /// the committed graph/file/history untouched and release preview ownership.
+    @discardableResult
+    func fail(_ request: Request) -> Bool {
+        precondition(Thread.isMainThread)
+        guard isCurrent(request) else { return false }
+        cancel()
+        return true
     }
 
     @discardableResult
