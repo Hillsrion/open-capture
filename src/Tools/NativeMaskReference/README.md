@@ -164,6 +164,67 @@ The reconstructed guide producer and its recovered settings contract are
 described below. These synthetic RGB raster fixtures alone do not certify RAW
 decoding, native guide pixels, or CDrawBuf's sparse-mask border/tile path.
 
+### Sparse Drawing Refine
+
+`refine.cpp` additionally supports `sparse` to invoke the actual document
+`CDrawBuf::Refine` entry at 0x125a7cc, rather than the static raster `Run` entry.
+It constructs/destructs two genuine 0x230-byte CDrawBuf objects with the native
+0x1249490/0x1249158 functions and a live atomic cache counter; it does not fake
+their mutexes or alter application-owned objects. `MaskFromImage` at 0x1252928
+creates the Gray8 tiled source. `GetSampleInt` at 0x1259e1c checks every output
+pixel and verifies the source is unchanged. The same UUID gate applies.
+
+```sh
+clang++ -std=c++17 -Wall -Wextra -Werror src/Tools/NativeMaskReference/refine.cpp \
+  -Wl,-rpath,"$frameworks" -o /private/tmp/capture-native-refine-sparse-reference
+CAPTURE_NATIVE_SPARSE_REFINE_REFERENCE=/private/tmp/capture-native-refine-sparse-reference \
+CAPTURE_NATIVE_IMAGECORE="$imagecore" \
+  swift test --package-path src --disable-automatic-resolution \
+  --filter NativeDrawingMaskSparseRefineTests
+```
+
+Direct usage: `capture-native-refine-sparse-reference ImageCore sparse
+guide.rgb16le input.gray output.gray width height radius`. The oracle accepts
+only exact-sized synthetic RGB16/Gray8 inputs and a new, exclusively created
+output, with the same 1...2048 dimensions and 0...300 radius bounds as raster Run.
+
+`NativeDrawingMaskRefine.refineDrawing` independently reproduces this tiled
+Gray8 path. `refine` retains the static entry's distinct border/tile contract;
+its original goldens must not be replaced with drawing-mask expectations.
+The document adapter and checked dialog request use `refineDrawing`.
+
+The sparse worker differs in three verified ways:
+- Edge tiles retain their full native 128/256/512/1024 square core; only the
+  final write is clipped. Internal Float planes use that full core plus the
+  processing halo, not the clipped image dimensions (0x1267fdc...0x1268038).
+- Mask samples mirror once without repeating the edge, then become zero
+  beyond that reflection (`GetRectReflectedLocked`, 0x124d1d8). Guide samples
+  mirror once then clamp (`ICPP_CopyBorder_16u_C3R`, 0x1268238).
+- The constant shortcut checks the entire preparation window before reading
+  RGB or shrinking the valid region (0x1268130...0x12681f8). A nonzero uniform
+  document is not necessarily a constant window when its halo reaches zeros.
+
+For an axis of length N, the one-reflection coordinate is `-t` for `t<0`,
+`2*N-2-t` for `t>=N`, otherwise `t`. Invalid reflected mask coordinates read
+zero; guide coordinates clamp to `0...N-1`. This is not a periodic mirror.
+The distinction is observable even for a 9x9 uniform mask or a 1x1 document.
+The genuine 9x9 RGB16=8192/radius=8 drawing golden is also checked through
+preview, checked/nonthrowing processing, Apply/file/SQL, grouped Undo/Redo
+and database reopen; it differs from the static raster golden.
+Seventeen seeded random original goldens compare complete output buffers across
+all four scales, all four tile sizes, single-row/column documents and right/bottom
+partial tiles. The 1025x3/radius=63 case specifically crosses the 1024 core;
+smaller radii at that width exercise different native tile sizes, not the 1024
+boundary. Opt-in tests rerun these same cases through the sparse oracle and
+compare every byte while requiring both source files to remain unchanged.
+
+TODO(original parity): this entry covers flattened Gray8 tiled masks produced
+by MaskFromImage, not native procedural/compound/face-mask evaluation or
+Gray16/Float formats. The dense application representation scans constant
+windows rather than retaining native 64x64 sparse block indices/BoundRect
+scheduling. That storage/performance distinction must not be mistaken for
+different pixel-border rules. Native RAW guide production remains separate.
+
 ### Coefficient Oracle
 
 `capture-native-refine-reference ImageCore coefficients moments.float32le
@@ -259,7 +320,7 @@ global at `0x20cad80`. Other CPU dispatch masks remain unverified.
 ### Application RGB Adapter
 
 `COMaskRefinementEngine.refine` accepts an optional full-resolution RGB16 guide;
-when provided it uses the independent raster pipeline with Gray8 document
+when provided it uses the independent sparse-drawing pipeline with Gray8 document
 quantization and the requested native pixel radius. It does not synthesize RGB
 from luminance and does not fall back to the legacy blur on a failed RGB input.
 `MaskRefinementSession.Request` freezes the source mask and both guide arrays,
@@ -328,8 +389,9 @@ reconstructed development operations. Original camera interpolation, WB/color
 matrices, pyramid prepasses and native ICC arithmetic remain unverified. The
 platform Adobe RGB profile is not asserted bit-identical to builtin 8 (native
 TRC gamma 563/256). Synthetic RGB raster parity does not prove RAW guide parity.
-CDrawBuf sparse borders/tiles and the original 347x100 modal/keyboard controls
-also remain separate outstanding work; the UI still uses a SwiftUI popover.
+The original 347x100 modal/keyboard controls remain separate outstanding work;
+the UI still uses a SwiftUI popover. Flattened Gray8 CDrawBuf sparse border/tile
+pixels are now covered by the dedicated oracle above, not by RAW guide tests.
 
 Raster-adapter baseline on the inspected arm64 build (2026-10-09), before adding
 the full-resolution guide producer: the full Debug suite passed
@@ -340,9 +402,10 @@ including the same exact-pixel/Float-bit comparisons and real document
 publication/rollback cases. Unsupported RGB raster resource geometry is refused
 before Apply so a rejected kernel input cannot create a misleading saved edit.
 
-Full-resolution guide integration verified on the same build (2026-10-09):
-the complete Debug suite passes 844 tests, and the expanded focused Release
-suite passes 140 tests (the raster suites above plus the guide/dialog filter).
+Full-resolution guide baseline on the same build (2026-10-09), before switching
+document edits to the sparse drawing entry: the complete Debug suite passed
+844 tests, and the expanded focused Release suite passed 140 tests (the raster
+suites above plus the guide/dialog filter).
 Both runs supply all five original-reference environment variables; every
 enabled native pixel/Float-bit comparison passes. Each run skips only the
 explicit external-camera RAW sample test. The three synthetic CFA decoder
@@ -350,7 +413,17 @@ tests run and pass in both configurations. Logs for this verification are
 `/private/tmp/capture-refine-full-debug-guide.log` and
 `/private/tmp/capture-refine-release-guide.log`.
 
-Remaining native parity: reproduce CDrawBuf sparse borders and tile handling;
+Sparse document integration verified on the same build (2026-10-09): the
+complete Debug suite passes 854 tests; the focused optimized Release suite
+passes 150 tests, adding `NativeDrawingMaskSparseRefineTests` to the preceding
+guide/raster suites. Both runs supply all six reference environment variables,
+including `CAPTURE_NATIVE_SPARSE_REFINE_REFERENCE`. All enabled original pixel
+and Float-bit comparisons pass. Each run skips only the explicit external-camera
+RAW sample test; the generated CFA decoder/guide tests run and pass. Logs:
+`/private/tmp/capture-sparse-refine-full-debug.log` and
+`/private/tmp/capture-sparse-refine-release.log`.
+
+Remaining native parity: extend sparse storage/procedural-mask handling and
 replace Apple's decoder/reconstructed guide development with the original
 camera CFA/color/pyramid/ICC stages and compare actual type-20 guide pixels.
 The 13 RGB moment planes, both spatial passes, scale-2/4/8 resampling, checked

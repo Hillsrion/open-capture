@@ -15,6 +15,8 @@ public enum NativeDrawingMaskRefine {
 
     /// Flattened Gray8 CDrawBuf path: full-sized edge tiles and sparse mask borders.
     /// The static raster entry above intentionally retains its distinct contract.
+    /// TODO(original formats): evaluate procedural/compound/face-mask nodes and
+    /// preserve Gray16/Float precision when those semantic inputs are supported.
     public static func refineDrawing(
         _ raster: NativeMaskArchive.Raster, guideRGB16: [UInt16], radius: Float
     ) throws -> NativeMaskArchive.Raster {
@@ -38,6 +40,9 @@ public enum NativeDrawingMaskRefine {
         let guide = guideRGB16.map { channel in
             UInt16((Float(channel) * Float(bitPattern: 0x477fff00)).squareRoot())
         }
+        // TODO(original sparse traversal): retain native 64x64 block indices and
+        // BoundRect scheduling when the model is sparse. Dense constant-window
+        // scans reproduce pixels, not the original storage/parallel performance.
         var result = raster.pixels
         for originY in stride(from: 0, to: raster.height, by: plan.tileSize) {
             for originX in stride(from: 0, to: raster.width, by: plan.tileSize) {
