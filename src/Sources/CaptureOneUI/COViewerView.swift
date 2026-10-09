@@ -36,9 +36,8 @@ public struct COViewerView: View {
     private struct GradientDrag {
         let geometry: GradientMaskViewerGeometry
         let anchor: CGPoint
-        let variantID: String
-        let layerID: String
-        let imageID: String
+        let target: GradientMaskInteractionTarget
+        let viewport: GradientMaskViewportState
         let tool: String
         let edit: GradientEdit
     }
@@ -93,6 +92,14 @@ public struct COViewerView: View {
         .onChange(of: adjustmentController.currentVariant?.variantUUID) { _ in cancelGradientInteraction() }
         .onChange(of: adjustmentController.currentVariant?.activeLayer?.id) { _ in cancelGradientInteraction() }
         .onChange(of: commands.selectedCursorToolID) { _ in cancelGradientInteraction() }
+        .onChange(of: adjustmentController.zoomLevel) { _ in cancelGradientInteraction() }
+        .onChange(of: adjustmentController.viewportRect) { _ in cancelGradientInteraction() }
+        .onChange(of: gradientViewportState(size: .zero)) { _ in cancelGradientInteraction() }
+        .onReceive(NotificationCenter.default.publisher(for: .COUndoRedoDidUpdate)) { notification in
+            guard let variant = notification.object as? VariantBase,
+                  variant === adjustmentController.currentVariant else { return }
+            cancelGradientInteraction()
+        }
         .onDisappear { cancelGradientInteraction() }
         .onReceive(adjustmentController.$showMaskOverlay) { _ in updateMaskPreview() }
         .onReceive(adjustmentController.$currentVariant) { _ in updateMaskPreview() }
@@ -135,6 +142,7 @@ public struct COViewerView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
+        .onChange(of: size) { _ in cancelGradientInteraction() }
         .onTapGesture { isFocused = true } // Ensure focus on click
         .simultaneousGesture(longPressGesture)
         .onHover(perform: handleHover)
@@ -455,15 +463,19 @@ public struct COViewerView: View {
     private var canEditGradient: Bool {
         guard sourceImage != nil, let image,
               let variant = adjustmentController.currentVariant,
-              variant.image?.id == image.id, variant.isAlive, !variant.isReadOnly,
+              variant.image === image, variant.isAlive, !variant.isReadOnly,
               variant.activeLayer?.type == .adjustment else { return false }
         return true
     }
 
-    private func gradientTargetMatches(_ drag: GradientDrag) -> Bool {
-        canEditGradient && drag.variantID == adjustmentController.currentVariant?.variantUUID
-            && drag.layerID == adjustmentController.currentVariant?.activeLayer?.id
-            && drag.imageID == image?.id && drag.tool == commands.selectedCursorToolID
+    private func gradientViewportState(size: CGSize) -> GradientMaskViewportState {
+        GradientMaskViewportState(settings: adjustmentController.toProcessSettings(), sourceSize: image?.size ?? .zero,
+            viewerSize: size, zoom: adjustmentController.zoomLevel, viewport: adjustmentController.viewportRect)
+    }
+
+    private func gradientTargetMatches(_ drag: GradientDrag, size: CGSize) -> Bool {
+        canEditGradient && drag.target.matches(adjustmentController.currentVariant)
+            && drag.viewport == gradientViewportState(size: size) && drag.tool == commands.selectedCursorToolID
     }
 
     private func handleGradientDrag(gesture: DragGesture.Value, size: CGSize) {
@@ -500,10 +512,11 @@ public struct COViewerView: View {
                 gradientDragRejected = true
                 return
             }
-            gradientDrag = GradientDrag(geometry: geometry, anchor: anchor, variantID: variant.variantUUID,
-                                        layerID: layer.id, imageID: image.id, tool: tool, edit: edit)
+            gradientDrag = GradientDrag(geometry: geometry, anchor: anchor,
+                target: GradientMaskInteractionTarget(variant: variant, layer: layer),
+                viewport: gradientViewportState(size: size), tool: tool, edit: edit)
         }
-        guard let drag = gradientDrag, gradientTargetMatches(drag) else {
+        guard let drag = gradientDrag, gradientTargetMatches(drag, size: size) else {
             cancelGradientInteraction()
             gradientDragRejected = true
             return
@@ -540,7 +553,7 @@ public struct COViewerView: View {
 
     private func finishGradientInteraction() {
         defer { cancelGradientInteraction(rejectRemainder: false) }
-        guard let drag = gradientDrag, gradientTargetMatches(drag) else { return }
+        guard let drag = gradientDrag, gradientTargetMatches(drag, size: drag.geometry.viewerSize) else { return }
         switch drag.edit {
         case .linear:
             guard let gradient = adjustmentController.currentLinearGradient,

@@ -66,7 +66,7 @@ struct GradientMaskViewerGeometry {
 
     func linearHandle(at viewer: CGPoint, gradient: LinearGradientMask) -> LinearHandle? {
         let handles: [(LinearHandle, CGPoint)] = [(.middle, gradient.middle), (.start, gradient.start), (.end, gradient.end)]
-        return handles.first { hit(viewer, source: $0.1) }?.0
+        return nearestHandle(at: viewer, handles: handles)
     }
 
     func linearLine(through center: CGPoint, gradient: LinearGradientMask) -> [CGPoint] {
@@ -87,6 +87,7 @@ struct GradientMaskViewerGeometry {
 
     func editLinear(_ initial: LinearGradientMask, handle: LinearHandle, from anchor: CGPoint,
                     to point: CGPoint, alternate: Bool, snap: Bool) -> LinearGradientMask {
+        guard point != anchor else { return initial }
         var result = initial
         let delta = CGPoint(x: point.x - anchor.x, y: point.y - anchor.y)
         if handle == .middle {
@@ -146,11 +147,39 @@ struct GradientMaskViewerGeometry {
                 handles.append((.rotation, rotation))
             }
         }
+        handles[5].1 = displacedFeatherHandle(gradient, handles: handles)
         return handles
     }
 
     func radialHandle(at viewer: CGPoint, gradient: RadialGradientMask) -> RadialHandle? {
-        radialHandles(gradient).first { hit(viewer, source: $0.1) }?.0
+        nearestHandle(at: viewer, handles: radialHandles(gradient))
+    }
+
+    private func displacedFeatherHandle(_ gradient: RadialGradientMask,
+                                        handles: [(RadialHandle, CGPoint)]) -> CGPoint {
+        let feather = handles[5].1
+        guard let origin = viewerPoint(feather),
+              handles.prefix(5).contains(where: {
+                  guard let point = viewerPoint($0.1) else { return false }
+                  return hypot(point.x - origin.x, point.y - origin.y) < 1
+              }),
+              let center = viewerPoint(gradient.center),
+              let right = viewerPoint(radialPoint(gradient, angle: 0)) else { return feather }
+        let dx = right.x - center.x, dy = right.y - center.y
+        let length = hypot(dx, dy)
+        let perpendicular = length > 0.001 ? CGPoint(x: -dy / length, y: dx / length) : CGPoint(x: 0, y: 1)
+        let others = handles.filter { $0.0 != .feather }.compactMap { viewerPoint($0.1) }
+        // Only the handle moves. Its source-space drag still measures displacement
+        // from the captured pointer anchor, never from this visual offset.
+        for distance in stride(from: 24, through: 104, by: 16) {
+            for sign in [CGFloat(1), -1] {
+                let candidate = CGPoint(x: origin.x + perpendicular.x * CGFloat(distance) * sign,
+                                        y: origin.y + perpendicular.y * CGFloat(distance) * sign)
+                if others.allSatisfy({ hypot($0.x - candidate.x, $0.y - candidate.y) > 14 }),
+                   let source = sourcePoint(candidate) { return source }
+            }
+        }
+        return feather
     }
 
     func newRadial(from anchor: CGPoint, to point: CGPoint, centered: Bool, circle: Bool) -> RadialGradientMask {
@@ -170,6 +199,7 @@ struct GradientMaskViewerGeometry {
 
     func editRadial(_ initial: RadialGradientMask, handle: RadialHandle, from anchor: CGPoint,
                     to point: CGPoint, snap: Bool) -> RadialGradientMask {
+        guard point != anchor else { return initial }
         var result = initial
         if handle == .center {
             result.center = CGPoint(x: initial.center.x + point.x - anchor.x, y: initial.center.y + point.y - anchor.y)
@@ -204,8 +234,17 @@ struct GradientMaskViewerGeometry {
         return result
     }
 
-    private func hit(_ viewer: CGPoint, source: CGPoint) -> Bool {
-        guard let point = viewerPoint(source) else { return false }
-        return hypot(viewer.x - point.x, viewer.y - point.y) <= 14
+    private func nearestHandle<Handle>(at viewer: CGPoint, handles: [(Handle, CGPoint)]) -> Handle? {
+        var nearest: Handle?
+        var nearestDistance: CGFloat = .infinity
+        for (handle, source) in handles {
+            guard let point = viewerPoint(source) else { continue }
+            let distance = hypot(viewer.x - point.x, viewer.y - point.y)
+            if distance <= 14, distance < nearestDistance {
+                nearest = handle
+                nearestDistance = distance
+            }
+        }
+        return nearest
     }
 }

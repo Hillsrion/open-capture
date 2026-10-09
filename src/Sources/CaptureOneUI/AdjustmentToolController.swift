@@ -1855,6 +1855,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         do {
             let size = try GradientMaskGeometry.dimensions(layer: layer, image: variant.image)
             let parameters = try make(layer, size)
+            let target = GradientMaskInteractionTarget(variant: variant, layer: layer)
             gradientPreviewJob?.cancel()
             let job = GradientMaskPreviewJob()
             gradientPreviewJob = job
@@ -1868,9 +1869,11 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
                 guard !job.isCancelled else { return }
                 DispatchQueue.main.async {
                     guard let self, let variant, let layer, !job.isCancelled,
-                          self.gradientPreviewJob === job, self.currentVariant === variant,
-                          variant.activeLayer === layer, layer.type == .adjustment,
-                          !variant.isReadOnly, variant.isAlive else { return }
+                          self.gradientPreviewJob === job else { return }
+                    guard target.matches(self.currentVariant) else {
+                        self.cancelGradientPreview()
+                        return
+                    }
                     switch result {
                     case .success(let raster):
                         if layer.setMaskPreview(raster.pixels.map { Float($0) / 255 }, width: raster.width,

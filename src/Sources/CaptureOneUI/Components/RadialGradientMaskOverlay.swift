@@ -24,6 +24,13 @@ public struct RadialGradientMaskOverlay: View {
                 curve(geometry.radialCurve(gradient), geometry: geometry)
                     .stroke(Color.white.opacity(0.6), lineWidth: 1)
                 let handles = geometry.radialHandles(gradient)
+                if let feather = handles.first(where: { $0.0 == .feather }) {
+                    let origin = geometry.radialPoint(gradient, angle: 0, factor: CGFloat(1 - gradient.feather))
+                    if origin != feather.1 {
+                        curve([origin, feather.1], geometry: geometry)
+                            .stroke(Color.white.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4]))
+                    }
+                }
                 if let top = handles.first(where: { $0.0 == .top }),
                    let rotation = handles.first(where: { $0.0 == .rotation }) {
                     curve([top.1, rotation.1], geometry: geometry)

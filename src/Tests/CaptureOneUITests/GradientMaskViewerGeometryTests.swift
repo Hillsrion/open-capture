@@ -244,6 +244,158 @@ final class GradientMaskViewerGeometryTests: XCTestCase {
         XCTAssertTrue(asymmetric.isAsymmetrical)
     }
 
+    func testStationaryLinearHandlesPreserveAsymmetricGeometryWithEveryModifier() throws {
+        let g = try geometry()
+        var initial = LinearGradientMask(start: CGPoint(x: 0.2, y: 0.3), end: CGPoint(x: 0.8, y: 0.6),
+                                         middle: CGPoint(x: 0.35, y: 0.375))
+        initial.isAsymmetrical = true
+        let handles: [GradientMaskViewerGeometry.LinearHandle] = [.start, .middle, .end]
+        for handle in handles {
+            for alternate in [false, true] {
+                for snap in [false, true] {
+                    let anchor = CGPoint(x: 0.201, y: 0.301)
+                    XCTAssertEqual(g.editLinear(initial, handle: handle, from: anchor, to: anchor,
+                                                alternate: alternate, snap: snap), initial)
+                }
+            }
+        }
+    }
+
+    func testStationaryRadialHandlesDoNotSnapClampOrChangeGeometry() throws {
+        let g = try geometry()
+        let handles: [GradientMaskViewerGeometry.RadialHandle] = [.center, .left, .right, .top, .bottom, .rotation, .feather]
+        for feather in [-0.2, 0.3, 1.2] {
+            let initial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5),
+                radius: CGSize(width: 0.4, height: 0.3), rotation: 17, feather: feather, isInverted: true)
+            for handle in handles {
+                for snap in [false, true] {
+                    let anchor = CGPoint(x: 0.201, y: 0.301)
+                    XCTAssertEqual(g.editRadial(initial, handle: handle, from: anchor, to: anchor, snap: snap), initial)
+                }
+            }
+        }
+    }
+
+    func testNearestLinearHandleWinsInsideOverlappingHitAreasUnderProjection() throws {
+        let mappings = [ICGeometryMapping(sourceSize: sourceSize),
+            ICGeometryMapping(sourceSize: sourceSize, rotationDegrees: 27,
+                cropRect: CGRect(x: 0.2, y: 0.1, width: 0.6, height: 0.7),
+                flipVertical: true, keystoneTiltY: 14)]
+        for mapping in mappings {
+            let g = try geometry(mapping: mapping, zoom: 1.7)
+            let center = try XCTUnwrap(g.viewerPoint(CGPoint(x: 0.5, y: 0.5)))
+            let start = try XCTUnwrap(g.sourcePoint(CGPoint(x: center.x - 8, y: center.y)))
+            let end = try XCTUnwrap(g.sourcePoint(CGPoint(x: center.x + 8, y: center.y)))
+            let gradient = LinearGradientMask(start: start, end: end)
+            let handles: [(GradientMaskViewerGeometry.LinearHandle, CGPoint)] = [
+                (.start, gradient.start), (.middle, gradient.middle), (.end, gradient.end)]
+            for (handle, source) in handles {
+                let viewer = try XCTUnwrap(g.viewerPoint(source))
+                XCTAssertEqual(g.linearHandle(at: viewer, gradient: gradient), handle)
+            }
+        }
+    }
+
+    func testNearestRadialHandleWinsInsideOverlappingHitAreas() throws {
+        let g = try geometry()
+        for width in [CGFloat(0.02), 0.1] {
+            let gradient = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5),
+                radius: CGSize(width: width, height: 0.2), rotation: 0, feather: 0.2)
+            for (handle, source) in g.radialHandles(gradient) {
+                XCTAssertEqual(g.radialHandle(at: try XCTUnwrap(g.viewerPoint(source)), gradient: gradient), handle)
+            }
+        }
+    }
+
+    func testHandleHitThresholdIsFourteenViewerPointsAndCoincidentTiesAreStable() throws {
+        let g = try geometry()
+        var linear = LinearGradientMask(start: CGPoint(x: 0.2, y: 0.5), end: CGPoint(x: 0.8, y: 0.5))
+        let start = try XCTUnwrap(g.viewerPoint(linear.start))
+        XCTAssertEqual(g.linearHandle(at: CGPoint(x: start.x, y: start.y + 14), gradient: linear), .start)
+        XCTAssertNil(g.linearHandle(at: CGPoint(x: start.x, y: start.y + 14.001), gradient: linear))
+        linear.middle = linear.start
+        XCTAssertEqual(g.linearHandle(at: start, gradient: linear), .middle)
+        let radial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5),
+            radius: CGSize(width: 0.4, height: 0.3), rotation: 0, feather: 0.2)
+        let center = try XCTUnwrap(g.viewerPoint(radial.center))
+        XCTAssertEqual(g.radialHandle(at: CGPoint(x: center.x, y: center.y + 14), gradient: radial), .center)
+        XCTAssertNil(g.radialHandle(at: CGPoint(x: center.x, y: center.y + 14.001), gradient: radial))
+    }
+
+    func testCoincidentFeatherHandlesAreOffsetAndKeepCapturedDragRatiosUnderProjection() throws {
+        let mappings = [ICGeometryMapping(sourceSize: sourceSize),
+            ICGeometryMapping(sourceSize: sourceSize, rotationDegrees: 27,
+                cropRect: CGRect(x: 0.2, y: 0.1, width: 0.6, height: 0.7),
+                flipVertical: true, keystoneTiltY: 14)]
+        for mapping in mappings {
+            for zoom in [0.5, 1.0, 2.4] {
+                let g = try geometry(mapping: mapping, zoom: zoom)
+                for feather in [0.0, 1.0] {
+                    let initial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5),
+                        radius: CGSize(width: 0.2, height: 0.12), rotation: 32,
+                        feather: feather, isInverted: true)
+                    let handles = g.radialHandles(initial)
+                    let source = try XCTUnwrap(handles.first { $0.0 == .feather }?.1)
+                    let displayed = try XCTUnwrap(g.viewerPoint(source))
+                    let origin = try XCTUnwrap(g.viewerPoint(g.radialPoint(initial, angle: 0, factor: CGFloat(1 - feather))))
+                    let displacement = hypot(displayed.x - origin.x, displayed.y - origin.y)
+                    XCTAssertGreaterThanOrEqual(displacement, 24 - 0.000001)
+                    XCTAssertLessThanOrEqual(displacement, 104 + 0.000001)
+                    let center = try XCTUnwrap(g.viewerPoint(initial.center))
+                    let right = try XCTUnwrap(g.viewerPoint(g.radialPoint(initial, angle: 0)))
+                    let length = hypot(right.x - center.x, right.y - center.y)
+                    XCTAssertEqual(((displayed.x - origin.x) * (right.x - center.x)
+                        + (displayed.y - origin.y) * (right.y - center.y)) / length, 0, accuracy: 0.000001)
+                    XCTAssertEqual(g.radialHandle(at: displayed, gradient: initial), .feather)
+                    for (handle, point) in handles where handle != .feather {
+                        let viewer = try XCTUnwrap(g.viewerPoint(point))
+                        XCTAssertGreaterThan(hypot(displayed.x - viewer.x, displayed.y - viewer.y), 14)
+                        XCTAssertEqual(g.radialHandle(at: viewer, gradient: initial), handle)
+                    }
+                    let anchor = try XCTUnwrap(g.sourcePoint(displayed))
+                    XCTAssertEqual(g.editRadial(initial, handle: .feather, from: anchor, to: anchor, snap: true), initial)
+                    let rotation = CGFloat(initial.rotation * .pi / 180)
+                    let distance = initial.radius.width * sourceSize.width * (feather == 0 ? -0.1 : 0.1)
+                    let captured = g.pixels(anchor)
+                    let target = g.normalized(CGPoint(x: captured.x + cos(rotation) * distance,
+                                                     y: captured.y + sin(rotation) * distance))
+                    let pointer = try XCTUnwrap(g.viewerPoint(target))
+                    let edited = g.editRadial(initial, handle: .feather, from: anchor,
+                        to: try XCTUnwrap(g.sourcePoint(pointer)), snap: false)
+                    XCTAssertEqual(edited.feather, feather == 0 ? 0.2 : 0.8, accuracy: 0.000001)
+                    XCTAssertEqual(edited.radius, initial.radius)
+                    XCTAssertEqual(edited.center, initial.center)
+                    XCTAssertEqual(edited.rotation, initial.rotation)
+                    XCTAssertEqual(edited.isInverted, initial.isInverted)
+                }
+            }
+        }
+    }
+
+    func testNearlyCoincidentFeatherHandlesAndThinEllipseAvoidOtherHandles() throws {
+        let g = try geometry()
+        for feather in [0.005, 0.995] {
+            let gradient = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5),
+                radius: CGSize(width: 0.2, height: 0.12), rotation: 0, feather: feather)
+            let source = try XCTUnwrap(g.radialHandles(gradient).first { $0.0 == .feather }?.1)
+            let displayed = try XCTUnwrap(g.viewerPoint(source))
+            let origin = try XCTUnwrap(g.viewerPoint(g.radialPoint(gradient, angle: 0, factor: CGFloat(1 - feather))))
+            XCTAssertEqual(hypot(displayed.x - origin.x, displayed.y - origin.y), 24, accuracy: 0.000001)
+            XCTAssertEqual(g.radialHandle(at: displayed, gradient: gradient), .feather)
+        }
+        // Both perpendicular 24-point candidates coincide with the top/bottom
+        // handles. The next small offset must remain independently selectable.
+        let thin = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5),
+            radius: CGSize(width: 0.2, height: 48 / g.displayRect.height), rotation: 0, feather: 1)
+        let handles = g.radialHandles(thin)
+        let displayed = try XCTUnwrap(g.viewerPoint(try XCTUnwrap(handles.first { $0.0 == .feather }?.1)))
+        let center = try XCTUnwrap(g.viewerPoint(thin.center))
+        XCTAssertEqual(hypot(displayed.x - center.x, displayed.y - center.y), 40, accuracy: 0.000001)
+        for (handle, source) in handles {
+            XCTAssertEqual(g.radialHandle(at: try XCTUnwrap(g.viewerPoint(source)), gradient: thin), handle)
+        }
+    }
+
     func testRadialDiametersRotationAndCenteredOption() throws {
         let g = try geometry()
         let radial = g.newRadial(from: CGPoint(x: 0.4, y: 0.4), to: CGPoint(x: 0.6, y: 0.5), centered: true, circle: false)
