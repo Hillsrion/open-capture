@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <shared_mutex>
 #include <vector>
 
 #if !defined(__aarch64__) && !defined(__arm64__)
@@ -53,10 +54,11 @@ static bool read(const char *path, std::vector<uint8_t> &bytes) {
     fprintf(stderr, "%s failed: %d\n", #call, code); return 1; } } while (0)
 
 int main(int argc, char **argv) {
-    if (argc != 8) {
-        fprintf(stderr, "Usage: %s ImageCore linear|radial|constant width height parameters.bin archive.comask samples.gray8\n", argv[0]);
+    if (argc != 8 && argc != 9) {
+        fprintf(stderr, "Usage: %s ImageCore linear|radial|constant width height parameters.bin archive.comask raster.gray8 [samples]\n", argv[0]);
         return 2;
     }
+    if (argc == 9 && strcmp(argv[8], "samples")) return 2;
     const bool linear = !strcmp(argv[2], "linear"), radial = !strcmp(argv[2], "radial"), constant = !strcmp(argv[2], "constant");
     if (!linear && !radial && !constant) return 2;
     char *end;
@@ -94,24 +96,24 @@ int main(int argc, char **argv) {
     LOAD(IC_MaskLoad64, Load);
     LOAD(IC_MaskSampleInt, Sample);
     REQUIRE(IC_StaticInit());
+    // Shared-pointer return ABI and manager lookup from IC_MaskLinearGradientMake
+    // (0x11db674..688); only reached after the LC_UUID check above.
+    uintptr_t base = reinterpret_cast<uintptr_t>(info.dli_fbase);
+    using Global = std::shared_ptr<void> (*)();
+    using GetDraw = std::shared_ptr<void> (*)(void *, uint32_t);
+    auto global = reinterpret_cast<Global>(base + 0x110a6ac)();
+    if (!global) return 1;
+    void *implementation = nullptr, *manager = nullptr;
+    memcpy(&implementation, static_cast<uint8_t *>(global.get()) + 0x10, sizeof(void *));
+    if (!implementation) return 1;
+    memcpy(&manager, static_cast<uint8_t *>(implementation) + 0x510, sizeof(void *));
+    if (!manager) return 1;
     uint32_t source = 0, mask = 0;
     REQUIRE(IC_MaskCreate(static_cast<uint32_t>(width), static_cast<uint32_t>(height), &source));
     const char *uuid = "11111111-1111-4111-8111-111111111111";
     REQUIRE(IC_MaskSetDataBlock64(source, 0, strlen(uuid), uuid));
     if (constant) {
-        // Same shared_ptr return ABI and manager lookup as IC_MaskLinearGradientMake
-        // (0x11db674..688). getDrawBuf owns the recursive mutex + retain/release.
-        uintptr_t base = reinterpret_cast<uintptr_t>(info.dli_fbase);
-        using Global = std::shared_ptr<void> (*)();
-        using GetDraw = std::shared_ptr<void> (*)(void *, uint32_t);
         using Constant = int (*)(void *, const void *);
-        auto global = reinterpret_cast<Global>(base + 0x110a6ac)();
-        if (!global) return 1;
-        void *implementation = nullptr, *manager = nullptr;
-        memcpy(&implementation, static_cast<uint8_t *>(global.get()) + 0x10, sizeof(void *));
-        if (!implementation) return 1;
-        memcpy(&manager, static_cast<uint8_t *>(implementation) + 0x510, sizeof(void *));
-        if (!manager) return 1;
         auto draw = reinterpret_cast<GetDraw>(base + 0x126c624)(manager, source);
         if (!draw) return 1;
         REQUIRE(reinterpret_cast<Constant>(base + 0x1257900)(draw.get(), parameters.data()));
@@ -130,7 +132,17 @@ int main(int argc, char **argv) {
     archive.assign(static_cast<uint8_t *>(allocation), static_cast<uint8_t *>(allocation) + size);
     REQUIRE(IC_MaskSaveFree(allocation));
     std::vector<uint8_t> pixels(static_cast<size_t>(width) * height);
-    for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) {
+    if (argc == 8) {
+        // A full request is not equivalent to SampleInt repeated: each rectangle
+        // resets and advances the procedural dithering sequence differently.
+        auto draw = reinterpret_cast<GetDraw>(base + 0x126c624)(manager, mask);
+        if (!draw) return 1;
+        auto *mutex = reinterpret_cast<std::shared_mutex *>(static_cast<uint8_t *>(draw.get()) + 0x28);
+        std::shared_lock<std::shared_mutex> lock(*mutex);
+        using GetRect = void (*)(const void *, const int *, void *, uint32_t);
+        int rectangle[4] = {0, static_cast<int>(width), 0, static_cast<int>(height)};
+        reinterpret_cast<GetRect>(base + 0x124b888)(draw.get(), rectangle, pixels.data(), static_cast<uint32_t>(width));
+    } else for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) {
         int sample = -1;
         REQUIRE(IC_MaskSampleInt(mask, x, y, &sample));
         if (sample < 0 || sample > 255) return 1;
@@ -138,8 +150,8 @@ int main(int argc, char **argv) {
     }
     REQUIRE(IC_MaskFree(mask));
     if (!write(argv[6], archive.data(), archive.size()) || !write(argv[7], pixels.data(), pixels.size())) return 1;
-    printf("parametric=%s width=%ld height=%ld bytes=%llu pixels=%zu\n", argv[2], width, height,
-           static_cast<unsigned long long>(size), pixels.size());
+    printf("parametric=%s width=%ld height=%ld bytes=%llu pixels=%zu request=%s\n", argv[2], width, height,
+           static_cast<unsigned long long>(size), pixels.size(), argc == 8 ? "full" : "samples");
     // Leave the library loaded until process exit; it owns global state/threads.
     return 0;
 }

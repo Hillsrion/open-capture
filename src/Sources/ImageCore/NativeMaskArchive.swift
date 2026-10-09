@@ -2,13 +2,13 @@ import Foundation
 
 /// Structural cloning for the native little-endian, version-3 XCon mask pack.
 /// Cloning preserves raster data, type-1 metadata and unknown chunks verbatim.
-/// raster(for:) independently decodes supported Gray8 drawing blocks.
+/// raster(for:) independently decodes Gray8 drawing and supported procedural masks.
 /// ImageCore IC_MaskSave64 0x11d8868 -> saveDrawBuf 0x126cdf8 -> writeDrawBufList
 /// 0x126df9c. SetUserBlock 0x1257000 binds type-0 Info / type-1 Name separately.
 /// Real IC_MaskSave64 empty/filled and 128x128 patterned goldens and repeated clones
 /// are reloaded by the optional original-engine oracle, including all pixels and UUIDs.
-/// TODO(original parity): gradients, face masks, native composite
-/// recompilation and visual validation. Existing buffers are not recomputed.
+/// TODO(original parity): face masks, native composite recompilation and visual
+/// validation. Structural cloning preserves procedural parameters verbatim.
 public struct NativeMaskArchive {
     public enum ArchiveError: Error, Equatable {
         case malformedContainer
@@ -112,7 +112,9 @@ public struct NativeMaskArchive {
         return data
     }
 
-    /// Decodes the stored drawing mask, not a recomputed composite/gradient/face effect.
+    /// Decodes drawing coverage or evaluates a supported procedural root over
+    /// one full-image rectangle. Native procedural dithering is request-dependent;
+    /// independently requested tiles/point samples need not have identical bytes.
     /// Native v3 MaskInfo header, parse_single_buffer Map (0x1274120), and
     /// parse_blk (0x1270960) share 64x64 Gray8 blocks across all roots.
     public func raster(for maskID: UUID, maximumPixels: Int = 64 * 1024 * 1024) throws -> Raster {
@@ -136,12 +138,46 @@ public struct NativeMaskArchive {
             throw ArchiveError.maskNotFound(maskID)
         }
         let mask = roots[index]
-        let accepted = ["UserInfo", "MaskType", "CompParam", "Map"]
-        guard try Self.uint32(mask.onlyChild("MaskType").payload) == 0,
-              mask.children.allSatisfy({ child in accepted.contains(where: child.isNamed) }) else {
-            // TODO(native parity): ConstantFill float, parametric gradients, clone/heal,
-            // ZoneBlk and compound masks need semantic decoding, not an empty fallback.
+        let type = try Self.uint32(mask.onlyChild("MaskType").payload)
+        let proceduralName: String?
+        switch type {
+        case 0: proceduralName = nil
+        case 1: proceduralName = "ConstantFill"
+        case 3: proceduralName = "LinearGradient"
+        case 4: proceduralName = "RadialGradient"
+        default: throw RasterError.unsupportedRaster
+        }
+        let accepted = ["UserInfo", "MaskType", "CompParam", "RandSeed", proceduralName ?? "Map"]
+        guard mask.children.allSatisfy({ child in accepted.contains(where: child.isNamed) }) else {
+            // TODO(native parity): clone/heal, ZoneBlk, face/luma and compound
+            // semantics must not be ignored or replaced with empty coverage.
             throw RasterError.unsupportedRaster
+        }
+        let seeds = mask.children.filter { $0.isNamed("RandSeed") }
+        guard seeds.count <= 1 else { throw RasterError.malformedRaster }
+        var randomSeed: UInt32 = 0
+        if let seed = seeds.first {
+            // parse_single_buffer 0x127434c...4388: UInt16 version, then
+            // reserved UInt16 and UInt32 seed. Unknown versions fail closed.
+            let bytes = Array(seed.payload)
+            guard bytes.count == 8 else { throw RasterError.malformedRaster }
+            guard bytes[0] == 1, bytes[1] == 0 else { throw RasterError.unsupportedRaster }
+            randomSeed = try Self.uint32(Data(bytes[4..<8]))
+        }
+        if let name = proceduralName {
+            let parameters = try mask.onlyChild(name).payload
+            let pixels: [UInt8]
+            switch type {
+            case 1:
+                pixels = try NativeParametricMaskRasterizer.constant(parameters: parameters, width: width, height: height)
+            case 3:
+                pixels = try NativeParametricMaskRasterizer.linear(parameters: parameters, width: width, height: height,
+                                                                 randomSeed: randomSeed)
+            default:
+                pixels = try NativeParametricMaskRasterizer.radial(parameters: parameters, width: width, height: height,
+                                                                 randomSeed: randomSeed)
+            }
+            return Raster(width: width, height: height, pixels: pixels)
         }
         let maps = mask.children.filter { $0.isNamed("Map") }
         guard maps.count <= 1 else { throw RasterError.malformedRaster }
