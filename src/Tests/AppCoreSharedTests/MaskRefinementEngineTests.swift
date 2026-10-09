@@ -28,11 +28,12 @@ final class MaskRefinementEngineTests: XCTestCase {
 
     func testRGBRefineQuantizesLikeFeatherAndSupportsFullNativeRadiusRange() {
         let mask: [Float] = [-1, 0.1234, 2]
-        // Invalid geometry is tested separately; constant coverage isolates
-        // quantization without deriving expectations from the implementation.
+        // Genuine sparse oracle: a 1x1 document's reflected halo reaches zero;
+        // constant coverage does not bypass Refine as it does in static Run.
+        // Gray8 inputs 0/31/255 become 0/3/28 at radius .5, all zero at >=100.
         for value: Float in mask {
-            let expected: Float = value < 0 ? 0 : value > 1 ? 1 : Float(31) / 255
             for radius: Float in [0.5, 100, 100.5, 150, 300] {
+                let expected: Float = radius >= 100 || value < 0 ? 0 : value > 1 ? Float(28) / 255 : Float(3) / 255
                 XCTAssertEqual(COMaskRefinementEngine.refine(mask: [value], width: 1, height: 1,
                                                             amount: radius, guideRGB16: [8192, 8192, 8192]),
                                [expected])

@@ -41,7 +41,7 @@ public enum COMaskRefinementEngine {
             // Match Feather's persisted Gray8 quantization, not the legacy blur.
             let raster = NativeMaskArchive.Raster(width: width, height: height,
                                                   pixels: mask.map { UInt8((clamp($0) * 255).rounded()) })
-            guard let result = try? NativeDrawingMaskRefine.refine(raster, guideRGB16: guideRGB16,
+            guard let result = try? NativeDrawingMaskRefine.refineDrawing(raster, guideRGB16: guideRGB16,
                                                                   radius: amount) else { return mask }
             return result.pixels.map { Float($0) / 255 }
         }

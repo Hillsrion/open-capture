@@ -31,7 +31,7 @@ final class MaskRefinementSession {
             let guide = try guideRGB16 ?? guideSource!.load().rgb16
             let raster = NativeMaskArchive.Raster(width: width, height: height,
                 pixels: mask.map { UInt8((min(1, max(0, $0)) * 255).rounded()) })
-            let result = try NativeDrawingMaskRefine.refine(raster, guideRGB16: guide, radius: Float(amount))
+            let result = try NativeDrawingMaskRefine.refineDrawing(raster, guideRGB16: guide, radius: Float(amount))
             return result.pixels.map { Float($0) / 255 }
         }
 

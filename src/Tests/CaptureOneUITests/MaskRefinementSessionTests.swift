@@ -193,8 +193,19 @@ final class MaskRefinementSessionTests: XCTestCase {
     }
 
     func testNativeRGBRefineGoldenSurvivesPreviewApplyUndoRedoAndDatabaseReopen() throws {
+        try exerciseNativeRGBRefine(radius: 1, pixels: rgbRefineGolden())
+    }
+
+    func testNativeSparseDownsampledRGBGoldenSurvivesPreviewApplyUndoRedoAndReopen() throws {
+        // CDrawBuf sparse output differs from static Run at radius 8. This
+        // freezes original pixels and proves the document selects that path.
+        let pixels = try XCTUnwrap(Data(base64Encoded:
+            "GhobHBwcGxoZGhscHB0cHBsaGxwdHR0dHBwbHBwdHh4eHRwbHB0dHh4eHRwbHBwdHh4eHRwbGxwcHR0dHBsbGhscHBwcGxsaGRobGxsbGxoZ"))
+        try exerciseNativeRGBRefine(radius: 8, pixels: pixels)
+    }
+
+    private func exerciseNativeRGBRefine(radius: Double, pixels: Data) throws {
         try installRGBRefineSource()
-        let pixels = try rgbRefineGolden()
         let expected = pixels.map { Float($0) / 255 }
         let source = try XCTUnwrap(original)
         let sourcePixels = source.map { UInt8(($0 * 255).rounded()) }
@@ -202,9 +213,10 @@ final class MaskRefinementSessionTests: XCTestCase {
         let originalBytes = try Data(contentsOf: file)
         let rgb = [UInt16](repeating: 8192, count: 81 * 3)
         let session = try makeSession()
-        let preview = try request(session, mode: .refine, amount: 1, guideRGB16: rgb)
+        let preview = try request(session, mode: .refine, amount: radius, guideRGB16: rgb)
         let processedPreview = preview.process()
         XCTAssertEqual(processedPreview, expected)
+        XCTAssertEqual(try preview.processChecked(), expected)
         XCTAssertTrue(session.showPreview(processedPreview, for: preview))
         XCTAssertEqual(layer.renderingMask, expected)
         XCTAssertEqual(layer.mask, source)
@@ -212,7 +224,7 @@ final class MaskRefinementSessionTests: XCTestCase {
         try assertPublishedMask(sourcePixels, maskUUID: originalID)
         XCTAssertFalse(COUndoRedoManager.shared.canUndo)
 
-        let apply = try request(session, mode: .refine, amount: 1, applying: true, guideRGB16: rgb)
+        let apply = try request(session, mode: .refine, amount: radius, applying: true, guideRGB16: rgb)
         XCTAssertEqual(apply.mask, source) // Apply starts from the original, not preview.
         XCTAssertEqual(apply.process(), expected)
         XCTAssertEqual(session.apply(apply.process(), for: apply), true)
@@ -240,7 +252,7 @@ final class MaskRefinementSessionTests: XCTestCase {
         let reopenedVariant = try XCTUnwrap(try images().first?.primaryVariant)
         let reopenedLayer = try XCTUnwrap(reopenedVariant.layers.last)
         let reopenedSession = try XCTUnwrap(MaskRefinementSession(variant: reopenedVariant, layer: reopenedLayer))
-        let reopenedRequest = try request(reopenedSession, mode: .refine, amount: 1, guideRGB16: rgb)
+        let reopenedRequest = try request(reopenedSession, mode: .refine, amount: radius, guideRGB16: rgb)
         XCTAssertEqual(reopenedRequest.mask, expected)
         reopenedSession.cancel()
         XCTAssertEqual(try Data(contentsOf: file), appliedBytes)
@@ -556,7 +568,7 @@ final class MaskRefinementSessionTests: XCTestCase {
         XCTAssertEqual(rendered.height, 9)
         XCTAssertEqual(rendered.rgb16.count, 81 * 3)
         XCTAssertGreaterThan(Set(rendered.rgb16).count, 3)
-        let expectedPixels = try NativeDrawingMaskRefine.refine(
+        let expectedPixels = try NativeDrawingMaskRefine.refineDrawing(
             NativeMaskArchive.Raster(width: 9, height: 9, pixels: sourcePixels),
             guideRGB16: rendered.rgb16, radius: 1
         ).pixels
