@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <atomic>
 
 #if !defined(__aarch64__) && !defined(__arm64__)
 #error "Requires the inspected arm64 ImageCore ABI"
@@ -16,6 +17,14 @@
 
 struct alignas(16) Buffer { uint8_t storage[0xb8]; };
 struct Parameters { float radius, epsilon; };
+// CDrawBuf is 0x230 bytes: manager make_shared allocates 0x248 including
+// its 0x18-byte control block (0x126c6fc...0x126c728). Never fake its mutexes.
+struct alignas(16) DrawBuffer { uint8_t storage[0x230]; };
+using DrawConstruct = void (*)(DrawBuffer *, int, int, int, std::atomic<int> &);
+using DrawDestruct = void (*)(DrawBuffer *);
+using MaskFromImage = int (*)(DrawBuffer *, const Buffer *, bool);
+using DrawRefine = int (*)(DrawBuffer *, const Buffer *, const DrawBuffer *, const Parameters *, const void *, bool);
+using DrawSample = int (*)(const DrawBuffer *, int, int, int *);
 using Init = int (*)();
 using Construct = void (*)(Buffer *);
 using Destruct = void (*)(Buffer *);
@@ -49,6 +58,39 @@ static bool read(const char *path, std::vector<uint8_t> &bytes) {
     bool ok = fread(bytes.data(), 1, bytes.size(), file) == bytes.size() && fgetc(file) == EOF && !ferror(file);
     fclose(file);
     return ok;
+}
+
+static int sparseRaster(uintptr_t base, const Buffer *rgb, const Buffer *mask,
+                        std::vector<uint8_t> &output, const std::vector<uint8_t> &source,
+                        int width, int height, const Parameters *parameters) {
+    auto construct = reinterpret_cast<DrawConstruct>(base + 0x1249490);
+    auto destruct = reinterpret_cast<DrawDestruct>(base + 0x1249158);
+    auto fromImage = reinterpret_cast<MaskFromImage>(base + 0x1252928);
+    auto refine = reinterpret_cast<DrawRefine>(base + 0x125a7cc);
+    auto sample = reinterpret_cast<DrawSample>(base + 0x1259e1c);
+    std::atomic<int> cacheCounter{0};
+    DrawBuffer input{}, result{};
+    construct(&input, width, height, 12, cacheCounter);
+    construct(&result, width, height, 12, cacheCounter);
+    int error = 1;
+    try {
+        error = fromImage(&input, mask, true);
+        // x4 settings is unused by this inspected method; no RAW/session state
+        // is needed. True is IC_MaskRefine's sqrt-guide option, as in raster Run.
+        if (!error) error = refine(&result, rgb, &input, parameters, nullptr, true);
+        for (int y = 0; !error && y < height; ++y) {
+            for (int x = 0; !error && x < width; ++x) {
+                int before = -1, after = -1;
+                error = sample(&input, x, y, &before);
+                if (!error) error = sample(&result, x, y, &after);
+                if (!error && (before != source[y * width + x] || after < 0 || after > 255)) error = 1;
+                if (!error) output[y * width + x] = static_cast<uint8_t>(after);
+            }
+        }
+    } catch (...) { fprintf(stderr, "Original sparse Refine threw an exception\n"); error = 1; }
+    destruct(&result);
+    destruct(&input);
+    return error;
 }
 
 static int coefficients(char **argv, uintptr_t base, Construct construct, Destruct destruct, Reference reference) {
@@ -157,12 +199,15 @@ static int box(int argc, char **argv, uintptr_t base, Construct construct, Destr
 }
 
 int main(int argc, char **argv) {
+    bool sparse = argc == 9 && strcmp(argv[2], "sparse") == 0;
+    int shift = sparse ? 1 : 0;
     bool fitting = argc == 6 && (strcmp(argv[2], "coefficients") == 0 || strcmp(argv[2], "coefficients-simd") == 0);
     bool boxing = (argc == 8 || argc == 10 || argc == 12) && strcmp(argv[2], "box") == 0;
-    if (argc != 8 && !fitting && !boxing) {
+    if (argc != 8 && !fitting && !boxing && !sparse) {
         fprintf(stderr, "Usage: %s ImageCore guide.rgb16le input.gray output.gray width height radius\n", argv[0]);
         fprintf(stderr, "   or: %s ImageCore coefficients[-simd] moments.float32le output.float32le count\n", argv[0]);
         fprintf(stderr, "   or: %s ImageCore box padded.float32le output.float32le width height radius [stride offset [lowerShift upperShift]]\n", argv[0]);
+        fprintf(stderr, "   or: %s ImageCore sparse guide.rgb16le input.gray output.gray width height radius\n", argv[0]);
         return 2;
     }
     char *end;
@@ -170,12 +215,12 @@ int main(int argc, char **argv) {
     float radius = 0;
     if (!fitting && !boxing) {
         errno = 0;
-        width = strtol(argv[5], &end, 10);
-        if (errno || *end || end == argv[5] || width < 1 || width > 2048) return 2;
-        height = strtol(argv[6], &end, 10);
-        if (errno || *end || end == argv[6] || height < 1 || height > 2048) return 2;
-        radius = strtof(argv[7], &end);
-        if (errno || *end || end == argv[7] || !std::isfinite(radius) || radius < 0 || radius > 300) return 2;
+        width = strtol(argv[5 + shift], &end, 10);
+        if (errno || *end || end == argv[5 + shift] || width < 1 || width > 2048) return 2;
+        height = strtol(argv[6 + shift], &end, 10);
+        if (errno || *end || end == argv[6 + shift] || height < 1 || height > 2048) return 2;
+        radius = strtof(argv[7 + shift], &end);
+        if (errno || *end || end == argv[7 + shift] || !std::isfinite(radius) || radius < 0 || radius > 300) return 2;
     }
     void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!library) { fprintf(stderr, "%s\n", dlerror()); return 2; }
@@ -195,7 +240,7 @@ int main(int argc, char **argv) {
     if (boxing) return box(argc, argv, base, construct, destruct, reference);
     size_t count = static_cast<size_t>(width) * height;
     std::vector<uint8_t> guide(count * 6), source(count), output(count, 0);
-    if (!read(argv[2], guide) || !read(argv[3], source)) return 2;
+    if (!read(argv[2 + shift], guide) || !read(argv[3 + shift], source)) return 2;
     const auto originalGuide = guide, originalSource = source;
     Buffer rgb{}, mask{}, result{};
     construct(&rgb); construct(&mask); construct(&result);
@@ -208,11 +253,13 @@ int main(int argc, char **argv) {
         // true applies trunc(sqrt(Float(channel) * 65535)) before regression
         // (0x129377c..0x1293788 sets Float bits 0x477fff00; 0x1293b48..0x1293bac).
         Parameters parameters{radius, 32};
-        int error = run(&rgb, &mask, &result, &parameters, true);
+        int error = sparse ? sparseRaster(base, &rgb, &mask, output, source,
+                                          static_cast<int>(width), static_cast<int>(height), &parameters)
+                           : run(&rgb, &mask, &result, &parameters, true);
         if (error || guide != originalGuide || source != originalSource) {
             fprintf(stderr, "Refine failed or changed input: %d\n", error);
         } else {
-            FILE *file = fopen(argv[4], "wbx");
+            FILE *file = fopen(argv[4 + shift], "wbx");
             if (file) {
                 bool written = fwrite(output.data(), 1, output.size(), file) == output.size();
                 if (fclose(file)) written = false;
@@ -221,6 +268,7 @@ int main(int argc, char **argv) {
         }
     } catch (...) { fprintf(stderr, "Original raster Refine threw an exception\n"); }
     destruct(&result); destruct(&mask); destruct(&rgb);
-    if (!status) printf("refine-raster radius=%g width=%ld height=%ld pixels=%zu inputs=unchanged\n", radius, width, height, count);
+    if (!status) printf("refine-%s radius=%g width=%ld height=%ld pixels=%zu inputs=unchanged\n",
+                        sparse ? "sparse" : "raster", radius, width, height, count);
     return status;
 }
