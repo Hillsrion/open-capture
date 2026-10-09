@@ -1,4 +1,5 @@
 import SwiftUI
+import Foundation
 import AppCoreShared
 import ImageCore
 import DataCore
@@ -19,8 +20,14 @@ public struct SpotItem: Identifiable, Codable {
     }
 }
 
+private final class GradientMaskPreviewJob: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+    func cancel() { lock.lock(); cancelled = true; lock.unlock() }
+}
+
 extension Notification.Name {
-    static let COVariantProcessSettingsDidChange = Notification.Name("COVariantProcessSettingsDidChange")
 }
 
 // Composition State (UI-204)
@@ -43,6 +50,11 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     
     @Published public var currentVariant: VariantBase? {
         didSet {
+            if oldValue !== currentVariant {
+                cancelGradientPreview()
+                currentLinearGradient = nil
+                currentRadialGradient = nil
+            }
             BrushSettingsManager.shared.activeVariant = currentVariant
             if let currentVariant {
                 COUndoRedoManager.shared.prepareHistory(for: currentVariant)
@@ -281,6 +293,10 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     @Published public var maskOverlayVersion: Int = 0
     @Published public var currentLinearGradient: LinearGradientMask? = nil
     @Published public var currentRadialGradient: RadialGradientMask? = nil
+    private let gradientPreviewQueue = DispatchQueue(label: "CaptureOne.GradientMaskPreview", qos: .userInitiated)
+    private let gradientPreviewOwner = UUID()
+    private var gradientPreviewJob: GradientMaskPreviewJob?
+    private weak var gradientPreviewLayer: LayerBase?
     
     // Luma Range State (UI-204)
     @Published public var lumaRangeRadius: Double = 5.0
@@ -1788,23 +1804,95 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     }
 
     public func commitLinearGradient(_ gradient: LinearGradientMask) {
-        guard let variant = currentVariant, let activeLayer = variant.activeLayer else { return }
-        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Linear Gradient Mask") {
-            activeLayer.linearGradient = gradient
-            activeLayer.objectWillChange.send()
-            variant.isModified = true
-            self.commitChanges(to: variant)
+        cancelGradientPreview()
+        defer { currentLinearGradient = nil; currentRadialGradient = nil }
+        guard let variant = currentVariant else { return }
+        do {
+            if try GradientMaskEditor.applyLinear(gradient, to: variant) { notifyMaskUpdated() }
+        } catch {
+            reportGradientFailure(error, variant: variant)
         }
     }
 
     public func commitRadialGradient(_ gradient: RadialGradientMask) {
-        guard let variant = currentVariant, let activeLayer = variant.activeLayer else { return }
-        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Radial Gradient Mask") {
-            activeLayer.radialGradient = gradient
-            activeLayer.objectWillChange.send()
-            variant.isModified = true
-            self.commitChanges(to: variant)
+        cancelGradientPreview()
+        defer { currentLinearGradient = nil; currentRadialGradient = nil }
+        guard let variant = currentVariant else { return }
+        do {
+            if try GradientMaskEditor.applyRadial(gradient, to: variant) { notifyMaskUpdated() }
+        } catch {
+            reportGradientFailure(error, variant: variant)
         }
+    }
+
+    public func previewLinearGradient(_ gradient: LinearGradientMask) {
+        previewGradient { layer, size in
+            try GradientMaskGeometry.parameters(linear: gradient, dimensions: size, previous: layer.nativeProceduralParameters)
+        }
+    }
+
+    public func previewRadialGradient(_ gradient: RadialGradientMask) {
+        previewGradient { layer, size in
+            try GradientMaskGeometry.parameters(radial: gradient, dimensions: size, previous: layer.nativeProceduralParameters)
+        }
+    }
+
+    public func cancelGradientPreview() {
+        gradientPreviewJob?.cancel()
+        gradientPreviewJob = nil
+        gradientPreviewLayer?.clearMaskPreview(owner: gradientPreviewOwner)
+        gradientPreviewLayer = nil
+        notifyMaskUpdated()
+    }
+
+    private func previewGradient(_ make: (LayerBase, GradientMaskGeometry.Dimensions) throws -> NativeMaskArchive.ProceduralParameters) {
+        guard let variant = currentVariant, variant.isAlive, !variant.isReadOnly,
+              let layer = variant.activeLayer, layer.type == .adjustment else {
+            cancelGradientPreview()
+            return
+        }
+        if let previous = gradientPreviewLayer, previous !== layer { cancelGradientPreview() }
+        do {
+            let size = try GradientMaskGeometry.dimensions(layer: layer, image: variant.image)
+            let parameters = try make(layer, size)
+            gradientPreviewJob?.cancel()
+            let job = GradientMaskPreviewJob()
+            gradientPreviewJob = job
+            gradientPreviewLayer = layer
+            // Coalesce queued requests; a running full-resolution CPU raster is
+            // discarded on cancellation, never published into another layer.
+            // TODO(native performance parity): GPU/cooperative in-kernel cancellation.
+            gradientPreviewQueue.async { [weak self, weak variant, weak layer] in
+                guard !job.isCancelled else { return }
+                let result = Result { try parameters.raster(width: size.width, height: size.height) }
+                guard !job.isCancelled else { return }
+                DispatchQueue.main.async {
+                    guard let self, let variant, let layer, !job.isCancelled,
+                          self.gradientPreviewJob === job, self.currentVariant === variant,
+                          variant.activeLayer === layer, layer.type == .adjustment,
+                          !variant.isReadOnly, variant.isAlive else { return }
+                    switch result {
+                    case .success(let raster):
+                        if layer.setMaskPreview(raster.pixels.map { Float($0) / 255 }, width: raster.width,
+                                                height: raster.height, owner: self.gradientPreviewOwner) {
+                            self.notifyMaskUpdated()
+                            NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
+                        }
+                    case .failure(let error):
+                        self.cancelGradientPreview()
+                        self.reportGradientFailure(error, variant: variant)
+                    }
+                }
+            }
+        } catch {
+            cancelGradientPreview()
+            reportGradientFailure(error, variant: variant)
+        }
+    }
+
+    private func reportGradientFailure(_ error: Error, variant: VariantBase) {
+        NotificationCenter.default.post(name: .COLayerPersistenceDidFail, object: variant,
+                                        userInfo: ["message": error.localizedDescription])
     }
 
     // MARK: - Hardware Controllers (INT-005)

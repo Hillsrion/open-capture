@@ -54,8 +54,10 @@ public enum DatabaseImageLoader {
                     }
                 }
                 do {
-                    let raster = try maskArchive!.get().raster(for: id)
+                    let archive = try maskArchive!.get()
+                    let raster = try archive.raster(for: id)
                     layer.setMask(raster.pixels.map { Float($0) / 255 }, width: raster.width, height: raster.height)
+                    try GradientMaskGeometry.hydrate(layer, parameters: archive.proceduralParameters(for: id))
                 } catch {
                     // Preserve SQL controls/visibility/UUID and keep the Browser usable.
                     // RawImageEngine skips missing masks; never substitute a filled mask.

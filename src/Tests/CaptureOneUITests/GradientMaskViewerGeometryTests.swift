@@ -1,0 +1,292 @@
+import XCTest
+import CoreGraphics
+import AppCoreShared
+import ImageCore
+@testable import CaptureOneUI
+
+final class GradientMaskViewerGeometryTests: XCTestCase {
+    private let sourceSize = CGSize(width: 6000, height: 4000)
+    private let viewerSize = CGSize(width: 1100, height: 760)
+
+    private func geometry(mapping: ICGeometryMapping? = nil, zoom: Double = 1,
+                          viewport: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)) throws -> GradientMaskViewerGeometry {
+        try XCTUnwrap(GradientMaskViewerGeometry(mapping: mapping ?? ICGeometryMapping(sourceSize: sourceSize),
+                                                 viewerSize: viewerSize, zoomLevel: zoom, viewportRect: viewport))
+    }
+
+    private func assertPoint(_ actual: CGPoint, _ expected: CGPoint, accuracy: CGFloat = 0.000001,
+                             file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(actual.x, expected.x, accuracy: accuracy, file: file, line: line)
+        XCTAssertEqual(actual.y, expected.y, accuracy: accuracy, file: file, line: line)
+    }
+
+    func testFitMarginsAreNotSourceHits() throws {
+        let g = try geometry()
+        XCTAssertGreaterThan(g.displayRect.minY, 0)
+        XCTAssertNil(g.sourcePoint(CGPoint(x: 550, y: 2), requireImageHit: true))
+        assertPoint(try XCTUnwrap(g.viewerPoint(.zero)), g.displayRect.origin)
+        assertPoint(try XCTUnwrap(g.sourcePoint(CGPoint(x: 550, y: 380), requireImageHit: true)),
+                    CGPoint(x: 0.5, y: 0.5))
+    }
+
+    func testBijectionAndImageCoreAgreementWithCropKeystoneRotationFlipsAndZoom() throws {
+        for rotation in [0.0, 37.0, 90.0] {
+            for flipX in [false, true] {
+                for flipY in [false, true] {
+                    for keystone in [false, true] {
+                        let mapping = ICGeometryMapping(sourceSize: sourceSize, rotationDegrees: rotation,
+                            cropRect: CGRect(x: 0.12, y: 0.16, width: 0.62, height: 0.65),
+                            flipHorizontal: flipX, flipVertical: flipY,
+                            keystoneTiltX: keystone ? 13 : 0, keystoneTiltY: keystone ? -17 : 0,
+                            keystoneAmount: 73, keystoneAspect: keystone ? 12 : 0,
+                            keystoneSkew: keystone ? 7 : 0, keystoneFocalLength: 42)
+                        for zoom in [0.5, 1.0, 2.4] {
+                            let viewport = CGRect(x: 0.17, y: 0.23, width: 0.4, height: 0.3)
+                            let g = try geometry(mapping: mapping, zoom: zoom, viewport: viewport)
+                            var compared = 0
+                            for y in 1..<5 {
+                                for x in 1..<5 {
+                                    let output = CGPoint(x: CGFloat(x) / 5, y: CGFloat(y) / 5)
+                                    guard let source = mapping.sourceNormalizedPoint(fromOutputNormalizedPoint: output) else { continue }
+                                    assertPoint(try XCTUnwrap(mapping.unclippedSourceNormalizedPoint(fromOutputNormalizedPoint: output)), source)
+                                    assertPoint(try XCTUnwrap(mapping.unclippedOutputNormalizedPoint(fromSourceNormalizedPoint: source)), output)
+                                    assertPoint(try XCTUnwrap(mapping.outputNormalizedPoint(fromSourceNormalizedPoint: source)), output)
+                                    let base = CGPoint(x: g.displayRect.minX + output.x * g.displayRect.width,
+                                                       y: g.displayRect.minY + output.y * g.displayRect.height)
+                                    let expected = CGPoint(x: viewerSize.width / 2 + (base.x - viewerSize.width / 2) * zoom + g.offset.x,
+                                                           y: viewerSize.height / 2 + (base.y - viewerSize.height / 2) * zoom + g.offset.y)
+                                    let viewer = try XCTUnwrap(g.viewerPoint(source))
+                                    assertPoint(viewer, expected, accuracy: 0.00001)
+                                    assertPoint(try XCTUnwrap(g.sourcePoint(viewer)), source)
+                                    assertPoint(try XCTUnwrap(g.sourcePoint(viewer, requireImageHit: true)), source)
+                                    compared += 1
+                                }
+                            }
+                            XCTAssertGreaterThan(compared, 3)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testUnclippedStoredPointsAndCroppedHandlesAreNotClamped() throws {
+        let mapping = ICGeometryMapping(sourceSize: sourceSize, rotationDegrees: 19,
+            cropRect: CGRect(x: 0.2, y: 0.2, width: 0.6, height: 0.6), flipHorizontal: true,
+            keystoneTiltX: 11, keystoneTiltY: -8)
+        let g = try geometry(mapping: mapping, zoom: 1.8)
+        for source in [CGPoint(x: -0.2, y: 0.4), CGPoint(x: 1.2, y: 0.7), CGPoint(x: 0.05, y: 0.05)] {
+            XCTAssertNil(mapping.outputNormalizedPoint(fromSourceNormalizedPoint: source))
+            let output = try XCTUnwrap(mapping.unclippedOutputNormalizedPoint(fromSourceNormalizedPoint: source))
+            assertPoint(try XCTUnwrap(mapping.unclippedSourceNormalizedPoint(fromOutputNormalizedPoint: output)), source)
+            let viewer = try XCTUnwrap(g.viewerPoint(source))
+            assertPoint(try XCTUnwrap(g.sourcePoint(viewer)), source)
+            XCTAssertNil(g.sourcePoint(viewer, requireImageHit: true))
+        }
+    }
+
+    func testRotationWedgesRejectNewDrawing() throws {
+        let mapping = ICGeometryMapping(sourceSize: sourceSize, rotationDegrees: 45)
+        let g = try geometry(mapping: mapping)
+        let viewer = CGPoint(x: g.displayRect.minX + 1, y: g.displayRect.minY + 1)
+        XCTAssertNil(g.sourcePoint(viewer, requireImageHit: true))
+        XCTAssertNotNil(g.sourcePoint(viewer))
+    }
+
+    func testInvalidViewerAndZeroZoomDoNotCreateGeometry() {
+        let mapping = ICGeometryMapping(sourceSize: sourceSize)
+        let viewport = CGRect(x: 0, y: 0, width: 1, height: 1)
+        XCTAssertNil(GradientMaskViewerGeometry(mapping: mapping, viewerSize: .zero, zoomLevel: 1, viewportRect: viewport))
+        XCTAssertNil(GradientMaskViewerGeometry(mapping: mapping, viewerSize: viewerSize, zoomLevel: 0, viewportRect: viewport))
+    }
+
+    func testTinyRotatedCropProjectsExactlyWithoutSampling() throws {
+        let mapping = ICGeometryMapping(sourceSize: sourceSize, rotationDegrees: 37,
+            cropRect: CGRect(x: 0.5, y: 0.5, width: 0.00000001, height: 0.00000001),
+            flipHorizontal: true, flipVertical: true, keystoneTiltX: 13, keystoneTiltY: -17,
+            keystoneAspect: 12, keystoneSkew: 7)
+        XCTAssertLessThanOrEqual(mapping.outputSize.width, 2)
+        XCTAssertLessThanOrEqual(mapping.outputSize.height, 2)
+        let g = try geometry(mapping: mapping, zoom: 2.4,
+                             viewport: CGRect(x: 0.17, y: 0.23, width: 0.4, height: 0.3))
+        for output in [CGPoint.zero, CGPoint(x: 0.25, y: 0.75), CGPoint(x: 1, y: 1)] {
+            let source = try XCTUnwrap(mapping.unclippedSourceNormalizedPoint(fromOutputNormalizedPoint: output))
+            assertPoint(try XCTUnwrap(mapping.sourceNormalizedPoint(fromOutputNormalizedPoint: output)), source)
+            assertPoint(try XCTUnwrap(mapping.unclippedOutputNormalizedPoint(fromSourceNormalizedPoint: source)), output)
+            let base = CGPoint(x: g.displayRect.minX + output.x * g.displayRect.width,
+                               y: g.displayRect.minY + output.y * g.displayRect.height)
+            let expected = CGPoint(x: viewerSize.width / 2 + (base.x - viewerSize.width / 2) * g.zoom + g.offset.x,
+                                   y: viewerSize.height / 2 + (base.y - viewerSize.height / 2) * g.zoom + g.offset.y)
+            let viewer = try XCTUnwrap(g.viewerPoint(source))
+            assertPoint(viewer, expected, accuracy: 0.00001)
+            assertPoint(try XCTUnwrap(g.sourcePoint(viewer)), source)
+        }
+        let linear = LinearGradientMask(start: CGPoint(x: -0.2, y: 0.4), end: CGPoint(x: 1.2, y: 0.6))
+        let handle = try XCTUnwrap(g.viewerPoint(linear.start))
+        assertPoint(try XCTUnwrap(g.sourcePoint(handle)), linear.start)
+        XCTAssertEqual(g.linearHandle(at: handle, gradient: linear), .start)
+        XCTAssertNil(g.sourcePoint(handle, requireImageHit: true))
+    }
+
+    func testTinyCropEntirelyInEmptyRotationWedgeStillHasProjection() throws {
+        let mapping = ICGeometryMapping(sourceSize: sourceSize, rotationDegrees: 45,
+            cropRect: CGRect(x: 0, y: 0, width: 0.00000001, height: 0.00000001))
+        let g = try geometry(mapping: mapping, zoom: 1.8)
+        let output = CGPoint(x: 0.5, y: 0.5)
+        XCTAssertNil(mapping.sourceNormalizedPoint(fromOutputNormalizedPoint: output))
+        let source = try XCTUnwrap(mapping.unclippedSourceNormalizedPoint(fromOutputNormalizedPoint: output))
+        XCTAssertTrue(source.x < 0 || source.x > 1 || source.y < 0 || source.y > 1)
+        assertPoint(try XCTUnwrap(mapping.unclippedOutputNormalizedPoint(fromSourceNormalizedPoint: source)), output)
+        let viewer = try XCTUnwrap(g.viewerPoint(source))
+        assertPoint(try XCTUnwrap(g.sourcePoint(viewer)), source)
+        XCTAssertNil(g.sourcePoint(viewer, requireImageHit: true))
+        XCTAssertNotNil(g.viewerPoint(CGPoint(x: 0.5, y: 0.5)))
+    }
+
+    func testUnclippedAPIsRejectNonfiniteAndOverflowCoordinates() throws {
+        let mapping = ICGeometryMapping(sourceSize: sourceSize, rotationDegrees: 19, keystoneTiltY: 14)
+        let g = try geometry(mapping: mapping)
+        let invalid: [CGPoint] = [CGPoint(x: CGFloat.nan, y: 0.5), CGPoint(x: 0.5, y: CGFloat.nan),
+            CGPoint(x: CGFloat.infinity, y: 0.5), CGPoint(x: 0.5, y: -CGFloat.infinity),
+            CGPoint(x: CGFloat.greatestFiniteMagnitude, y: CGFloat.greatestFiniteMagnitude)]
+        for point in invalid {
+            XCTAssertNil(mapping.unclippedOutputNormalizedPoint(fromSourceNormalizedPoint: point))
+            XCTAssertNil(mapping.unclippedSourceNormalizedPoint(fromOutputNormalizedPoint: point))
+            XCTAssertNil(g.viewerPoint(point))
+            XCTAssertNil(g.sourcePoint(point))
+        }
+    }
+
+    func testUnclippedAPIsRejectProjectiveHorizonsWithoutIdentityFallback() throws {
+        let mapping = ICGeometryMapping(sourceSize: sourceSize, keystoneTiltY: 45)
+        // With only Y tilt, depth = -sin(tilt) * (x - 0.5) * source aspect.
+        // The forward horizon is where focal + depth = 0.
+        let focal: CGFloat = 35.0 / 24
+        let horizonX = 0.5 + focal / (sin(CGFloat.pi / 4) * sourceSize.width / sourceSize.height)
+        XCTAssertNil(mapping.unclippedOutputNormalizedPoint(fromSourceNormalizedPoint: CGPoint(x: horizonX, y: 0.5)))
+        XCTAssertNil(mapping.unclippedOutputNormalizedPoint(fromSourceNormalizedPoint: CGPoint(x: horizonX + 0.0000000001, y: 0.5)))
+        // A finite forward image of a very distant source lies near the inverse horizon.
+        let vanishing = try XCTUnwrap(mapping.unclippedOutputNormalizedPoint(fromSourceNormalizedPoint: CGPoint(x: 1e12, y: 0.5)))
+        XCTAssertNil(mapping.unclippedSourceNormalizedPoint(fromOutputNormalizedPoint: vanishing))
+        for x in [horizonX - 0.01, horizonX + 0.01] {
+            let source = CGPoint(x: x, y: 0.5)
+            let output = try XCTUnwrap(mapping.unclippedOutputNormalizedPoint(fromSourceNormalizedPoint: source))
+            assertPoint(try XCTUnwrap(mapping.unclippedSourceNormalizedPoint(fromOutputNormalizedPoint: output)), source)
+        }
+    }
+
+    func testClippedAPIsKeepSourceCropBoundsAndPixelEdgeTolerance() throws {
+        let identity = ICGeometryMapping(sourceSize: sourceSize)
+        // The existing output query accepts a millionth-pixel crop-edge tolerance,
+        // then clamps; the explicit projection returns the actual negative coordinate.
+        let nearEdge = CGPoint(x: -0.5e-6 / sourceSize.width, y: 0.5)
+        let source = try XCTUnwrap(identity.unclippedSourceNormalizedPoint(fromOutputNormalizedPoint: nearEdge))
+        XCTAssertLessThan(source.x, 0)
+        XCTAssertNil(identity.sourceNormalizedPoint(fromOutputNormalizedPoint: nearEdge))
+        XCTAssertNil(identity.outputNormalizedPoint(fromSourceNormalizedPoint: source))
+        let flipped = ICGeometryMapping(sourceSize: sourceSize, flipHorizontal: true)
+        let nearFlippedEdge = CGPoint(x: 0.5e-6 / sourceSize.width, y: 0.5)
+        assertPoint(try XCTUnwrap(flipped.outputNormalizedPoint(fromSourceNormalizedPoint: nearFlippedEdge)),
+                    CGPoint(x: 1 - nearFlippedEdge.x, y: 0.5))
+        let cropped = ICGeometryMapping(sourceSize: sourceSize,
+            cropRect: CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        XCTAssertNil(cropped.outputNormalizedPoint(fromSourceNormalizedPoint: CGPoint(x: 0.1, y: 0.5)))
+        let outside = try XCTUnwrap(cropped.unclippedOutputNormalizedPoint(fromSourceNormalizedPoint: CGPoint(x: 0.1, y: 0.5)))
+        XCTAssertLessThan(outside.x, 0)
+        let edge = CGPoint(x: 0.25 - 0.5e-6 / sourceSize.width, y: 0.5)
+        assertPoint(try XCTUnwrap(cropped.outputNormalizedPoint(fromSourceNormalizedPoint: edge)), CGPoint(x: 0, y: 0.5))
+        XCTAssertLessThan(try XCTUnwrap(cropped.unclippedOutputNormalizedPoint(fromSourceNormalizedPoint: edge)).x, 0)
+    }
+
+    func testLinearCreationKeepsNativeOrientationAndCenteredOption() throws {
+        let g = try geometry()
+        let anchor = CGPoint(x: 0.3, y: 0.4), end = CGPoint(x: 0.7, y: 0.6)
+        let regular = g.newLinear(from: anchor, to: end, centered: false, snap: false)
+        assertPoint(regular.start, anchor)
+        assertPoint(regular.end, end)
+        assertPoint(regular.middle, CGPoint(x: 0.5, y: 0.5))
+        let centered = g.newLinear(from: anchor, to: end, centered: true, snap: false)
+        assertPoint(centered.middle, anchor)
+        assertPoint(centered.start, CGPoint(x: -0.1, y: 0.2))
+        assertPoint(centered.end, end)
+    }
+
+    func testShiftUsesSourcePixelAspectNotNormalizedSquare() throws {
+        let g = try geometry()
+        let anchor = CGPoint(x: 0.2, y: 0.2)
+        let snapped = g.snapped(CGPoint(x: 0.4, y: 0.45), about: anchor)
+        let dx = (snapped.x - anchor.x) * sourceSize.width
+        let dy = (snapped.y - anchor.y) * sourceSize.height
+        XCTAssertEqual(dx, dy, accuracy: 0.000001)
+        let radial = g.newRadial(from: anchor, to: CGPoint(x: 0.4, y: 0.45), centered: false, circle: true)
+        XCTAssertEqual(radial.radius.width * sourceSize.width, radial.radius.height * sourceSize.height, accuracy: 0.000001)
+        assertPoint(radial.center, CGPoint(x: 0.3, y: 0.35))
+    }
+
+    func testLinearEditsAreDerivedFromCapturedGeometryAndKeepMiddleDefined() throws {
+        let g = try geometry()
+        let initial = LinearGradientMask(start: CGPoint(x: 0.2, y: 0.3), end: CGPoint(x: 0.6, y: 0.5))
+        let anchor = initial.start
+        _ = g.editLinear(initial, handle: .start, from: anchor, to: CGPoint(x: 0.1, y: 0.2), alternate: false, snap: false)
+        let edited = g.editLinear(initial, handle: .start, from: anchor, to: CGPoint(x: -0.1, y: 0.4), alternate: false, snap: false)
+        assertPoint(edited.start, CGPoint(x: -0.1, y: 0.4))
+        assertPoint(edited.end, CGPoint(x: 0.9, y: 0.4))
+        assertPoint(edited.middle, initial.middle)
+        let translated = g.editLinear(initial, handle: .middle, from: initial.middle,
+                                      to: CGPoint(x: 0.5, y: 0.6), alternate: true, snap: false)
+        assertPoint(translated.start, CGPoint(x: 0.3, y: 0.5))
+        assertPoint(translated.end, CGPoint(x: 0.7, y: 0.7))
+        assertPoint(translated.middle, CGPoint(x: 0.5, y: 0.6))
+        let asymmetric = g.editLinear(initial, handle: .end, from: initial.end,
+                                     to: CGPoint(x: 0.8, y: 0.8), alternate: true, snap: false)
+        assertPoint(asymmetric.start, initial.start)
+        assertPoint(asymmetric.middle, CGPoint(x: 0.5, y: 0.55))
+        XCTAssertTrue(asymmetric.isAsymmetrical)
+    }
+
+    func testRadialDiametersRotationAndCenteredOption() throws {
+        let g = try geometry()
+        let radial = g.newRadial(from: CGPoint(x: 0.4, y: 0.4), to: CGPoint(x: 0.6, y: 0.5), centered: true, circle: false)
+        assertPoint(radial.center, CGPoint(x: 0.4, y: 0.4))
+        XCTAssertEqual(radial.radius.width, 0.4, accuracy: 0.000001)
+        XCTAssertEqual(radial.radius.height, 0.2, accuracy: 0.000001)
+        var rotated = radial
+        rotated.rotation = 90
+        assertPoint(g.radialPoint(rotated, angle: 0), CGPoint(x: 0.4, y: 0.7))
+        XCTAssertEqual(g.radialCurve(rotated).count, 193)
+        let edited = g.editRadial(rotated, handle: .right, from: g.radialPoint(rotated, angle: 0),
+                                 to: CGPoint(x: 0.4, y: 0.8), snap: false)
+        XCTAssertEqual(edited.radius.width, 0.5333333333, accuracy: 0.000001)
+        XCTAssertEqual(edited.radius.height, radial.radius.height)
+    }
+
+    func testRadialCenterRotationAndFeatherEditingPreserveOtherParameters() throws {
+        let g = try geometry()
+        let initial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5), radius: CGSize(width: 0.4, height: 0.3), rotation: 0, feather: 0.25, isInverted: true)
+        let translated = g.editRadial(initial, handle: .center, from: initial.center, to: CGPoint(x: 1.2, y: -0.1), snap: false)
+        assertPoint(translated.center, CGPoint(x: 1.2, y: -0.1))
+        XCTAssertEqual(translated.radius, initial.radius)
+        XCTAssertEqual(translated.feather, initial.feather)
+        XCTAssertTrue(translated.isInverted)
+        let rotation = g.editRadial(initial, handle: .rotation, from: CGPoint(x: 0.5, y: 0.3),
+                                    to: CGPoint(x: 0.7, y: 0.5), snap: true)
+        XCTAssertEqual(rotation.rotation, 90, accuracy: 0.000001)
+        let feather = g.editRadial(initial, handle: .feather, from: g.radialPoint(initial, angle: 0, factor: 0.75),
+                                   to: g.radialPoint(initial, angle: 0, factor: 0.5), snap: false)
+        XCTAssertEqual(feather.feather, 0.5, accuracy: 0.000001)
+        XCTAssertEqual(feather.radius, initial.radius)
+        XCTAssertTrue(feather.isInverted)
+    }
+
+    func testHandleHitsUseProjectedViewerPointsIncludingOutsideImage() throws {
+        let mapping = ICGeometryMapping(sourceSize: sourceSize, rotationDegrees: 27,
+            cropRect: CGRect(x: 0.2, y: 0.1, width: 0.6, height: 0.7), flipVertical: true, keystoneTiltY: 14)
+        let g = try geometry(mapping: mapping, zoom: 1.7)
+        let linear = LinearGradientMask(start: CGPoint(x: -0.05, y: 0.4), end: CGPoint(x: 0.6, y: 0.6))
+        XCTAssertEqual(g.linearHandle(at: try XCTUnwrap(g.viewerPoint(linear.start)), gradient: linear), .start)
+        let radial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5), radius: CGSize(width: 0.5, height: 0.3), rotation: 32, feather: 0.3)
+        for (handle, source) in g.radialHandles(radial) {
+            XCTAssertEqual(g.radialHandle(at: try XCTUnwrap(g.viewerPoint(source)), gradient: radial), handle)
+        }
+    }
+}

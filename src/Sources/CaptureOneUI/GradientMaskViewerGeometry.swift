@@ -1,0 +1,211 @@
+import CoreGraphics
+import AppCoreShared
+import ImageCore
+
+/// Source-normalized geometry, with the same fit/zoom/pan convention as RepairArrowView.
+/// ImageCore owns exact source/output projection; this helper adds viewer fit/zoom/pan
+/// and pure editing operations without clipping stored geometry or off-image handles.
+struct GradientMaskViewerGeometry {
+    let mapping: ICGeometryMapping
+    let viewerSize: CGSize
+    let displayRect: CGRect
+    let zoom: CGFloat
+    let offset: CGPoint
+
+    init?(mapping: ICGeometryMapping, viewerSize: CGSize, zoomLevel: Double, viewportRect: CGRect) {
+        guard viewerSize.width.isFinite, viewerSize.height.isFinite,
+              viewerSize.width > 0, viewerSize.height > 0, zoomLevel.isFinite, zoomLevel > 0,
+              viewportRect.midX.isFinite, viewportRect.midY.isFinite else { return nil }
+        self.mapping = mapping
+        self.viewerSize = viewerSize
+        zoom = CGFloat(zoomLevel)
+        let scale = min(viewerSize.width / mapping.outputSize.width, viewerSize.height / mapping.outputSize.height)
+        let fitted = CGSize(width: mapping.outputSize.width * scale, height: mapping.outputSize.height * scale)
+        displayRect = CGRect(x: (viewerSize.width - fitted.width) / 2, y: (viewerSize.height - fitted.height) / 2,
+                             width: fitted.width, height: fitted.height)
+        offset = CGPoint(x: (0.5 - viewportRect.midX) * viewerSize.width * zoom,
+                         y: (0.5 - viewportRect.midY) * viewerSize.height * zoom)
+    }
+
+    func viewerPoint(_ source: CGPoint) -> CGPoint? {
+        guard let output = mapping.unclippedOutputNormalizedPoint(fromSourceNormalizedPoint: source) else { return nil }
+        let point = CGPoint(x: viewerSize.width / 2 + (displayRect.minX + output.x * displayRect.width - viewerSize.width / 2) * zoom + offset.x,
+                            y: viewerSize.height / 2 + (displayRect.minY + output.y * displayRect.height - viewerSize.height / 2) * zoom + offset.y)
+        return point.x.isFinite && point.y.isFinite ? point : nil
+    }
+
+    func sourcePoint(_ viewer: CGPoint, requireImageHit: Bool = false) -> CGPoint? {
+        let base = CGPoint(x: viewerSize.width / 2 + (viewer.x - offset.x - viewerSize.width / 2) / zoom,
+                           y: viewerSize.height / 2 + (viewer.y - offset.y - viewerSize.height / 2) / zoom)
+        let output = CGPoint(x: (base.x - displayRect.minX) / displayRect.width,
+                             y: (base.y - displayRect.minY) / displayRect.height)
+        if requireImageHit {
+            // Reject both fit margins and empty wedges introduced by rotation/keystone.
+            return mapping.sourceNormalizedPoint(fromOutputNormalizedPoint: output)
+        }
+        return mapping.unclippedSourceNormalizedPoint(fromOutputNormalizedPoint: output)
+    }
+
+    func pixels(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: point.x * mapping.sourceSize.width, y: point.y * mapping.sourceSize.height)
+    }
+
+    func normalized(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: point.x / mapping.sourceSize.width, y: point.y / mapping.sourceSize.height)
+    }
+
+    func snapped(_ point: CGPoint, about anchor: CGPoint) -> CGPoint {
+        let a = pixels(anchor), p = pixels(point)
+        let angle = (atan2(p.y - a.y, p.x - a.x) / (.pi / 4)).rounded() * (.pi / 4)
+        let length = hypot(p.x - a.x, p.y - a.y)
+        return normalized(CGPoint(x: a.x + cos(angle) * length, y: a.y + sin(angle) * length))
+    }
+
+    enum LinearHandle: Equatable { case start, middle, end }
+    enum RadialHandle: Equatable { case center, left, right, top, bottom, rotation, feather }
+
+    func linearHandle(at viewer: CGPoint, gradient: LinearGradientMask) -> LinearHandle? {
+        let handles: [(LinearHandle, CGPoint)] = [(.middle, gradient.middle), (.start, gradient.start), (.end, gradient.end)]
+        return handles.first { hit(viewer, source: $0.1) }?.0
+    }
+
+    func linearLine(through center: CGPoint, gradient: LinearGradientMask) -> [CGPoint] {
+        let a = pixels(gradient.start), b = pixels(gradient.end), c = pixels(center)
+        let length = hypot(b.x - a.x, b.y - a.y)
+        guard length > 0.0001 else { return [] }
+        let extent: CGFloat = 1
+        let dx = -(b.y - a.y) / length * extent, dy = (b.x - a.x) / length * extent
+        return [normalized(CGPoint(x: c.x - dx, y: c.y - dy)), normalized(CGPoint(x: c.x + dx, y: c.y + dy))]
+    }
+
+    func newLinear(from anchor: CGPoint, to point: CGPoint, centered: Bool, snap: Bool) -> LinearGradientMask {
+        let end = snap ? snapped(point, about: anchor) : point
+        let start = centered ? CGPoint(x: 2 * anchor.x - end.x, y: 2 * anchor.y - end.y) : anchor
+        // Native orientation: start = 100%, middle = 50%, end = 0%.
+        return LinearGradientMask(start: start, end: end)
+    }
+
+    func editLinear(_ initial: LinearGradientMask, handle: LinearHandle, from anchor: CGPoint,
+                    to point: CGPoint, alternate: Bool, snap: Bool) -> LinearGradientMask {
+        var result = initial
+        let delta = CGPoint(x: point.x - anchor.x, y: point.y - anchor.y)
+        if handle == .middle {
+            result.start = CGPoint(x: initial.start.x + delta.x, y: initial.start.y + delta.y)
+            result.end = CGPoint(x: initial.end.x + delta.x, y: initial.end.y + delta.y)
+            result.middle = CGPoint(x: initial.middle.x + delta.x, y: initial.middle.y + delta.y)
+            return result
+        }
+        let original = handle == .start ? initial.start : initial.end
+        var moved = CGPoint(x: original.x + delta.x, y: original.y + delta.y)
+        let opposite = handle == .start ? initial.end : initial.start
+        if snap { moved = snapped(moved, about: alternate ? opposite : initial.middle) }
+        if handle == .start { result.start = moved } else { result.end = moved }
+        // TODO(original parity): exact endpoint modifier semantics are not proven.
+        // Option edits one boundary; otherwise mirror about the captured 50% line.
+        if alternate {
+            let a = pixels(initial.start), b = pixels(initial.end), m = pixels(initial.middle)
+            let dx = b.x - a.x, dy = b.y - a.y
+            let squared = dx * dx + dy * dy
+            let fraction = squared > 0.000001 ? ((m.x - a.x) * dx + (m.y - a.y) * dy) / squared : 0.5
+            result.middle = CGPoint(x: result.start.x + (result.end.x - result.start.x) * fraction,
+                                    y: result.start.y + (result.end.y - result.start.y) * fraction)
+            result.isAsymmetrical = true
+        } else {
+            let mirrored = CGPoint(x: 2 * initial.middle.x - moved.x, y: 2 * initial.middle.y - moved.y)
+            if handle == .start { result.end = mirrored } else { result.start = mirrored }
+            result.middle = initial.middle
+            result.isAsymmetrical = false
+        }
+        return result
+    }
+
+    func radialPoint(_ gradient: RadialGradientMask, angle: CGFloat, factor: CGFloat = 1) -> CGPoint {
+        let rotation = CGFloat(gradient.rotation * .pi / 180)
+        let x = cos(angle) * gradient.radius.width * mapping.sourceSize.width / 2 * factor
+        let y = sin(angle) * gradient.radius.height * mapping.sourceSize.height / 2 * factor
+        let center = pixels(gradient.center)
+        return normalized(CGPoint(x: center.x + x * cos(rotation) - y * sin(rotation),
+                                  y: center.y + x * sin(rotation) + y * cos(rotation)))
+    }
+
+    func radialCurve(_ gradient: RadialGradientMask, factor: CGFloat = 1) -> [CGPoint] {
+        (0...192).map { radialPoint(gradient, angle: CGFloat($0) / 192 * 2 * .pi, factor: factor) }
+    }
+
+    func radialHandles(_ gradient: RadialGradientMask) -> [(RadialHandle, CGPoint)] {
+        let top = radialPoint(gradient, angle: -.pi / 2)
+        let c = viewerPoint(gradient.center), t = viewerPoint(top)
+        var handles: [(RadialHandle, CGPoint)] = [(.center, gradient.center),
+            (.left, radialPoint(gradient, angle: .pi)), (.right, radialPoint(gradient, angle: 0)),
+            (.top, top), (.bottom, radialPoint(gradient, angle: .pi / 2)),
+            (.feather, radialPoint(gradient, angle: 0, factor: CGFloat(1 - gradient.feather)))]
+        if let c, let t {
+            let distance = hypot(t.x - c.x, t.y - c.y)
+            if distance > 0.001, let rotation = sourcePoint(CGPoint(x: t.x + (t.x - c.x) / distance * 28,
+                                                                   y: t.y + (t.y - c.y) / distance * 28)) {
+                handles.append((.rotation, rotation))
+            }
+        }
+        return handles
+    }
+
+    func radialHandle(at viewer: CGPoint, gradient: RadialGradientMask) -> RadialHandle? {
+        radialHandles(gradient).first { hit(viewer, source: $0.1) }?.0
+    }
+
+    func newRadial(from anchor: CGPoint, to point: CGPoint, centered: Bool, circle: Bool) -> RadialGradientMask {
+        let a = pixels(anchor), p = pixels(point)
+        var dx = p.x - a.x, dy = p.y - a.y
+        if circle {
+            let side = max(abs(dx), abs(dy))
+            dx = dx < 0 ? -side : side
+            dy = dy < 0 ? -side : side
+        }
+        let center = centered ? anchor : normalized(CGPoint(x: a.x + dx / 2, y: a.y + dy / 2))
+        let multiplier: CGFloat = centered ? 2 : 1
+        return RadialGradientMask(center: center,
+            radius: CGSize(width: abs(dx) * multiplier / mapping.sourceSize.width,
+                           height: abs(dy) * multiplier / mapping.sourceSize.height), rotation: 0, feather: 0.2)
+    }
+
+    func editRadial(_ initial: RadialGradientMask, handle: RadialHandle, from anchor: CGPoint,
+                    to point: CGPoint, snap: Bool) -> RadialGradientMask {
+        var result = initial
+        if handle == .center {
+            result.center = CGPoint(x: initial.center.x + point.x - anchor.x, y: initial.center.y + point.y - anchor.y)
+            return result
+        }
+        let c = pixels(initial.center), a = pixels(anchor), p = pixels(point)
+        if handle == .rotation {
+            var angle = CGFloat(initial.rotation) + (atan2(p.y - c.y, p.x - c.x) - atan2(a.y - c.y, a.x - c.x)) * 180 / .pi
+            if snap { angle = (angle / 45).rounded() * 45 }
+            result.rotation = Double(angle)
+            return result
+        }
+        let rotation = CGFloat(initial.rotation * .pi / 180)
+        let dx = p.x - a.x, dy = p.y - a.y
+        let localX = dx * cos(rotation) + dy * sin(rotation)
+        let localY = -dx * sin(rotation) + dy * cos(rotation)
+        let width = initial.radius.width * mapping.sourceSize.width
+        let height = initial.radius.height * mapping.sourceSize.height
+        if handle == .feather {
+            guard width > 0.000001 else { return result }
+            result.feather = max(0, min(1, initial.feather - Double(2 * localX / width)))
+        } else if handle == .left || handle == .right {
+            let edited = max(0.001, width + (handle == .left ? -2 : 2) * localX)
+            result.radius.width = edited / mapping.sourceSize.width
+            if snap { result.radius.height = edited / mapping.sourceSize.height }
+        } else {
+            let edited = max(0.001, height + (handle == .top ? -2 : 2) * localY)
+            result.radius.height = edited / mapping.sourceSize.height
+            if snap { result.radius.width = edited / mapping.sourceSize.width }
+        }
+        // TODO(original parity): radial handle modifier behavior is reconstructed, not verified.
+        return result
+    }
+
+    private func hit(_ viewer: CGPoint, source: CGPoint) -> Bool {
+        guard let point = viewerPoint(source) else { return false }
+        return hypot(viewer.x - point.x, viewer.y - point.y) <= 14
+    }
+}

@@ -238,6 +238,373 @@ final class LayerMaskPersistenceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("frame.nef")), Data([0]))
     }
 
+    func testLinearEditorFirstSaveReopensNativeGeometryRawParametersAndPixels() throws {
+        let gradient = LinearGradientMask(start: CGPoint(x: 14.0 / 17, y: 9.0 / 13),
+                                          end: CGPoint(x: 2.0 / 17, y: 3.0 / 13))
+        let expected = NativeMaskArchive.ProceduralParameters(kind: .linear,
+            data: gradientFloats([2, 3, 14, 9, 0.5]), randomSeed: 1)
+        try assertFirstGradientSave(expected) { try GradientMaskEditor.applyLinear(gradient, to: self.variant) }
+    }
+
+    func testInvertedRadialEditorFirstSaveReopensDiametersRotationRawParametersAndPixels() throws {
+        let gradient = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5),
+            radius: CGSize(width: 12.0 / 17, height: 6.0 / 13), rotation: 90, feather: 0.75, isInverted: true)
+        let radians = Double.pi / 2
+        let expected = NativeMaskArchive.ProceduralParameters(kind: .radial,
+            data: gradientFloats([8.5, 6.5, Float(6 * cos(radians)), 6, -3, Float(3 * cos(radians)), 0.25])
+                + gradientWords([1]), randomSeed: 1)
+        try assertFirstGradientSave(expected) { try GradientMaskEditor.applyRadial(gradient, to: self.variant) }
+    }
+
+    func testOriginalGradientEditorNoOpsKeepArchiveUUIDRawParametersSeedAndFrozenPixels() throws {
+        for golden in NativeParametricDocumentFixture.goldens.prefix(2) {
+            let parameters = try installOriginalGradient(golden)
+            variant.isModified = false
+            XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+            try reopenGradientDocument()
+            XCTAssertFalse(variant.isModified)
+            let history = COUndoRedoManager.shared
+            history.clearHistory(for: variant)
+            let itemID = history.stack(for: variant).currentItem?.id
+            let before = try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+            if let linear = layer.linearGradient {
+                XCTAssertTrue(try GradientMaskEditor.applyLinear(linear, to: variant))
+            } else {
+                XCTAssertTrue(try GradientMaskEditor.applyRadial(XCTUnwrap(layer.radialGradient), to: variant))
+            }
+            XCTAssertEqual(try Data(contentsOf: file), golden.archive)
+            XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date, before)
+            XCTAssertEqual(history.stack(for: variant).currentItem?.id, itemID)
+            XCTAssertFalse(variant.isModified)
+            XCTAssertFalse(history.canUndo)
+            XCTAssertFalse(history.canRedo)
+            try assertGradientState(layer, id: NativeParametricDocumentFixture.id, parameters: parameters, pixels: golden.pixels)
+            try reopenGradientDocument()
+            XCTAssertFalse(variant.isModified)
+            try assertGradientState(layer, id: NativeParametricDocumentFixture.id, parameters: parameters, pixels: golden.pixels)
+            layer.opacity = 0.375
+            XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+            XCTAssertEqual(try Data(contentsOf: file), golden.archive)
+            let saved = try savedLayer()
+            XCTAssertEqual(saved.opacity, 0.375)
+            try assertGradientState(saved, id: NativeParametricDocumentFixture.id, parameters: parameters, pixels: golden.pixels)
+        }
+    }
+
+    func testIdenticalProceduralParametersCannotBypassCrossResolutionRejection() throws {
+        for golden in NativeParametricDocumentFixture.goldens.prefix(2) {
+            let parameters = try installOriginalGradient(golden)
+            let rows = try DataCoreManager.shared.reader().fetchVariantLayerRows()
+            let variants = try DataCoreManager.shared.reader().fetchVariantRows()
+            let history = COUndoRedoManager.shared
+            let itemID = history.stack(for: variant).currentItem?.id
+            for (width, height) in [(34, 13), (17, 26), (13, 17)] {
+                // Reattach the same descriptor after changing dimensions; even
+                // equal raw parameters and equal pixel counts cannot prove resize semantics.
+                layer.setMask(Array(repeating: 0, count: width * height), width: width, height: height)
+                try GradientMaskGeometry.hydrate(layer, parameters: parameters)
+                XCTAssertEqual(layer.nativeProceduralParameters, parameters)
+                let size = GradientMaskGeometry.Dimensions(width: width, height: height)
+                XCTAssertEqual(try GradientMaskGeometry.parameters(for: layer, dimensions: size), parameters)
+                XCTAssertThrowsError(try LayerStackPersistence.synchronize(variant))
+                XCTAssertEqual(layer.maskUUID, NativeParametricDocumentFixture.id)
+                XCTAssertEqual(try Data(contentsOf: file), golden.archive)
+                XCTAssertTrue(NSArray(array: try DataCoreManager.shared.reader().fetchVariantLayerRows()).isEqual(to: rows))
+                XCTAssertTrue(NSArray(array: try DataCoreManager.shared.reader().fetchVariantRows()).isEqual(to: variants))
+                XCTAssertEqual(history.stack(for: variant).currentItem?.id, itemID)
+                XCTAssertFalse(history.canUndo)
+                XCTAssertFalse(history.canRedo)
+                try assertGradientState(try savedLayer(), id: NativeParametricDocumentFixture.id,
+                                        parameters: parameters, pixels: golden.pixels)
+                try assertNoGradientStagingFiles()
+            }
+        }
+    }
+
+    func testGradientCopyOnWritePreservesOpaqueNativeNameAndCompositionParameters() throws {
+        let golden = NativeParametricDocumentFixture.goldens[1]
+        let parameters = try installOriginalGradient(golden)
+        let id = try XCTUnwrap(UUID(uuidString: NativeParametricDocumentFixture.id))
+        let name = Data([0, 255, 13, 7, 0x81, 0x82])
+        var bytes = try NativeMaskArchive.proceduralMasks([
+            .init(id: id, width: 17, height: 13, parameters: parameters, nameData: name)
+        ]).serialized()
+        let oldComp = gradientWords([1, Float(1).bitPattern, 0, 0])
+        let newComp = gradientWords([1, Float(0.375).bitPattern, 0x80000000, 7])
+        let range = try XCTUnwrap(bytes.range(of: oldComp))
+        bytes.replaceSubrange(range, with: newComp)
+        try bytes.write(to: file)
+        var gradient = try XCTUnwrap(layer.radialGradient)
+        gradient.center.x += 0.125
+        XCTAssertTrue(try GradientMaskEditor.applyRadial(gradient, to: variant))
+        let saved = try Data(contentsOf: file)
+        func occurrences(_ needle: Data) -> Int {
+            var count = 0, start = saved.startIndex
+            while start < saved.endIndex, let range = saved.range(of: needle, in: start..<saved.endIndex) {
+                count += 1; start = range.upperBound
+            }
+            return count
+        }
+        XCTAssertEqual(occurrences(name), 2)
+        XCTAssertEqual(occurrences(newComp), 2)
+        XCTAssertNotEqual(layer.maskUUID, id.uuidString)
+        let archive = try NativeMaskArchive(data: saved)
+        XCTAssertEqual(archive.masks.count, 2)
+        XCTAssertEqual(try archive.proceduralParameters(for: id), parameters)
+        XCTAssertEqual(try archive.raster(for: id).pixels, golden.pixels)
+        XCTAssertEqual(try savedLayer().nativeProceduralParameters, layer.nativeProceduralParameters)
+    }
+
+    func testGradientEditorCreatesImmutableVersionsAndUndoRedoRemainDurableAcrossReopens() throws {
+        let golden = NativeParametricDocumentFixture.goldens[0]
+        let originalParameters = try installOriginalGradient(golden)
+        let originalID = NativeParametricDocumentFixture.id
+        let imageID = try XCTUnwrap(try DataCoreManager.shared.reader().fetchImageRows().first?["Z_PK"] as? Int)
+        try DataCoreManager.shared.writer().createVariant(uuid: "other", imagePK: imageID)
+        try DataCoreManager.shared.execute(query: "INSERT INTO ZVARIANTLAYER (Z_ENT,ZVARIANT,ZINDEX,ZMASKUUID,ZENABLED,ZOPACITY) SELECT 23,Z_PK,0,'\(originalID)',1,100 FROM ZVARIANT WHERE ZVARIANTUUID='other';")
+
+        var linear = try XCTUnwrap(layer.linearGradient)
+        linear.start.x += 0.125
+        linear.end.x += 0.125
+        linear.middle.x += 0.125
+        XCTAssertTrue(try GradientMaskEditor.applyLinear(linear, to: variant))
+        let linearID = try XCTUnwrap(layer.maskUUID)
+        let linearParameters = try XCTUnwrap(layer.nativeProceduralParameters)
+        let radial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5), radius: CGSize(width: 0.8, height: 0.6),
+                                        rotation: 31, feather: 0.375, isInverted: true)
+        XCTAssertTrue(try GradientMaskEditor.applyRadial(radial, to: variant))
+        let radialID = try XCTUnwrap(layer.maskUUID)
+        let radialParameters = try XCTUnwrap(layer.nativeProceduralParameters)
+        XCTAssertEqual(Set([originalID, linearID, radialID]).count, 3)
+        XCTAssertEqual(linearParameters.randomSeed, originalParameters.randomSeed)
+        XCTAssertEqual(radialParameters.randomSeed, originalParameters.randomSeed)
+        let bytes = try Data(contentsOf: file)
+        let archive = try NativeMaskArchive(data: bytes)
+        XCTAssertEqual(archive.masks.count, 3)
+        for (id, parameters) in [(originalID, originalParameters), (linearID, linearParameters), (radialID, radialParameters)] {
+            let uuid = try XCTUnwrap(UUID(uuidString: id))
+            XCTAssertEqual(try archive.proceduralParameters(for: uuid), parameters)
+            XCTAssertEqual(try archive.raster(for: uuid), try parameters.raster(width: 17, height: 13))
+        }
+        XCTAssertEqual(try archive.raster(for: XCTUnwrap(UUID(uuidString: originalID))).pixels, golden.pixels)
+
+        // Reload the entire model graph and database connection between history steps.
+        let history = COUndoRedoManager.shared
+        try reopenGradientDocument()
+        try assertGradientState(layer, id: radialID, parameters: radialParameters)
+        history.undo(for: variant)
+        try assertGradientState(XCTUnwrap(variant.activeLayer), id: linearID, parameters: linearParameters)
+        try reopenGradientDocument()
+        try assertGradientState(layer, id: linearID, parameters: linearParameters)
+        history.undo(for: variant)
+        XCTAssertFalse(history.canUndo)
+        try assertGradientState(try savedLayer(), id: originalID, parameters: originalParameters, pixels: golden.pixels)
+        try reopenGradientDocument()
+        try assertGradientState(layer, id: originalID, parameters: originalParameters, pixels: golden.pixels)
+        history.redo(for: variant)
+        try assertGradientState(try savedLayer(), id: linearID, parameters: linearParameters)
+        try reopenGradientDocument()
+        history.redo(for: variant)
+        XCTAssertFalse(history.canRedo)
+        try assertGradientState(XCTUnwrap(variant.activeLayer), id: radialID, parameters: radialParameters)
+        try reopenGradientDocument()
+        try assertGradientState(layer, id: radialID, parameters: radialParameters)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        let other = try XCTUnwrap(try images().first?.variants.first { $0.variantUUID == "other" })
+        try assertGradientState(XCTUnwrap(other.layers.last), id: originalID, parameters: originalParameters, pixels: golden.pixels)
+    }
+
+    func testGradientEditorSQLFailureRollsBackGeometryPixelsRowsArchiveAndHistory() throws {
+        for golden in NativeParametricDocumentFixture.goldens.prefix(2) {
+            let parameters = try installOriginalGradient(golden)
+            let history = COUndoRedoManager.shared
+            let itemID = history.stack(for: variant).currentItem?.id
+            let rows = try DataCoreManager.shared.reader().fetchVariantLayerRows()
+            let variants = try DataCoreManager.shared.reader().fetchVariantRows()
+            let rowID = layer.databaseRowID
+            let wasModified = variant.isModified
+            try rejectWrites()
+            if var linear = layer.linearGradient {
+                linear.start.x += 0.25
+                XCTAssertFalse(try GradientMaskEditor.applyLinear(linear, to: variant))
+            } else {
+                var radial = try XCTUnwrap(layer.radialGradient)
+                radial.center.x += 0.25
+                radial.feather = 0.5
+                XCTAssertFalse(try GradientMaskEditor.applyRadial(radial, to: variant))
+            }
+            let restored = try XCTUnwrap(variant.activeLayer)
+            XCTAssertEqual(restored.databaseRowID, rowID)
+            XCTAssertEqual(variant.isModified, wasModified)
+            try assertGradientState(restored, id: NativeParametricDocumentFixture.id, parameters: parameters, pixels: golden.pixels)
+            XCTAssertEqual(try Data(contentsOf: file), golden.archive)
+            XCTAssertTrue(NSArray(array: try DataCoreManager.shared.reader().fetchVariantLayerRows()).isEqual(to: rows))
+            XCTAssertTrue(NSArray(array: try DataCoreManager.shared.reader().fetchVariantRows()).isEqual(to: variants))
+            XCTAssertEqual(history.stack(for: variant).currentItem?.id, itemID)
+            XCTAssertFalse(history.canUndo)
+            XCTAssertFalse(history.canRedo)
+            try assertNoGradientStagingFiles()
+            try reopenGradientDocument()
+            try assertGradientState(layer, id: NativeParametricDocumentFixture.id, parameters: parameters, pixels: golden.pixels)
+            try DataCoreManager.shared.execute(query: "DROP TRIGGER reject_mask_write;")
+        }
+    }
+
+    func testFailedFirstLinearAndRadialEditorSavesPublishNeitherIdentityAssetNorHistory() throws {
+        prepareGradientCanvas()
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        let itemID = history.stack(for: variant).currentItem?.id
+        let rows = try DataCoreManager.shared.reader().fetchVariantLayerRows()
+        try rejectWrites()
+        for radial in [false, true] {
+            if radial {
+                XCTAssertFalse(try GradientMaskEditor.applyRadial(RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5),
+                    radius: CGSize(width: 0.8, height: 0.6), rotation: 23, feather: 0.5, isInverted: true), to: variant))
+            } else {
+                XCTAssertFalse(try GradientMaskEditor.applyLinear(
+                    LinearGradientMask(start: CGPoint(x: 0.8, y: 0.5), end: CGPoint(x: 0.2, y: 0.5)), to: variant))
+            }
+            let restored = try XCTUnwrap(variant.activeLayer)
+            XCTAssertNil(restored.maskUUID)
+            XCTAssertNil(restored.databaseRowID)
+            XCTAssertNil(restored.nativeProceduralParameters)
+            XCTAssertNil(restored.linearGradient)
+            XCTAssertNil(restored.radialGradient)
+            XCTAssertEqual(restored.mask, Array(repeating: Float(0), count: 221))
+            XCTAssertEqual(restored.maskSize, CGSize(width: 17, height: 13))
+            XCTAssertFalse(variant.isModified)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+            XCTAssertTrue(NSArray(array: try DataCoreManager.shared.reader().fetchVariantLayerRows()).isEqual(to: rows))
+            XCTAssertEqual(history.stack(for: variant).currentItem?.id, itemID)
+            XCTAssertFalse(history.canUndo)
+            XCTAssertFalse(history.canRedo)
+            try assertNoGradientStagingFiles()
+        }
+        try reopenGradientDocument()
+        XCTAssertEqual(variant.layers.count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testFailedGradientEditLeavesExistingRedoBranchUsableWithoutAppendingRoots() throws {
+        let golden = NativeParametricDocumentFixture.goldens[0]
+        let original = try installOriginalGradient(golden)
+        var edited = try XCTUnwrap(layer.linearGradient)
+        edited.start.x += 0.2
+        XCTAssertTrue(try GradientMaskEditor.applyLinear(edited, to: variant))
+        let editedID = try XCTUnwrap(layer.maskUUID)
+        let editedParameters = try XCTUnwrap(layer.nativeProceduralParameters)
+        let bytes = try Data(contentsOf: file)
+        let history = COUndoRedoManager.shared
+        history.undo(for: variant)
+        let itemID = history.stack(for: variant).currentItem?.id
+        XCTAssertTrue(history.canRedo)
+        try rejectWrites()
+        XCTAssertFalse(try GradientMaskEditor.applyRadial(RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5),
+            radius: CGSize(width: 0.8, height: 0.6), rotation: 0, feather: 0.5), to: variant))
+        XCTAssertEqual(history.stack(for: variant).currentItem?.id, itemID)
+        XCTAssertFalse(history.canUndo)
+        XCTAssertTrue(history.canRedo)
+        try assertGradientState(XCTUnwrap(variant.activeLayer), id: NativeParametricDocumentFixture.id,
+                                parameters: original, pixels: golden.pixels)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        try assertNoGradientStagingFiles()
+        try DataCoreManager.shared.execute(query: "DROP TRIGGER reject_mask_write;")
+        history.redo(for: variant)
+        XCTAssertFalse(history.canRedo)
+        try assertGradientState(try savedLayer(), id: editedID, parameters: editedParameters)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+    }
+
+    private func prepareGradientCanvas() {
+        layer.setMask(Array(repeating: 0, count: 221), width: 17, height: 13)
+        variant.activeLayerIndex = variant.layers.count - 1
+        variant.isModified = false
+    }
+
+    private func assertFirstGradientSave(_ parameters: NativeMaskArchive.ProceduralParameters,
+                                         apply: () throws -> Bool) throws {
+        prepareGradientCanvas()
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        XCTAssertTrue(try apply())
+        let id = try XCTUnwrap(layer.maskUUID)
+        XCTAssertNotNil(layer.databaseRowID)
+        XCTAssertTrue(variant.isModified)
+        XCTAssertTrue(COUndoRedoManager.shared.canUndo)
+        try assertGradientState(layer, id: id, parameters: parameters)
+        let bytes = try Data(contentsOf: file)
+        XCTAssertEqual(try NativeMaskArchive(data: bytes).masks.count, 1)
+        try reopenGradientDocument()
+        try assertGradientState(layer, id: id, parameters: parameters)
+        let settings = VariantProcessSettingsBuilder.makeSettings(for: variant).localAdjustments
+        XCTAssertEqual(settings.count, 16)
+        let adjustment = try XCTUnwrap(settings.first)
+        XCTAssertEqual(adjustment.maskData, layer.mask)
+        XCTAssertEqual(adjustment.maskWidth, 17)
+        XCTAssertEqual(adjustment.maskHeight, 13)
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        try assertNoGradientStagingFiles()
+    }
+
+    private func installOriginalGradient(_ golden: NativeParametricDocumentFixture.Golden) throws
+        -> NativeMaskArchive.ProceduralParameters {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try golden.archive.write(to: file)
+        layer.setMask(golden.samples, width: golden.width, height: golden.height)
+        layer.maskUUID = NativeParametricDocumentFixture.id
+        let id = try XCTUnwrap(UUID(uuidString: NativeParametricDocumentFixture.id))
+        let parameters = try XCTUnwrap(NativeMaskArchive(data: golden.archive).proceduralParameters(for: id))
+        try GradientMaskGeometry.hydrate(layer, parameters: parameters)
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        try reopenGradientDocument()
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        try assertGradientState(layer, id: NativeParametricDocumentFixture.id, parameters: parameters, pixels: golden.pixels)
+        return parameters
+    }
+
+    private func reopenGradientDocument() throws {
+        DataCoreManager.shared.closeDatabase()
+        try DataCoreManager.shared.openDatabase(at: databaseURL)
+        variant = try XCTUnwrap(try images().first?.primaryVariant)
+        variant.activeLayerIndex = variant.layers.count - 1
+        layer = try XCTUnwrap(variant.activeLayer)
+    }
+
+    private func assertGradientState(_ target: LayerBase, id: String,
+                                     parameters: NativeMaskArchive.ProceduralParameters, pixels: [UInt8]? = nil,
+                                     file source: StaticString = #filePath, line: UInt = #line) throws {
+        let size = GradientMaskGeometry.Dimensions(width: 17, height: 13)
+        let expected = try pixels ?? parameters.raster(width: 17, height: 13).pixels
+        XCTAssertEqual(target.maskUUID, id, file: source, line: line)
+        XCTAssertNil(target.maskLoadingError, file: source, line: line)
+        XCTAssertEqual(target.nativeProceduralParameters, parameters, file: source, line: line)
+        XCTAssertEqual(target.maskSize, CGSize(width: 17, height: 13), file: source, line: line)
+        XCTAssertEqual(target.mask, expected.map { Float($0) / 255 }, file: source, line: line)
+        if parameters.kind == .linear {
+            XCTAssertEqual(target.linearGradient, try GradientMaskGeometry.linear(parameters, dimensions: size), file: source, line: line)
+            XCTAssertNil(target.radialGradient, file: source, line: line)
+        } else {
+            XCTAssertEqual(target.radialGradient, try GradientMaskGeometry.radial(parameters, dimensions: size), file: source, line: line)
+            XCTAssertNil(target.linearGradient, file: source, line: line)
+        }
+        let archive = try NativeMaskArchive(data: Data(contentsOf: file))
+        let uuid = try XCTUnwrap(UUID(uuidString: id), file: source, line: line)
+        XCTAssertEqual(try archive.proceduralParameters(for: uuid), parameters, file: source, line: line)
+        XCTAssertEqual(try archive.raster(for: uuid).pixels, expected, file: source, line: line)
+    }
+
+    private func assertNoGradientStagingFiles(file source: StaticString = #filePath, line: UInt = #line) throws {
+        let names = try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path)
+        XCTAssertEqual(names.filter { $0.hasSuffix(".stage") }, [], file: source, line: line)
+    }
+
+    private func gradientFloats(_ values: [Float]) -> Data { gradientWords(values.map(\.bitPattern)) }
+
+    private func gradientWords(_ values: [UInt32]) -> Data {
+        Data(values.flatMap { value in (0..<4).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) } })
+    }
+
     private func images() throws -> [ImageBase] {
         try DatabaseImageLoader.loadImages(reader: DataCoreManager.shared.reader(), databaseURL: databaseURL, context: nil)
     }

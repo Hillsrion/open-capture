@@ -17,7 +17,7 @@ public enum LayerStackPersistence {
                           userInfo: [NSLocalizedDescriptionKey: "Local layers must have distinct runtime identities."])
         }
         let writer = DataCoreManager.shared.writer()
-        let hasMasks = locals.contains { $0.mask != nil }
+        let hasMasks = locals.contains { $0.mask != nil || $0.linearGradient != nil || $0.radialGradient != nil }
         if hasMasks { try writer.requireIndependentTransaction() }
         var plan: LayerMaskPersistence.Plan?
         let rowIDs: [Int64]
@@ -59,6 +59,13 @@ public enum LayerStackPersistence {
             binding.layer.maskUUID = binding.id
             binding.layer.setMask(binding.raster.pixels.map { Float($0) / 255 },
                                   width: binding.raster.width, height: binding.raster.height)
+            do {
+                try GradientMaskGeometry.hydrate(binding.layer, parameters: binding.parameters)
+            } catch {
+                // prepare validated geometry before publication. An unexpected UI
+                // hydration failure cannot roll back already committed SQL/files.
+                binding.layer.maskLoadingError = error.localizedDescription
+            }
         }
         for (layer, rowID) in zip(locals, rowIDs) {
             layer.databaseRowID = rowID
@@ -73,7 +80,7 @@ public enum LayerStackPersistence {
             background.mcLayer = MCAdjLayer(dictionary: variant.mcVariant?.properties ?? [:])
         }
         variant.mcVariant?.layers = variant.layers.compactMap(\.mcLayer)
-        // TODO(original parity): native parametric/composite/face masks, repair-arrow
+        // TODO(original parity): native composite/face masks, repair-arrow
         // payloads and cross-resolution masks still require their own durable formats.
         return true
     }

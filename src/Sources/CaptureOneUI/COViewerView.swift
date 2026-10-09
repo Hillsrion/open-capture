@@ -29,8 +29,21 @@ public struct COViewerView: View {
     
     @State private var dragStartOrigin: CGPoint? = nil
     @State private var activeCropZone: CropRectHitboxCalculator.InteractionZone = .none
-    private enum LinearGradientHandle { case none, start, middle, end }
-    @State private var activeGradientHandle: LinearGradientHandle = .none
+    private enum GradientEdit {
+        case linear(LinearGradientMask?, GradientMaskViewerGeometry.LinearHandle?)
+        case radial(RadialGradientMask?, GradientMaskViewerGeometry.RadialHandle?)
+    }
+    private struct GradientDrag {
+        let geometry: GradientMaskViewerGeometry
+        let anchor: CGPoint
+        let variantID: String
+        let layerID: String
+        let imageID: String
+        let tool: String
+        let edit: GradientEdit
+    }
+    @State private var gradientDrag: GradientDrag?
+    @State private var gradientDragRejected = false
     @State private var cropStartRect: CGRect = .zero
     
     // Track focus to avoid color shifts
@@ -73,7 +86,14 @@ public struct COViewerView: View {
             updateMaskPreview()
             requestCoalescedRender(forceQuality: .render) 
         }
-        .onChange(of: image?.id) { _ in requestCoalescedRender(forceQuality: .render) }
+        .onChange(of: image?.id) { _ in
+            cancelGradientInteraction()
+            requestCoalescedRender(forceQuality: .render)
+        }
+        .onChange(of: adjustmentController.currentVariant?.variantUUID) { _ in cancelGradientInteraction() }
+        .onChange(of: adjustmentController.currentVariant?.activeLayer?.id) { _ in cancelGradientInteraction() }
+        .onChange(of: commands.selectedCursorToolID) { _ in cancelGradientInteraction() }
+        .onDisappear { cancelGradientInteraction() }
         .onReceive(adjustmentController.$showMaskOverlay) { _ in updateMaskPreview() }
         .onReceive(adjustmentController.$currentVariant) { _ in updateMaskPreview() }
         .onReceive(adjustmentController.$maskOverlayVersion) { _ in updateMaskPreview() }
@@ -206,8 +226,8 @@ public struct COViewerView: View {
             }
             
             if let annotations = adjustmentController.currentVariant?.annotations {
-                // TODO(original parity): annotations and gradient handles still need
-                // source/output mapping equivalent to RepairArrowView under geometry.
+                // TODO(original parity): annotations still need source/output mapping
+                // equivalent to RepairArrowView under geometry.
                 let tool = commands.selectedCursorToolID
                 if tool == "Annotate" || tool == "EraseAnnotation" || tool == "Select" {
                     AnnotationsOverlayView(annotations: annotations)
@@ -215,22 +235,22 @@ public struct COViewerView: View {
                 }
             }
             
-            if commands.selectedCursorToolID == "DrawLinearGradient" || commands.selectedCursorToolID == "Select" {
-                if let drawingGradient = adjustmentController.currentLinearGradient {
-                    LinearGradientMaskOverlay(gradient: drawingGradient, viewerSize: size)
-                } else if let savedGradient = adjustmentController.currentVariant?.activeLayer?.linearGradient {
-                    LinearGradientMaskOverlay(gradient: savedGradient, viewerSize: size)
+            if let image, let mapping = geometryMapping(for: image) {
+                let tool = commands.selectedCursorToolID
+                if tool == "DrawLinearGradient" || tool == "Select",
+                   let gradient = adjustmentController.currentLinearGradient ?? adjustmentController.currentVariant?.activeLayer?.linearGradient {
+                    LinearGradientMaskOverlay(gradient: gradient, viewerSize: size, mapping: mapping,
+                                              zoomLevel: adjustmentController.zoomLevel,
+                                              viewportRect: adjustmentController.viewportRect)
+                }
+                if tool == "DrawRadialGradient" || tool == "Select",
+                   let gradient = adjustmentController.currentRadialGradient ?? adjustmentController.currentVariant?.activeLayer?.radialGradient {
+                    RadialGradientMaskOverlay(gradient: gradient, viewerSize: size, mapping: mapping,
+                                              zoomLevel: adjustmentController.zoomLevel,
+                                              viewportRect: adjustmentController.viewportRect)
                 }
             }
-            
-            if commands.selectedCursorToolID == "DrawRadialGradient" || commands.selectedCursorToolID == "Select" {
-                if let drawingGradient = adjustmentController.currentRadialGradient {
-                    RadialGradientMaskOverlay(gradient: drawingGradient, viewerSize: size)
-                } else if let savedGradient = adjustmentController.currentVariant?.activeLayer?.radialGradient {
-                    RadialGradientMaskOverlay(gradient: savedGradient, viewerSize: size)
-                }
-            }
-            
+
             if commands.selectedCursorToolID.contains("Keystone") || COKeystoneController.shared.isVisible {
                 KeystoneOverlayView()
             }
@@ -340,15 +360,22 @@ public struct COViewerView: View {
                     adjustmentController.focusPoint = CGPoint(x: max(0, min(1, gesture.location.x / size.width)), y: max(0, min(1, gesture.location.y / size.height)))
                 } else if tool == "DehazePicker" {
                     adjustmentController.dehazeColor = .cyan
-                } else if tool == "DrawLinearGradient" {
-                    handleLinearGradientDrag(gesture: gesture, size: size)
-                } else if tool == "DrawRadialGradient" {
-                    handleRadialGradientDrag(gesture: gesture, size: size)
+                } else if tool == "DrawLinearGradient" || tool == "DrawRadialGradient" || tool == "Select" {
+                    handleGradientDrag(gesture: gesture, size: size)
                 } else if tool == "Rotate" {
                     performRotation(gesture: gesture, in: size)
                 }
             }
             .onEnded { gesture in
+                if gradientDrag != nil {
+                    if !adjustmentController.directColorEditorEnabled {
+                        handleGradientDrag(gesture: gesture, size: size)
+                        finishGradientInteraction()
+                    } else {
+                        cancelGradientInteraction(rejectRemainder: false)
+                    }
+                }
+                gradientDragRejected = false
                 if adjustmentController.directColorEditorEnabled {
                     // Finalize Direct Color Edit
                 } else {
@@ -373,13 +400,6 @@ public struct COViewerView: View {
                         if tool == "Pan" { NSCursor.pop() }
                     }
                     if tool == "Crop" { activeCropZone = .none; cropStartRect = .zero }
-                    if tool == "DrawLinearGradient" {
-                        if let g = adjustmentController.currentLinearGradient { adjustmentController.commitLinearGradient(g) }
-                        activeGradientHandle = .none
-                    }
-                    if tool == "DrawRadialGradient" {
-                        if let g = adjustmentController.currentRadialGradient { adjustmentController.commitRadialGradient(g) }
-                    }
                     if ["FocusPicker", "DehazePicker"].contains(tool) { commands.selectedCursorToolID = "Select" }
                     if tool == "Heal" {
                         CORetouchBrushController.shared.handleMouseUp(
@@ -432,114 +452,116 @@ public struct COViewerView: View {
         if activeCropZone.isRotation { performRotation(gesture: gesture, in: size) }
     }
     
-    private func denormalize(_ point: CGPoint, in size: CGSize) -> CGPoint {
-        return CGPoint(x: point.x * size.width, y: point.y * size.height)
-    }
-    
-    private func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
-        return sqrt(pow(a.x - b.x, 2) + pow(a.y - b.y, 2))
+    private var canEditGradient: Bool {
+        guard sourceImage != nil, let image,
+              let variant = adjustmentController.currentVariant,
+              variant.image?.id == image.id, variant.isAlive, !variant.isReadOnly,
+              variant.activeLayer?.type == .adjustment else { return false }
+        return true
     }
 
-    private func handleLinearGradientDrag(gesture: DragGesture.Value, size: CGSize) {
-        let controller = adjustmentController
-        let flags = NSEvent.modifierFlags
-        let isAltPressed = flags.contains(.option)
-        let isShiftPressed = flags.contains(.shift)
-        
-        // 1. Check if we're hitting an existing handle (only on start of drag)
-        if activeGradientHandle == .none && gesture.translation == .zero {
-            let existing = controller.currentLinearGradient ?? controller.currentVariant?.activeLayer?.linearGradient
-            if let g = existing {
-                let p1 = denormalize(g.start, in: size)
-                let p2 = denormalize(g.end, in: size)
-                let mid = denormalize(g.middle, in: size)
-                let startLoc = gesture.startLocation
-                
-                if distance(startLoc, p1) < 20 { activeGradientHandle = .start }
-                else if distance(startLoc, p2) < 20 { activeGradientHandle = .end }
-                else if distance(startLoc, mid) < 20 { activeGradientHandle = .middle }
+    private func gradientTargetMatches(_ drag: GradientDrag) -> Bool {
+        canEditGradient && drag.variantID == adjustmentController.currentVariant?.variantUUID
+            && drag.layerID == adjustmentController.currentVariant?.activeLayer?.id
+            && drag.imageID == image?.id && drag.tool == commands.selectedCursorToolID
+    }
+
+    private func handleGradientDrag(gesture: DragGesture.Value, size: CGSize) {
+        guard !gradientDragRejected else { return }
+        guard canEditGradient else { cancelGradientInteraction(); gradientDragRejected = true; return }
+        if gradientDrag == nil {
+            guard let image, let mapping = geometryMapping(for: image),
+                  let geometry = GradientMaskViewerGeometry(mapping: mapping, viewerSize: size,
+                      zoomLevel: adjustmentController.zoomLevel, viewportRect: adjustmentController.viewportRect),
+                  let variant = adjustmentController.currentVariant, let layer = variant.activeLayer else {
+                gradientDragRejected = true
+                return
             }
+            let tool = commands.selectedCursorToolID
+            let linear = adjustmentController.currentLinearGradient ?? layer.linearGradient
+            let radial = adjustmentController.currentRadialGradient ?? layer.radialGradient
+            var edit: GradientEdit?
+            var isHandle = false
+            if tool != "DrawRadialGradient", let linear,
+               let handle = geometry.linearHandle(at: gesture.startLocation, gradient: linear) {
+                edit = .linear(linear, handle)
+                isHandle = true
+            } else if tool != "DrawLinearGradient", let radial,
+                      let handle = geometry.radialHandle(at: gesture.startLocation, gradient: radial) {
+                edit = .radial(radial, handle)
+                isHandle = true
+            } else if tool == "DrawLinearGradient" {
+                edit = .linear(nil, nil)
+            } else if tool == "DrawRadialGradient" {
+                edit = .radial(nil, nil)
+            }
+            guard let edit,
+                  let anchor = geometry.sourcePoint(gesture.startLocation, requireImageHit: !isHandle) else {
+                gradientDragRejected = true
+                return
+            }
+            gradientDrag = GradientDrag(geometry: geometry, anchor: anchor, variantID: variant.variantUUID,
+                                        layerID: layer.id, imageID: image.id, tool: tool, edit: edit)
         }
-        
-        // 2. Perform drag
-        if activeGradientHandle == .none {
-            // New gradient creation (existing logic)
-            var start = CGPoint(x: gesture.startLocation.x / size.width, y: gesture.startLocation.y / size.height)
-            var end = CGPoint(x: gesture.location.x / size.width, y: gesture.location.y / size.height)
-            if isShiftPressed {
-                let dx = end.x - start.x; let dy = end.y - start.y
-                let angle = round(atan2(dy, dx) / (.pi / 4)) * (.pi / 4)
-                let dist = sqrt(dx*dx + dy*dy)
-                end = CGPoint(x: start.x + cos(angle) * dist, y: start.y + sin(angle) * dist)
+        guard let drag = gradientDrag, gradientTargetMatches(drag) else {
+            cancelGradientInteraction()
+            gradientDragRejected = true
+            return
+        }
+        guard let point = drag.geometry.sourcePoint(gesture.location) else { return }
+        let flags = NSEvent.modifierFlags
+        switch drag.edit {
+        case let .linear(initial, handle):
+            let gradient: LinearGradientMask
+            if let initial, let handle {
+                gradient = drag.geometry.editLinear(initial, handle: handle, from: drag.anchor, to: point,
+                                                     alternate: flags.contains(.option), snap: flags.contains(.shift))
+            } else {
+                gradient = drag.geometry.newLinear(from: drag.anchor, to: point,
+                                                    centered: flags.contains(.option), snap: flags.contains(.shift))
             }
-            if isAltPressed {
-                // Symmetric around click point
-                let dx = end.x - start.x; let dy = end.y - start.y
-                start = CGPoint(x: start.x - dx, y: start.y - dy)
+            adjustmentController.currentRadialGradient = nil
+            adjustmentController.currentLinearGradient = gradient
+            adjustmentController.previewLinearGradient(gradient)
+        case let .radial(initial, handle):
+            let gradient: RadialGradientMask
+            if let initial, let handle {
+                gradient = drag.geometry.editRadial(initial, handle: handle, from: drag.anchor, to: point,
+                                                     snap: flags.contains(.shift))
+            } else {
+                gradient = drag.geometry.newRadial(from: drag.anchor, to: point,
+                                                    centered: flags.contains(.option), circle: flags.contains(.shift))
             }
-            controller.currentLinearGradient = LinearGradientMask(start: start, end: end)
-        } else {
-            // Editing existing gradient
-            guard var g = controller.currentLinearGradient ?? controller.currentVariant?.activeLayer?.linearGradient else { return }
-            let currentLocation = CGPoint(x: gesture.location.x / size.width, y: gesture.location.y / size.height)
-            
-            switch activeGradientHandle {
-            case .start:
-                if isAltPressed {
-                    g.start = currentLocation
-                    g.isAsymmetrical = true
-                } else {
-                    let delta = CGPoint(x: currentLocation.x - g.start.x, y: currentLocation.y - g.start.y)
-                    g.start = currentLocation
-                    g.end = CGPoint(x: g.end.x - delta.x, y: g.end.y - delta.y)
-                }
-            case .end:
-                if isAltPressed {
-                    g.end = currentLocation
-                    g.isAsymmetrical = true
-                } else {
-                    let delta = CGPoint(x: currentLocation.x - g.end.x, y: currentLocation.y - g.end.y)
-                    g.end = currentLocation
-                    g.start = CGPoint(x: g.start.x - delta.x, y: g.start.y - delta.y)
-                }
-            case .middle:
-                let delta = CGPoint(x: currentLocation.x - g.middle.x, y: currentLocation.y - g.middle.y)
-                g.start = CGPoint(x: g.start.x + delta.x, y: g.start.y + delta.y)
-                g.end = CGPoint(x: g.end.x + delta.x, y: g.end.y + delta.y)
-                g.middle = currentLocation
-            default: break
-            }
-            
-            if !isAltPressed && activeGradientHandle != .middle {
-                // Keep middle in center if not asymmetric
-                g.middle = CGPoint(x: (g.start.x + g.end.x) / 2, y: (g.start.y + g.end.y) / 2)
-                g.isAsymmetrical = false
-            }
-            controller.currentLinearGradient = g
+            adjustmentController.currentLinearGradient = nil
+            adjustmentController.currentRadialGradient = gradient
+            adjustmentController.previewRadialGradient(gradient)
         }
     }
-    
-    private func handleRadialGradientDrag(gesture: DragGesture.Value, size: CGSize) {
-        let controller = adjustmentController
-        let start = CGPoint(x: gesture.startLocation.x / size.width, y: gesture.startLocation.y / size.height)
-        let current = CGPoint(x: gesture.location.x / size.width, y: gesture.location.y / size.height)
-        let flags = NSEvent.modifierFlags
-        var center = start
-        var width = abs(current.x - start.x) * 2
-        var height = abs(current.y - start.y) * 2
-        if flags.contains(.option) {
-            width = abs(current.x - start.x) * 2
-            height = abs(current.y - start.y) * 2
-        } else {
-            center = CGPoint(x: (start.x + current.x) / 2, y: (start.y + current.y) / 2)
-            width = abs(current.x - start.x)
-            height = abs(current.y - start.y)
+
+    private func finishGradientInteraction() {
+        defer { cancelGradientInteraction(rejectRemainder: false) }
+        guard let drag = gradientDrag, gradientTargetMatches(drag) else { return }
+        switch drag.edit {
+        case .linear:
+            guard let gradient = adjustmentController.currentLinearGradient,
+                  hypot((gradient.end.x - gradient.start.x) * drag.geometry.mapping.sourceSize.width,
+                        (gradient.end.y - gradient.start.y) * drag.geometry.mapping.sourceSize.height) > 0.001 else { return }
+            if case let .linear(initial, _) = drag.edit, initial == gradient { return }
+            adjustmentController.commitLinearGradient(gradient)
+        case .radial:
+            guard let gradient = adjustmentController.currentRadialGradient,
+                  gradient.radius.width > 0, gradient.radius.height > 0 else { return }
+            if case let .radial(initial, _) = drag.edit, initial == gradient { return }
+            adjustmentController.commitRadialGradient(gradient)
         }
-        if flags.contains(.shift) {
-            let maxDim = max(width, height)
-            width = maxDim; height = maxDim
-        }
-        controller.currentRadialGradient = RadialGradientMask(center: center, radius: CGSize(width: width, height: height), rotation: 0, feather: 0.2)
+    }
+
+    private func cancelGradientInteraction(rejectRemainder: Bool = true) {
+        if rejectRemainder && gradientDrag != nil { gradientDragRejected = true }
+        gradientDrag = nil
+        adjustmentController.currentLinearGradient = nil
+        adjustmentController.currentRadialGradient = nil
+        adjustmentController.cancelGradientPreview()
     }
 
     private func updateMaskPreview() {
@@ -673,7 +695,7 @@ public struct COViewerView: View {
         }
         let isInteracting = dragStartOrigin != nil
             || activeCropZone != .none
-            || (commands.selectedCursorToolID.contains("Draw") && adjustmentController.currentLinearGradient != nil)
+            || gradientDrag != nil
             || (adjustmentController.isInteracting == true)
         
         let renderBlock: (IC_ProcessSettings, IC_ProcessQuality) -> Void = { settings, quality in

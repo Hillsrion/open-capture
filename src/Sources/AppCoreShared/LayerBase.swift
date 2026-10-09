@@ -38,6 +38,11 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
     public var mask: [Float]? {
         didSet {
             maskPreview = nil
+            // A pixel edit explicitly rasterizes the mask. Loading/publishing a
+            // procedural root reattaches its parameters AFTER assigning pixels.
+            nativeProceduralParameters = nil
+            linearGradient = nil
+            radialGradient = nil
             if mask != nil { maskLoadingError = nil }
             if mask == nil {
                 maskWidth = 0
@@ -46,9 +51,8 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
         }
     }
     /// Dimensions carried by the original opaque `ICMaskHandle`.
-    /// Native drawing and linear/radial/constant coverage loading preserves these
-    /// dimensions. TODO(native parity): hydrate editable gradient geometry from
-    /// native parameters, author procedural saves, and evaluate composite/face masks.
+    /// Native drawing/procedural masks preserve these dimensions. Composite/face
+    /// semantics and cross-resolution transforms remain separate native work.
     public private(set) var maskWidth: Int = 0
     public private(set) var maskHeight: Int = 0
 
@@ -160,6 +164,9 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
     // MARK: - Gradient Masks (UI-204)
     public var linearGradient: LinearGradientMask?
     public var radialGradient: RadialGradientMask?
+    /// Raw native parameters retain Float bit patterns, arbitrary radial flags and
+    /// axis vectors that a normalized UI ellipse cannot round-trip losslessly.
+    public internal(set) var nativeProceduralParameters: NativeMaskArchive.ProceduralParameters?
     
     public var isMagicBrush: Bool {
         return self is VariantMagicBrushLayer
@@ -178,7 +185,7 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
     }
 }
 
-public struct LinearGradientMask: Codable {
+public struct LinearGradientMask: Codable, Equatable {
     public var start: CGPoint // Normalized
     public var end: CGPoint   // Normalized
     public var middle: CGPoint // Normalized
@@ -190,16 +197,29 @@ public struct LinearGradientMask: Codable {
         self.middle = middle ?? CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
     }
 }
-public struct RadialGradientMask: Codable {
+public struct RadialGradientMask: Codable, Equatable {
     public var center: CGPoint // Normalized
-    public var radius: CGSize  // Normalized
+    public var radius: CGSize  // Normalized outer DIAMETERS, as displayed by the overlay.
     public var rotation: Double // Degrees
     public var feather: Double  // 0.0 to 1.0
+    public var isInverted: Bool
     
-    public init(center: CGPoint, radius: CGSize, rotation: Double, feather: Double) {
+    public init(center: CGPoint, radius: CGSize, rotation: Double, feather: Double, isInverted: Bool = false) {
         self.center = center
         self.radius = radius
         self.rotation = rotation
         self.feather = feather
+        self.isInverted = isInverted
+    }
+
+    private enum CodingKeys: String, CodingKey { case center, radius, rotation, feather, isInverted }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        center = try values.decode(CGPoint.self, forKey: .center)
+        radius = try values.decode(CGSize.self, forKey: .radius)
+        rotation = try values.decode(Double.self, forKey: .rotation)
+        feather = try values.decode(Double.self, forKey: .feather)
+        isInverted = try values.decodeIfPresent(Bool.self, forKey: .isInverted) ?? false
     }
 }

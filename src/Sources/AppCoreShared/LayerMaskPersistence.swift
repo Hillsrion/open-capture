@@ -9,6 +9,7 @@ enum LayerMaskPersistence {
         let layer: LayerBase
         let id: String
         let raster: NativeMaskArchive.Raster
+        let parameters: NativeMaskArchive.ProceduralParameters?
     }
     struct Plan {
         let bindings: [Binding]
@@ -17,7 +18,9 @@ enum LayerMaskPersistence {
 
     static func prepare(variant: VariantBase, locals: [LayerBase], reader: DatabaseReader,
                         databaseURL: URL, documentType: Int?) throws -> Plan {
-        guard locals.contains(where: { $0.mask != nil }) else { return Plan(bindings: [], file: nil) }
+        guard locals.contains(where: { $0.mask != nil || $0.linearGradient != nil || $0.radialGradient != nil }) else {
+            return Plan(bindings: [], file: nil)
+        }
         guard let variantRow = try reader.fetchVariantRows().first(where: { $0["ZVARIANTUUID"] as? String == variant.variantUUID }),
               let imageID = variantRow["ZIMAGE"] as? Int,
               let imageRow = try reader.fetchImageRows().first(where: { $0["Z_PK"] as? Int == imageID }) else {
@@ -36,29 +39,44 @@ enum LayerMaskPersistence {
         var bindings: [Binding] = []
         var changed = false
         for layer in locals {
-            guard let samples = layer.mask else { continue }
-            guard layer.type == .adjustment,
-                  layer.linearGradient == nil, layer.radialGradient == nil,
-                  layer.maskWidth > 0, layer.maskHeight > 0,
-                  samples.allSatisfy(\.isFinite) else {
-                // TODO(native parity): serialize newly authored gradient geometry
-                // into native procedural parameters, rather than flattening UI
-                // geometry. Loaded native procedural pixels can be painted copy-on-
-                // write below; unchanged roots retain their original parameters.
-                // Composite/face/clone/heal and differing dimensions remain unproven.
-                throw failure("Only finite drawing masks with known dimensions can be saved as native rasters.")
+            guard layer.mask != nil || layer.linearGradient != nil || layer.radialGradient != nil else { continue }
+            guard layer.type == .adjustment else {
+                // TODO(native parity): composite/face/clone/heal and differing
+                // resolutions require separate native semantics, not flattening.
+                throw failure("Only adjustment-layer masks have a proven native save format.")
             }
+            let size = try GradientMaskGeometry.dimensions(layer: layer, image: variant.image)
+            let parameters = try GradientMaskGeometry.parameters(for: layer, dimensions: size)
             // Gray8 storage is proven. TODO(native brush parity): compare the
             // reconstructed Float kernel's coverage/rounding with native stamps;
             // a save/load pixel match does not prove identical brush mathematics.
-            let pixels = samples.map { UInt8((min(max($0, 0), 1) * 255).rounded()) }
-            let raster = NativeMaskArchive.Raster(width: layer.maskWidth, height: layer.maskHeight, pixels: pixels)
+            let raster: NativeMaskArchive.Raster
+            if let parameters {
+                raster = try parameters.raster(width: size.width, height: size.height)
+                // Validate editing-handle hydration before file/SQL publication.
+                if parameters.kind == .linear { _ = try GradientMaskGeometry.linear(parameters, dimensions: size) }
+                if parameters.kind == .radial { _ = try GradientMaskGeometry.radial(parameters, dimensions: size) }
+            } else {
+                guard let samples = layer.mask, samples.allSatisfy(\.isFinite),
+                      samples.count == size.width * size.height else {
+                    throw failure("Drawing masks require finite samples and known dimensions.")
+                }
+                let pixels = samples.map { UInt8((min(max($0, 0), 1) * 255).rounded()) }
+                raster = NativeMaskArchive.Raster(width: size.width, height: size.height, pixels: pixels)
+            }
             if let id = layer.maskUUID.flatMap(UUID.init(uuidString:)), let archive,
                archive.masks.contains(where: { $0.id == id }) {
                 // Unsupported/corrupt roots are errors, not permission to flatten them.
+                let oldParameters = try archive.proceduralParameters(for: id)
                 let old = try archive.raster(for: id)
-                if old == raster {
-                    bindings.append(Binding(layer: layer, id: id.uuidString, raster: raster))
+                guard old.width == raster.width, old.height == raster.height else {
+                    throw failure("Native mask resizing requires a proven cross-resolution transform.")
+                }
+                if parameters != nil ? oldParameters == parameters : old == raster {
+                    // Geometry changes matter even when Gray8 pixels coincide.
+                    // No-op pixel saves retain the original procedural parameters.
+                    bindings.append(Binding(layer: layer, id: id.uuidString, raster: raster,
+                                            parameters: parameters ?? oldParameters))
                     continue
                 }
             }
@@ -66,10 +84,22 @@ enum LayerMaskPersistence {
             // a new ID before its pack is published. A crash before SQL COMMIT leaves
             // only unreferenced roots; all old SQL UUIDs still have their old pixels.
             let id = UUID()
-            let drawing = NativeMaskArchive.DrawingMask(id: id, raster: raster)
-            if let current = archive { archive = try current.settingDrawingMask(drawing) }
-            else { archive = try NativeMaskArchive.drawingMasks([drawing]) }
-            bindings.append(Binding(layer: layer, id: id.uuidString, raster: raster))
+            if let parameters {
+                let procedural = NativeMaskArchive.ProceduralMask(id: id, width: size.width, height: size.height,
+                                                                 parameters: parameters)
+                if let current = archive {
+                    let sourceID = layer.maskUUID.flatMap(UUID.init(uuidString:)).flatMap { id in
+                        current.masks.contains(where: { $0.id == id }) ? id : nil
+                    }
+                    archive = try current.settingProceduralMask(procedural, copyingMetadataFrom: sourceID)
+                }
+                else { archive = try NativeMaskArchive.proceduralMasks([procedural]) }
+            } else {
+                let drawing = NativeMaskArchive.DrawingMask(id: id, raster: raster)
+                if let current = archive { archive = try current.settingDrawingMask(drawing) }
+                else { archive = try NativeMaskArchive.drawingMasks([drawing]) }
+            }
+            bindings.append(Binding(layer: layer, id: id.uuidString, raster: raster, parameters: parameters))
             changed = true
         }
         if changed, let archive { try file.stage(archive.serialized()) }

@@ -13,6 +13,7 @@ public struct ICGeometryMapping {
     private let rotatedSize: CGSize
     private let perspective: ProjectiveTransform
     private let inversePerspective: ProjectiveTransform
+    private let unclippedInversePerspective: ProjectiveTransform?
     private let perspectiveCorners: PerspectiveCorners
     private let appliesPerspective: Bool
 
@@ -88,6 +89,7 @@ public struct ICGeometryMapping {
             sourceSize: rotatedSize
         )
         inversePerspective = perspective.inverted()
+        unclippedInversePerspective = perspective.invertedIfPossible()
         appliesPerspective = Self.hasEffectiveKeystone(
             tiltX: keystoneTiltX,
             tiltY: keystoneTiltY,
@@ -193,6 +195,48 @@ public struct ICGeometryMapping {
             y: 1 - (outputPixel.y - cropPixelRect.minY) / outputSize.height
         )
         return CGPoint(x: Self.clamp(normalized.x), y: Self.clamp(normalized.y))
+    }
+
+    /// Projects an output-normalized point into source-normalized space without
+    /// testing either image's bounds or clamping the result. Coordinates are top-left
+    /// based, including outside the crop/source. Invalid or near-horizon projections
+    /// (and a noninvertible perspective transform) return nil.
+    public func unclippedSourceNormalizedPoint(fromOutputNormalizedPoint point: CGPoint) -> CGPoint? {
+        guard Self.isFinite(point) else { return nil }
+        let outputPixel = CGPoint(
+            x: point.x * outputSize.width + cropPixelRect.minX,
+            y: (1 - point.y) * outputSize.height + cropPixelRect.minY
+        )
+        guard let rotatedPixel = unclippedInversePerspective?.projectedPoint(outputPixel) else { return nil }
+        let sourcePixel = rotatedPixel.applying(rotatedToSource)
+        let normalized = CGPoint(
+            x: sourcePixel.x / sourceSize.width,
+            y: 1 - sourcePixel.y / sourceSize.height
+        )
+        return Self.isFinite(normalized) ? normalized : nil
+    }
+
+    /// Projects a source-normalized point into output-normalized space without
+    /// testing source/crop bounds or clamping the result. Uses the rendering pipeline's
+    /// exact flips, rotation, perspective and pixel-aligned crop. Invalid or
+    /// near-horizon projections return nil rather than substituting an identity map.
+    public func unclippedOutputNormalizedPoint(fromSourceNormalizedPoint point: CGPoint) -> CGPoint? {
+        guard Self.isFinite(point) else { return nil }
+        let sourcePixel = CGPoint(
+            x: point.x * sourceSize.width,
+            y: (1 - point.y) * sourceSize.height
+        )
+        let rotatedPixel = sourcePixel.applying(sourceToRotated)
+        guard let outputPixel = perspective.projectedPoint(rotatedPixel) else { return nil }
+        let normalized = CGPoint(
+            x: (outputPixel.x - cropPixelRect.minX) / outputSize.width,
+            y: 1 - (outputPixel.y - cropPixelRect.minY) / outputSize.height
+        )
+        return Self.isFinite(normalized) ? normalized : nil
+    }
+
+    private static func isFinite(_ point: CGPoint) -> Bool {
+        point.x.isFinite && point.y.isFinite
     }
 
     private static func normalizedCrop(_ rect: CGRect) -> CGRect {
@@ -371,9 +415,7 @@ private struct ProjectiveTransform {
 
     func inverted() -> ProjectiveTransform {
         let m = values
-        let determinant = m[0] * (m[4] * m[8] - m[5] * m[7])
-            - m[1] * (m[3] * m[8] - m[5] * m[6])
-            + m[2] * (m[3] * m[7] - m[4] * m[6])
+        let determinant = inversionDeterminant
         guard abs(determinant) > 0.000_000_1 else { return self }
         return ProjectiveTransform(values: [
             (m[4] * m[8] - m[5] * m[7]) / determinant,
@@ -386,5 +428,32 @@ private struct ProjectiveTransform {
             (m[1] * m[6] - m[0] * m[7]) / determinant,
             (m[0] * m[4] - m[1] * m[3]) / determinant
         ])
+    }
+
+    /// Unlike legacy point queries, interactive off-image projections must never
+    /// substitute the input point at a projective horizon.
+    func projectedPoint(_ point: CGPoint) -> CGPoint? {
+        guard point.x.isFinite, point.y.isFinite, values.allSatisfy(\.isFinite) else { return nil }
+        let denominator = values[6] * point.x + values[7] * point.y + values[8]
+        guard denominator.isFinite, abs(denominator) > 0.000_000_1 else { return nil }
+        let result = CGPoint(
+            x: (values[0] * point.x + values[1] * point.y + values[2]) / denominator,
+            y: (values[3] * point.x + values[4] * point.y + values[5]) / denominator
+        )
+        return result.x.isFinite && result.y.isFinite ? result : nil
+    }
+
+    func invertedIfPossible() -> ProjectiveTransform? {
+        let determinant = inversionDeterminant
+        guard determinant.isFinite, abs(determinant) > 0.000_000_1 else { return nil }
+        let inverse = inverted()
+        return inverse.values.allSatisfy(\.isFinite) ? inverse : nil
+    }
+
+    private var inversionDeterminant: CGFloat {
+        let m = values
+        return m[0] * (m[4] * m[8] - m[5] * m[7])
+            - m[1] * (m[3] * m[8] - m[5] * m[6])
+            + m[2] * (m[3] * m[7] - m[4] * m[6])
     }
 }

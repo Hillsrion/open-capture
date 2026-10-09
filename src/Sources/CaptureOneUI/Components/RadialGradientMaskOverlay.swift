@@ -1,47 +1,62 @@
 import SwiftUI
 import AppCoreShared
+import ImageCore
 
-/// Reconstructed high-fidelity Radial Gradient Mask Overlay (UI-204).
-/// Displays the 2-circle interactive handle system.
+/// Samples the source ellipse before projection, including perspective/keystone.
 public struct RadialGradientMaskOverlay: View {
     let gradient: RadialGradientMask
-    let viewerSize: CGSize
-    
+    private let geometry: GradientMaskViewerGeometry?
+
+    public init(gradient: RadialGradientMask, viewerSize: CGSize, mapping: ICGeometryMapping,
+                zoomLevel: Double, viewportRect: CGRect) {
+        self.gradient = gradient
+        geometry = GradientMaskViewerGeometry(mapping: mapping, viewerSize: viewerSize,
+                                              zoomLevel: zoomLevel, viewportRect: viewportRect)
+    }
+
     public var body: some View {
-        let center = denormalize(gradient.center, in: viewerSize)
-        let width = gradient.radius.width * viewerSize.width
-        let height = gradient.radius.height * viewerSize.height
-        
-        let featherFactor = max(0.01, gradient.feather)
-        
         ZStack {
-            // Inner Circle (100%)
-            Ellipse()
-                .stroke(Color.white, lineWidth: 2)
-                .frame(width: width * (1.0 - featherFactor), height: height * (1.0 - featherFactor))
-                .rotationEffect(.degrees(gradient.rotation))
-                .position(center)
-            
-            // Outer Circle (0%)
-            Ellipse()
-                .stroke(Color.white.opacity(0.6), lineWidth: 1)
-                .frame(width: width, height: height)
-                .rotationEffect(.degrees(gradient.rotation))
-                .position(center)
-            
-            // Handles (Center and edges)
-            Circle()
-                .fill(Color.white)
-                .frame(width: 8, height: 8)
-                .position(center)
-                .shadow(radius: 2)
-                
-            // Could add 4 edge handles here based on rotation and radius
+            if let geometry {
+                // radius stores normalized DIAMETERS, not semiaxes. Inversion changes
+                // coverage only; it does not change the native ellipse or its guides.
+                curve(geometry.radialCurve(gradient, factor: CGFloat(1 - gradient.feather)), geometry: geometry)
+                    .stroke(Color.white, lineWidth: 2)
+                curve(geometry.radialCurve(gradient), geometry: geometry)
+                    .stroke(Color.white.opacity(0.6), lineWidth: 1)
+                let handles = geometry.radialHandles(gradient)
+                if let top = handles.first(where: { $0.0 == .top }),
+                   let rotation = handles.first(where: { $0.0 == .rotation }) {
+                    curve([top.1, rotation.1], geometry: geometry)
+                        .stroke(Color.white.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4]))
+                }
+                ForEach(handles.indices, id: \.self) { index in
+                    if let point = geometry.viewerPoint(handles[index].1) {
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: index == 0 ? 8 : 6, height: index == 0 ? 8 : 6)
+                            .position(point)
+                            .shadow(radius: 2)
+                    }
+                }
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
         .allowsHitTesting(false)
     }
-    
-    private func denormalize(_ point: CGPoint, in size: CGSize) -> CGPoint {
-        return CGPoint(x: point.x * size.width, y: point.y * size.height)
+
+    private func curve(_ points: [CGPoint], geometry: GradientMaskViewerGeometry) -> Path {
+        var path = Path()
+        var previous: CGPoint?
+        for source in points {
+            guard let point = geometry.viewerPoint(source) else { previous = nil; continue }
+            // Do not join a sampled conic across a projective horizon.
+            if let previous, hypot(point.x - previous.x, point.y - previous.y)
+                < hypot(geometry.viewerSize.width, geometry.viewerSize.height) * 4 {
+                path.addLine(to: point)
+            } else { path.move(to: point) }
+            previous = point
+        }
+        return path
     }
 }

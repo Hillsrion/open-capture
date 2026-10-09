@@ -1,66 +1,65 @@
 import SwiftUI
 import AppCoreShared
+import ImageCore
 
-/// Reconstructed high-fidelity Linear Gradient Mask Overlay (UI-204).
-/// Displays the 3-line interactive handle system.
+/// Source-space 100% / 50% / 0% guides projected into the viewer.
 public struct LinearGradientMaskOverlay: View {
     let gradient: LinearGradientMask
-    let viewerSize: CGSize
-    
+    private let geometry: GradientMaskViewerGeometry?
+
+    public init(gradient: LinearGradientMask, viewerSize: CGSize, mapping: ICGeometryMapping,
+                zoomLevel: Double, viewportRect: CGRect) {
+        self.gradient = gradient
+        geometry = GradientMaskViewerGeometry(mapping: mapping, viewerSize: viewerSize,
+                                              zoomLevel: zoomLevel, viewportRect: viewportRect)
+    }
+
     public var body: some View {
-        let p1 = denormalize(gradient.start, in: viewerSize)
-        let p2 = denormalize(gradient.end, in: viewerSize)
-        let mid = denormalize(gradient.middle, in: viewerSize)
-        
-        // Calculate angle and distance
-        let dx = p2.x - p1.x
-        let dy = p2.y - p1.y
-        let angle = atan2(dy, dx)
-        let distance = sqrt(dx*dx + dy*dy)
-        
         ZStack {
-            // Main Axis Line
-            Path { path in
-                path.move(to: p1)
-                path.addLine(to: p2)
+            if let geometry {
+                projectedPath([gradient.start, gradient.end], geometry: geometry)
+                    .stroke(Color.white.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4]))
+                guide(gradient.start, geometry: geometry).stroke(Color.white, lineWidth: 2)
+                guide(gradient.middle, geometry: geometry).stroke(Color.white.opacity(0.8), lineWidth: 1)
+                guide(gradient.end, geometry: geometry).stroke(Color.white.opacity(0.6), lineWidth: 1)
+                ForEach(0..<3, id: \.self) { index in
+                    if let point = geometry.viewerPoint([gradient.start, gradient.middle, gradient.end][index]) {
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: index == 1 ? 8 : 6, height: index == 1 ? 8 : 6)
+                            .position(point)
+                            .shadow(radius: 2)
+                    }
+                }
             }
-            .stroke(Color.white.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4]))
-            
-            // Primary Line (Start - 100%)
-            gradientLine(center: p1, angle: angle + .pi/2, length: viewerSize.width * 2)
-                .stroke(Color.white, lineWidth: 2)
-            
-            // Middle Line (50% transition)
-            gradientLine(center: mid, angle: angle + .pi/2, length: viewerSize.width * 2)
-                .stroke(Color.white.opacity(0.8), lineWidth: 1)
-            
-            // End Line (0%)
-            gradientLine(center: p2, angle: angle + .pi/2, length: viewerSize.width * 2)
-                .stroke(Color.white.opacity(0.6), lineWidth: 1)
-            
-            // Rotation/Origin Handle
-            Circle()
-                .fill(Color.white)
-                .frame(width: 8, height: 8)
-                .position(mid)
-                .shadow(radius: 2)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
         .allowsHitTesting(false)
     }
-    
-    private func gradientLine(center: CGPoint, angle: CGFloat, length: CGFloat) -> Path {
+
+    private func guide(_ center: CGPoint, geometry: GradientMaskViewerGeometry) -> Path {
+        let points = geometry.linearLine(through: center, gradient: gradient).compactMap { geometry.viewerPoint($0) }
+        guard points.count == 2 else { return Path() }
+        let dx = points[1].x - points[0].x, dy = points[1].y - points[0].y
+        let length = hypot(dx, dy)
+        guard length > 0.000001 else { return Path() }
+        let extent = hypot(geometry.viewerSize.width, geometry.viewerSize.height)
+            + hypot(points[0].x, points[0].y)
         var path = Path()
-        let x1 = center.x + cos(angle) * length / 2
-        let y1 = center.y + sin(angle) * length / 2
-        let x2 = center.x - cos(angle) * length / 2
-        let y2 = center.y - sin(angle) * length / 2
-        
-        path.move(to: CGPoint(x: x1, y: y1))
-        path.addLine(to: CGPoint(x: x2, y: y2))
+        path.move(to: CGPoint(x: points[0].x - dx / length * extent, y: points[0].y - dy / length * extent))
+        path.addLine(to: CGPoint(x: points[0].x + dx / length * extent, y: points[0].y + dy / length * extent))
         return path
     }
-    
-    private func denormalize(_ point: CGPoint, in size: CGSize) -> CGPoint {
-        return CGPoint(x: point.x * size.width, y: point.y * size.height)
+
+    private func projectedPath(_ points: [CGPoint], geometry: GradientMaskViewerGeometry) -> Path {
+        var path = Path()
+        var connected = false
+        for source in points {
+            guard let point = geometry.viewerPoint(source) else { connected = false; continue }
+            if connected { path.addLine(to: point) } else { path.move(to: point) }
+            connected = true
+        }
+        return path
     }
 }

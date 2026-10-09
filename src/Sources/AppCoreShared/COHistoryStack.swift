@@ -126,6 +126,7 @@ private struct LayerSnapshot {
     let repairArrows: Data?
     let linearGradient: Data?
     let radialGradient: Data?
+    let nativeProceduralParameters: Data?
     let modelProperties: [String: Any]?
     let modelLayerKey: String?
     let magicBrushSettings: MagicBrushSettingsSnapshot?
@@ -146,6 +147,7 @@ private struct LayerSnapshot {
         repairArrows = encodeHistory(layer.repairArrows)
         linearGradient = layer.linearGradient.flatMap(encodeHistory)
         radialGradient = layer.radialGradient.flatMap(encodeHistory)
+        nativeProceduralParameters = layer.nativeProceduralParameters.flatMap(encodeHistory)
         modelProperties = layer.mcLayer?.properties
         modelLayerKey = layer.mcLayer?.layerKey
         if let magicLayer = layer as? VariantMagicBrushLayer {
@@ -200,6 +202,9 @@ private struct LayerSnapshot {
             }
         layer.linearGradient = linearGradient.flatMap { try? JSONDecoder().decode(LinearGradientMask.self, from: $0) }
         layer.radialGradient = radialGradient.flatMap { try? JSONDecoder().decode(RadialGradientMask.self, from: $0) }
+        layer.nativeProceduralParameters = nativeProceduralParameters.flatMap {
+            try? JSONDecoder().decode(NativeMaskArchive.ProceduralParameters.self, from: $0)
+        }
         if let modelProperties {
             layer.mcLayer = MCAdjLayer(dictionary: modelProperties)
             layer.mcLayer?.layerKey = replacementUUID != nil && modelLayerKey != nil
@@ -223,6 +228,7 @@ private struct LayerSnapshot {
             && repairArrows == other.repairArrows
             && linearGradient == other.linearGradient
             && radialGradient == other.radialGradient
+            && nativeProceduralParameters == other.nativeProceduralParameters
             && optionalDictionariesEqual(modelProperties, other.modelProperties)
             && modelLayerKey == other.modelLayerKey
             && magicBrushSettings == other.magicBrushSettings
