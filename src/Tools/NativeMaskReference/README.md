@@ -158,10 +158,11 @@ swaps: even those scratch details can change the final rounded Gray8 pixel.
 Resource bounds permit dimensions up to 16384 and at most 64M raster pixels;
 these are application safety limits, not inferred native image-size rules.
 
-TODO(original parity): full `IC_MaskRefine` additionally
-generates the RGB guide through ProcessHighresImage (output type 20), with the
-current and later layers disabled; these synthetic RGB fixtures do not certify
-RAW decoding, that settings pipeline, or CDrawBuf's sparse-mask border/tile path.
+Full `IC_MaskRefine` additionally generates the RGB guide through
+ProcessHighresImage (output type 20), with the current and later layers disabled.
+The reconstructed guide producer and its recovered settings contract are
+described below. These synthetic RGB raster fixtures alone do not certify RAW
+decoding, native guide pixels, or CDrawBuf's sparse-mask border/tile path.
 
 ### Coefficient Oracle
 
@@ -261,7 +262,8 @@ global at `0x20cad80`. Other CPU dispatch masks remain unverified.
 when provided it uses the independent raster pipeline with Gray8 document
 quantization and the requested native pixel radius. It does not synthesize RGB
 from luminance and does not fall back to the legacy blur on a failed RGB input.
-`MaskRefinementSession.Request` freezes the source mask and both guide arrays.
+`MaskRefinementSession.Request` freezes the source mask and both guide arrays,
+or holds a dialog-owned immutable `MaskRefineGuideRenderer.Source` snapshot.
 Positive-radius malformed RGB requests are rejected before Apply; rounded-zero
 requests retain the native copy branch without reading guide pixels.
 
@@ -269,30 +271,97 @@ The integration tests compare the genuine 9x9 RGB16=8192/radius=1 reference
 through preview (no disk/history edit), Apply (new mask UUID, actual file/SQL
 publication), one grouped Undo/Redo step and reopening the session database.
 An injected SQL failure must restore the baseline file/graph without creating
-history. RGB requests accept 0...300, while Feather and the legacy UI remain
-0...100. The still-missing native RAW guide producer is explicitly documented
-at the adapter, request and raster entry points; the dialog is not claimed
-to have full original Refine parity yet.
+history. The real dialog now uses the checked RGB guide path and Refine's native
+0...300 range; Feather remains 0...100. Guide loading/rendering errors release
+the owned preview without changing the document, preferences or history. An
+obsolete failure cannot clear a newer preview. Compatibility nonthrowing guide
+failures return an invalid empty result, never an unchanged successful edit.
 
-Validation on the inspected arm64 build (2026-10-09): the full Debug suite passes
+### Full-Resolution Guide Contract
+
+`VariantProcessSettingsBuilder.makeMaskRefineSettings` freezes the committed
+stack, preserving the 16 local slots and excluding the target and subsequent
+mask handles and repairs. The native field at `settings+0x264+i*0xca0` is a UInt32
+mask handle, not a visibility flag (IC_MaskRefine 0x11d6cb0...0x11d6cf4).
+
+`MaskRefineGuideRenderer` applies the recovered type-20 purpose overrides after
+that snapshot, without changing the viewer/export settings:
+- Global color-correction count, flip and global unsharp amount are zeroed
+  (0x1139f50...0x1139f88). The unsharp field is `+0xebfc`, copied to Ex+0xe0 at
+  0x115497c and read by UnsharpMaskLinear at 0x14df150 (AllParameters+0x410).
+- Final Ex rotation/keystone, geometric lens correction and crop are neutral;
+  scale is one and the guide occupies the complete unoriented source grid
+  (0x113a348...0x113a394). The crop branch receives false from IC_MaskRefine.
+- Builtin output profile 8 is Adobe RGB (1998), forced at
+  0x113a2b8...0x113a318. Viewer/proofing profiles never participate.
+
+`FullResolutionImageSource` loads the actual full image, not the viewer's
+4096-pixel thumbnail. RAW uses CIRAWFilter at full scale with decoder extras
+disabled where controllable; EXIF orientation remains separate metadata so mask
+rows retain source coordinates. RGB16 materialization uses a Float32 working
+context and top-down scanlines. Geometry mismatches fail instead of resizing the
+mask/guide. One immutable, synchronized guide is reused across slider requests.
+Bounded TIFF/BigTIFF metadata inspection rejects preview-only DNGs even when
+the installed CIRAWFilter misleadingly returns a valid DNG decoder/output.
+Three generated 320x256 RGGB DNG tests exercise the installed RAW decoder with
+no preview IFD: full-scale settings overrides, actual non-deferred RGB16 readback,
+the public guide producer, and EXIF rotation retained without changing pixels.
+They run without an external camera sample or opt-in, but test the source/grid
+contract, not Capture One demosaic/color parity. A separate real-camera test
+remains opt-in via `CAPTURE_FULL_RESOLUTION_RAW_TEST_IMAGE`.
+
+```sh
+swift test --package-path src --disable-automatic-resolution \
+  --filter 'FullResolutionImageSourceTests|RawTIFFMetadataTests|SyntheticRAWGuideTests|MaskRefineGuideRendererTests|MaskRefineProcessSettingsTests|MaskRefinementDialogSettingsTests|MaskRefinementSessionTests'
+```
+
+This focused guide/dialog suite passes 72 tests (one external-camera sample
+skipped). The real PNG integration also deletes the source after the first
+preview to prove that Apply reuses the same immutable cached RGB guide, then
+checks published mask pixels and UUIDs through grouped Undo/Redo and database
+reopen. Missing/invalid guides cannot publish a file/SQL/history edit; stale
+failures cannot clear another request's or dialog's preview.
+
+TODO(original RAW/color parity): this producer implements the recovered
+settings/layer/source/profile contract using Apple's CFA decoder and the
+reconstructed development operations. Original camera interpolation, WB/color
+matrices, pyramid prepasses and native ICC arithmetic remain unverified. The
+platform Adobe RGB profile is not asserted bit-identical to builtin 8 (native
+TRC gamma 563/256). Synthetic RGB raster parity does not prove RAW guide parity.
+CDrawBuf sparse borders/tiles and the original 347x100 modal/keyboard controls
+also remain separate outstanding work; the UI still uses a SwiftUI popover.
+
+Raster-adapter baseline on the inspected arm64 build (2026-10-09), before adding
+the full-resolution guide producer: the full Debug suite passed
 801 tests with all five original-reference environment variables supplied.
-The focused Release suite passes 90 tests (`NativeDrawingMaskRefineTests`,
+The focused Release suite passed 90 tests (`NativeDrawingMaskRefineTests`,
 `NativeMaskRefine*`, `MaskRefinementEngineTests`, `MaskRefinementSessionTests`),
 including the same exact-pixel/Float-bit comparisons and real document
 publication/rollback cases. Unsupported RGB raster resource geometry is refused
 before Apply so a rejected kernel input cannot create a misleading saved edit.
 
-Remaining implementation sequence: form/filter 13 full-RGB moment planes; smooth
-the four coefficients using the second native box/fractional radius; reproduce
-exact reduction/expansion coordinates and rounding at scale 2/4/8; reproduce
-CDrawBuf border and sparse tile handling; generate the ProcessHighresImage guide
-from a frozen variant with the current and later layers disabled; then replace
-the application blur, enable the full 0...300 control and validate durable Apply,
-Undo/Redo and reopen against native raster goldens. DEBUG_TEST5's slope cap,
+Full-resolution guide integration verified on the same build (2026-10-09):
+the complete Debug suite passes 844 tests, and the expanded focused Release
+suite passes 140 tests (the raster suites above plus the guide/dialog filter).
+Both runs supply all five original-reference environment variables; every
+enabled native pixel/Float-bit comparison passes. Each run skips only the
+explicit external-camera RAW sample test. The three synthetic CFA decoder
+tests run and pass in both configurations. Logs for this verification are
+`/private/tmp/capture-refine-full-debug-guide.log` and
+`/private/tmp/capture-refine-release-guide.log`.
+
+Remaining native parity: reproduce CDrawBuf sparse borders and tile handling;
+replace Apple's decoder/reconstructed guide development with the original
+camera CFA/color/pyramid/ICC stages and compare actual type-20 guide pixels.
+The 13 RGB moment planes, both spatial passes, scale-2/4/8 resampling, checked
+application RGB path, full 0...300 control and durable grouped Apply/Undo/Redo
+are implemented; their respective oracle/integration coverage is described
+above rather than listed as future work. DEBUG_TEST5's slope cap,
 non-default FPCR/NaN behavior, vector performance and the original modal/keyboard
 control remain explicit parity gaps, not inferred completed features.
 
-Validation on 2026-10-09: the complete Debug suite passed 758 tests with the mask,
+Earlier coefficient-stage baseline on 2026-10-09: the complete Debug suite
+passed 758 tests with the mask,
 Feather and Refine oracles enabled. The 21 coefficient tests also passed in the
 repository's optimized Release build, including the original bit comparisons.
 All oracle inputs and test documents are synthetic/temporary; no user session
