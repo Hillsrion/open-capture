@@ -200,6 +200,39 @@ final class NativeParametricMaskWriterTests: XCTestCase {
         XCTAssertEqual(archive.serialized(), bytes)
     }
 
+    func testDrawingCopyOnWriteRetainsProceduralSourceNameAndCompositionForClearAndPaint() throws {
+        let name = Data([0, 255]) + Data(first.uuidString.utf8)
+        let comp = words([1, Float(0.375).bitPattern, 0x80000000, 7])
+        for parameters in representativeParameters() {
+            let source = try NativeMaskArchive.proceduralMasks([
+                .init(id: first, width: 17, height: 13, parameters: parameters, nameData: name)
+            ])
+            let bytes = try editing(source.serialized(), "CompParam") { $0.payload = comp }
+            let archive = try NativeMaskArchive(data: bytes)
+            for value: UInt8 in [0, 127, 255] {
+                let raster = NativeMaskArchive.Raster(width: 17, height: 13, pixels: Array(repeating: value, count: 221))
+                let changed = try archive.settingDrawingMask(.init(id: second, raster: raster), copyingMetadataFrom: first)
+                let roots = try node("MaskInfo", in: changed.serialized()).children.filter { $0.name == "MaskIndex" }
+                XCTAssertEqual(roots[0].raw, try node("MaskIndex", in: bytes).raw)
+                XCTAssertEqual(try XCTUnwrap(roots[1].find("Name")).payload, name)
+                XCTAssertEqual(try XCTUnwrap(roots[1].find("CompParam")).payload, comp)
+                XCTAssertEqual(try changed.proceduralParameters(for: first), parameters)
+                XCTAssertNil(try changed.proceduralParameters(for: second))
+                XCTAssertEqual(try changed.raster(for: second), raster)
+                XCTAssertEqual(archive.serialized(), bytes)
+            }
+        }
+    }
+
+    func testDrawingMetadataCopyRefusesMissingSourceOrConflictingExistingDestination() throws {
+        let archive = try NativeMaskArchive.proceduralMasks([
+            .init(id: first, width: 17, height: 13, parameters: representativeParameters()[0])
+        ])
+        let raster = NativeMaskArchive.Raster(width: 17, height: 13, pixels: Array(repeating: 0, count: 221))
+        XCTAssertThrowsError(try archive.settingDrawingMask(.init(id: second, raster: raster), copyingMetadataFrom: third))
+        XCTAssertThrowsError(try archive.settingDrawingMask(.init(id: first, raster: raster), copyingMetadataFrom: second))
+    }
+
     func testCopyingMetadataKeepsAbsentNameAndRejectsMissingSourceOrConflictingExistingDestination() throws {
         let parameters = representativeParameters()[1]
         let initial = try NativeMaskArchive.proceduralMasks([

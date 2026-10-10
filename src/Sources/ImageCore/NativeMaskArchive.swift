@@ -565,7 +565,8 @@ public struct NativeMaskArchive {
     /// a pixel change) without rewriting any other root's identity or
     /// raster references. Existing unknown/root/retouch data and old blocks survive.
     /// The caller must handle shared SQL ownership before changing a referenced UUID.
-    public func settingDrawingMask(_ drawing: DrawingMask, maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
+    public func settingDrawingMask(_ drawing: DrawingMask, copyingMetadataFrom sourceID: UUID? = nil,
+                                   maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
         try Self.validate(drawing.raster, maximumPixels: maximumPixels)
         let infoIndex = try root.onlyChildIndex("MaskInfo")
         let headerIndex = try root.children[infoIndex].onlyChildIndex("Hdr")
@@ -580,6 +581,7 @@ public struct NativeMaskArchive {
         }
         let existing = masks.first(where: { $0.id == drawing.id })
         if existing != nil {
+            guard sourceID == nil || sourceID == drawing.id else { throw ArchiveError.invalidReplacementID }
             let old = try raster(for: drawing.id, maximumPixels: maximumPixels)
             if old == drawing.raster { return self } // No new blocks for opacity-only saves.
         } else if Self.contains(drawing.id, in: masks) {
@@ -604,17 +606,29 @@ public struct NativeMaskArchive {
             info.children[index].children[typeIndex].payload = Self.uint32Data(0)
             if let map { info.children[index].children.append(Self.chunk("Map", map, alignment: 0)) }
             // Keep the existing type-1 data (not a SQL layer name).
+            info.children[index] = info.children[index].rebuilt()
         } else {
             guard masks.count < Int(Int32.max) else { throw RasterError.pixelLimitExceeded }
             let user = Self.chunk("UserInfo", children: [Self.chunk("Info", Data(drawing.id.uuidString.utf8)), Self.chunk("Name", drawing.nameData)])
             let parameters = [UInt32(1), 0x3f800000, 0, 0].reduce(into: Data()) { $0.append(Self.uint32Data($1)) }
             var children = [user, Self.chunk("MaskType", Self.uint32Data(0)), Self.chunk("CompParam", parameters)]
             if let map { children.append(Self.chunk("Map", map, alignment: 0)) }
+            if let sourceID {
+                _ = try proceduralParameters(for: sourceID)
+                guard let sourceIndex = masks.firstIndex(where: { $0.id == sourceID }) else {
+                    throw ArchiveError.maskNotFound(sourceID)
+                }
+                let source = info.children.filter { $0.isNamed("MaskIndex") }[sourceIndex]
+                var user = try source.onlyChild("UserInfo")
+                user.children[try user.onlyChildIndex("Info")].payload = Data(drawing.id.uuidString.utf8)
+                children[0] = user
+                children[2] = try source.onlyChild("CompParam")
+            }
             let newRoot = Self.chunk("MaskIndex", Self.uint32Data(UInt32(masks.count)), children: children)
             info.children.append(newRoot)
             info.children[headerIndex].payload = Self.uint32Data(UInt32(masks.count + 1)) + header.dropFirst(4)
         }
-        copy.children[infoIndex] = info
+        copy.children[infoIndex] = info.rebuilt()
         // TODO(native parity): garbage-collect obsolete blocks only when every
         // retained root/unknown/ZoneBlk reference is proven. Never discard blocks
         // used by an unrelated composite or retouch root to make a smaller file.
@@ -627,9 +641,10 @@ public struct NativeMaskArchive {
             pack.children[index].payload = name == "Hdr"
                 ? Data(payload.prefix(4)) + pack.children[index].payload.dropFirst(4)
                 : payload
+            pack.children[index] = pack.children[index].rebuilt()
         }
-        copy.children[blockIndex] = pack
-        return try NativeMaskArchive(data: copy.encoded())
+        copy.children[blockIndex] = pack.rebuilt()
+        return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
     }
 
     private static func validate(_ raster: Raster, maximumPixels: Int) throws {
