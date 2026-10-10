@@ -83,9 +83,12 @@ public struct LayerInspectorView: View {
                             }
                             
                             if layer.type != .background {
-                                Button("Invert Mask") { invertMask(layer) }
-                                Button("Fill Mask") { fillMask(layer) }
-                                Button("Clear Mask") { clearMask(layer) }
+                                Button("Invert Mask") { editMask(.invert, layer: layer) }
+                                    .disabled(!LayerMaskEditor.supports(.invert, layer: layer, variant: variant))
+                                Button("Fill Mask") { editMask(.fill, layer: layer) }
+                                    .disabled(!LayerMaskEditor.supports(.fill, layer: layer, variant: variant))
+                                Button("Clear Mask") { editMask(.clear, layer: layer) }
+                                    .disabled(!LayerMaskEditor.supports(.clear, layer: layer, variant: variant))
                                 Divider()
                                 Button("Refine Mask...") {
                                     maskOperation = MaskOperation(mode: .refine, layer: layer)
@@ -99,8 +102,6 @@ public struct LayerInspectorView: View {
                                 Button("Delete Layer", role: .destructive) {
                                     removeLayer(layer)
                                 }
-                            } else {
-                                Button("Clear Mask") { clearMask(layer) }
                             }
                         }
                     }
@@ -226,36 +227,16 @@ public struct LayerInspectorView: View {
         }
     }
     
-    private func clearMask(_ layer: LayerBase) {
-        performPersistedLayerEdit("Clear Mask") {
-            layer.setMask(nil, preferredSize: nil)
-            layer.maskUUID = nil
-            layer.objectWillChange.send()
-            variant.isModified = true
+    private func editMask(_ operation: LayerMaskEditor.Operation, layer: LayerBase) {
+        do {
+            guard try LayerMaskEditor.apply(operation, to: layer, in: variant) else {
+                throw NSError(domain: "CaptureOneUI", code: 25,
+                              userInfo: [NSLocalizedDescriptionKey: "The mask could not be saved; the edit was restored."])
+            }
+        } catch {
+            AppCommandCenter.shared.notice = AppNotice(title: "Mask Edit Error", message: error.localizedDescription)
         }
-    }
-    
-    private func fillMask(_ layer: LayerBase) {
-        let count = maskSampleCount(for: layer)
-        guard count > 0 else { return }
-        performPersistedLayerEdit("Fill Mask") {
-            layer.setMask(
-                [Float](repeating: 1.0, count: count),
-                preferredSize: layer.maskSize ?? variant.luminanceSize
-            )
-            layer.objectWillChange.send()
-            variant.isModified = true
-        }
-        controller.notifyMaskUpdated()
-    }
-    
-    private func invertMask(_ layer: LayerBase) {
-        guard let mask = layer.mask else { return }
-        performPersistedLayerEdit("Invert Mask") {
-            layer.setMask(mask.map { 1.0 - $0 }, preferredSize: layer.maskSize)
-            layer.objectWillChange.send()
-            variant.isModified = true
-        }
+        controller.refreshToolValues()
         controller.notifyMaskUpdated()
     }
 
@@ -289,11 +270,6 @@ public struct LayerInspectorView: View {
         }
     }
     
-    private func maskSampleCount(for layer: LayerBase) -> Int {
-        if let mask = layer.mask, !mask.isEmpty { return mask.count }
-        if let luminance = variant.luminanceData, !luminance.isEmpty { return luminance.count }
-        return 0
-    }
 }
 
 private struct MaskOperation: Identifiable {

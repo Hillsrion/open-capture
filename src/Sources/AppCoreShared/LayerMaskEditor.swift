@@ -1,0 +1,102 @@
+import DataCore
+import Foundation
+import ImageCore
+
+/// Native mask commands share publication, rollback and one-step history.
+public enum LayerMaskEditor {
+    public enum Operation: String, CaseIterable {
+        case invert = "Invert Mask", fill = "Fill Mask", clear = "Clear Mask"
+    }
+
+    public static func supports(_ operation: Operation, layer: LayerBase, variant: VariantBase) -> Bool {
+        guard variant.isAlive, !variant.isReadOnly, layer.type == .adjustment,
+              variant.layers.contains(where: { $0 === layer }), layer.maskLoadingError == nil,
+              layer.maskPreviewOwner == nil, layer.mask != nil || layer.maskUUID == nil else { return false }
+        // MOVariant checks hasFillMaskSupport; IC_MaskFill rejects native types
+        // 1/3/4 with 202. Never silently flatten a gradient to enable this command.
+        if operation == .fill {
+            return layer.nativeProceduralParameters == nil && layer.linearGradient == nil && layer.radialGradient == nil
+        }
+        return true
+    }
+
+    @discardableResult
+    public static func apply(_ operation: Operation, to layer: LayerBase, in variant: VariantBase) throws -> Bool {
+        guard supports(operation, layer: layer, variant: variant) else {
+            // TODO(original parity): compound/face submask selection, repair arrows
+            // and AI metadata removal need dedicated native commands. Do not
+            // reinterpret a missing/opaque root as an empty drawing or edit the
+            // Background, clone/heal layer or a stale pre-Undo layer instance.
+            throw failure("This mask does not support \(operation.rawValue).")
+        }
+        let size = try GradientMaskGeometry.dimensions(layer: layer, image: variant.image)
+        let count = size.width.multipliedReportingOverflow(by: size.height)
+        guard size.width > 0, size.height > 0, !count.overflow, count.partialValue <= 64 * 1024 * 1024 else {
+            throw failure("Mask dimensions exceed the supported pixel limit.")
+        }
+        if let samples = layer.mask {
+            guard samples.count == count.partialValue, samples.allSatisfy(\.isFinite) else {
+                throw failure("Mask coverage must be finite and match the original dimensions.")
+            }
+        }
+        let original = try GradientMaskGeometry.parameters(for: layer, dimensions: size)
+        let parameters: NativeMaskArchive.ProceduralParameters?
+        let pixels: [UInt8]
+        switch operation {
+        case .invert:
+            if let original {
+                let inverse = try original.inverted()
+                parameters = inverse
+                pixels = try inverse.raster(width: size.width, height: size.height).pixels
+                if inverse.kind == .linear { _ = try GradientMaskGeometry.linear(inverse, dimensions: size) }
+                if inverse.kind == .radial { _ = try GradientMaskGeometry.radial(inverse, dimensions: size) }
+            } else {
+                parameters = nil
+                // CDrawBuf::Invert complements Gray8, not unquantized Float pixels.
+                pixels = layer.mask?.map { 255 - UInt8((min(max($0, 0), 1) * 255).rounded()) }
+                    ?? Array(repeating: 255, count: count.partialValue)
+            }
+        case .fill:
+            guard original == nil else { throw failure("Rasterize this procedural mask before filling it.") }
+            parameters = nil
+            let source = layer.mask?.map { UInt8((min(max($0, 0), 1) * 255).rounded()) }
+                ?? Array(repeating: 0, count: count.partialValue)
+            pixels = try NativeMaskArchive.Raster(width: size.width, height: size.height, pixels: source).fillingHoles().pixels
+        case .clear:
+            // IC_MaskClear returns an empty DRAWING with the same dimensions.
+            // Keep a durable native root, rather than dropping ZMASKUUID/geometry.
+            parameters = nil
+            pixels = Array(repeating: 0, count: count.partialValue)
+        }
+        let samples = pixels.map { Float($0) / 255 }
+        let unchanged = layer.mask == samples && original == parameters && layer.nativeProceduralParameters == parameters
+        // A pixel-only producer may clear the runtime descriptor while retaining
+        // a UUID bound to DIFFERENT persisted pixels/type. Attached no-ops still
+        // reconcile that binding, especially Clear's procedural-to-drawing change.
+        if unchanged, !variant.hasLoadedPersistedLayers { return true }
+        let previous = COVariantHistorySnapshot(variant: variant)
+        let generation = DataCoreManager.shared.databaseGeneration
+        var committed = false
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: operation.rawValue) {
+            if !unchanged {
+                layer.setMask(samples, width: size.width, height: size.height)
+                try? GradientMaskGeometry.hydrate(layer, parameters: parameters)
+                variant.isModified = true
+            }
+            // Even an all-zero procedural root must become a drawing on Clear;
+            // equality of sampled pixels is not equality of native representation.
+            committed = MaskEditPersistence.commit(variant, restoring: previous, expectedDatabaseGeneration: generation,
+                                                   rasterizingLayers: operation == .clear ? [layer.id] : [])
+        }
+        if committed {
+            layer.objectWillChange.send()
+            variant.objectWillChange.send()
+            NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
+        }
+        return committed
+    }
+
+    private static func failure(_ message: String) -> NSError {
+        NSError(domain: "NativeMaskCommand", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+}

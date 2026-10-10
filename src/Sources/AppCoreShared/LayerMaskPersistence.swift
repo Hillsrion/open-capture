@@ -17,7 +17,7 @@ enum LayerMaskPersistence {
     }
 
     static func prepare(variant: VariantBase, locals: [LayerBase], reader: DatabaseReader,
-                        databaseURL: URL, documentType: Int?) throws -> Plan {
+                        databaseURL: URL, documentType: Int?, rasterizingLayers: Set<String> = []) throws -> Plan {
         guard locals.contains(where: { $0.mask != nil || $0.linearGradient != nil || $0.radialGradient != nil }) else {
             return Plan(bindings: [], file: nil)
         }
@@ -72,7 +72,8 @@ enum LayerMaskPersistence {
                 guard old.width == raster.width, old.height == raster.height else {
                     throw failure("Native mask resizing requires a proven cross-resolution transform.")
                 }
-                if parameters != nil ? oldParameters == parameters : old == raster {
+                let sameRepresentation = oldParameters == nil || !rasterizingLayers.contains(layer.id)
+                if parameters != nil ? oldParameters == parameters : (old == raster && sameRepresentation) {
                     // Geometry changes matter even when Gray8 pixels coincide.
                     // No-op pixel saves retain the original procedural parameters.
                     bindings.append(Binding(layer: layer, id: id.uuidString, raster: raster,
@@ -96,7 +97,12 @@ enum LayerMaskPersistence {
                 else { archive = try NativeMaskArchive.proceduralMasks([procedural]) }
             } else {
                 let drawing = NativeMaskArchive.DrawingMask(id: id, raster: raster)
-                if let current = archive { archive = try current.settingDrawingMask(drawing) }
+                if let current = archive {
+                    let sourceID = layer.maskUUID.flatMap(UUID.init(uuidString:)).flatMap { id in
+                        current.masks.contains(where: { $0.id == id }) ? id : nil
+                    }
+                    archive = try current.settingDrawingMask(drawing, copyingMetadataFrom: sourceID)
+                }
                 else { archive = try NativeMaskArchive.drawingMasks([drawing]) }
             }
             bindings.append(Binding(layer: layer, id: id.uuidString, raster: raster, parameters: parameters))

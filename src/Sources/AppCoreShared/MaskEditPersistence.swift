@@ -6,13 +6,13 @@ import DataCore
 public enum MaskEditPersistence {
     @discardableResult
     public static func commit(_ variant: VariantBase, restoring previous: COVariantHistorySnapshot,
-                              expectedDatabaseGeneration: UUID? = nil) -> Bool {
+                              expectedDatabaseGeneration: UUID? = nil, rasterizingLayers: Set<String> = []) -> Bool {
         do {
             if variant.hasLoadedPersistedLayers, let expectedDatabaseGeneration,
                expectedDatabaseGeneration != DataCoreManager.shared.databaseGeneration {
                 throw failure("The active document changed before the mask edit finished.")
             }
-            let saved = try LayerStackPersistence.synchronize(variant)
+            let saved = try LayerStackPersistence.synchronize(variant, rasterizingLayers: rasterizingLayers)
             guard saved || !variant.hasLoadedPersistedLayers else {
                 throw failure("The edited variant is no longer in the active document.")
             }

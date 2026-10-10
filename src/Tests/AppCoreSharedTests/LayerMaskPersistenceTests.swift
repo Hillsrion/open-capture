@@ -547,6 +547,184 @@ final class LayerMaskPersistenceTests: XCTestCase {
         try assertNoGradientStagingFiles()
     }
 
+    func testMaskInversionKeepsOriginalGradientsEditableAndUndoRedoDurable() throws {
+        for golden in NativeParametricDocumentFixture.goldens.prefix(2) {
+            let parameters = try installOriginalGradient(golden)
+            let before = try Data(contentsOf: file)
+            let sourceID = NativeParametricDocumentFixture.id
+            XCTAssertTrue(try LayerMaskEditor.apply(.invert, to: layer, in: variant))
+            let newID = try XCTUnwrap(layer.maskUUID)
+            XCTAssertNotEqual(newID, sourceID)
+            try assertGradientState(layer, id: newID, parameters: parameters.inverted())
+            let inversePixels = try XCTUnwrap(layer.mask)
+            let bytes = try Data(contentsOf: file)
+            XCTAssertEqual(try NativeMaskArchive(data: bytes).raster(for: UUID(uuidString: sourceID)!).pixels, golden.pixels)
+            COUndoRedoManager.shared.undo(for: variant)
+            layer = try XCTUnwrap(variant.activeLayer)
+            try assertGradientState(layer, id: sourceID, parameters: parameters)
+            XCTAssertEqual(try savedLayer().maskUUID, sourceID)
+            COUndoRedoManager.shared.redo(for: variant)
+            layer = try XCTUnwrap(variant.activeLayer)
+            try assertGradientState(layer, id: newID, parameters: parameters.inverted())
+            XCTAssertEqual(try savedLayer().mask, inversePixels)
+            XCTAssertEqual(try Data(contentsOf: file), bytes)
+            XCTAssertNotEqual(before, bytes)
+            try reopenGradientDocument()
+            try assertGradientState(layer, id: newID, parameters: parameters.inverted())
+        }
+    }
+
+    func testClearGradientCreatesEmptyDrawingWithDimensionsAndRestoresHandlesOnUndo() throws {
+        let golden = NativeParametricDocumentFixture.goldens[0]
+        let parameters = try installOriginalGradient(golden)
+        let sourceID = layer.maskUUID
+        XCTAssertTrue(try LayerMaskEditor.apply(.clear, to: layer, in: variant))
+        let clearID = try XCTUnwrap(layer.maskUUID)
+        XCTAssertNotEqual(clearID, sourceID)
+        XCTAssertEqual(layer.maskSize, CGSize(width: 17, height: 13))
+        XCTAssertEqual(layer.mask, Array(repeating: 0, count: 221))
+        XCTAssertNil(layer.nativeProceduralParameters)
+        XCTAssertNil(layer.linearGradient)
+        XCTAssertNil(try savedLayer().nativeProceduralParameters)
+        let bytes = try Data(contentsOf: file)
+        COUndoRedoManager.shared.undo(for: variant)
+        layer = try XCTUnwrap(variant.activeLayer)
+        try assertGradientState(layer, id: try XCTUnwrap(sourceID), parameters: parameters)
+        COUndoRedoManager.shared.redo(for: variant)
+        layer = try XCTUnwrap(variant.activeLayer)
+        XCTAssertEqual(layer.maskUUID, clearID)
+        XCTAssertEqual(try savedLayer().mask, Array(repeating: 0, count: 221))
+        XCTAssertNil(layer.nativeProceduralParameters)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        try reopenGradientDocument()
+        XCTAssertEqual(layer.maskUUID, clearID)
+        XCTAssertNil(layer.nativeProceduralParameters)
+        XCTAssertEqual(layer.maskSize, CGSize(width: 17, height: 13))
+    }
+
+    func testClearAllZeroProceduralMaskChangesRepresentationEvenWithIdenticalPixels() throws {
+        let parameters = NativeMaskArchive.ProceduralParameters(kind: .constant, data: gradientFloats([0]))
+        let id = UUID()
+        let archive = try NativeMaskArchive.proceduralMasks([.init(id: id, width: 8, height: 8, parameters: parameters)])
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try archive.serialized().write(to: file)
+        layer.maskUUID = id.uuidString
+        try GradientMaskGeometry.hydrate(layer, parameters: parameters)
+        variant.activeLayerIndex = variant.layers.count - 1
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        XCTAssertTrue(try LayerMaskEditor.apply(.clear, to: layer, in: variant))
+        XCTAssertNotEqual(layer.maskUUID, id.uuidString)
+        XCTAssertNil(layer.nativeProceduralParameters)
+        XCTAssertNil(try savedLayer().nativeProceduralParameters)
+        let result = try NativeMaskArchive(data: Data(contentsOf: file))
+        XCTAssertEqual(result.masks.count, 2)
+        XCTAssertEqual(try result.proceduralParameters(for: id), parameters)
+        XCTAssertNil(try result.proceduralParameters(for: UUID(uuidString: layer.maskUUID!)!))
+        COUndoRedoManager.shared.undo(for: variant)
+        XCTAssertEqual(variant.activeLayer?.nativeProceduralParameters, parameters)
+        XCTAssertEqual(try savedLayer().maskUUID, id.uuidString)
+    }
+
+    func testClearReconcilesStaleProceduralBindingAfterInMemoryZeroPixelProducer() throws {
+        _ = try installOriginalGradient(NativeParametricDocumentFixture.goldens[0])
+        let sourceID = layer.maskUUID
+        layer.setMask(Array(repeating: 0, count: 221), width: 17, height: 13)
+        XCTAssertNil(layer.nativeProceduralParameters)
+        XCTAssertEqual(layer.maskUUID, sourceID)
+        XCTAssertTrue(try LayerMaskEditor.apply(.clear, to: layer, in: variant))
+        XCTAssertNotEqual(layer.maskUUID, sourceID)
+        XCTAssertNil(try savedLayer().nativeProceduralParameters)
+        XCTAssertEqual(try savedLayer().mask, Array(repeating: 0, count: 221))
+    }
+
+    func testFillAndInvertEmptyLayerUseOriginalImageDimensionsWithoutALuminanceBuffer() throws {
+        layer.setMask(nil, width: 0, height: 0)
+        variant.image?.mcImage?.settings["ZWIDTH"] = 41
+        variant.image?.mcImage?.settings["ZHEIGHT"] = 21
+        XCTAssertNil(variant.luminanceData)
+        variant.activeLayerIndex = variant.layers.count - 1
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        XCTAssertTrue(try LayerMaskEditor.apply(.fill, to: layer, in: variant))
+        XCTAssertEqual(layer.maskSize, CGSize(width: 41, height: 21))
+        XCTAssertEqual(try savedLayer().mask, Array(repeating: 1, count: 861))
+        let bytes = try Data(contentsOf: file)
+        COUndoRedoManager.shared.undo(for: variant)
+        layer = try XCTUnwrap(variant.activeLayer)
+        XCTAssertNil(layer.maskUUID)
+        XCTAssertNil(layer.mask)
+        XCTAssertTrue(try LayerMaskEditor.apply(.invert, to: layer, in: variant))
+        XCTAssertEqual(layer.maskSize, CGSize(width: 41, height: 21))
+        XCTAssertEqual(layer.mask, Array(repeating: 1, count: 861))
+        XCTAssertEqual(try NativeMaskArchive(data: Data(contentsOf: file)).masks.count, 2)
+        XCTAssertNotEqual(try Data(contentsOf: file), bytes)
+    }
+
+    func testDrawingInversionComplementsStoredGray8AndNoOpFillPreservesRedo() throws {
+        layer.setMask(Array(repeating: 0.5, count: 64), width: 8, height: 8)
+        variant.activeLayerIndex = variant.layers.count - 1
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        XCTAssertTrue(try LayerMaskEditor.apply(.invert, to: layer, in: variant))
+        XCTAssertEqual(layer.mask, Array(repeating: Float(127) / 255, count: 64))
+        XCTAssertTrue(try LayerMaskEditor.apply(.clear, to: layer, in: variant))
+        XCTAssertTrue(try LayerMaskEditor.apply(.fill, to: layer, in: variant))
+        XCTAssertTrue(try LayerMaskEditor.apply(.clear, to: layer, in: variant))
+        COUndoRedoManager.shared.undo(for: variant)
+        layer = try XCTUnwrap(variant.activeLayer)
+        let bytes = try Data(contentsOf: file), id = layer.maskUUID
+        XCTAssertTrue(COUndoRedoManager.shared.canRedo)
+        XCTAssertTrue(try LayerMaskEditor.apply(.fill, to: layer, in: variant))
+        XCTAssertEqual(layer.maskUUID, id)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertTrue(COUndoRedoManager.shared.canRedo)
+        COUndoRedoManager.shared.redo(for: variant)
+        XCTAssertEqual(variant.activeLayer?.mask, Array(repeating: 0, count: 64))
+    }
+
+    func testFailedMaskCommandRestoresGeometryPixelsUUIDSQLAndRedo() throws {
+        let golden = NativeParametricDocumentFixture.goldens[1]
+        let parameters = try installOriginalGradient(golden)
+        XCTAssertTrue(try LayerMaskEditor.apply(.invert, to: layer, in: variant))
+        COUndoRedoManager.shared.undo(for: variant)
+        layer = try XCTUnwrap(variant.activeLayer)
+        let bytes = try Data(contentsOf: file)
+        let rows = try DataCoreManager.shared.reader().fetchVariantLayerRows()
+        let dirty = variant.isModified
+        try rejectWrites()
+        for operation in [LayerMaskEditor.Operation.invert, .clear] {
+            XCTAssertFalse(try LayerMaskEditor.apply(operation, to: layer, in: variant))
+            layer = try XCTUnwrap(variant.activeLayer)
+            try assertGradientState(layer, id: NativeParametricDocumentFixture.id, parameters: parameters)
+            XCTAssertEqual(variant.isModified, dirty)
+            XCTAssertEqual(try Data(contentsOf: file), bytes)
+            XCTAssertTrue(NSArray(array: try DataCoreManager.shared.reader().fetchVariantLayerRows()).isEqual(to: rows))
+            XCTAssertTrue(COUndoRedoManager.shared.canRedo)
+            try assertNoGradientStagingFiles()
+        }
+    }
+
+    func testMaskCommandsRejectUnsupportedFillStaleLayerReadOnlyAndOpaqueMasks() throws {
+        _ = try installOriginalGradient(NativeParametricDocumentFixture.goldens[0])
+        let bytes = try Data(contentsOf: file)
+        XCTAssertFalse(LayerMaskEditor.supports(.fill, layer: layer, variant: variant))
+        XCTAssertThrowsError(try LayerMaskEditor.apply(.fill, to: layer, in: variant))
+        let stale = LayerBase(uuid: layer.id, name: layer.name, context: nil)
+        XCTAssertThrowsError(try LayerMaskEditor.apply(.clear, to: stale, in: variant))
+        variant.isReadOnly = true
+        XCTAssertThrowsError(try LayerMaskEditor.apply(.invert, to: layer, in: variant))
+        variant.isReadOnly = false
+        for type in [LayerBase.LayerType.background, .clone, .heal] {
+            layer.type = type
+            XCTAssertThrowsError(try LayerMaskEditor.apply(.clear, to: layer, in: variant))
+        }
+        layer.type = .adjustment
+        layer.setMask(nil, width: 0, height: 0)
+        XCTAssertThrowsError(try LayerMaskEditor.apply(.clear, to: layer, in: variant))
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+    }
+
     private func installOriginalGradient(_ golden: NativeParametricDocumentFixture.Golden) throws
         -> NativeMaskArchive.ProceduralParameters {
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
