@@ -727,11 +727,14 @@ final class LayerMaskPersistenceTests: XCTestCase {
 
     func testAllocatedZeroDrawingFillCanonicalizesThenFillsAndUndoRestoresOriginalAllocation() throws {
         try installAllocatedZeroDrawing()
+        try markVariantClean()
         let sourceID = try XCTUnwrap(layer.maskUUID)
         let source = try Data(contentsOf: file)
         XCTAssertTrue(try LayerMaskEditor.apply(.fill, to: layer, in: variant))
         let firstID = try XCTUnwrap(layer.maskUUID)
         XCTAssertNotEqual(firstID, sourceID)
+        XCTAssertTrue(variant.isModified)
+        XCTAssertEqual(try images().first?.primaryVariant?.isModified, true)
         XCTAssertEqual(try savedLayer().mask, Array(repeating: 0, count: 4096))
         XCTAssertEqual(try NativeMaskArchive(data: Data(contentsOf: file)).drawingAllocation(for: UUID(uuidString: firstID)!), .empty)
         XCTAssertTrue(try LayerMaskEditor.apply(.fill, to: layer, in: variant))
@@ -741,12 +744,58 @@ final class LayerMaskPersistenceTests: XCTestCase {
         COUndoRedoManager.shared.undo(for: variant)
         layer = try XCTUnwrap(variant.activeLayer)
         XCTAssertEqual(layer.maskUUID, sourceID)
+        XCTAssertFalse(variant.isModified)
+        XCTAssertEqual(try images().first?.primaryVariant?.isModified, false)
         XCTAssertEqual(try NativeMaskArchive(data: Data(contentsOf: file)).drawingAllocation(for: UUID(uuidString: sourceID)!),
                        .bounds(x: 0, y: 0, width: 64, height: 64))
         XCTAssertTrue(try LayerMaskEditor.apply(.fill, to: layer, in: variant))
         XCTAssertEqual(try savedLayer().mask, Array(repeating: 0, count: 4096))
         XCTAssertNotEqual(try Data(contentsOf: file), source)
         XCTAssertNotEqual(try Data(contentsOf: file), bytes)
+    }
+
+    func testAllocationOnlySaveFailureRestoresCleanFlagArchiveSQLAndHistory() throws {
+        try installAllocatedZeroDrawing()
+        try markVariantClean()
+        let id = layer.maskUUID, bytes = try Data(contentsOf: file)
+        try rejectWrites()
+        XCTAssertFalse(try LayerMaskEditor.apply(.fill, to: layer, in: variant))
+        XCTAssertFalse(variant.isModified)
+        XCTAssertEqual(try images().first?.primaryVariant?.isModified, false)
+        XCTAssertEqual(variant.activeLayer?.maskUUID, id)
+        XCTAssertEqual(try savedLayer().maskUUID, id)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+        XCTAssertFalse(COUndoRedoManager.shared.canRedo)
+    }
+
+    func testCleanCanonicalMaskNoOpPreservesDirtyFlagHistoryAndRedo() throws {
+        variant.activeLayerIndex = variant.layers.count - 1
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        try markVariantClean()
+        let bytes = try Data(contentsOf: file), id = layer.maskUUID
+        XCTAssertTrue(try LayerMaskEditor.apply(.clear, to: layer, in: variant))
+        XCTAssertFalse(variant.isModified)
+        XCTAssertEqual(try images().first?.primaryVariant?.isModified, false)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertEqual(layer.maskUUID, id)
+        XCTAssertTrue(try LayerMaskEditor.apply(.fill, to: layer, in: variant))
+        COUndoRedoManager.shared.undo(for: variant)
+        layer = try XCTUnwrap(variant.activeLayer)
+        XCTAssertFalse(variant.isModified)
+        XCTAssertTrue(try LayerMaskEditor.apply(.clear, to: layer, in: variant))
+        XCTAssertFalse(variant.isModified)
+        XCTAssertTrue(COUndoRedoManager.shared.canRedo)
+        COUndoRedoManager.shared.redo(for: variant)
+        XCTAssertTrue(variant.isModified)
+        XCTAssertEqual(try savedLayer().mask, Array(repeating: 1, count: 64))
+    }
+
+    private func markVariantClean() throws {
+        try DataCoreManager.shared.execute(query: "UPDATE ZVARIANT SET ZISMODIFIED=0 WHERE ZVARIANTUUID='variant';")
+        variant.isModified = false
+        COUndoRedoManager.shared.clearHistory(for: variant)
     }
 
     func testClearAllocatedZeroDrawingDropsAllocationBeforeNextFill() throws {

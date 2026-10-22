@@ -44,7 +44,7 @@ public enum LayerStackPersistence {
                 maskUUID: bindings[layer.id] ?? layer.maskUUID
                 ) }
                 return try writer.synchronizeLocalLayers(variantUUID: variant.variantUUID, layers: records,
-                                                         isModified: variant.isModified)
+                                                         isModified: variant.isModified || plan?.file != nil)
             }
         } catch {
             do { try plan?.file?.rollback() } catch let rollbackError {
@@ -56,6 +56,10 @@ public enum LayerStackPersistence {
             throw error
         }
         plan?.file?.finish()
+        // Allocation/type-only changes are real image edits even when coverage
+        // is identical. Publish their dirty flag in SQL, but mutate the runtime
+        // flag only AFTER success so a failed save leaves a clean variant clean.
+        if plan?.file != nil { variant.isModified = true }
         for binding in plan?.bindings ?? [] {
             binding.layer.maskUUID = binding.id
             binding.layer.setMask(binding.raster.pixels.map { Float($0) / 255 },
