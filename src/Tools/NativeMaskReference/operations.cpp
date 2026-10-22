@@ -79,12 +79,13 @@ struct OwnedMasks {
 
 int main(int argc, char **argv) {
     if (argc < 6 || argc > 8) {
-        fprintf(stderr, "Usage: %s ImageCore invert|fill|clear input.comask output.comask output.gray8 [uuid=UUID] [seed=UInt32]\n", argv[0]);
+        fprintf(stderr, "Usage: %s ImageCore invert|fill|clear|rasterize input.comask output.comask output.gray8 [uuid=UUID] [seed=UInt32]\n", argv[0]);
         return 2;
     }
     const char *symbol = !strcmp(argv[2], "invert") ? "IC_MaskInvert" :
                          !strcmp(argv[2], "fill") ? "IC_MaskFill" :
-                         !strcmp(argv[2], "clear") ? "IC_MaskClear" : nullptr;
+                         !strcmp(argv[2], "clear") ? "IC_MaskClear" :
+                         !strcmp(argv[2], "rasterize") ? "IC_MaskRasterize" : nullptr;
     if (!symbol) return 2;
     const char *uuid = nullptr;
     bool overrideSeed = false;

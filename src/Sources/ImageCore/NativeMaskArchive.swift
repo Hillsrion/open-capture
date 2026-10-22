@@ -54,10 +54,14 @@ public struct NativeMaskArchive {
         public let raster: Raster
         /// Native type-1 userdata is independent from type-0 UUID userdata.
         public let nameData: Data
-        public init(id: UUID, raster: Raster, nameData: Data = Data()) {
+        /// Rasterize's SetRect path classifies all 4096 bytes of partial storage
+        /// blocks, including their zero padding. Empty-drawing Fill does not.
+        public let zeroPadEdges: Bool
+        public init(id: UUID, raster: Raster, nameData: Data = Data(), zeroPadEdges: Bool = false) {
             self.id = id
             self.raster = raster
             self.nameData = nameData
+            self.zeroPadEdges = zeroPadEdges
         }
     }
 
@@ -585,7 +589,7 @@ public struct NativeMaskArchive {
                 throw RasterError.unsupportedRaster
             }
             guard ids.insert(drawing.id).inserted else { throw ArchiveError.duplicateMaskID }
-            let map = try drawingMap(drawing.raster, blocks: &blocks)
+            let map = try drawingMap(drawing.raster, blocks: &blocks, zeroPadEdges: drawing.zeroPadEdges)
             let user = chunk("UserInfo", children: [chunk("Info", Data(drawing.id.uuidString.utf8)), chunk("Name", drawing.nameData)])
             let parameters = [UInt32(1), 0x3f800000, 0, 0].reduce(into: Data()) { $0.append(uint32Data($1)) }
             var children = [user, chunk("MaskType", uint32Data(0)), chunk("CompParam", parameters)]
@@ -624,12 +628,18 @@ public struct NativeMaskArchive {
         if existing != nil {
             guard sourceID == nil || sourceID == drawing.id else { throw ArchiveError.invalidReplacementID }
             let old = try raster(for: drawing.id, maximumPixels: maximumPixels)
-            if old == drawing.raster { return self } // No new blocks for opacity-only saves.
+            if old == drawing.raster {
+                // Explicit Rasterize still changes a procedural root's TYPE.
+                // Already-drawing sources use native CopyLocked, preserving even
+                // unusual allocation flags rather than canonicalizing a no-op.
+                if !drawing.zeroPadEdges { return self }
+                if try proceduralParameters(for: drawing.id) == nil { return self }
+            }
         } else if Self.contains(drawing.id, in: masks) {
             throw ArchiveError.submaskSelectionUnsupported(drawing.id)
         }
         var blocks = try rasterBlocks()
-        let map = try Self.drawingMap(drawing.raster, blocks: &blocks)
+        let map = try Self.drawingMap(drawing.raster, blocks: &blocks, zeroPadEdges: drawing.zeroPadEdges)
         var copy = root
         var info = copy.children[infoIndex]
         if existing != nil {
@@ -697,7 +707,7 @@ public struct NativeMaskArchive {
         guard raster.pixels.count == count else { throw RasterError.malformedRaster }
     }
 
-    private static func drawingMap(_ raster: Raster, blocks: inout [Data]) throws -> Data? {
+    private static func drawingMap(_ raster: Raster, blocks: inout [Data], zeroPadEdges: Bool = false) throws -> Data? {
         if raster.pixels.allSatisfy({ $0 == 0 }) { return nil }
         var map = Data(), lastConstant: UInt8?, lastBlock = 0
         var blockIndices: [Data: Int] = [:]
@@ -705,7 +715,8 @@ public struct NativeMaskArchive {
         for y in stride(from: 0, to: raster.height, by: 64) {
             for x in stride(from: 0, to: raster.width, by: 64) {
                 var tile = Array(repeating: UInt8(0), count: 4096)
-                var constant: UInt8? = raster.pixels[y * raster.width + x]
+                let partial = raster.width - x < 64 || raster.height - y < 64
+                var constant: UInt8? = zeroPadEdges && partial ? 0 : raster.pixels[y * raster.width + x]
                 for row in 0..<min(64, raster.height - y) {
                     for column in 0..<min(64, raster.width - x) {
                         let pixel = raster.pixels[(y + row) * raster.width + x + column]

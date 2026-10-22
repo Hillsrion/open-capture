@@ -224,6 +224,29 @@ final class NativeParametricMaskWriterTests: XCTestCase {
         }
     }
 
+    func testExplicitRasterizationChangesTypeEvenWhenEverySampleIsUnchangedAndPadsPartialBlocks() throws {
+        for value: Float in [0, 0.5, 1] {
+            let parameters = NativeMaskArchive.ProceduralParameters(kind: .constant, data: words([value.bitPattern]))
+            let source = try NativeMaskArchive.proceduralMasks([
+                .init(id: first, width: 8, height: 8, parameters: parameters, nameData: Data([0, 255, 7]))
+            ])
+            let pixels = try source.raster(for: first)
+            let explicit = try source.settingDrawingMask(.init(id: first, raster: pixels, zeroPadEdges: true))
+            XCTAssertNil(try explicit.proceduralParameters(for: first))
+            XCTAssertEqual(try explicit.raster(for: first), pixels)
+            XCTAssertEqual(try node("Name", in: explicit.serialized()).payload, Data([0, 255, 7]))
+            XCTAssertEqual(try node("CompParam", in: explicit.serialized()).raw, try node("CompParam", in: source.serialized()).raw)
+            XCTAssertEqual(try explicit.settingDrawingMask(.init(id: first, raster: pixels, zeroPadEdges: true)).serialized(), explicit.serialized())
+            if value != 0 {
+                XCTAssertFalse(try node("Blk", in: explicit.serialized()).find("dat")!.payload.isEmpty)
+            }
+            let copied = try source.settingDrawingMask(.init(id: second, raster: pixels, zeroPadEdges: true), copyingMetadataFrom: first)
+            XCTAssertEqual(try copied.proceduralParameters(for: first), parameters)
+            XCTAssertNil(try copied.proceduralParameters(for: second))
+            XCTAssertEqual(try copied.raster(for: second), pixels)
+        }
+    }
+
     func testDrawingMetadataCopyRefusesMissingSourceOrConflictingExistingDestination() throws {
         let archive = try NativeMaskArchive.proceduralMasks([
             .init(id: first, width: 17, height: 13, parameters: representativeParameters()[0])
