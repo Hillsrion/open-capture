@@ -194,6 +194,93 @@ oracles enabled (`/private/tmp/capture-gradient-final-release.log`). Unverified
 native hit-target tolerance and coincident-handle affordances remain code TODOs,
 not claims of original visual parity.
 
+## Native Invert / Fill / Clear Commands
+
+`operations.cpp` calls exported `IC_MaskInvert`, `IC_MaskFill` and
+`IC_MaskClear` on a read-only synthetic archive. It selects a unique root
+(optionally `uuid=UUID`), owns all returned handles, and exclusively creates the
+resulting archive and full-rectangle Gray8 raster. The optional source seed
+override isolates native load-cache reseeding while testing whether each command
+preserves that seed. Private manager/draw-buffer access is guarded by the same
+inspected arm64 LC_UUID as the parametric oracle. No original GUI, preferences or
+user document is opened or changed.
+
+```sh
+clang++ -std=c++17 -Wall -Wextra -Werror \
+  src/Tools/NativeMaskReference/operations.cpp \
+  -Wl,-rpath,"$frameworks" -o /private/tmp/capture-native-mask-operations-reference
+/private/tmp/capture-native-mask-operations-reference "$imagecore" \
+  invert synthetic.comask new-inverse.comask new-inverse.gray8 \
+  uuid=11111111-1111-4111-8111-111111111111 seed=7
+CAPTURE_NATIVE_MASK_REFERENCE=/private/tmp/capture-native-mask-reference \
+CAPTURE_NATIVE_MASK_OPERATIONS_REFERENCE=/private/tmp/capture-native-mask-operations-reference \
+CAPTURE_NATIVE_IMAGECORE="$imagecore" \
+  swift test --package-path src --disable-automatic-resolution \
+  --filter 'NativeMaskOperationTests|NativeParametricMaskWriterTests|LayerMaskPersistenceTests'
+```
+
+Recovered semantics, independently checked against the original:
+
+- `CDrawBuf::Invert` (0x125333c) complements drawing Gray8 bytes. It preserves
+  procedural masks: swaps linear endpoints and replaces the raw Float32 midpoint
+  with `1 - midpoint`; complements the raw constant Float32; normalizes and
+  toggles radial UInt32 inversion flags. Other raw axis/ratio words and the seed
+  remain unchanged. Dithered inverse coverage is not generally `255 - oldPixels`.
+- `CDrawBuf::Fill` (0x1253bfc) fills grayscale holes inside drawing contours,
+  preserving boundary coverage. `BoundRect` uses 64x64 subblock bounds. The
+  eight-connected propagation performs at most six directional sweeps, scanning
+  each row in both directions, with early exit after two stable sweeps. A winding
+  channel fixture distinguishes this cap from an unlimited flood-fill. Only an
+  empty drawing becomes fully opaque. Procedural types 1/3/4 reject Fill with
+  error 202; `MOVariant` checks `hasFillMaskSupport` before dispatching it.
+- Native allocation is not recoverable from pixels alone. A referenced all-zero
+  block counts toward `BoundRect`, unlike an absent or constant-zero tile. The
+  first Fill leaves its coverage zero but canonicalizes allocation; a SECOND
+  Fill then produces opaque coverage. `drawingAllocation(for:)` reads validated
+  Map tags, and the editor retains that source allocation when runtime coverage
+  still matches the persisted drawing. Clear/Fill publish canonical allocation
+  changes even if every resulting pixel is unchanged. A native-verified zero-block
+  fixture checks both operations, successive Fill and durable Undo/Redo.
+- `IC_MaskClear` (0x11d60d8) copies the buffer with the clear flag: dimensions
+  survive, the result is an empty type-0 drawing, not a missing mask UUID.
+
+`LayerMaskEditor` exposes the commands through the Layers context menu with
+read-only/live-object/unsupported-target and preview-ownership guards. Attached
+edits publish a fresh immutable root before SQL, inherit native userdata and
+composition metadata, and commit one history group. Clear forces a representation
+change even for an all-zero procedural source. Runtime pixel no-ops still reconcile
+attached bindings: another pixel-only producer may have cleared the descriptor
+without yet changing the persisted root. Genuine no-ops retain UUID/archive bytes
+and the Redo branch; failed publication restores model, file, SQL and history.
+An empty local layer uses source dimensions, never a preview/luminance sample count.
+Representation-only changes also set `ZISMODIFIED`, even if coverage is identical.
+SQL receives that flag in the publication transaction; the runtime dirty flag is
+set only after success. Clean genuine no-ops and failed saves remain clean, and
+Undo restores the previous dirty flag together with the original allocation.
+
+Remaining original parity is intentionally explicit in code: compound/face
+submask selection, repair-arrow payloads, clearing AI-specific metadata, differing
+mask resolutions, native gesture/modifier behavior and original visual/modal
+validation. Unknown userdata is retained rather than guessed or blindly stripped.
+The application does not depend on the original framework or these optional tools.
+The missing Rasterize command has separate, statically recovered evidence in
+`RASTERIZE_NOTES.md`; neither a full-rectangle preview nor a guessed 64x64
+evaluation is an acceptable substitute for its native 512x512 request contract.
+
+Final mask-command verification on 2026-10-23: the complete Debug suite passes
+961 tests, and the optimized Release mask/gradient/refinement/guide/history suite
+passes 347 tests. Both runs enable all SEVEN native reference tools and report
+zero failures. Each skips only the explicitly opt-in external-camera RAW sample.
+The focused command/writer/document suite passes 59 tests without skips or failures.
+Regression coverage includes native allocation-only edits, clean dirty-flag
+publication, failed-save rollback, repeated Fill, procedural Clear, editable
+inversion and durable Undo/Redo. Logs:
+`/private/tmp/capture-mask-commands-final-debug.log`,
+`/private/tmp/capture-mask-commands-final-release.log` and
+`/private/tmp/capture-mask-commands-final-focused.log`.
+These checks prove the tested command/persistence contracts, not original GUI
+visual parity, the missing Rasterize command or full application completion.
+
 ## Feather Pixel Oracle
 
 `feather.c` independently calls the exported `IC_MaskCreateFromBitmap`,
