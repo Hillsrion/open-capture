@@ -808,6 +808,179 @@ final class LayerMaskPersistenceTests: XCTestCase {
         XCTAssertEqual(try savedLayer().mask, Array(repeating: 1, count: 4096))
     }
 
+    func testRasterizeOriginalGradientsPublishesTiledDrawingAndRestoresEditableHandlesOnUndo() throws {
+        for golden in NativeParametricDocumentFixture.goldens.prefix(2) {
+            let parameters = try installOriginalGradient(golden)
+            let expected = try parameters.rasterized(width: golden.width, height: golden.height)
+            let sourceID = try XCTUnwrap(layer.maskUUID)
+            XCTAssertTrue(LayerMaskEditor.supports(.rasterize, layer: layer, variant: variant))
+            XCTAssertTrue(try LayerMaskEditor.apply(.rasterize, to: layer, in: variant))
+            let newID = try XCTUnwrap(layer.maskUUID)
+            XCTAssertNotEqual(newID, sourceID)
+            XCTAssertNil(layer.nativeProceduralParameters)
+            XCTAssertNil(layer.linearGradient)
+            XCTAssertNil(layer.radialGradient)
+            XCTAssertEqual(layer.mask, expected.pixels.map { Float($0) / 255 })
+            XCTAssertTrue(LayerMaskEditor.supports(.fill, layer: layer, variant: variant))
+            XCTAssertEqual(try savedLayer().maskUUID, newID)
+            XCTAssertEqual(try savedLayer().mask, layer.mask)
+            let bytes = try Data(contentsOf: file), archive = try NativeMaskArchive(data: bytes)
+            XCTAssertEqual(try archive.proceduralParameters(for: UUID(uuidString: sourceID)!), parameters)
+            XCTAssertNil(try archive.proceduralParameters(for: UUID(uuidString: newID)!))
+            COUndoRedoManager.shared.undo(for: variant)
+            layer = try XCTUnwrap(variant.activeLayer)
+            try assertGradientState(layer, id: sourceID, parameters: parameters)
+            XCTAssertFalse(LayerMaskEditor.supports(.fill, layer: layer, variant: variant))
+            COUndoRedoManager.shared.redo(for: variant)
+            layer = try XCTUnwrap(variant.activeLayer)
+            XCTAssertEqual(layer.maskUUID, newID)
+            XCTAssertNil(layer.nativeProceduralParameters)
+            XCTAssertEqual(try Data(contentsOf: file), bytes)
+            try reopenGradientDocument()
+            XCTAssertEqual(layer.maskUUID, newID)
+            XCTAssertNil(layer.nativeProceduralParameters)
+            XCTAssertEqual(layer.mask, expected.pixels.map { Float($0) / 255 })
+        }
+    }
+
+    func testRasterizeAllZeroProceduralRootChangesTypeAndDirtyFlagWithoutChangingPixels() throws {
+        let id = UUID(), parameters = NativeMaskArchive.ProceduralParameters(kind: .constant, data: gradientFloats([0]))
+        let archive = try NativeMaskArchive.proceduralMasks([.init(id: id, width: 8, height: 8, parameters: parameters)])
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try archive.serialized().write(to: file)
+        layer.maskUUID = id.uuidString
+        try GradientMaskGeometry.hydrate(layer, parameters: parameters)
+        variant.activeLayerIndex = variant.layers.count - 1
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        try markVariantClean()
+        XCTAssertTrue(try LayerMaskEditor.apply(.rasterize, to: layer, in: variant))
+        XCTAssertNotEqual(layer.maskUUID, id.uuidString)
+        XCTAssertTrue(variant.isModified)
+        XCTAssertEqual(layer.mask, Array(repeating: 0, count: 64))
+        XCTAssertNil(try savedLayer().nativeProceduralParameters)
+        XCTAssertEqual(try images().first?.primaryVariant?.isModified, true)
+        COUndoRedoManager.shared.undo(for: variant)
+        XCTAssertEqual(variant.activeLayer?.maskUUID, id.uuidString)
+        XCTAssertEqual(variant.activeLayer?.nativeProceduralParameters, parameters)
+        XCTAssertFalse(variant.isModified)
+    }
+
+    func testRasterizeDrawingPreservesAllocatedZeroRootAndRedoRatherThanCanonicalizingIt() throws {
+        try installAllocatedZeroDrawing()
+        try markVariantClean()
+        let bytes = try Data(contentsOf: file), id = layer.maskUUID
+        XCTAssertTrue(try LayerMaskEditor.apply(.rasterize, to: layer, in: variant))
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertEqual(layer.maskUUID, id)
+        XCTAssertFalse(variant.isModified)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+        XCTAssertTrue(try LayerMaskEditor.apply(.fill, to: layer, in: variant))
+        let fillID = layer.maskUUID
+        COUndoRedoManager.shared.undo(for: variant)
+        layer = try XCTUnwrap(variant.activeLayer)
+        XCTAssertTrue(try LayerMaskEditor.apply(.rasterize, to: layer, in: variant))
+        XCTAssertEqual(layer.maskUUID, id)
+        XCTAssertTrue(COUndoRedoManager.shared.canRedo)
+        COUndoRedoManager.shared.redo(for: variant)
+        XCTAssertEqual(variant.activeLayer?.maskUUID, fillID)
+        XCTAssertEqual(try savedLayer().mask, Array(repeating: 0, count: 4096))
+    }
+
+    func testFailedRasterizationRestoresProceduralMaskSQLAssetAndCleanState() throws {
+        let parameters = try installOriginalGradient(NativeParametricDocumentFixture.goldens[0])
+        try markVariantClean()
+        let bytes = try Data(contentsOf: file), id = try XCTUnwrap(layer.maskUUID)
+        let rows = try DataCoreManager.shared.reader().fetchVariantLayerRows()
+        try rejectWrites()
+        XCTAssertFalse(try LayerMaskEditor.apply(.rasterize, to: layer, in: variant))
+        layer = try XCTUnwrap(variant.activeLayer)
+        try assertGradientState(layer, id: id, parameters: parameters)
+        XCTAssertFalse(variant.isModified)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertTrue(NSArray(array: try DataCoreManager.shared.reader().fetchVariantLayerRows()).isEqual(to: rows))
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+        try assertNoGradientStagingFiles()
+    }
+
+    func testRasterizeReconcilesDrawingPixelsStillBoundToSamePixelProceduralRoot() throws {
+        let golden = NativeParametricDocumentFixture.goldens[0]
+        _ = try installOriginalGradient(golden)
+        let id = layer.maskUUID
+        layer.setMask(golden.samples, width: golden.width, height: golden.height)
+        XCTAssertNil(layer.nativeProceduralParameters)
+        XCTAssertTrue(try LayerMaskEditor.apply(.rasterize, to: layer, in: variant))
+        XCTAssertNotEqual(layer.maskUUID, id)
+        XCTAssertNil(try savedLayer().nativeProceduralParameters)
+        XCTAssertEqual(try savedLayer().mask, golden.samples)
+    }
+
+    func testOriginalEngineReadsRasterizedDrawingByActualPersistedSQLUUIDAmongRetainedRoots() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let executable = environment["CAPTURE_NATIVE_MASK_OPERATIONS_REFERENCE"] else {
+            throw XCTSkip("Set CAPTURE_NATIVE_MASK_OPERATIONS_REFERENCE for native persisted Rasterize verification")
+        }
+        let library = try XCTUnwrap(environment["CAPTURE_NATIVE_IMAGECORE"])
+        for golden in NativeParametricDocumentFixture.goldens.prefix(2) {
+            let parameters = try installOriginalGradient(golden)
+            let expected = try parameters.rasterized(width: golden.width, height: golden.height)
+            XCTAssertTrue(try LayerMaskEditor.apply(.rasterize, to: layer, in: variant))
+            let row = try DataCoreManager.shared.reader().fetchVariantLayerRows().first {
+                ($0["Z_PK"] as? Int).map(Int64.init) == layer.databaseRowID
+            }
+            let id = try XCTUnwrap(row?["ZMASKUUID"] as? String)
+            XCTAssertEqual(id, layer.maskUUID)
+            let bytes = try Data(contentsOf: file)
+            XCTAssertEqual(try NativeMaskArchive(data: bytes).masks.count, 2)
+            let name = UUID().uuidString
+            let output = root.appendingPathComponent(name + ".comask"), pixels = root.appendingPathComponent(name + ".gray8")
+            let process = Process(), errors = Pipe()
+            process.executableURL = URL(fileURLWithPath: executable)
+            // Native CopyLocked reads the selected SAVED drawing while ignoring
+            // the retained procedural root belonging to Undo/other variants.
+            process.arguments = [library, "rasterize", file.path, output.path, pixels.path, "uuid=\(id)"]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = errors
+            try process.run()
+            let diagnostics = errors.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0, String(decoding: diagnostics, as: UTF8.self))
+            XCTAssertEqual(Array(try Data(contentsOf: pixels)), expected.pixels)
+            let native = try NativeMaskArchive(data: Data(contentsOf: output))
+            XCTAssertEqual(native.masks.map(\.id), [UUID(uuidString: id)!])
+            XCTAssertNil(try native.proceduralParameters(for: UUID(uuidString: id)!))
+            XCTAssertEqual(try Data(contentsOf: file), bytes)
+        }
+    }
+
+    func testRasterizeRefusesWrongReadOnlyOpaqueAndPreviewOwnedTargetsWithoutPublishing() throws {
+        let golden = NativeParametricDocumentFixture.goldens[0]
+        _ = try installOriginalGradient(golden)
+        let bytes = try Data(contentsOf: file), id = layer.maskUUID
+        let stale = LayerBase(uuid: layer.id, name: layer.name, context: nil)
+        XCTAssertThrowsError(try LayerMaskEditor.apply(.rasterize, to: stale, in: variant))
+        variant.isReadOnly = true
+        XCTAssertThrowsError(try LayerMaskEditor.apply(.rasterize, to: layer, in: variant))
+        variant.isReadOnly = false
+        variant.isAlive = false
+        XCTAssertThrowsError(try LayerMaskEditor.apply(.rasterize, to: layer, in: variant))
+        variant.isAlive = true
+        let owner = UUID()
+        XCTAssertTrue(layer.setMaskPreview(golden.samples, width: golden.width, height: golden.height, owner: owner))
+        XCTAssertThrowsError(try LayerMaskEditor.apply(.rasterize, to: layer, in: variant))
+        layer.clearMaskPreview(owner: owner)
+        layer.maskLoadingError = "Unsupported native composite semantics"
+        XCTAssertThrowsError(try LayerMaskEditor.apply(.rasterize, to: layer, in: variant))
+        layer.maskLoadingError = nil
+        for type in [LayerBase.LayerType.background, .clone, .heal] {
+            layer.type = type
+            XCTAssertThrowsError(try LayerMaskEditor.apply(.rasterize, to: layer, in: variant))
+        }
+        layer.type = .adjustment
+        XCTAssertEqual(layer.maskUUID, id)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+    }
+
     private func installAllocatedZeroDrawing() throws {
         // Same native-verified synthetic zero-block fixture as the pixel oracle.
         let bytes = Data(base64Encoded: "BFhDb27AQga+uv7KAAIEVFlQRcAAD0NhcHR1cmVPbmUgTWFza/4YA1ZFUgAAAgMA/gr//whNYXNrSW5mbwAiAANIZHIAIv8YAQAAAEAAAABAAAAADAAAAAAAAAAAAAAA/iH//wlNYXNrSW5kZXgAIv///wQAAAAACFVzZXJJbmZvACIABEluZm8AIiQxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTH+Lf//BE5hbWUAIgD+Cf5BR////whNYXNrVHlwZQAiBAAAAAD+Ef//CUNvbXBQYXJhbQAi////EAEAAAAAAIA/AAAAAAAAAAD+IQNNYXAAAAMJAAD+C/5CY/5DVgNCbGsAIgD/A0hkcgAi/xABAAAAAAAAAAAAAAAAAAAA/hn//wNJZHgAIv8CQgD+CwNkYXQAAEFCAQB/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39+/kFL/kF+/kZN")!

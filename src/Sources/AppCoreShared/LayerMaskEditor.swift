@@ -5,7 +5,7 @@ import ImageCore
 /// Native mask commands share publication, rollback and one-step history.
 public enum LayerMaskEditor {
     public enum Operation: String, CaseIterable {
-        case invert = "Invert Mask", fill = "Fill Mask", clear = "Clear Mask"
+        case invert = "Invert Mask", fill = "Fill Mask", clear = "Clear Mask", rasterize = "Rasterize Mask"
     }
 
     public static func supports(_ operation: Operation, layer: LayerBase, variant: VariantBase) -> Bool {
@@ -69,6 +69,18 @@ public enum LayerMaskEditor {
             // Keep a durable native root, rather than dropping ZMASKUUID/geometry.
             parameters = nil
             pixels = Array(repeating: 0, count: count.partialValue)
+        case .rasterize:
+            parameters = nil
+            if let original {
+                // Native evaluates full 512x512 requests, including off-image
+                // pixels that advance noise before clipping each stored tile.
+                pixels = try original.rasterized(width: size.width, height: size.height).pixels
+            } else {
+                // Native CopyLocked preserves an already-drawing source. Still
+                // reconcile attached bindings left dirty by a pixel-only producer.
+                pixels = layer.mask?.map { UInt8((min(max($0, 0), 1) * 255).rounded()) }
+                    ?? Array(repeating: 0, count: count.partialValue)
+            }
         }
         let samples = pixels.map { Float($0) / 255 }
         let unchanged = layer.mask == samples && original == parameters && layer.nativeProceduralParameters == parameters
@@ -89,7 +101,8 @@ public enum LayerMaskEditor {
             // procedural/allocation state; Fill canonicalizes referenced zero
             // blocks. Otherwise a second Fill could incorrectly stay empty forever.
             committed = MaskEditPersistence.commit(variant, restoring: previous, expectedDatabaseGeneration: generation,
-                                                   canonicalizingDrawingLayers: parameters == nil ? [layer.id] : [])
+                                                   canonicalizingDrawingLayers: parameters == nil && operation != .rasterize ? [layer.id] : [],
+                                                   rasterizingDrawingLayers: operation == .rasterize ? [layer.id] : [])
         }
         if committed {
             layer.objectWillChange.send()

@@ -87,10 +87,8 @@ public struct LayerInspectorView: View {
                                     .disabled(!LayerMaskEditor.supports(.invert, layer: layer, variant: variant))
                                 Button("Fill Mask") { editMask(.fill, layer: layer) }
                                     .disabled(!LayerMaskEditor.supports(.fill, layer: layer, variant: variant))
-                                // TODO(native parity): add Rasterize Mask via the
-                                // original 512x512 request/edge-storage contract,
-                                // not a full-image procedural preview. Evidence:
-                                // Tools/NativeMaskReference/RASTERIZE_NOTES.md.
+                                Button("Rasterize Mask") { editMask(.rasterize, layer: layer) }
+                                    .disabled(!LayerMaskEditor.supports(.rasterize, layer: layer, variant: variant))
                                 Button("Clear Mask") { editMask(.clear, layer: layer) }
                                     .disabled(!LayerMaskEditor.supports(.clear, layer: layer, variant: variant))
                                 Divider()

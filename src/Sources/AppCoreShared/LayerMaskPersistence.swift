@@ -17,7 +17,8 @@ enum LayerMaskPersistence {
     }
 
     static func prepare(variant: VariantBase, locals: [LayerBase], reader: DatabaseReader,
-                        databaseURL: URL, documentType: Int?, canonicalizingDrawingLayers: Set<String> = []) throws -> Plan {
+                        databaseURL: URL, documentType: Int?, canonicalizingDrawingLayers: Set<String> = [],
+                        rasterizingDrawingLayers: Set<String> = []) throws -> Plan {
         guard locals.contains(where: { $0.mask != nil || $0.linearGradient != nil || $0.radialGradient != nil }) else {
             return Plan(bindings: [], file: nil)
         }
@@ -67,6 +68,7 @@ enum LayerMaskPersistence {
                         sameRepresentation = try archive.drawingAllocation(for: id) == raster.canonicalDrawingAllocation()
                     }
                 }
+                if rasterizingDrawingLayers.contains(layer.id) { sameRepresentation = oldParameters == nil }
                 if parameters != nil ? oldParameters == parameters : (old == raster && sameRepresentation) {
                     // Geometry changes matter even when Gray8 pixels coincide.
                     // No-op pixel saves retain the original procedural parameters.
@@ -90,7 +92,8 @@ enum LayerMaskPersistence {
                 }
                 else { archive = try NativeMaskArchive.proceduralMasks([procedural]) }
             } else {
-                let drawing = NativeMaskArchive.DrawingMask(id: id, raster: raster)
+                let drawing = NativeMaskArchive.DrawingMask(id: id, raster: raster,
+                                                           zeroPadEdges: rasterizingDrawingLayers.contains(layer.id))
                 if let current = archive {
                     let sourceID = layer.maskUUID.flatMap(UUID.init(uuidString:)).flatMap { id in
                         current.masks.contains(where: { $0.id == id }) ? id : nil
