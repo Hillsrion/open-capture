@@ -1,9 +1,12 @@
-# Native Rasterize: Evidence For The Remaining Layers Command
+# Native Rasterize: Implementation And Evidence
 
-Static evidence from the inspected arm64 ImageCore, not a claim of implemented
-or dynamically verified Rasterize parity. Do not reuse the full-image procedural
-preview as the rasterized drawing: request boundaries affect both Float32
-coordinates and dither noise. The original GUI and user documents were not opened.
+`NativeMaskRasterization` implements the inspected arm64 request/bounds contract;
+the Layers Rasterize command uses it through atomic mask publication and history.
+The isolated operations oracle independently verifies native Rasterize output,
+not just a preview or the Swift evaluator's own expected values. Request boundaries
+affect both Float32 coordinates and dither noise. The original GUI and user
+documents were not opened. Extreme/nonfinite/Int32 behavior and AI/composite/face
+semantics remain explicit limits, not claims of complete original parity.
 
 ## Call And Request Contract
 
@@ -71,6 +74,57 @@ coordinates and dither noise. The original GUI and user documents were not opene
   metadata. The native wrapper, editable target policy and missing AI metadata
   semantics must remain explicit rather than flattening unsupported roots.
 
-Next verification: extend the isolated operations oracle with Rasterize, compare
-all frozen procedural inputs plus 511/512/513 edge cases and seeded parameters,
-then wire a single atomic Layers command with durable Undo/Redo and rollback.
+## Implemented Verification
+
+`operations.cpp` now accepts `rasterize` with the same read-only/exclusive-output,
+LC_UUID and genuine owned-buffer safeguards as the other mask commands.
+`NativeMaskRasterizationInteropTests` compares the 14 frozen procedural inputs,
+seven image shapes across seeds 0/7/UInt32.max, 16 signed/tightened linear-bound
+partitions and partial-edge constant storage. Swift-authored padded drawings are
+also reloaded and rasterized by the original engine to verify their stored pixels.
+A 17x13 linear fixture differs from its preview at 64 pixels, demonstrating why
+preview substitution is incorrect.
+
+`DrawingMask.zeroPadEdges` selects Rasterize's partial-block storage without
+changing the existing empty-drawing Fill format/goldens. Explicit conversion
+changes a procedural root's type even if its pixels are unchanged. Already-drawing
+sources retain native allocation and their UUID on a genuine no-op. The new
+immutable drawing is published before its SQL reference; history restores raw
+procedural parameters/editable handles on Undo and the drawing on Redo. Tests
+cover reopening, allocation-only dirty flags, failed publication and stale runtime
+pixels still bound to a same-coverage procedural root.
+
+Remaining native parity: AI-specific metadata stripping, compound/face/repair and
+cross-resolution semantics, extreme Int32 crossings and original GUI/modal/keyboard
+validation. Their absence must not be hidden by enabling unsupported targets or
+assuming that successful serialization proves every rendering/UI path complete.
+
+## Next Metadata Gap: Statically Identified, Not Implemented
+
+Further local evidence narrows the AI-metadata TODO without guessing or stripping
+arbitrary userdata. In `ImageProcessing_Disassembly.S`,
+`maskByRemovingAIMetadata:` begins at `0x682c` (line 5612). It reads the generator
+value, and ONLY when that value equals AISubject, AIBackground or AISkin does it
+remove two keys. AISelect is intentionally not in that comparison.
+
+The inspected arm64 `nm -g` exports and read-only Mach-O CFString data resolve:
+
+| Symbol / Data Address | Exact String |
+| --- | --- |
+| COMaskMetadataKeyGenerator / 0x44a80 | MaskGenerator |
+| COMaskMetadataKeySkinOptions / 0x44a88 | SkinOptions |
+| COMaskMetadataValueMaskGeneratorAISelect / 0x44aa0 | AISelect |
+| COMaskMetadataValueMaskGeneratorAISubject / 0x44aa8 | AISubject |
+| COMaskMetadataValueMaskGeneratorAIBackground / 0x44ab0 | AIBackground |
+| COMaskMetadataValueMaskGeneratorAISkin / 0x44ab8 | AISkin |
+
+`ImageCoreHelper metadataValueForKey:handle:error:` (`0x9448`) reads userdata
+type 1, deserializes it with NSJSONSerialization options 0 and requires an
+NSDictionary. Thus this is structured JSON in UserInfo.Name, not the SQL layer
+display name. Invalid/opaque data must not be blindly cleared: the initial
+generator lookup ignores its error and a nonmatching/nil generator returns the
+existing mask. Removal uses NSNull/setMetadataValue for individual keys
+(`0xee1c..0xeeb4`); parsing/update failure semantics and reserialization still
+need an isolated original-ImageProcessing wrapper oracle before implementation.
+Preserve unrelated JSON keys, arbitrary non-JSON Name bytes, source versions,
+composition metadata, and metadata-only transaction/Undo semantics.

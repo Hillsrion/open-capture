@@ -263,7 +263,7 @@ submask selection, repair-arrow payloads, clearing AI-specific metadata, differi
 mask resolutions, native gesture/modifier behavior and original visual/modal
 validation. Unknown userdata is retained rather than guessed or blindly stripped.
 The application does not depend on the original framework or these optional tools.
-The missing Rasterize command has separate, statically recovered evidence in
+The Rasterize command has separate evidence and verification in
 `RASTERIZE_NOTES.md`; neither a full-rectangle preview nor a guessed 64x64
 evaluation is an acceptable substitute for its native 512x512 request contract.
 
@@ -278,8 +278,53 @@ inversion and durable Undo/Redo. Logs:
 `/private/tmp/capture-mask-commands-final-debug.log`,
 `/private/tmp/capture-mask-commands-final-release.log` and
 `/private/tmp/capture-mask-commands-final-focused.log`.
-These checks prove the tested command/persistence contracts, not original GUI
-visual parity, the missing Rasterize command or full application completion.
+These baseline checks predate the Rasterize implementation below. They prove
+their tested command/persistence contracts, not original GUI visual parity or
+full application completion.
+
+## Rasterize Pixel Oracle And Layers Command
+
+`operations.cpp` also accepts `rasterize`. It invokes actual `IC_MaskRasterize`
+before native save/full-rectangle reads of the resulting DRAWING, never merely
+returning a procedural preview. `NativeMaskRasterization` independently ports
+procedural BoundRect, fixed 512x512 requests with source-origin seed resets, and
+stride-512 copying clipped only at storage boundaries. The existing `raster()`
+method remains the full-rectangle preview evaluator. A caller's small output
+limit does not incorrectly reject the required 262144-pixel internal scratch.
+
+`DrawingMask.zeroPadEdges` models classification over full 64x64 storage blocks,
+including off-image zero padding. This is deliberately distinct from Fill on an
+empty drawing, whose exact constant-Map save goldens remain unchanged. Explicit
+Rasterize changes a procedural root to type 0 even for identical coverage; an
+already-drawing source is a CopyLocked/no-op and retains its allocation flags.
+
+The Layers command creates a new immutable drawing/SQL binding, restores editable
+native parameters on Undo, reapplies the stored drawing on Redo and survives
+document reopen. Dirty flags include representation-only edits. Failed saves
+restore model/SQL/file/history; stale, read-only, opaque, repair/background and
+preview-owned targets are refused before publication. This is the supported
+adjustment-layer slice, not inferred completion of native AI/face/composite or
+repair metadata, cross-resolution transforms or original GUI/modal behavior.
+
+Original-engine comparisons cover all 14 procedural goldens, 511/512/513 edges,
+zero/nonzero/max seeds, signed/tightened bounds, native constant wrapping and padded
+edge storage. Original CopyLocked reads also verify Swift-authored drawing blocks.
+The document test reads the ACTUAL `ZVARIANTLAYER.ZMASKUUID` and selects that root
+from the published multi-root pack through the original engine, checking every
+pixel while retaining the old procedural root for Undo and other variants.
+
+Rasterize verification on 2026-10-23: the complete Debug suite passes 983 tests
+and the optimized Release mask/gradient/refinement/guide/history suite passes
+369 tests, with all seven original-reference tools enabled. Both report zero
+failures and skip only the explicit external-camera RAW sample. The initial
+focused engine/writer/document suite passes 88 tests; the final document suite
+passes 40, including the actual SQL-UUID/native multi-root read and target guards.
+Logs: `/private/tmp/capture-native-rasterize-final-debug.log`,
+`/private/tmp/capture-native-rasterize-final-release.log`,
+`/private/tmp/capture-native-rasterize-focused.log` and
+`/private/tmp/capture-native-rasterize-sql-focused.log`.
+This verifies the covered rendering/storage/transaction contracts, not native AI
+metadata cleanup, unsupported mask kinds or original GUI visual/modal parity.
 
 ## Feather Pixel Oracle
 
