@@ -167,6 +167,27 @@ final class NativeMaskOperationTests: XCTestCase {
         }
     }
 
+    func testOriginalFillDistinguishesReferencedAllZeroBlockAndCanonicalizesItsAllocation() throws {
+        // Synthetic RLE zero block, verified by native Load/Fill/Save. A Map
+        // reference allocates this block even though every decoded pixel is zero.
+        let bytes = Data(base64Encoded: "BFhDb27AQga+uv7KAAIEVFlQRcAAD0NhcHR1cmVPbmUgTWFza/4YA1ZFUgAAAgMA/gr//whNYXNrSW5mbwAiAANIZHIAIv8YAQAAAEAAAABAAAAADAAAAAAAAAAAAAAA/iH//wlNYXNrSW5kZXgAIv///wQAAAAACFVzZXJJbmZvACIABEluZm8AIiQxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTH+Lf//BE5hbWUAIgD+Cf5BR////whNYXNrVHlwZQAiBAAAAAD+Ef//CUNvbXBQYXJhbQAi////EAEAAAAAAIA/AAAAAAAAAAD+IQNNYXAAAAMJAAD+C/5CY/5DVgNCbGsAIgD/A0hkcgAi/xABAAAAAAAAAAAAAAAAAAAA/hn//wNJZHgAIv8CQgD+CwNkYXQAAEFCAQB/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39+/kFL/kF+/kZN")!
+        let input = try NativeMaskArchive(data: bytes)
+        let raster = try input.raster(for: id)
+        let allocation = try input.drawingAllocation(for: id)
+        XCTAssertEqual(raster.pixels, Array(repeating: 0, count: 4096))
+        XCTAssertEqual(allocation, .bounds(x: 0, y: 0, width: 64, height: 64))
+        XCTAssertEqual(try raster.fillingHoles(allocation: allocation), raster)
+        XCTAssertEqual(try raster.fillingHoles().pixels, Array(repeating: 255, count: 4096))
+        try withOracle { oracle in
+            let first = try oracle.run("fill", input: input)
+            XCTAssertEqual(first.pixels, raster.pixels)
+            let output = try XCTUnwrap(first.archive)
+            XCTAssertEqual(try output.drawingAllocation(for: id), .empty)
+            let second = try oracle.run("fill", input: output)
+            XCTAssertEqual(second.pixels, Array(repeating: 255, count: 4096))
+        }
+    }
+
     func testOriginalRefusesFillOnProceduralRootsInsteadOfSilentlyRasterizing() throws {
         try withOracle { oracle in
             for golden in NativeParametricMaskFixture.goldens {

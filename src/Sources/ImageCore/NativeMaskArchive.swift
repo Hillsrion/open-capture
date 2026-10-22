@@ -61,6 +61,47 @@ public struct NativeMaskArchive {
         }
     }
 
+    /// Native BoundRect distinguishes referenced zero-valued blocks from absence.
+    public enum DrawingAllocation: Equatable {
+        case empty
+        case bounds(x: Int, y: Int, width: Int, height: Int)
+    }
+
+    public func drawingAllocation(for id: UUID, maximumPixels: Int = 64 * 1024 * 1024) throws -> DrawingAllocation {
+        guard try proceduralParameters(for: id) == nil else { throw RasterError.unsupportedRaster }
+        let size = try proceduralDimensions()
+        let count = size.width.multipliedReportingOverflow(by: size.height)
+        guard !count.overflow, maximumPixels > 0, count.partialValue <= maximumPixels else { throw RasterError.pixelLimitExceeded }
+        let roots = try root.onlyChild("MaskInfo").children.filter { $0.isNamed("MaskIndex") }
+        guard let index = masks.firstIndex(where: { $0.id == id }) else { throw ArchiveError.maskNotFound(id) }
+        guard let map = roots[index].children.first(where: { $0.isNamed("Map") }) else { return .empty }
+        let bytes = Array(map.payload)
+        var position = 0, constant: UInt8 = 0
+        var left = size.width, right = 0, top = size.height, bottom = 0
+        // proceduralParameters validated every tag, block reference and byte count.
+        for y in 0..<((size.height + 63) / 64) {
+            for x in 0..<((size.width + 63) / 64) {
+                let tag = bytes[position]; position += 1
+                let allocated: Bool
+                switch tag {
+                case 0: constant = bytes[position]; position += 1; allocated = constant != 0
+                case 1: allocated = constant != 0
+                default:
+                    // parse_single_buffer 0x12742f8 marks EVERY referenced block
+                    // allocated, even when decoding it yields nothing but zeros.
+                    if tag != 8 { position += Int(tag - 7) }
+                    allocated = true
+                }
+                if allocated {
+                    left = min(left, x * 64); top = min(top, y * 64)
+                    right = max(right, min(size.width, (x + 1) * 64))
+                    bottom = max(bottom, min(size.height, (y + 1) * 64))
+                }
+            }
+        }
+        return right == 0 ? .empty : .bounds(x: left, y: top, width: right - left, height: bottom - top)
+    }
+
     /// Raw native chunk data, including the radial UInt32 inversion flag.
     public struct ProceduralParameters: Equatable, Codable {
         public enum Kind: UInt32, Equatable, Codable {

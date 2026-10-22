@@ -725,6 +725,54 @@ final class LayerMaskPersistenceTests: XCTestCase {
         XCTAssertFalse(COUndoRedoManager.shared.canUndo)
     }
 
+    func testAllocatedZeroDrawingFillCanonicalizesThenFillsAndUndoRestoresOriginalAllocation() throws {
+        try installAllocatedZeroDrawing()
+        let sourceID = try XCTUnwrap(layer.maskUUID)
+        let source = try Data(contentsOf: file)
+        XCTAssertTrue(try LayerMaskEditor.apply(.fill, to: layer, in: variant))
+        let firstID = try XCTUnwrap(layer.maskUUID)
+        XCTAssertNotEqual(firstID, sourceID)
+        XCTAssertEqual(try savedLayer().mask, Array(repeating: 0, count: 4096))
+        XCTAssertEqual(try NativeMaskArchive(data: Data(contentsOf: file)).drawingAllocation(for: UUID(uuidString: firstID)!), .empty)
+        XCTAssertTrue(try LayerMaskEditor.apply(.fill, to: layer, in: variant))
+        XCTAssertEqual(try savedLayer().mask, Array(repeating: 1, count: 4096))
+        let bytes = try Data(contentsOf: file)
+        COUndoRedoManager.shared.undo(for: variant)
+        COUndoRedoManager.shared.undo(for: variant)
+        layer = try XCTUnwrap(variant.activeLayer)
+        XCTAssertEqual(layer.maskUUID, sourceID)
+        XCTAssertEqual(try NativeMaskArchive(data: Data(contentsOf: file)).drawingAllocation(for: UUID(uuidString: sourceID)!),
+                       .bounds(x: 0, y: 0, width: 64, height: 64))
+        XCTAssertTrue(try LayerMaskEditor.apply(.fill, to: layer, in: variant))
+        XCTAssertEqual(try savedLayer().mask, Array(repeating: 0, count: 4096))
+        XCTAssertNotEqual(try Data(contentsOf: file), source)
+        XCTAssertNotEqual(try Data(contentsOf: file), bytes)
+    }
+
+    func testClearAllocatedZeroDrawingDropsAllocationBeforeNextFill() throws {
+        try installAllocatedZeroDrawing()
+        let id = layer.maskUUID
+        XCTAssertTrue(try LayerMaskEditor.apply(.clear, to: layer, in: variant))
+        XCTAssertNotEqual(layer.maskUUID, id)
+        XCTAssertEqual(try savedLayer().mask, Array(repeating: 0, count: 4096))
+        XCTAssertTrue(try LayerMaskEditor.apply(.fill, to: layer, in: variant))
+        XCTAssertEqual(try savedLayer().mask, Array(repeating: 1, count: 4096))
+    }
+
+    private func installAllocatedZeroDrawing() throws {
+        // Same native-verified synthetic zero-block fixture as the pixel oracle.
+        let bytes = Data(base64Encoded: "BFhDb27AQga+uv7KAAIEVFlQRcAAD0NhcHR1cmVPbmUgTWFza/4YA1ZFUgAAAgMA/gr//whNYXNrSW5mbwAiAANIZHIAIv8YAQAAAEAAAABAAAAADAAAAAAAAAAAAAAA/iH//wlNYXNrSW5kZXgAIv///wQAAAAACFVzZXJJbmZvACIABEluZm8AIiQxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTH+Lf//BE5hbWUAIgD+Cf5BR////whNYXNrVHlwZQAiBAAAAAD+Ef//CUNvbXBQYXJhbQAi////EAEAAAAAAIA/AAAAAAAAAAD+IQNNYXAAAAMJAAD+C/5CY/5DVgNCbGsAIgD/A0hkcgAi/xABAAAAAAAAAAAAAAAAAAAA/hn//wNJZHgAIv8CQgD+CwNkYXQAAEFCAQB/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39+/kFL/kF+/kZN")!
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try bytes.write(to: file)
+        layer.setMask(Array(repeating: 0, count: 4096), width: 64, height: 64)
+        layer.maskUUID = NativeParametricDocumentFixture.id
+        variant.activeLayerIndex = variant.layers.count - 1
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        try reopenGradientDocument()
+        COUndoRedoManager.shared.clearHistory(for: variant)
+    }
+
     private func installOriginalGradient(_ golden: NativeParametricDocumentFixture.Golden) throws
         -> NativeMaskArchive.ProceduralParameters {
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)

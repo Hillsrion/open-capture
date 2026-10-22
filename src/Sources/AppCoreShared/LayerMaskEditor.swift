@@ -61,7 +61,9 @@ public enum LayerMaskEditor {
             parameters = nil
             let source = layer.mask?.map { UInt8((min(max($0, 0), 1) * 255).rounded()) }
                 ?? Array(repeating: 0, count: count.partialValue)
-            pixels = try NativeMaskArchive.Raster(width: size.width, height: size.height, pixels: source).fillingHoles().pixels
+            let raster = NativeMaskArchive.Raster(width: size.width, height: size.height, pixels: source)
+            let allocation = try LayerMaskPersistence.drawingAllocation(layer: layer, variant: variant, matching: raster)
+            pixels = try raster.fillingHoles(allocation: allocation).pixels
         case .clear:
             // IC_MaskClear returns an empty DRAWING with the same dimensions.
             // Keep a durable native root, rather than dropping ZMASKUUID/geometry.
@@ -83,10 +85,11 @@ public enum LayerMaskEditor {
                 try? GradientMaskGeometry.hydrate(layer, parameters: parameters)
                 variant.isModified = true
             }
-            // Even an all-zero procedural root must become a drawing on Clear;
-            // equality of sampled pixels is not equality of native representation.
+            // Equal pixels do not imply equal native representation: Clear resets
+            // procedural/allocation state; Fill canonicalizes referenced zero
+            // blocks. Otherwise a second Fill could incorrectly stay empty forever.
             committed = MaskEditPersistence.commit(variant, restoring: previous, expectedDatabaseGeneration: generation,
-                                                   rasterizingLayers: operation == .clear ? [layer.id] : [])
+                                                   canonicalizingDrawingLayers: parameters == nil ? [layer.id] : [])
         }
         if committed {
             layer.objectWillChange.send()

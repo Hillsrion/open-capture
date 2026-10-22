@@ -1,30 +1,46 @@
 import Foundation
 
 extension NativeMaskArchive.Raster {
-    /// CDrawBuf::Fill 0x1253bfc: grayscale hole filling, not an opaque rectangle.
-    /// Empty drawings are the exception: MakeConstantLocked(1), still type 0.
-    public func fillingHoles(maximumPixels: Int = 64 * 1024 * 1024) throws -> Self {
-        let count = width.multipliedReportingOverflow(by: height)
-        guard width > 0, height > 0, !count.overflow, count.partialValue == pixels.count else {
-            throw NativeMaskArchive.RasterError.malformedRaster
-        }
-        guard maximumPixels > 0, pixels.count <= maximumPixels else {
-            throw NativeMaskArchive.RasterError.pixelLimitExceeded
-        }
+    /// Allocation produced by the canonical drawing writer (zero tiles omitted).
+    public func canonicalDrawingAllocation(maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive.DrawingAllocation {
+        try validateFillInput(maximumPixels: maximumPixels)
         var left = width, right = 0, top = height, bottom = 0
         for i in pixels.indices where pixels[i] != 0 {
             let x = i % width, y = i / width
             left = min(left, x); right = max(right, x + 1)
             top = min(top, y); bottom = max(bottom, y + 1)
         }
-        if right == 0 {
-            return Self(width: width, height: height, pixels: Array(repeating: 255, count: pixels.count))
-        }
-        // BoundRect 0x124a248 examines native 64x64 subblock coverage, not the
-        // exact nonzero pixel outline. Clip the allocated-block bounds to image.
+        guard right != 0 else { return .empty }
         left = (left / 64) * 64; top = (top / 64) * 64
         right = min(width, ((right + 63) / 64) * 64)
         bottom = min(height, ((bottom + 63) / 64) * 64)
+        return .bounds(x: left, y: top, width: right - left, height: bottom - top)
+    }
+
+    private func validateFillInput(maximumPixels: Int) throws {
+        let count = width.multipliedReportingOverflow(by: height)
+        guard width > 0, height > 0, !count.overflow, count.partialValue == pixels.count else {
+            throw NativeMaskArchive.RasterError.malformedRaster
+        }
+        guard maximumPixels > 0, pixels.count <= maximumPixels else { throw NativeMaskArchive.RasterError.pixelLimitExceeded }
+    }
+
+    /// CDrawBuf::Fill 0x1253bfc: grayscale hole filling, not an opaque rectangle.
+    /// Empty drawings are the exception: MakeConstantLocked(1), still type 0.
+    public func fillingHoles(allocation: NativeMaskArchive.DrawingAllocation? = nil,
+                             maximumPixels: Int = 64 * 1024 * 1024) throws -> Self {
+        try validateFillInput(maximumPixels: maximumPixels)
+        // Pixels alone cannot identify referenced all-zero/off-image edge blocks.
+        let allocation = try allocation ?? canonicalDrawingAllocation(maximumPixels: maximumPixels)
+        let left: Int, right: Int, top: Int, bottom: Int
+        switch allocation {
+        case .empty:
+            return Self(width: width, height: height, pixels: Array(repeating: 255, count: pixels.count))
+        case let .bounds(x, y, w, h):
+            guard w > 0, h > 0, w <= width, h <= height, x >= 0, y >= 0,
+                  x <= width - w, y <= height - h else { throw NativeMaskArchive.RasterError.malformedRaster }
+            left = x; right = x + w; top = y; bottom = y + h
+        }
         var result = pixels
         for y in top..<bottom {
             for x in left..<right {

@@ -17,23 +17,11 @@ enum LayerMaskPersistence {
     }
 
     static func prepare(variant: VariantBase, locals: [LayerBase], reader: DatabaseReader,
-                        databaseURL: URL, documentType: Int?, rasterizingLayers: Set<String> = []) throws -> Plan {
+                        databaseURL: URL, documentType: Int?, canonicalizingDrawingLayers: Set<String> = []) throws -> Plan {
         guard locals.contains(where: { $0.mask != nil || $0.linearGradient != nil || $0.radialGradient != nil }) else {
             return Plan(bindings: [], file: nil)
         }
-        guard let variantRow = try reader.fetchVariantRows().first(where: { $0["ZVARIANTUUID"] as? String == variant.variantUUID }),
-              let imageID = variantRow["ZIMAGE"] as? Int,
-              let imageRow = try reader.fetchImageRows().first(where: { $0["Z_PK"] as? Int == imageID }) else {
-            throw failure("Mask variant does not have a persisted image owner.")
-        }
-        let locations = try reader.fetchPathLocationRows().reduce(into: [Int: URL]()) { result, row in
-            if let id = row["Z_PK"] as? Int, let url = DatabaseImageLoader.resolveLocation(row, relativeTo: databaseURL.deletingLastPathComponent()) {
-                result[id] = url
-            }
-        }
-        let original = DatabaseImageLoader.resolveImagePath(imageRow, root: databaseURL.deletingLastPathComponent(), locations: locations)
-        let location = try PersistedMaskLoader.location(imageRow: imageRow, originalURL: original,
-                                                        databaseURL: databaseURL, documentType: documentType, requiresMask: false)
+        let location = try location(variant: variant, reader: reader, databaseURL: databaseURL, documentType: documentType)
         let file = try NativeMaskFileUpdate(location: location)
         var archive = try file.originalBytes.map(NativeMaskArchive.init(data:))
         var bindings: [Binding] = []
@@ -72,7 +60,13 @@ enum LayerMaskPersistence {
                 guard old.width == raster.width, old.height == raster.height else {
                     throw failure("Native mask resizing requires a proven cross-resolution transform.")
                 }
-                let sameRepresentation = oldParameters == nil || !rasterizingLayers.contains(layer.id)
+                var sameRepresentation = true
+                if canonicalizingDrawingLayers.contains(layer.id) {
+                    sameRepresentation = false
+                    if oldParameters == nil {
+                        sameRepresentation = try archive.drawingAllocation(for: id) == raster.canonicalDrawingAllocation()
+                    }
+                }
                 if parameters != nil ? oldParameters == parameters : (old == raster && sameRepresentation) {
                     // Geometry changes matter even when Gray8 pixels coincide.
                     // No-op pixel saves retain the original procedural parameters.
@@ -112,6 +106,37 @@ enum LayerMaskPersistence {
         // TODO(native parity): collect obsolete root versions only once no live layer,
         // retouch reference or undo/history state owns them. Never drop unrelated roots.
         return Plan(bindings: bindings, file: changed ? file : nil)
+    }
+
+    static func drawingAllocation(layer: LayerBase, variant: VariantBase, matching raster: NativeMaskArchive.Raster) throws
+        -> NativeMaskArchive.DrawingAllocation? {
+        guard variant.hasLoadedPersistedLayers, let id = layer.maskUUID.flatMap(UUID.init(uuidString:)) else { return nil }
+        guard let databaseURL = DataCoreManager.shared.documentURL else { throw failure("The native mask document is no longer open.") }
+        let location = try location(variant: variant, reader: DataCoreManager.shared.reader(), databaseURL: databaseURL,
+                                    documentType: DataCoreManager.shared.documentType.map(Int.init))
+        let archive = try NativeMaskArchive(data: PersistedMaskLoader.read(location.fileURL))
+        // A changed pixel producer has already rasterized its source. Otherwise
+        // retain the native allocation flags, including referenced all-zero blocks.
+        guard try archive.proceduralParameters(for: id) == nil else { return nil }
+        guard try archive.raster(for: id) == raster else { return nil }
+        return try archive.drawingAllocation(for: id)
+    }
+
+    private static func location(variant: VariantBase, reader: DatabaseReader, databaseURL: URL, documentType: Int?) throws
+        -> PersistedMaskLoader.Location {
+        guard let variantRow = try reader.fetchVariantRows().first(where: { $0["ZVARIANTUUID"] as? String == variant.variantUUID }),
+              let imageID = variantRow["ZIMAGE"] as? Int,
+              let imageRow = try reader.fetchImageRows().first(where: { $0["Z_PK"] as? Int == imageID }) else {
+            throw failure("Mask variant does not have a persisted image owner.")
+        }
+        let locations = try reader.fetchPathLocationRows().reduce(into: [Int: URL]()) { result, row in
+            if let id = row["Z_PK"] as? Int, let url = DatabaseImageLoader.resolveLocation(row, relativeTo: databaseURL.deletingLastPathComponent()) {
+                result[id] = url
+            }
+        }
+        let original = DatabaseImageLoader.resolveImagePath(imageRow, root: databaseURL.deletingLastPathComponent(), locations: locations)
+        return try PersistedMaskLoader.location(imageRow: imageRow, originalURL: original,
+                                                databaseURL: databaseURL, documentType: documentType, requiresMask: false)
     }
 
     private static func failure(_ message: String) -> NSError {

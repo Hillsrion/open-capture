@@ -52,7 +52,7 @@ enum PersistedMaskLoader {
         return Location(rootURL: databaseURL.deletingLastPathComponent(), relativePath: "Adjustments/LAM/\(sidecar).comask")
     }
 
-    private static func read(_ url: URL) throws -> Data {
+    static func read(_ url: URL) throws -> Data {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         // Bound actual bytes read, not a racy preflight file-size estimate.
