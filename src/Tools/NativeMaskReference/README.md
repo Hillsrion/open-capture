@@ -6,6 +6,11 @@ original RAW/type-23 guide development and the UI/source-mask composition remain
 explicit parity gaps. The [recovered compound/lifecycle contract](LUMA_RANGE_GRAPH_NOTES.md)
 guides that remaining integration; the dialog is not claimed complete.
 
+Flat type-255 compounds now have a [verified codec and six-mode raw Gray8
+composition implementation](COMPOSITE_NOTES.md), including an optional tenth
+oracle (`CAPTURE_NATIVE_COMPOSITE_REFERENCE`). This does not yet connect the
+application's Luma dialog or establish GPU cover/opacity parity.
+
 Optional macOS arm64 test tool. Loads the original ImageCore in an isolated
 process; never launches Capture One or opens a session/catalog database. The
 reconstructed application has no dependency on this tool or the private framework.

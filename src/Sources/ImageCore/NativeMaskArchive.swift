@@ -82,6 +82,67 @@ public struct NativeMaskArchive {
         }
     }
 
+    /// A flat native type-255 graph. Each component retains a standalone view
+    /// of its original chunks/shared blocks; coverage is decoded lazily, never
+    /// substituted for editable gradient/Luma parameters during serialization.
+    public struct CompositeMask {
+        public struct Component {
+            public let id: UUID
+            public let composition: NativeMaskCompositionParameters
+            public let nameData: Data
+            public let archive: NativeMaskArchive
+        }
+
+        public let id: UUID
+        public let width: Int
+        public let height: Int
+        public let composition: NativeMaskCompositionParameters
+        public let nameData: Data
+        public let components: [Component]
+
+        /// Native full-rectangle Gray8 GetRectLocked coverage, not the GPU cover
+        /// / layer-opacity result. First enabled child is COPIED regardless of
+        /// its mode; only following enabled children blend. No enabled child = 0.
+        public func rawRaster(maximumPixels: Int = 64 * 1024 * 1024) throws -> Raster {
+            let count = width.multipliedReportingOverflow(by: height)
+            guard !count.overflow, maximumPixels > 0, count.partialValue <= maximumPixels else {
+                throw RasterError.pixelLimitExceeded
+            }
+            var result: [UInt8]?
+            for component in components where component.composition.enabled {
+                let pixels: [UInt8]
+                if let luma = try component.archive.cachedLumaMask(for: component.id, maximumPixels: maximumPixels) {
+                    pixels = luma.raster.pixels
+                } else {
+                    pixels = try component.archive.raster(for: component.id, maximumPixels: maximumPixels).pixels
+                }
+                if let base = result {
+                    guard let mode = component.composition.mode else {
+                        throw NativeMaskCompositionParameters.Failure.unsupportedMode(component.composition.rawMode)
+                    }
+                    result = try NativeMaskCompositionParameters.blending(pixels, over: base, mode: mode)
+                } else { result = pixels }
+            }
+            return Raster(width: width, height: height, pixels: result ?? Array(repeating: 0, count: count.partialValue))
+        }
+    }
+
+    /// Explicit copy-on-write references: source chunks stay in this pack for
+    /// history/shared variants; every new root/component identity must be fresh.
+    public struct CompositeSource {
+        public let sourceID: UUID
+        public let id: UUID
+        public let composition: NativeMaskCompositionParameters?
+        public let nameData: Data?
+
+        public init(sourceID: UUID, id: UUID, composition: NativeMaskCompositionParameters? = nil, nameData: Data? = nil) {
+            self.sourceID = sourceID
+            self.id = id
+            self.composition = composition
+            self.nameData = nameData
+        }
+    }
+
     /// Native BoundRect distinguishes referenced zero-valued blocks from absence.
     public enum DrawingAllocation: Equatable {
         case empty
@@ -269,6 +330,11 @@ public struct NativeMaskArchive {
     public func copyingMask(_ sourceID: UUID, to id: UUID, nameData: Data? = nil) throws -> NativeMaskArchive {
         guard !Self.contains(id, in: masks) else { throw ArchiveError.invalidReplacementID }
         if let nameData, nameData.count > 64 * 1024 * 1024 { throw RasterError.pixelLimitExceeded }
+        if let compound = try compositeMask(for: sourceID) {
+            return try composingMask(id, components: compound.components.map {
+                CompositeSource(sourceID: $0.id, id: UUID())
+            }, composition: compound.composition, copyingMetadataFrom: sourceID, nameData: nameData)
+        }
         try validateSupportedOrCachedRoot(sourceID)
         let infoIndex = try root.onlyChildIndex("MaskInfo")
         var info = root.children[infoIndex]
@@ -303,6 +369,7 @@ public struct NativeMaskArchive {
     }
 
     private func validateSupportedOrCachedRoot(_ id: UUID) throws {
+        if try compositeMask(for: id) != nil { return }
         if try lumaRangeParameters(for: id) == nil { _ = try proceduralParameters(for: id) }
     }
 
@@ -365,6 +432,184 @@ public struct NativeMaskArchive {
         }
         container.children[infoIndex] = info.rebuilt()
         return try NativeMaskArchive(data: container.encoded(preservingChildren: true))
+    }
+
+    /// Adds a newly computed Luma component to an existing shared image pack.
+    /// The source graph/cache is untouched; composition references it separately.
+    public func addingCachedLumaMask(_ mask: CachedLumaMask, maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
+        guard !Self.contains(mask.id, in: masks) else { throw ArchiveError.invalidReplacementID }
+        let drawing = DrawingMask(id: mask.id, raster: mask.raster, nameData: mask.nameData, zeroPadEdges: true)
+        let added = try settingDrawingMask(drawing, maximumPixels: maximumPixels)
+        var copy = added.root
+        let infoIndex = try copy.onlyChildIndex("MaskInfo")
+        var info = copy.children[infoIndex]
+        let index = try info.children.firstIndex { child in
+            guard child.isNamed("MaskIndex") else { return false }
+            return try Self.maskID(child.onlyChild("UserInfo").onlyChild("Info")) == mask.id
+        }!
+        var root = info.children[index]
+        root.children[try root.onlyChildIndex("MaskType")].payload = Self.uint32Data(257)
+        root.children.insert(Self.chunk("LumaRange", mask.parameters.data), at: 3)
+        info.children[index] = root.rebuilt()
+        copy.children[infoIndex] = info.rebuilt()
+        return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
+    }
+
+    /// Raw composition metadata can be read on roots and immediate children;
+    /// changing it is an explicit copy-on-write graph operation, not flattening.
+    public func compositionParameters(for id: UUID) throws -> NativeMaskCompositionParameters {
+        let mask = try maskChunk(for: id)
+        let comp = try mask.onlyChild("CompParam")
+        guard comp.children.isEmpty else { throw RasterError.malformedRaster }
+        return try NativeMaskCompositionParameters(data: comp.payload)
+    }
+
+    /// Reads the native flat composition graph without promoting its children
+    /// to independent editable layers or forgetting their original mask types.
+    public func compositeMask(for id: UUID, maximumPixels: Int = 64 * 1024 * 1024) throws -> CompositeMask? {
+        guard let index = masks.firstIndex(where: { $0.id == id }) else {
+            if Self.contains(id, in: masks) { throw ArchiveError.submaskSelectionUnsupported(id) }
+            throw ArchiveError.maskNotFound(id)
+        }
+        let mask = try root.onlyChild("MaskInfo").children.filter { $0.isNamed("MaskIndex") }[index]
+        let type = try mask.onlyChild("MaskType")
+        guard type.children.isEmpty else { throw RasterError.malformedRaster }
+        guard try Self.uint32(type.payload) == 255 else { return nil }
+        let dimensions = try proceduralDimensions()
+        let count = dimensions.width.multipliedReportingOverflow(by: dimensions.height)
+        guard !count.overflow, maximumPixels > 0, count.partialValue <= maximumPixels else { throw RasterError.pixelLimitExceeded }
+        let accepted = ["UserInfo", "MaskType", "CompParam", "CompositeMask"]
+        guard mask.children.allSatisfy({ child in accepted.contains(where: child.isNamed) }) else { throw RasterError.unsupportedRaster }
+        let user = try mask.onlyChild("UserInfo")
+        guard user.payload.isEmpty,
+              user.children.allSatisfy({ ($0.isNamed("Info") || $0.isNamed("Name")) && $0.children.isEmpty }),
+              user.children.filter({ $0.isNamed("Name") }).count <= 1 else { throw RasterError.unsupportedRaster }
+        let composition = try compositionParameters(for: id)
+        let list = try mask.onlyChild("CompositeMask")
+        guard !list.children.isEmpty, list.children.count <= 1024,
+              list.children.allSatisfy({ $0.isNamed("MaskIndex") }) else { throw RasterError.unsupportedRaster }
+        let components = try list.children.map { child -> CompositeMask.Component in
+            guard try Self.uint32(child.onlyChild("MaskType").payload) != 255 else {
+                // MakeCompositeMask rejects nested composites. Unknown/face/
+                // ZoneBlk semantics still fail explicitly via the primitive view.
+                throw RasterError.unsupportedRaster
+            }
+            let childID = try Self.maskID(child.onlyChild("UserInfo").onlyChild("Info"))
+            let view = try projectingPrimitive(child)
+            let parameters = try view.compositionParameters(for: childID)
+            if try view.lumaRangeParameters(for: childID) == nil { _ = try view.proceduralParameters(for: childID) }
+            return CompositeMask.Component(id: childID, composition: parameters,
+                nameData: try view.nameData(for: childID), archive: view)
+        }
+        return CompositeMask(id: id, width: dimensions.width, height: dimensions.height,
+                             composition: composition, nameData: try nameData(for: id), components: components)
+    }
+
+    /// Appends a fresh compound root and fresh component UUIDs, preserving every
+    /// previous root and its compressed block references. Sources may be flat
+    /// roots or immediate components of an existing supported compound graph.
+    /// No drawing/gradient/Luma cache is re-encoded, quantized or recomputed.
+    public func composingMask(_ id: UUID, components: [CompositeSource],
+                              composition: NativeMaskCompositionParameters? = nil,
+                              copyingMetadataFrom sourceRootID: UUID? = nil, nameData: Data? = nil,
+                              maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
+        guard !Self.contains(id, in: masks) else { throw ArchiveError.invalidReplacementID }
+        guard !components.isEmpty, components.count <= 1024, masks.count < Int(Int32.max) else {
+            throw RasterError.pixelLimitExceeded
+        }
+        let dimensions = try proceduralDimensions()
+        let count = dimensions.width.multipliedReportingOverflow(by: dimensions.height)
+        guard !count.overflow, maximumPixels > 0, count.partialValue <= maximumPixels else { throw RasterError.pixelLimitExceeded }
+        var newIDs: Set<UUID> = [id]
+        var children: [Chunk] = []
+        for (index, component) in components.enumerated() {
+            guard !Self.contains(component.id, in: masks), newIDs.insert(component.id).inserted else {
+                throw ArchiveError.invalidReplacementID
+            }
+            let source = try maskChunk(for: component.sourceID)
+            guard try Self.uint32(source.onlyChild("MaskType").payload) != 255 else { throw RasterError.unsupportedRaster }
+            let view = try projectingPrimitive(source)
+            _ = try view.compositionParameters(for: component.sourceID)
+            if try view.lumaRangeParameters(for: component.sourceID) == nil {
+                _ = try view.proceduralParameters(for: component.sourceID)
+            }
+            var added = source
+            added.payload = Self.uint32Data(UInt32(index))
+            let userIndex = try added.onlyChildIndex("UserInfo")
+            var user = added.children[userIndex]
+            user.children[try user.onlyChildIndex("Info")].payload = Data(component.id.uuidString.utf8)
+            if let nameData = component.nameData {
+                guard nameData.count <= 64 * 1024 * 1024 else { throw RasterError.pixelLimitExceeded }
+                user = try Self.replacingName(user, with: nameData)
+            }
+            added.children[userIndex] = user.rebuilt()
+            if let parameters = component.composition {
+                let parameterIndex = try added.onlyChildIndex("CompParam")
+                added.children[parameterIndex].payload = parameters.data
+                added.children[parameterIndex] = added.children[parameterIndex].rebuilt()
+            }
+            children.append(added.rebuilt())
+        }
+        if let nameData, nameData.count > 64 * 1024 * 1024 { throw RasterError.pixelLimitExceeded }
+        var user: Chunk
+        if let sourceRootID {
+            guard masks.contains(where: { $0.id == sourceRootID }) else { throw ArchiveError.maskNotFound(sourceRootID) }
+            try validateSupportedOrCachedRoot(sourceRootID)
+            user = try maskChunk(for: sourceRootID).onlyChild("UserInfo")
+            user.children[try user.onlyChildIndex("Info")].payload = Data(id.uuidString.utf8)
+            if let nameData { user = try Self.replacingName(user, with: nameData) }
+            user = user.rebuilt()
+        } else {
+            user = Self.chunk("UserInfo", children: [Self.chunk("Info", Data(id.uuidString.utf8)), Self.chunk("Name", nameData ?? Data())])
+        }
+        let parameters = try composition ?? NativeMaskCompositionParameters()
+        let compound = Self.chunk("MaskIndex", Self.uint32Data(UInt32(masks.count)), children: [
+            user, Self.chunk("MaskType", Self.uint32Data(255)), Self.chunk("CompParam", parameters.data),
+            Self.chunk("CompositeMask", Self.uint32Data(UInt32(children.count)), children: children)
+        ])
+        var copy = root
+        let infoIndex = try copy.onlyChildIndex("MaskInfo")
+        var info = copy.children[infoIndex]
+        info.children.append(compound)
+        let headerIndex = try info.onlyChildIndex("Hdr")
+        info.children[headerIndex].payload = Self.uint32Data(UInt32(masks.count + 1)) + info.children[headerIndex].payload.dropFirst(4)
+        info.children[headerIndex] = info.children[headerIndex].rebuilt()
+        copy.children[infoIndex] = info.rebuilt()
+        // TODO(original wrapper integration): selected-submask Name metadata is
+        // a separate policy. The caller must remap selection when creating new
+        // component identities; opaque strings are never rewritten by guessing.
+        return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
+    }
+
+    private func maskChunk(for id: UUID) throws -> Chunk {
+        func find(_ mask: Chunk) throws -> Chunk? {
+            if try Self.maskID(mask.onlyChild("UserInfo").onlyChild("Info")) == id { return mask }
+            if let list = mask.children.first(where: { $0.isNamed("CompositeMask") }) {
+                for child in list.children where child.isNamed("MaskIndex") {
+                    if let found = try find(child) { return found }
+                }
+            }
+            return nil
+        }
+        for mask in try root.onlyChild("MaskInfo").children where mask.isNamed("MaskIndex") {
+            if let found = try find(mask) { return found }
+        }
+        throw ArchiveError.maskNotFound(id)
+    }
+
+    private func projectingPrimitive(_ mask: Chunk) throws -> NativeMaskArchive {
+        var selected = mask
+        selected.payload = Self.uint32Data(0)
+        var copy = root
+        let infoIndex = try copy.onlyChildIndex("MaskInfo")
+        var info = copy.children[infoIndex]
+        info.children.removeAll { $0.isNamed("MaskIndex") }
+        let headerIndex = try info.onlyChildIndex("Hdr")
+        info.children[headerIndex].payload = Self.uint32Data(1) + info.children[headerIndex].payload.dropFirst(4)
+        info.children[headerIndex] = info.children[headerIndex].rebuilt()
+        info.children.append(selected.rebuilt())
+        copy.children[infoIndex] = info.rebuilt()
+        return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
     }
 
     /// Returns editable native parameters, never geometry inferred from coverage.

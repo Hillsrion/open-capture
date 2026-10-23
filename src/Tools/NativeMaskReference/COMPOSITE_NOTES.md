@@ -1,0 +1,87 @@
+# Native Flat Compound Masks
+
+Implemented independently in `NativeMaskCompositionParameters` and the explicit
+`NativeMaskArchive.compositeMask` / `composingMask` APIs. This is a codec and raw
+coverage contract, not completed Luma dialog, GPU cover or document integration.
+
+## Original Evidence
+
+Inspected arm64 ImageCore LC_UUID: `DFACE8CC-189A-3559-BF5B-A7A652FFCBBB`.
+Addresses are image-relative; the disassembly is
+`RawDumps/Source/Frameworks/ImageCore/ImageCore_Disassembly.S`.
+
+- `IC_MaskCompositionSet` at `0x11dd43c` returns a new handle, preserving the
+  exact 16-byte composition record. The original input is not modified.
+- `IC_MaskCompositeBuild` at `0x11dc744` calls `MakeCompositeMask` at `0x12550f0`.
+  The root is type 255, containing an ordered `CompositeMask` list of primitive
+  `MaskIndex` children. Nested composites are rejected by the original builder.
+- `GetRectLocked` at `0x124b888` and `BlendBitmap` at `0x124cbe8` establish the
+  raw Gray8 coverage contract below. Readback uses the original manager-owned
+  draw buffer under its real shared mutex, not fabricated C++ objects.
+
+`CompParam` layout: enabled Bool byte +0, opaque padding +1...3, Float32 opacity
++4, mode UInt32 +8, opaque UInt32 +12. Preserve all bytes, including signed zero.
+The raw rectangle path skips disabled children and copies the first enabled
+child regardless of its mode; all disabled produces zero. Subsequent enabled
+children blend in list order. It does **not** multiply by component/root opacity.
+The separate cover/GPU/layer-opacity path must not be inferred from this result.
+
+For base `a`, source `b`, and nearest integer division `R(n) = (n*257+0x8080)>>16`:
+
+| Mode | Formula |
+| --- | --- |
+| 0 Add | `255 - R((255-a)*(255-b))` |
+| 1 Erase | `R(a*(255-b))` |
+| 2 Intersect | `R(a*b)` |
+| 3 Maximum | `max(a,b)` |
+| 4 Minimum | `min(a,b)` |
+| 5 Subtract | `max(0,a-b)` |
+
+## Verification
+
+`composite.cpp` loads synthetic inputs read-only, selects roots by UUID, calls
+the exported composition APIs, saves and reads all raw Gray8 pixels. Every
+private address is LC_UUID-gated; outputs are exclusively created. It never
+opens the original GUI, user documents, preferences or session databases.
+
+```sh
+frameworks="$PWD/Capture One.app/Contents/Frameworks"
+clang++ -std=c++17 -ffp-contract=off -Wall -Wextra -Werror \
+  src/Tools/NativeMaskReference/composite.cpp \
+  -Wl,-rpath,"$frameworks" -o /private/tmp/capture-native-composite-reference
+CAPTURE_NATIVE_COMPOSITE_REFERENCE=/private/tmp/capture-native-composite-reference \
+CAPTURE_NATIVE_IMAGECORE="$frameworks/ImageCore.framework/Versions/A/ImageCore" \
+  swift test --package-path src --disable-automatic-resolution \
+  --filter NativeCompositeMask
+```
+
+CLI: `composite ImageCore load input.comask output.comask output.gray8 rootUUID`
+or `composite ImageCore build input.comask output.comask output.gray8 rootUUID
+childUUID composition16.bin [childUUID composition16.bin ...]`.
+
+Eleven targeted Debug tests pass with zero failures/skips. Dynamic comparisons
+cover all 65,536 Gray8 pairs in all six modes; disabled/first-child order;
+opacities -1, 0, .125, .5, 1 and 2; 1/15/16/17/65/513-column tile boundaries;
+opaque names/padding/last words; constant/drawing/cached Luma children and fresh
+copy-on-write root/child identities. A genuine 744-byte native compound is
+embedded for offline decoding, byte retention and coverage tests. Log:
+`/private/tmp/capture-native-composite-first-interop.log`.
+
+The writer retains old roots and the shared compressed block table. Component
+projections retain exact primitive parameters/cache chunks; calculated Luma can
+be appended to a shared pack without replacing its source. Generic drawing
+APIs still reject compound roots so existing application paths cannot silently
+flatten editable submasks. Unknown/face/nested graph semantics fail explicitly.
+
+## Remaining Original Parity
+
+- ImageProcessing add/replace/remove wrapper metadata/selection policy, including
+  name/selected-submask remapping to fresh immutable identities.
+- Model/renderer support, file/SQL atomic publication, dialog preview/Apply/
+  Cancel and grouped Undo/Redo. See `LUMA_RANGE_GRAPH_NOTES.md` for caller evidence.
+- Dynamic compound comparisons for linear/radial children with explicit native
+  cache-ID seed control; ordinary primitive arithmetic is separately verified.
+- GPU cover/layer-opacity evaluation, meaning of CompParam +12, partial-block
+  allocation parity, sparse/vector performance and old-block garbage collection.
+- Actual original type-23 developed guide and RAW/color equivalence, separate
+  from raw compound and already-developed RGB16 Luma kernel verification.
