@@ -94,7 +94,15 @@ calls `CDrawBuf::FeatherFast` on a copy. Do not replace this with ordinary
 uses a different quantized two-box Gray8 kernel instead of Gaussian/Gray16
 convolutions.
 
-Static evidence for the next port: `FeatherFast` at `0x12596a0` computes the
+`NativeDrawingMaskFeatherFast` now reconstructs the Gray8 stage, verified by
+operations.cpp's new `fast ... radius=Float` mode (real manager-owned source
+and copy, UUID-gated `copyDrawBufImpl` / `FeatherFast`, no fabricated mutexes).
+Its 6 focused Debug tests pass without skips/failures, including native cached
+Luma/drawing sources, genuinely sparse masks, 512 tile edges, 1-column/row
+images, radii through 375, and nine frozen original 3x2 goldens. Log:
+`/private/tmp/capture-native-fast-verified.log`.
+
+`FeatherFast` at `0x12596a0` computes the
 same piecewise sigma (`0` below/equal 0.09, `sqrt(radius-0.09)*0.97` below 0.5,
 otherwise `radius*0.7+0.3`, each operation Float32). It rounds
 `sigma * Float(bitPattern: 0x401cc471)` (sqrt(6)) to an integer halo using FCVTAS
@@ -102,9 +110,13 @@ otherwise `radius*0.7+0.3`, each operation Float32). It rounds
 `0x1263f30` reads one reflected source rectangle with that halo around a full
 512x512 tile and calls `ICPP_FilterBox_8u_C1R` twice, with radii
 `floor(halo/2)` then `halo-floor(halo/2)` (`0x1264260`, `0x1264324`). Each pass
-shrinks the valid region and quantizes to Gray8. Native single-reflection/zero
-borders, sparse BoundRect scheduling, box-filter rounding and partial-tile
-storage still need dynamic oracle verification before implementing this path.
+shrinks the valid region and quantizes to Gray8. The optimized arm64 box stage
+uses Float32 reciprocal then truncation (`0x63abfc` / `0x63ae10`), not an integer
+division or nearest-even conversion. The independent summed-area integer kernel
+retains that normalization and native single-reflection/zero borders. It only
+computes in-document outputs with their exact halo; original full-tile padding,
+sparse BoundRect scheduling and resulting storage allocation remain separate
+publication/performance work, not claimed complete by the raster comparisons.
 
 If radius > 0.01, `0x11dc4c0...0x11dc648` creates another copy: sensitivity
 <0.5 calls FeatherFast(radius*1.25); otherwise it invokes `CDrawBuf::Refine`

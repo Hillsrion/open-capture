@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <mach-o/loader.h>
 #include <cerrno>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -78,18 +79,20 @@ struct OwnedMasks {
     fprintf(stderr, "%s failed: %d\n", #call, code); return 1; } } while (0)
 
 int main(int argc, char **argv) {
-    if (argc < 6 || argc > 8) {
-        fprintf(stderr, "Usage: %s ImageCore invert|fill|clear|rasterize input.comask output.comask output.gray8 [uuid=UUID] [seed=UInt32]\n", argv[0]);
+    if (argc < 6 || argc > 9) {
+        fprintf(stderr, "Usage: %s ImageCore invert|fill|clear|rasterize|fast input.comask output.comask output.gray8 [uuid=UUID] [seed=UInt32] [radius=Float]\n", argv[0]);
         return 2;
     }
     const char *symbol = !strcmp(argv[2], "invert") ? "IC_MaskInvert" :
                          !strcmp(argv[2], "fill") ? "IC_MaskFill" :
                          !strcmp(argv[2], "clear") ? "IC_MaskClear" :
                          !strcmp(argv[2], "rasterize") ? "IC_MaskRasterize" : nullptr;
-    if (!symbol) return 2;
+    bool fast = !strcmp(argv[2], "fast");
+    if (!symbol && !fast) return 2;
     const char *uuid = nullptr;
     bool overrideSeed = false;
     uint32_t seed = 0;
+    float radius = -1;
     for (int i = 6; i < argc; ++i) {
         if (!strncmp(argv[i], "uuid=", 5) && !uuid && validUUID(argv[i] + 5)) uuid = argv[i] + 5;
         else if (!strncmp(argv[i], "seed=", 5) && !overrideSeed) {
@@ -98,8 +101,14 @@ int main(int argc, char **argv) {
             unsigned long long value = strtoull(argv[i] + 5, &end, 10);
             if (errno || end == argv[i] + 5 || *end || value > UINT32_MAX) return 2;
             seed = static_cast<uint32_t>(value); overrideSeed = true;
+        } else if (fast && !strncmp(argv[i], "radius=", 7) && radius < 0) {
+            char *end;
+            errno = 0;
+            radius = strtof(argv[i] + 7, &end);
+            if (errno || end == argv[i] + 7 || *end || !std::isfinite(radius) || radius < 0 || radius > 375) return 2;
         } else return 2;
     }
+    if (fast && radius < 0) return 2;
     std::vector<uint8_t> archive;
     if (!readArchive(argv[3], archive)) return 2;
     void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
@@ -122,8 +131,8 @@ int main(int argc, char **argv) {
     LOAD(IC_MaskGetType, Next);
     LOAD(IC_MaskSave64, Save);
     LOAD(IC_MaskSaveFree, Free);
-    auto operation = reinterpret_cast<Next>(dlsym(library, symbol));
-    if (!operation) return 2;
+    auto operation = symbol ? reinterpret_cast<Next>(dlsym(library, symbol)) : nullptr;
+    if (symbol && !operation) return 2;
     REQUIRE(IC_StaticInit());
     OwnedMasks owned{IC_MaskFree, {}};
     uint32_t source = 0, candidate = 0;
@@ -162,9 +171,21 @@ int main(int argc, char **argv) {
         memcpy(static_cast<uint8_t *>(draw.get()) + 0x18c, &seed, sizeof(seed));
     }
     uint32_t output = 0;
-    int code = operation(source, &output);
+    int code = 0;
+    if (fast) {
+        // Exactly IC_MaskRangeLumaCompute's copy(false) -> FeatherFast call,
+        // with real manager-owned CDrawBuf objects and initialized mutexes.
+        using Copy = uint32_t (*)(void *, uint32_t, int, int, bool);
+        output = reinterpret_cast<Copy>(base + 0x126cc94)(manager, source, 0, 0, false);
+        if (!output || output == source) return 1;
+        owned.handles.insert(output);
+        auto input = getDraw(manager, source), destination = getDraw(manager, output);
+        if (!input || !destination) return 1;
+        using Fast = int (*)(void *, const void *, float);
+        code = reinterpret_cast<Fast>(base + 0x12596a0)(destination.get(), input.get(), radius);
+    } else code = operation(source, &output);
     if (output) owned.handles.insert(output);
-    if (code) { fprintf(stderr, "%s failed: %d\n", symbol, code); return 1; }
+    if (code) { fprintf(stderr, "%s failed: %d\n", fast ? "FeatherFast" : symbol, code); return 1; }
     if (!output || output == source) return 1;
     uint32_t type = UINT32_MAX;
     REQUIRE(IC_MaskGetType(output, &type));
