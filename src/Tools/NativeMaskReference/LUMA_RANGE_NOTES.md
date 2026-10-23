@@ -145,6 +145,12 @@ original-engine reference tools are configured, including legacy ordinary
 Feather/Refine, masks, persistence and history checks. Log:
 `/private/tmp/capture-native-luma-pipeline-full-debug.log`.
 
+Optimized Release also passes all 424 selected mask/guide/persistence/history
+tests with the same nine oracles, 0 failures and the same genuine-RAW opt-in
+skip (137.004s). All new FeatherFast and complete-raster Luma tests run in both
+configurations, including frozen goldens and live original-engine comparisons.
+Log: `/private/tmp/capture-native-luma-pipeline-focused-release.log`.
+
 ## Remaining Application Work
 
 The public native operation still needs the original processed full-resolution
