@@ -10,6 +10,9 @@ Flat type-255 compounds now have a [verified codec and six-mode raw Gray8
 composition implementation](COMPOSITE_NOTES.md), including an optional tenth
 oracle (`CAPTURE_NATIVE_COMPOSITE_REFERENCE`). This does not yet connect the
 application's Luma dialog or establish GPU cover/opacity parity.
+The [original ImageProcessing add/replace/remove wrapper](COMPOSITE_WRAPPER_NOTES.md)
+has an eleventh optional oracle (`CAPTURE_NATIVE_COMPOSITE_WRAPPER_REFERENCE`),
+including native root/child UUID alias and selection/name evidence.
 
 Optional macOS arm64 test tool. Loads the original ImageCore in an isolated
 process; never launches Capture One or opens a session/catalog database. The

@@ -115,12 +115,14 @@ final class NativeMaskArchiveTests: XCTestCase {
         }
     }
 
-    func testDuplicateOrMalformedMaskUserdataFailsClosed() throws {
-        var duplicate = fixture
-        try replaceFirst(submaskID, with: parentID, in: &duplicate)
-        XCTAssertThrowsError(try NativeMaskArchive(data: duplicate)) {
-            XCTAssertEqual($0 as? NativeMaskArchive.ArchiveError, .duplicateMaskID)
-        }
+    func testNativeRootShadowIsAcceptedButMalformedMaskUserdataFailsClosed() throws {
+        var alias = fixture
+        try replaceFirst(submaskID, with: parentID, in: &alias)
+        // Original ImageProcessing Add actually emits this root/child alias.
+        // Sibling and separate-root duplicates remain rejected by other tests.
+        let archive = try NativeMaskArchive(data: alias)
+        XCTAssertEqual(archive.masks[0].id, archive.masks[0].submasks[0].id)
+        XCTAssertEqual(archive.serialized(), alias)
         var invalid = fixture
         let offset = try XCTUnwrap(invalid.range(of: Data(parentID.uuidString.utf8))).lowerBound
         invalid[offset] = 0x47

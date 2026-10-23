@@ -171,7 +171,7 @@ int main(int argc, char **argv) {
     }
     uint32_t type = UINT32_MAX;
     REQUIRE(IC_MaskGetType(output, &type));
-    if (type != 255) return 1;
+    if (build ? type != 255 : (type != 0 && type != 1 && type != 3 && type != 4 && type != 255 && type != 257)) return 1;
     uintptr_t base = reinterpret_cast<uintptr_t>(info.dli_fbase);
     using Global = std::shared_ptr<void> (*)();
     using GetDraw = std::shared_ptr<void> (*)(void *, uint32_t);

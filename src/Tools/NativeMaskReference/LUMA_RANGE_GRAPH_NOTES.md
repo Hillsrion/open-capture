@@ -1,7 +1,8 @@
 # Native Luma Range Attachment Contract
 
 This is static original-binary evidence, not a claim of implemented application
-integration or a dynamic composite oracle. A read-only subagent recovered the
+integration. The subsequent [compound codec/raw coverage oracle](COMPOSITE_NOTES.md)
+implements and dynamically verifies the low-level APIs separately. A read-only subagent recovered the
 caller functions; the parent checked the fresh-mask creation, raw composition
 fields, replacement copy and preview/Apply publication calls against the dumps.
 No original GUI, application document or user database was opened.
@@ -89,13 +90,20 @@ in temporal changes, commit-with-undo, or cancel on error.
 
 ## Next Verification Boundary
 
-Extend the isolated original-ImageProcessing wrapper oracle around
-`previewLumaSubmask`'s equivalent add/replace operations, or start with the
-minimal public `IC_MaskCompositionSet` / `IC_MaskCompositeBuild` APIs. Record
-root/child UUIDs, order, full raw CompParam and native Gray8 coverage before
-implementing the compound codec/model/transaction integration. Preserve the
+The [isolated ImageProcessing wrapper oracle](COMPOSITE_WRAPPER_NOTES.md) now
+measures the equivalent add/replace/remove operations, including root/child UUID
+shadowing, name fallback and numeric selection. The minimal public
+`IC_MaskCompositionSet` / `IC_MaskCompositeBuild` APIs now have an isolated
+oracle and independent Swift implementation (see `COMPOSITE_NOTES.md`). Those
+codec/arithmetic foundations are implemented; next connect model/history and
+transaction integration without losing the measured root/child identities,
+order, full raw CompParam and native Gray8 coverage. Preserve the
 source graph, not just a flattened bitmap. Retain native metadata and shared
 roots, frozen guide ownership, obsolete-callback rejection and failure rollback.
 
-Unproven here: dynamic cache/metadata retention, composition arithmetic rounding,
-closed-dialog races, final disk/SQL atomicity, and the meaning of CompParam +12.
+Composition arithmetic rounding, cached Luma/gradient descriptors and opaque
+component names are covered by that low-level oracle. The wrapper's selection
+metadata is `SelectedSubmaskIndex` (numeric), not a child UUID; `SubmaskName` is
+a separate field. Fresh UUIDs alone do not require index remapping. Wrapper
+policy's application integration, closed-dialog races, final disk/SQL atomicity
+and CompParam +12's meaning remain separate verification boundaries.

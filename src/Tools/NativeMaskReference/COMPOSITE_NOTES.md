@@ -81,8 +81,9 @@ flatten editable submasks. Unknown/face/nested graph semantics fail explicitly.
 
 ## Remaining Original Parity
 
-- ImageProcessing add/replace/remove wrapper metadata/selection policy, including
-  name/selected-submask remapping to fresh immutable identities.
+- [ImageProcessing wrapper policies](COMPOSITE_WRAPPER_NOTES.md) are now measured
+  independently, including numeric selection, name fallback and root/child UUID
+  aliases. Their application-level graph editor integration remains outstanding.
 - Model/renderer support, file/SQL atomic publication, dialog preview/Apply/
   Cancel and grouped Undo/Redo. See `LUMA_RANGE_GRAPH_NOTES.md` for caller evidence.
 - Native load-cache seed allocation: linear/radial compounds now match the

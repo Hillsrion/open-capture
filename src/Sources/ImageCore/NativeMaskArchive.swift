@@ -131,12 +131,16 @@ public struct NativeMaskArchive {
     /// history/shared variants; every new root/component identity must be fresh.
     public struct CompositeSource {
         public let sourceID: UUID
+        /// Disambiguates a native child that shares its compound root's UUID.
+        public let containingRootID: UUID?
         public let id: UUID
         public let composition: NativeMaskCompositionParameters?
         public let nameData: Data?
 
-        public init(sourceID: UUID, id: UUID, composition: NativeMaskCompositionParameters? = nil, nameData: Data? = nil) {
+        public init(sourceID: UUID, id: UUID, composition: NativeMaskCompositionParameters? = nil,
+                    nameData: Data? = nil, containingRootID: UUID? = nil) {
             self.sourceID = sourceID
+            self.containingRootID = containingRootID
             self.id = id
             self.composition = composition
             self.nameData = nameData
@@ -332,7 +336,7 @@ public struct NativeMaskArchive {
         if let nameData, nameData.count > 64 * 1024 * 1024 { throw RasterError.pixelLimitExceeded }
         if let compound = try compositeMask(for: sourceID) {
             return try composingMask(id, components: compound.components.map {
-                CompositeSource(sourceID: $0.id, id: UUID())
+                CompositeSource(sourceID: $0.id, id: UUID(), containingRootID: sourceID)
             }, composition: compound.composition, copyingMetadataFrom: sourceID, nameData: nameData)
         }
         try validateSupportedOrCachedRoot(sourceID)
@@ -455,10 +459,12 @@ public struct NativeMaskArchive {
         return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
     }
 
-    /// Raw composition metadata can be read on roots and immediate children;
-    /// changing it is an explicit copy-on-write graph operation, not flattening.
-    public func compositionParameters(for id: UUID) throws -> NativeMaskCompositionParameters {
-        let mask = try maskChunk(for: id)
+    /// Raw composition metadata can be read on roots and immediate children.
+    /// Unscoped lookup prefers the root if it shares its UUID with a child;
+    /// containingRootID explicitly selects that child. Changing parameters is
+    /// a copy-on-write graph operation, not flattening.
+    public func compositionParameters(for id: UUID, containingRootID: UUID? = nil) throws -> NativeMaskCompositionParameters {
+        let mask = try maskChunk(for: id, containingRootID: containingRootID)
         let comp = try mask.onlyChild("CompParam")
         guard comp.children.isEmpty else { throw RasterError.malformedRaster }
         return try NativeMaskCompositionParameters(data: comp.payload)
@@ -526,7 +532,7 @@ public struct NativeMaskArchive {
             guard !Self.contains(component.id, in: masks), newIDs.insert(component.id).inserted else {
                 throw ArchiveError.invalidReplacementID
             }
-            let source = try maskChunk(for: component.sourceID)
+            let source = try maskChunk(for: component.sourceID, containingRootID: component.containingRootID)
             guard try Self.uint32(source.onlyChild("MaskType").payload) != 255 else { throw RasterError.unsupportedRaster }
             let view = try projectingPrimitive(source)
             _ = try view.compositionParameters(for: component.sourceID)
@@ -587,7 +593,21 @@ public struct NativeMaskArchive {
         self.masks = masks
     }
 
-    private func maskChunk(for id: UUID) throws -> Chunk {
+    private func maskChunk(for id: UUID, containingRootID: UUID? = nil) throws -> Chunk {
+        if let containingRootID {
+            guard let parent = try root.onlyChild("MaskInfo").children.first(where: { child in
+                guard child.isNamed("MaskIndex") else { return false }
+                return try Self.maskID(child.onlyChild("UserInfo").onlyChild("Info")) == containingRootID
+            }), try Self.uint32(parent.onlyChild("MaskType").payload) == 255 else {
+                throw ArchiveError.maskNotFound(containingRootID)
+            }
+            let matches = try parent.onlyChild("CompositeMask").children.filter { child in
+                guard child.isNamed("MaskIndex") else { return false }
+                return try Self.maskID(child.onlyChild("UserInfo").onlyChild("Info")) == id
+            }
+            guard matches.count == 1 else { throw ArchiveError.maskNotFound(id) }
+            return matches[0]
+        }
         func find(_ mask: Chunk) throws -> Chunk? {
             if try Self.maskID(mask.onlyChild("UserInfo").onlyChild("Info")) == id { return mask }
             if let list = mask.children.first(where: { $0.isNamed("CompositeMask") }) {
@@ -1279,11 +1299,15 @@ public struct NativeMaskArchive {
         )
     }
 
-    private static func mask(from chunk: Chunk, ids: inout Set<UUID>) throws -> Mask {
+    private static func mask(from chunk: Chunk, ids: inout Set<UUID>,
+                             allowingRootShadow: UUID? = nil, isRoot: Bool = true) throws -> Mask {
         let index = try uint32(chunk.payload)
         let userInfo = try chunk.onlyChild("UserInfo")
         let id = try maskID(userInfo.onlyChild("Info"))
-        guard ids.insert(id).inserted else { throw ArchiveError.duplicateMaskID }
+        // Original ImageProcessing flat->compound Add clones the source without
+        // changing its UUID, then reuses that UUID for the new root. Accept this
+        // proven root/immediate-child alias, NOT arbitrary sibling/root duplicates.
+        guard ids.insert(id).inserted || id == allowingRootShadow else { throw ArchiveError.duplicateMaskID }
         let type = try uint32(chunk.onlyChild("MaskType").payload)
         let composites = chunk.children.filter { $0.isNamed("CompositeMask") }
         var submasks: [Mask] = []
@@ -1291,8 +1315,9 @@ public struct NativeMaskArchive {
             guard composites.count == 1 else { throw ArchiveError.invalidMaskTree }
             let composite = composites[0]
             submasks = try composite.children.filter { $0.isNamed("MaskIndex") }.map {
-                try mask(from: $0, ids: &ids)
+                try mask(from: $0, ids: &ids, allowingRootShadow: isRoot ? id : nil, isRoot: false)
             }
+            guard Set(submasks.map(\.id)).count == submasks.count else { throw ArchiveError.duplicateMaskID }
             guard try uint32(composite.payload) == UInt32(submasks.count) else {
                 throw ArchiveError.invalidMaskTree
             }
@@ -1325,9 +1350,16 @@ public struct NativeMaskArchive {
         let userIndex = try chunk.onlyChildIndex("UserInfo")
         let infoIndex = try chunk.children[userIndex].onlyChildIndex("Info")
         let oldID = try maskID(chunk.children[userIndex].children[infoIndex])
-        let newID = makeUUID()
-        guard used.insert(newID).inserted else { throw ArchiveError.invalidReplacementID }
-        idMap[oldID] = newID
+        let newID: UUID
+        if let existing = idMap[oldID] {
+            // Retain the proven root/child identity alias; never overwrite the
+            // root's map entry with a different child ID used as an SQL binding.
+            newID = existing
+        } else {
+            newID = makeUUID()
+            guard used.insert(newID).inserted else { throw ArchiveError.invalidReplacementID }
+            idMap[oldID] = newID
+        }
         // SetUserBlock(type: 0) -> CDrawBuf+0x200 -> UserInfo/Info, exactly 36 UTF-8 bytes.
         // Fixed width leaves every native length footer and alignment unchanged.
         chunk.children[userIndex].children[infoIndex].payload = Data(newID.uuidString.utf8)

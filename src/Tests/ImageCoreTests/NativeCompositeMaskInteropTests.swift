@@ -57,6 +57,14 @@ final class NativeCompositeMaskInteropTests: XCTestCase {
                     XCTAssertTrue(try graph.rawRaster().pixels == actual.pixels)
                     XCTAssertEqual(try authored.raster(for: a), first)
                     XCTAssertEqual(try authored.raster(for: b), second)
+                    // Select retained roots from the SAME authored pack in the
+                    // original engine too, rather than only checking Swift views.
+                    for (id, expectedRaster, expectedName) in [(a, first, Data([0, 255, 17])),
+                                                               (b, second, Data("opaque metadata".utf8))] {
+                        let retained = try oracle.load(authored, root: id)
+                        XCTAssertTrue(retained.pixels == expectedRaster.pixels)
+                        XCTAssertEqual(try retained.archive.nameData(for: id), expectedName)
+                    }
                     XCTAssertEqual(input.serialized(), bytes)
                 }
             }
@@ -226,8 +234,14 @@ final class NativeCompositeMaskInteropTests: XCTestCase {
             let data = try Data(contentsOf: output)
             let archive = try NativeMaskArchive(data: data)
             let pixels = Array(try Data(contentsOf: gray))
-            let graph = try XCTUnwrap(archive.compositeMask(for: root))
-            XCTAssertEqual(pixels.count, graph.width * graph.height)
+            if let graph = try archive.compositeMask(for: root) {
+                XCTAssertEqual(pixels.count, graph.width * graph.height)
+            } else if let luma = try archive.cachedLumaMask(for: root) {
+                XCTAssertEqual(pixels.count, luma.raster.width * luma.raster.height)
+            } else {
+                let raster = try archive.raster(for: root)
+                XCTAssertEqual(pixels.count, raster.width * raster.height)
+            }
             return (archive, pixels, data)
         }
     }
