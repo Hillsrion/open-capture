@@ -55,8 +55,8 @@ public struct NativeLumaRangeParameters: Equatable, Codable, Sendable {
 
 /// Independent arm64 CDrawBuf::MaskFromLumaRange RGB16 -> Gray8 threshold stage.
 /// This intentionally does not pretend to be IC_MaskRangeLumaCompute: the latter
-/// also develops the full-resolution guide, runs FeatherFast / Refine and is
-/// composed with the original layer mask by ImageProcessing's wrapper.
+/// also develops the full-resolution guide and runs FeatherFast / Refine. The
+/// layer's non-destructive source-mask composition must be preserved separately.
 public enum NativeLumaRangeMask {
     public enum Failure: Error, Equatable {
         case invalidGeometry

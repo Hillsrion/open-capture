@@ -27,7 +27,7 @@ on the final tile when fewer than four columns remain. An inverted 127.5 sample
 is consequently 128 in SIMD tiles and 127 in the narrow final tile.
 
 `NativeLumaRangeMask.thresholdMask` reproduces this stage independently. Debug
-verification: 8 tests, 0 skips/failures, including 172 actual original-engine
+initial verification: 8 tests, 0 skips/failures, including 172 actual original-engine
 calls across 1/3/4-column SIMD thresholds, 256x64 tile edges, crossed/narrow
 falloffs, inversion, and 65,536 grayscale/chromatic samples. Log:
 `/private/tmp/capture-native-luma-first.log`.
@@ -44,6 +44,30 @@ CAPTURE_NATIVE_IMAGECORE="$PWD/Capture One.app/Contents/Frameworks/ImageCore.fra
 swift test --package-path src --disable-automatic-resolution --filter NativeLumaRange
 ```
 
+## Cached Native Assets
+
+`NativeMaskArchive.cachedLumaMask` validates the type-257 record and decodes its
+persisted Gray8 Map/Blk without requiring the developed guide. The independent
+writer emits the raw `LumaRange` record plus a zero-padded native drawing cache.
+An original-engine 392-byte compressed 3x2 golden is frozen in the unit tests.
+Metadata-only edits and immutable root copies preserve the exact parameter
+padding, cache and old roots. The oracle's `load` mode verifies authored assets
+with `IC_MaskLoad64`, `IC_MaskRangeLumaGet` and the real GetRectLocked reader;
+`uuid=UUID` selects an exact root in a shared pack (all loaded handles are freed).
+
+Generic `proceduralParameters`, `raster` and drawing mutation APIs intentionally
+still refuse type 257, rather than exposing an apparently editable mask whose
+source graph cannot be recomputed. Cached coverage is an explicit separate API.
+Unknown chunks, non-finite parameters and invalid Bool bytes fail closed.
+
+Focused verification after the codec: 96 tests, 0 skips/failures (including all
+15 Luma tests and 46 document persistence tests), with all nine native oracles
+configured. Every UInt16 value is tested as gray, pure red, pure green and pure
+blue (262,144 pixels), in both inversion modes. The native engine also reloads
+independently authored caches at 3x2, 8x8, 65x70 and 259x65, including nonzero
+parameter padding, and selects original/copied roots in a shared pack. Log:
+`/private/tmp/capture-native-luma-cached-final-focused.log`.
+
 ## Remaining Full-Operation Work
 
 The threshold stage is NOT the full `IC_MaskRangeLumaCompute` operation. Its
@@ -58,16 +82,17 @@ ordinary `CDrawBuf::Feather` radius mapping.
 
 If radius > 0.01, `0x11dc4c0...0x11dc648` creates another copy: sensitivity
 <0.5 calls FeatherFast(radius*1.25); otherwise it invokes `CDrawBuf::Refine`
-with radius and epsilon
-`max(32, exp2(sensitivity/-50 + 1)*6 [see below], ...)`.
-The exact disassembled expression must be transcribed and tested before use:
+with radius and epsilon (still to verify dynamically):
 `max(32, exp2((sensitivity / -50 + 1) * 6) * 4096 + exp2(-sensitivity) * 1000000)`.
 Refine's final Bool is false, unlike the existing ordinary Refine API's true
 sqrt-guide mode. Do not reuse the latter without exposing/verifying this mode
 and its distinct epsilon. The result's type 257 and raw parameters are restored
 at `0x11dc55c...0x11dc570`.
 
-Further required: original ImageProcessing wrapper composition with the source
-mask, non-destructive compound representation, immutable native asset/SQL
+Further required: recover the full caller-side source-mask composition contract
+(the wrapper at `0x6960` first requires an existing topmost type-257 node, then
+passes its own handle/parameters to the compute helper; it does not by itself
+prove how a new range is attached). Preserve the non-destructive compound graph,
+immutable native asset/SQL
 publication, transaction/history/cancel ownership and live viewer overlay.
 Native RAW/developed-guide parity and GUI screenshot validation remain unproven.

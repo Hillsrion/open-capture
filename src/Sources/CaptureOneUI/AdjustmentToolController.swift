@@ -1551,6 +1551,11 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     
     // MARK: - AI Masking (GAP-401)
     
+    // TODO(original Luma Range): retain the source mask and its native compound
+    // graph rather than replacing it with thumbnail coverage. Publish type-257
+    // parameters + cache with MaskEditPersistence and one undo transaction only
+    // after the full RGB16/FeatherFast/Refine operation is verified. The new
+    // cachedLumaMask codec alone does not make this legacy Apply path faithful.
     public func computeLumaRange(
         start: Double,
         end: Double,

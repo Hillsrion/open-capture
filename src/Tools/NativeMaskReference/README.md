@@ -1,5 +1,10 @@
 # Native Mask Reference Oracle
 
+Luma Range: [verified threshold kernel and cached type-257 assets](LUMA_RANGE_NOTES.md).
+The full developed-guide / FeatherFast / Refine operation and its UI/source-mask
+composition remain explicit parity gaps; cached asset support is not a claim
+that the existing Luma Range dialog is complete.
+
 Optional macOS arm64 test tool. Loads the original ImageCore in an isolated
 process; never launches Capture One or opens a session/catalog database. The
 reconstructed application has no dependency on this tool or the private framework.

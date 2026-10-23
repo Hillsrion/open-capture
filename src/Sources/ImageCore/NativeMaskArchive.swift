@@ -65,6 +65,23 @@ public struct NativeMaskArchive {
         }
     }
 
+    /// Native type-257 mask: editable range parameters AND a persisted Gray8
+    /// cache. Unlike gradients, this cache cannot be regenerated without the
+    /// developed RGB guide and the full FeatherFast / Refine pipeline.
+    public struct CachedLumaMask: Equatable {
+        public let id: UUID
+        public let raster: Raster
+        public let parameters: NativeLumaRangeParameters
+        public let nameData: Data
+
+        public init(id: UUID, raster: Raster, parameters: NativeLumaRangeParameters, nameData: Data = Data()) {
+            self.id = id
+            self.raster = raster
+            self.parameters = parameters
+            self.nameData = nameData
+        }
+    }
+
     /// Native BoundRect distinguishes referenced zero-valued blocks from absence.
     public enum DrawingAllocation: Equatable {
         case empty
@@ -230,7 +247,7 @@ public struct NativeMaskArchive {
     /// must copy an owned root to a fresh UUID first, never overwrite history.
     public func settingNameData(_ data: Data, for id: UUID) throws -> NativeMaskArchive {
         guard data.count <= 64 * 1024 * 1024 else { throw RasterError.pixelLimitExceeded }
-        _ = try proceduralParameters(for: id) // Refuse unsupported root semantics.
+        try validateSupportedOrCachedRoot(id)
         if try nameData(for: id) == data { return self }
         let infoIndex = try root.onlyChildIndex("MaskInfo")
         var info = root.children[infoIndex]
@@ -252,7 +269,7 @@ public struct NativeMaskArchive {
     public func copyingMask(_ sourceID: UUID, to id: UUID, nameData: Data? = nil) throws -> NativeMaskArchive {
         guard !Self.contains(id, in: masks) else { throw ArchiveError.invalidReplacementID }
         if let nameData, nameData.count > 64 * 1024 * 1024 { throw RasterError.pixelLimitExceeded }
-        _ = try proceduralParameters(for: sourceID)
+        try validateSupportedOrCachedRoot(sourceID)
         let infoIndex = try root.onlyChildIndex("MaskInfo")
         var info = root.children[infoIndex]
         guard let sourceIndex = masks.firstIndex(where: { $0.id == sourceID }) else { throw ArchiveError.maskNotFound(sourceID) }
@@ -283,6 +300,71 @@ public struct NativeMaskArchive {
             user.children[index] = user.children[index].rebuilt()
         } else { user.children.append(chunk("Name", data)) }
         return user.rebuilt()
+    }
+
+    private func validateSupportedOrCachedRoot(_ id: UUID) throws {
+        if try lumaRangeParameters(for: id) == nil { _ = try proceduralParameters(for: id) }
+    }
+
+    /// Reads a type-257 root without mistaking its cached Map for an editable
+    /// drawing. Generic proceduralParameters / raster intentionally still reject
+    /// this semantic type until layer composition and recomputation are wired.
+    public func cachedLumaMask(for id: UUID, maximumPixels: Int = 64 * 1024 * 1024) throws -> CachedLumaMask? {
+        guard let parameters = try lumaRangeParameters(for: id) else { return nil }
+        return CachedLumaMask(id: id,
+            raster: try raster(for: id, maximumPixels: maximumPixels, includingCachedLuma: true),
+            parameters: parameters, nameData: try nameData(for: id))
+    }
+
+    public func lumaRangeParameters(for id: UUID) throws -> NativeLumaRangeParameters? {
+        guard let index = masks.firstIndex(where: { $0.id == id }) else {
+            if Self.contains(id, in: masks) { throw ArchiveError.submaskSelectionUnsupported(id) }
+            throw ArchiveError.maskNotFound(id)
+        }
+        let mask = try root.onlyChild("MaskInfo").children.filter { $0.isNamed("MaskIndex") }[index]
+        let type = try mask.onlyChild("MaskType")
+        guard type.children.isEmpty else { throw RasterError.malformedRaster }
+        guard try Self.uint32(type.payload) == 257 else { return nil }
+        let dimensions = try proceduralDimensions()
+        let accepted = ["UserInfo", "MaskType", "CompParam", "LumaRange", "Map"]
+        guard mask.children.allSatisfy({ child in accepted.contains(where: child.isNamed) }) else {
+            throw RasterError.unsupportedRaster
+        }
+        let user = try mask.onlyChild("UserInfo")
+        guard user.payload.isEmpty,
+              user.children.allSatisfy({ ($0.isNamed("Info") || $0.isNamed("Name")) && $0.children.isEmpty }),
+              user.children.filter({ $0.isNamed("Name") }).count <= 1 else { throw RasterError.unsupportedRaster }
+        let comp = try mask.onlyChild("CompParam")
+        guard comp.children.isEmpty, comp.payload.count == 16,
+              Float(bitPattern: try Self.uint32(Data(comp.payload.dropFirst(4).prefix(4)))).isFinite else {
+            throw RasterError.malformedRaster
+        }
+        let payload = try mask.onlyChild("LumaRange")
+        guard payload.children.isEmpty else { throw RasterError.malformedRaster }
+        let parameters = try NativeLumaRangeParameters(data: payload.payload)
+        try validateDrawingMap(mask, width: dimensions.width, height: dimensions.height)
+        return parameters
+    }
+
+    /// Serializes already-computed caches. This does not compute Luma Range or
+    /// replace a layer's source mask: that requires a native compound root.
+    public static func cachedLumaMasks(_ masks: [CachedLumaMask], maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
+        let drawings = masks.map { DrawingMask(id: $0.id, raster: $0.raster, nameData: $0.nameData, zeroPadEdges: true) }
+        let archive = try drawingMasks(drawings, maximumPixels: maximumPixels)
+        var container = archive.root
+        let infoIndex = try container.onlyChildIndex("MaskInfo")
+        var info = container.children[infoIndex]
+        var index = 0
+        for childIndex in info.children.indices where info.children[childIndex].isNamed("MaskIndex") {
+            var mask = info.children[childIndex]
+            mask.children[try mask.onlyChildIndex("MaskType")].payload = uint32Data(257)
+            // writeDrawBufList 0x126e648: the raw record precedes cached Map.
+            mask.children.insert(chunk("LumaRange", masks[index].parameters.data), at: 3)
+            info.children[childIndex] = mask.rebuilt()
+            index += 1
+        }
+        container.children[infoIndex] = info.rebuilt()
+        return try NativeMaskArchive(data: container.encoded(preservingChildren: true))
     }
 
     /// Returns editable native parameters, never geometry inferred from coverage.
@@ -506,6 +588,10 @@ public struct NativeMaskArchive {
     /// Native v3 MaskInfo header, parse_single_buffer Map (0x1274120), and
     /// parse_blk (0x1270960) share 64x64 Gray8 blocks across all roots.
     public func raster(for maskID: UUID, maximumPixels: Int = 64 * 1024 * 1024) throws -> Raster {
+        try raster(for: maskID, maximumPixels: maximumPixels, includingCachedLuma: false)
+    }
+
+    private func raster(for maskID: UUID, maximumPixels: Int, includingCachedLuma: Bool) throws -> Raster {
         let info = try root.onlyChild("MaskInfo")
         let header = Array(try info.onlyChild("Hdr").payload)
         func word(_ offset: Int) -> UInt32 {
@@ -533,9 +619,11 @@ public struct NativeMaskArchive {
         case 1: proceduralName = "ConstantFill"
         case 3: proceduralName = "LinearGradient"
         case 4: proceduralName = "RadialGradient"
+        case 257 where includingCachedLuma: proceduralName = nil
         default: throw RasterError.unsupportedRaster
         }
         let accepted = ["UserInfo", "MaskType", "CompParam", "RandSeed", proceduralName ?? "Map"]
+            + (includingCachedLuma ? ["LumaRange"] : [])
         guard mask.children.allSatisfy({ child in accepted.contains(where: child.isNamed) }) else {
             // TODO(native parity): clone/heal, ZoneBlk, face/luma and compound
             // semantics must not be ignored or replaced with empty coverage.

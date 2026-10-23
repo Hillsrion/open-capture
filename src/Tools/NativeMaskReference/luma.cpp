@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <set>
 #include <shared_mutex>
 #include <vector>
 
@@ -57,12 +58,23 @@ static bool writeExclusive(const char *path, const void *bytes, size_t count) {
     fprintf(stderr, "%s failed: %d\n", #call, code); return 1; } } while (0)
 
 int main(int argc, char **argv) {
-    if (argc != 9) {
-        fprintf(stderr, "Usage: %s ImageCore draw|scalar|simd4 rgb16.bin width height parameters.bin output.comask output.gray8\n", argv[0]);
+    if (argc < 9 || argc > 10) {
+        fprintf(stderr, "Usage: %s ImageCore draw|scalar|simd4|load rgb16.bin|input.comask width height parameters.bin output.comask output.gray8 [uuid=UUID]\n", argv[0]);
         return 2;
     }
-    bool drawMode = !strcmp(argv[2], "draw"), scalarMode = !strcmp(argv[2], "scalar");
+    bool loadMode = !strcmp(argv[2], "load");
+    bool drawMode = !strcmp(argv[2], "draw") || loadMode, scalarMode = !strcmp(argv[2], "scalar");
     if (!drawMode && !scalarMode && strcmp(argv[2], "simd4")) return 2;
+    const char *selection = nullptr;
+    if (argc == 10) {
+        if (!loadMode || strncmp(argv[9], "uuid=", 5) || strlen(argv[9] + 5) != 36) return 2;
+        selection = argv[9] + 5;
+        for (size_t i = 0; i < 36; ++i) {
+            char c = selection[i];
+            if (i == 8 || i == 13 || i == 18 || i == 23) { if (c != '-') return 2; }
+            else if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'))) return 2;
+        }
+    }
     char *end;
     errno = 0;
     long width = strtol(argv[4], &end, 10);
@@ -72,7 +84,7 @@ int main(int argc, char **argv) {
     if (!drawMode && !scalarMode && width < 4) return 2;
     Parameters parameters{};
     std::vector<uint16_t> guide(static_cast<size_t>(width * height) * 3);
-    if (!readExact(argv[3], guide.data(), guide.size() * sizeof(uint16_t)) ||
+    if ((!loadMode && !readExact(argv[3], guide.data(), guide.size() * sizeof(uint16_t))) ||
         !readExact(argv[6], &parameters, sizeof(parameters))) return 2;
     const float values[] = {parameters.start, parameters.end, parameters.falloffStart,
                             parameters.falloffEnd, parameters.radius, parameters.sensitivity};
@@ -87,6 +99,9 @@ int main(int argc, char **argv) {
     using GetParameters = int (*)(uint32_t, Parameters *);
     using Save = int (*)(uint64_t *, void **, uint32_t, uint32_t);
     using SaveFree = int (*)(void *);
+    using Load = int (*)(uint64_t, void *, uint32_t *, uint32_t);
+    using Next = int (*)(uint32_t, uint32_t *);
+    using GetData = int (*)(uint32_t, uint32_t, uint64_t *, uint64_t, void *);
     LOAD(IC_StaticInit, Init);
     Dl_info info{};
     if (!dladdr(reinterpret_cast<void *>(IC_StaticInit), &info) ||
@@ -97,6 +112,9 @@ int main(int argc, char **argv) {
     LOAD(IC_MaskRangeLumaGet, GetParameters);
     LOAD(IC_MaskSave64, Save);
     LOAD(IC_MaskSaveFree, SaveFree);
+    LOAD(IC_MaskLoad64, Load);
+    LOAD(IC_GetNextMask, Next);
+    LOAD(IC_MaskGetDataBlock64, GetData);
     REQUIRE(IC_StaticInit());
     uintptr_t base = reinterpret_cast<uintptr_t>(info.dli_fbase);
     auto construct = reinterpret_cast<void (*)(Buffer *)>(base + 0x11b230c);
@@ -116,10 +134,40 @@ int main(int argc, char **argv) {
             &rgb, &output, 0, static_cast<int>(width), 0, static_cast<int>(height), &parameters);
     } else {
         uint32_t handle = 0;
-        REQUIRE(IC_MaskCreate(static_cast<uint32_t>(width), static_cast<uint32_t>(height), &handle));
-        struct Mask { uint32_t handle; Free free; ~Mask() { free(handle); } } mask{handle, IC_MaskFree};
+        struct Masks { Free free; std::set<uint32_t> handles;
+            ~Masks() { for (auto handle : handles) free(handle); } } owned{IC_MaskFree, {}};
+        if (loadMode) {
+            FILE *file = fopen(argv[3], "rb");
+            if (!file) return 2;
+            if (fseek(file, 0, SEEK_END)) { fclose(file); return 2; }
+            long size = ftell(file);
+            if (size < 1 || size > 64 * 1024 * 1024 || fseek(file, 0, SEEK_SET)) { fclose(file); return 2; }
+            fclose(file);
+            std::vector<uint8_t> archive(static_cast<size_t>(size));
+            if (!readExact(argv[3], archive.data(), archive.size())) return 2;
+            uint32_t candidate = 0;
+            REQUIRE(IC_MaskLoad64(archive.size(), archive.data(), &candidate, 0));
+            while (candidate) {
+                if (owned.handles.size() >= 65536 || !owned.handles.insert(candidate).second) return 1;
+                char id[37]{};
+                uint64_t length = 0;
+                REQUIRE(IC_MaskGetDataBlock64(candidate, 0, &length, 36, id));
+                if (!selection || (length == 36 && !memcmp(id, selection, 36))) {
+                    // Without a UUID, only an unambiguous single-root pack is accepted.
+                    if (handle || length != 36) return 1;
+                    handle = candidate;
+                }
+                uint32_t next = 0;
+                REQUIRE(IC_GetNextMask(candidate, &next));
+                candidate = next;
+            }
+            if (!handle) return 1;
+        } else {
+            REQUIRE(IC_MaskCreate(static_cast<uint32_t>(width), static_cast<uint32_t>(height), &handle));
+            owned.handles.insert(handle);
+        }
         const char *id = "11111111-1111-4111-8111-111111111111";
-        REQUIRE(IC_MaskSetDataBlock64(handle, 0, 36, id));
+        if (!loadMode) REQUIRE(IC_MaskSetDataBlock64(handle, 0, 36, id));
         using Global = std::shared_ptr<void> (*)();
         using GetDraw = std::shared_ptr<void> (*)(void *, uint32_t);
         auto global = reinterpret_cast<Global>(base + 0x110a6ac)();
@@ -132,7 +180,11 @@ int main(int argc, char **argv) {
         auto draw = reinterpret_cast<GetDraw>(base + 0x126c624)(manager, handle);
         if (!draw) return 1;
         using Make = int (*)(void *, const Parameters *, const Buffer *);
-        REQUIRE(reinterpret_cast<Make>(base + 0x1257160)(draw.get(), &parameters, &rgb));
+        if (!loadMode) REQUIRE(reinterpret_cast<Make>(base + 0x1257160)(draw.get(), &parameters, &rgb));
+        int32_t actualWidth = 0, actualHeight = 0;
+        memcpy(&actualWidth, static_cast<uint8_t *>(draw.get()) + 4, sizeof(actualWidth));
+        memcpy(&actualHeight, static_cast<uint8_t *>(draw.get()) + 8, sizeof(actualHeight));
+        if (actualWidth != width || actualHeight != height) return 1;
         Parameters restored{};
         REQUIRE(IC_MaskRangeLumaGet(handle, &restored));
         if (memcmp(&restored, &parameters, sizeof(parameters))) return 1;

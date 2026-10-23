@@ -21,7 +21,33 @@ final class NativeLumaRangeInteropTests: XCTestCase {
                         let expected = try NativeLumaRangeMask.thresholdMask(guideRGB16: guide, width: width, height: height, parameters: parameters)
                         let actual = try oracle.compute(guide: guide, width: width, height: height, parameters: parameters)
                         XCTAssertTrue(actual.pixels == expected.pixels, "Native mismatch \(width)x\(height) handles=\(index) inverted=\(inverted)")
+                        let archive = try NativeMaskArchive(data: actual.archive)
+                        let mask = try XCTUnwrap(archive.cachedLumaMask(for: UUID(uuidString: "11111111-1111-4111-8111-111111111111")!))
+                        XCTAssertEqual(mask.parameters, parameters)
+                        XCTAssertTrue(mask.raster.pixels == actual.pixels)
+                        XCTAssertEqual(archive.serialized(), actual.archive)
                     }
+                }
+            }
+        }
+    }
+
+    func testOriginalReloadsIndependentlyAuthoredLumaCachesAndRawPadding() throws {
+        try withOracle { oracle in
+            for (width, height) in [(3, 2), (8, 8), (65, 70), (259, 65)] {
+                let guide = rgb(width: width, height: height)
+                for inverted in [false, true] {
+                    var data = try NativeLumaRangeParameters(start: 60, end: 190, falloffStart: 0,
+                        falloffEnd: 255, radius: 7.25, sensitivity: 83, inverted: inverted).data
+                    data.replaceSubrange(25..<28, with: [0x12, 0x34, 0x56])
+                    let parameters = try NativeLumaRangeParameters(data: data)
+                    let original = try oracle.compute(guide: guide, width: width, height: height, parameters: parameters)
+                    let mask = try XCTUnwrap(NativeMaskArchive(data: original.archive).cachedLumaMask(
+                        for: UUID(uuidString: "11111111-1111-4111-8111-111111111111")!))
+                    let authored = try NativeMaskArchive.cachedLumaMasks([mask])
+                    let reloaded = try oracle.compute(guide: [], width: width, height: height, parameters: parameters, load: authored.serialized())
+                    XCTAssertTrue(reloaded.pixels == original.pixels)
+                    XCTAssertEqual(try NativeMaskArchive(data: reloaded.archive).cachedLumaMask(for: mask.id), mask)
                 }
             }
         }
@@ -42,19 +68,45 @@ final class NativeLumaRangeInteropTests: XCTestCase {
     func testOriginalEveryGray16AndChromaticSample() throws {
         try withOracle { oracle in
             let guide: [UInt16] = (0..<65536).flatMap { value in
-                switch value % 4 {
-                case 0: return [UInt16(value), UInt16(value), UInt16(value)]
-                case 1: return [UInt16(value), 0, 0]
-                case 2: return [0, UInt16(value), 0]
-                default: return [0, 0, UInt16(value)]
-                }
+                let sample = UInt16(value)
+                return [sample, sample, sample, sample, 0, 0, 0, sample, 0, 0, 0, sample]
             }
             for inverted in [false, true] {
                 let parameters = try NativeLumaRangeParameters(start: 63.625, end: 193.125, falloffStart: -0.25,
                                                                falloffEnd: 257.875, inverted: inverted)
-                let expected = try NativeLumaRangeMask.thresholdMask(guideRGB16: guide, width: 1024, height: 64, parameters: parameters)
-                XCTAssertTrue(try oracle.compute(guide: guide, width: 1024, height: 64, parameters: parameters).pixels == expected.pixels)
+                let expected = try NativeLumaRangeMask.thresholdMask(guideRGB16: guide, width: 1024, height: 256, parameters: parameters)
+                XCTAssertTrue(try oracle.compute(guide: guide, width: 1024, height: 256, parameters: parameters).pixels == expected.pixels)
             }
+        }
+    }
+
+    func testOriginalSelectsImmutableCopiedLumaRootInSharedPack() throws {
+        try withOracle { oracle in
+            let first = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
+            let second = UUID(uuidString: "22222222-2222-4222-8222-222222222222")!
+            let third = UUID(uuidString: "33333333-3333-4333-8333-333333333333")!
+            let guide = rgb(width: 65, height: 70)
+            let parameters = try NativeLumaRangeParameters(start: 40, end: 180, falloffStart: 0, falloffEnd: 255, inverted: true)
+            let raster = try NativeLumaRangeMask.thresholdMask(guideRGB16: guide, width: 65, height: 70, parameters: parameters)
+            let name = Data("{\"MaskGenerator\":\"AISubject\"}".utf8)
+            let original = try NativeMaskArchive.cachedLumaMasks([
+                .init(id: first, raster: .init(width: 65, height: 70, pixels: Array(repeating: 0, count: 65 * 70)),
+                      parameters: NativeLumaRangeParameters(start: 0, end: 255, falloffStart: 0, falloffEnd: 255)),
+                .init(id: second, raster: raster, parameters: parameters, nameData: name)
+            ])
+            let bytes = original.serialized()
+            let copied = try original.copyingMask(second, to: third, nameData: Data([0, 255]))
+            for (id, expected, params) in [(second, raster, parameters), (third, raster, parameters)] {
+                let reloaded = try oracle.compute(guide: [], width: 65, height: 70, parameters: params,
+                                                 load: copied.serialized(), selection: id)
+                XCTAssertTrue(reloaded.pixels == expected.pixels)
+                XCTAssertEqual(try NativeMaskArchive(data: reloaded.archive).cachedLumaMask(for: id), try copied.cachedLumaMask(for: id))
+            }
+            let firstParameters = try XCTUnwrap(original.lumaRangeParameters(for: first))
+            let originalReload = try oracle.compute(guide: [], width: 65, height: 70, parameters: firstParameters,
+                                                   load: copied.serialized(), selection: first)
+            XCTAssertTrue(originalReload.pixels.allSatisfy { $0 == 0 })
+            XCTAssertEqual(original.serialized(), bytes)
         }
     }
 
@@ -82,19 +134,21 @@ final class NativeLumaRangeInteropTests: XCTestCase {
         let library: String
         let root: URL
 
-        func compute(guide: [UInt16], width: Int, height: Int, parameters: NativeLumaRangeParameters) throws -> (pixels: [UInt8], archive: Data) {
+        func compute(guide: [UInt16], width: Int, height: Int, parameters: NativeLumaRangeParameters,
+                     load: Data? = nil, selection: UUID? = nil) throws -> (pixels: [UInt8], archive: Data) {
             let name = UUID().uuidString
             let source = root.appendingPathComponent(name + ".rgb16")
             let params = root.appendingPathComponent(name + ".params")
             let output = root.appendingPathComponent(name + ".comask")
             let gray8 = root.appendingPathComponent(name + ".gray8")
-            let bytes = Data(guide.flatMap { [UInt8(truncatingIfNeeded: $0), UInt8(truncatingIfNeeded: $0 >> 8)] })
+            let bytes = load ?? Data(guide.flatMap { [UInt8(truncatingIfNeeded: $0), UInt8(truncatingIfNeeded: $0 >> 8)] })
             try bytes.write(to: source)
             try parameters.data.write(to: params)
             for url in [source, params] { try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: url.path) }
             let process = Process(), errors = Pipe()
             process.executableURL = URL(fileURLWithPath: executable)
-            process.arguments = [library, "draw", source.path, "\(width)", "\(height)", params.path, output.path, gray8.path]
+            process.arguments = [library, load == nil ? "draw" : "load", source.path, "\(width)", "\(height)", params.path, output.path, gray8.path]
+            if let selection { process.arguments?.append("uuid=\(selection.uuidString)") }
             process.standardOutput = FileHandle.nullDevice
             process.standardError = errors
             try process.run()
