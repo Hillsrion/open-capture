@@ -95,8 +95,10 @@ measures the equivalent add/replace/remove operations, including root/child UUID
 shadowing, name fallback and numeric selection. The minimal public
 `IC_MaskCompositionSet` / `IC_MaskCompositeBuild` APIs now have an isolated
 oracle and independent Swift implementation (see `COMPOSITE_NOTES.md`). Those
-codec/arithmetic foundations are implemented; next connect model/history and
-transaction integration without losing the measured root/child identities,
+codec/arithmetic foundations are implemented; supported assets now also retain
+model/history ownership and atomic transaction integration (see
+`NATIVE_ASSET_INTEGRATION_NOTES.md`). Next connect the application graph editor
+and dialog without losing the measured root/child identities,
 order, full raw CompParam and native Gray8 coverage. Preserve the
 source graph, not just a flattened bitmap. Retain native metadata and shared
 roots, frozen guide ownership, obsolete-callback rejection and failure rollback.

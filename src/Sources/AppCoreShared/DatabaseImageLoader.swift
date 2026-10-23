@@ -41,6 +41,7 @@ public enum DatabaseImageLoader {
             image.isOffline = image.isMissing
 
             var maskArchive: Result<NativeMaskArchive, Error>?
+            var nativeMaskAssets: [UUID: Result<NativeMaskAsset, Error>] = [:]
             func hydrateMask(_ layer: LayerBase) {
                 guard let text = layer.maskUUID, !text.isEmpty else { return }
                 guard let id = UUID(uuidString: text) else {
@@ -55,8 +56,17 @@ public enum DatabaseImageLoader {
                 }
                 do {
                     let archive = try maskArchive!.get()
+                    if let cached = nativeMaskAssets[id] {
+                        layer.setNativeMaskAsset(try cached.get())
+                        return
+                    }
                     if try archive.compositeMask(for: id) != nil || archive.lumaRangeParameters(for: id) != nil {
-                        layer.setNativeMaskAsset(try NativeMaskAsset(archive: archive, id: id))
+                        // Variants often share one source graph. Share its owned
+                        // immutable bytes/raster rather than normalizing and
+                        // retaining another full native snapshot per variant.
+                        let asset = Result { try NativeMaskAsset(archive: archive, id: id) }
+                        nativeMaskAssets[id] = asset
+                        layer.setNativeMaskAsset(try asset.get())
                     } else {
                         let raster = try archive.raster(for: id)
                         layer.setMask(raster.pixels.map { Float($0) / 255 }, width: raster.width, height: raster.height)

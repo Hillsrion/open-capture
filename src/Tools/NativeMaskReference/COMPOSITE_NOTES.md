@@ -105,8 +105,9 @@ actionable regressions in the reviewed projection/framing/identity scope.
 - [ImageProcessing wrapper policies](COMPOSITE_WRAPPER_NOTES.md) are now measured
   independently, including numeric selection, name fallback and root/child UUID
   aliases. Their application-level graph editor integration remains outstanding.
-- Model/renderer support, file/SQL atomic publication, dialog preview/Apply/
-  Cancel and grouped Undo/Redo. See `LUMA_RANGE_GRAPH_NOTES.md` for caller evidence.
+- Supported 255/257 model/history ownership, normal Gray8 render inputs and
+  atomic file/SQL publication are [implemented and tested](NATIVE_ASSET_INTEGRATION_NOTES.md).
+  The Luma graph editor and dialog preview/Apply/Cancel wiring remain incomplete.
 - Native load-cache seed allocation: linear/radial compounds now match the
   original full rectangle using the effective post-load seeds saved by the
   oracle. The independent writer retains exact imported seeds; it does not

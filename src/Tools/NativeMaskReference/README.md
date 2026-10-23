@@ -14,6 +14,11 @@ The [original ImageProcessing add/replace/remove wrapper](COMPOSITE_WRAPPER_NOTE
 has an eleventh optional oracle (`CAPTURE_NATIVE_COMPOSITE_WRAPPER_REFERENCE`),
 including native root/child UUID alias and selection/name evidence.
 
+Supported 255/257 assets now have [layer/history ownership and atomic native
+persistence](NATIVE_ASSET_INTEGRATION_NOTES.md), including document reopen and
+cross-image snapshot transfers without flattening. Selected-component tools and
+the Luma dialog/developed guide remain explicitly outstanding.
+
 Optional macOS arm64 test tool. Loads the original ImageCore in an isolated
 process; never launches Capture One or opens a session/catalog database. The
 reconstructed application has no dependency on this tool or the private framework.

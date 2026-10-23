@@ -109,6 +109,25 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         XCTAssertEqual(try savedLayer().nativeMaskAsset, layer.nativeMaskAsset)
     }
 
+    func testSharedVariantBindingsReuseOwnedNativeByteAndRasterStorage() throws {
+        layer.setNativeMaskAsset(try asset(compound: true))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let id = try XCTUnwrap(layer.maskUUID)
+        let imageID = try XCTUnwrap(try DataCoreManager.shared.reader().fetchImageRows().first?["Z_PK"] as? Int)
+        try DataCoreManager.shared.writer().createVariant(uuid: "shared-variant", imagePK: imageID)
+        try DataCoreManager.shared.execute(query: "INSERT INTO ZVARIANTLAYER (Z_ENT,ZVARIANT,ZINDEX,ZMASKUUID,ZENABLED,ZOPACITY) SELECT 23,Z_PK,0,'\(id)',1,100 FROM ZVARIANT WHERE ZVARIANTUUID='shared-variant';")
+        let loaded = try XCTUnwrap(try images().first)
+        let first = try XCTUnwrap(loaded.variants.first { $0.variantUUID == "variant" }?.layers.last?.nativeMaskAsset)
+        let second = try XCTUnwrap(loaded.variants.first { $0.variantUUID == "shared-variant" }?.layers.last?.nativeMaskAsset)
+        XCTAssertEqual(first, second)
+        first.data.withUnsafeBytes { a in
+            second.data.withUnsafeBytes { b in XCTAssertEqual(a.baseAddress, b.baseAddress) }
+        }
+        first.raster.pixels.withUnsafeBufferPointer { a in
+            second.raster.pixels.withUnsafeBufferPointer { b in XCTAssertEqual(a.baseAddress, b.baseAddress) }
+        }
+    }
+
     func testDetachedSnapshotCopyKeepsSourceAndUsesDistinctRootAndChildBindings() throws {
         layer.setNativeMaskAsset(try asset(compound: true, alias: true))
         XCTAssertTrue(try LayerStackPersistence.synchronize(variant))

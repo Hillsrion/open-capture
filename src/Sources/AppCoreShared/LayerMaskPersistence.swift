@@ -51,10 +51,11 @@ enum LayerMaskPersistence {
                 }
                 if let current = archive, layer.maskUUID.flatMap(UUID.init(uuidString:)) == asset.id,
                    current.masks.contains(where: { $0.id == asset.id }),
-                   try (current.compositeMask(for: asset.id) != nil || current.lumaRangeParameters(for: asset.id) != nil),
-                   try NativeMaskAsset(archive: current, id: asset.id) == asset {
+                   try current.isolatingMask(asset.id).serialized() == asset.data {
                     // Opacity/visibility/settings saves and Undo/Redo reuse an
                     // existing immutable root, even if other pack roots changed.
+                    // Equal exact compressed content was already validated by
+                    // the asset; do not develop/rasterize it again on every save.
                     bindings.append(Binding(layer: layer, id: asset.id.uuidString, raster: asset.raster,
                                             parameters: nil, asset: asset))
                     continue

@@ -77,9 +77,9 @@ published as the wrong SQL mask binding. This is an identity-preserving codec
 contract, not a claim of full native clone-wrapper cache lifecycle equivalence.
 
 TODO(original application integration): implement these policies in the layer
-graph editor, preserve graph descriptors through model/history/reopen, and use
-the existing atomic mask file/SQL transaction before connecting preview/Apply/
-Cancel. The low-level APIs intentionally do not perform wrapper metadata changes
+graph editor before connecting preview/Apply/Cancel. Supported graph descriptors
+now survive model/history/reopen and the existing atomic file/SQL transaction;
+see `NATIVE_ASSET_INTEGRATION_NOTES.md`. The low-level APIs intentionally do not perform wrapper metadata changes
 implicitly. Arbitrary cross-root shared-child identities, nested/face graphs,
 cover/GPU opacity, native cache allocation and developed guide output 23 remain
 separate unproven contracts.
