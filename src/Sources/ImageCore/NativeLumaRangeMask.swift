@@ -53,16 +53,57 @@ public struct NativeLumaRangeParameters: Equatable, Codable, Sendable {
     }
 }
 
-/// Independent arm64 CDrawBuf::MaskFromLumaRange RGB16 -> Gray8 threshold stage.
-/// This intentionally does not pretend to be IC_MaskRangeLumaCompute: the latter
-/// also develops the full-resolution guide and runs FeatherFast / Refine. The
-/// layer's non-destructive source-mask composition must be preserved separately.
+/// Independent arm64 Luma Range RGB16 -> Gray8 raster stages. Developing the
+/// full-resolution RGB guide and composing the layer's source mask are separate
+/// caller responsibilities, not replaced with thumbnail luminance here.
 public enum NativeLumaRangeMask {
     public enum Failure: Error, Equatable {
         case invalidGeometry
         case invalidGuide
         case invalidParameters
         case pixelLimitExceeded
+    }
+
+    /// IC_MaskRangeLumaCompute AFTER its ProcessHighresImage call: threshold,
+    /// sensitivity-dependent FeatherFast, then FeatherFast or raw-guide Refine.
+    /// Raw parameter bytes remain separate so callers can publish type 257 with
+    /// the resulting cache without losing padding, inversion or undo identity.
+    public static func computedMask(
+        guideRGB16: [UInt16], width: Int, height: Int, parameters: NativeLumaRangeParameters,
+        maximumPixels: Int = 64 * 1024 * 1024
+    ) throws -> NativeMaskArchive.Raster {
+        let radius = parameters.radius, sensitivity = parameters.sensitivity
+        guard (0...300).contains(radius), (0...100).contains(sensitivity) else { throw Failure.invalidParameters }
+        var mask = try thresholdMask(guideRGB16: guideRGB16, width: width, height: height,
+                                     parameters: parameters, maximumPixels: maximumPixels)
+        // Separate Float32 instructions match 0x11dc3f0...0x11dc424; do not
+        // substitute Double percentages, blending or a fused multiply-add.
+        let scaledSensitivity = sensitivity * Float(bitPattern: 0xbc23d70a)
+        let remaining = scaledSensitivity + 1
+        let amount = remaining * Float(bitPattern: 0x3dcccccd)
+        let sigma = radius * amount
+        if sigma > Float(bitPattern: 0x3c23d70a) {
+            mask = try NativeDrawingMaskFeatherFast.feather(mask, radius: sigma)
+        }
+        if radius > Float(bitPattern: 0x3c23d70a) {
+            if sensitivity < 0.5 {
+                mask = try NativeDrawingMaskFeatherFast.feather(mask, radius: radius * 1.25)
+            } else {
+                let epsilon = refinementEpsilon(sensitivity: sensitivity)
+                mask = try NativeDrawingMaskRefine.refineDrawing(mask, guideRGB16: guideRGB16,
+                    radius: radius, epsilon: epsilon, squareRootGuide: false)
+            }
+        }
+        return mask
+    }
+
+    static func refinementEpsilon(sensitivity: Float) -> Float {
+        let fraction = sensitivity / -50
+        let shifted = fraction + 1
+        let exponent = shifted * 6
+        let base = exp2f(exponent) * 4096
+        let tail = exp2f(-sensitivity) * 1000000
+        return max(32, tail + base)
     }
 
     public static func thresholdMask(

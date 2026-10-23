@@ -1,8 +1,71 @@
 import Foundation
+import CryptoKit
 import XCTest
 @testable import ImageCore
 
 final class NativeLumaRangeMaskTests: XCTestCase {
+    func testCompleteRasterStagesMatchFrozenOriginalGoldens() throws {
+        let guide: [UInt16] = (0..<35).flatMap { index -> [UInt16] in
+            if index % 17 == 0 { return [0, 0, 0] }
+            if index % 19 == 0 { return [65535, 65535, 65535] }
+            return (0..<3).map { UInt16(truncatingIfNeeded: index * 8191 + $0 * 19997 + (index / 7) * 173) }
+        }
+        let goldens: [(Float, Float, String)] = [
+            (0, 50, "81967abd6f504c1bf0f33a7e44d126546120841440b5f7001ec5b969facce43f"),
+            (0.01, 50, "81967abd6f504c1bf0f33a7e44d126546120841440b5f7001ec5b969facce43f"),
+            (0.49, 50, "81967abd6f504c1bf0f33a7e44d126546120841440b5f7001ec5b969facce43f"),
+            (0.5, 50, "8b2855519f8b8f4e5985e6c9e5a728554ffc2f455aee463135d95f283e9f3f3d"),
+            (1, 0, "65d60153018a9a7ff84bec3eae9a823950a7b4bd2ffe7e2e1b4b79655123579e"),
+            (1, 0.499, "65d60153018a9a7ff84bec3eae9a823950a7b4bd2ffe7e2e1b4b79655123579e"),
+            (1, 0.5, "33c9717fd8f72c90c52b92b16b03d4afc69ae06486848c941b295db16b944158"),
+            (1, 50, "8b2855519f8b8f4e5985e6c9e5a728554ffc2f455aee463135d95f283e9f3f3d"),
+            (1, 100, "a63066a0b37953a5f500498ce216e6671e62d74627b5e48966758e7ab3bf5486"),
+            (3, 50, "b8ad607eb7ed79f4224c75b24430abad84c9e8ab5316bdd76a0533b7e6ad4db1"),
+            (8, 80, "278d2be81de350aca3057b5109f96cc994da0d274d87ba275973473390f5c20b"),
+            (32, 50, "e90413ca6039f43434081625c6e9433b95c592569e3bf9ee3b8bbd96a96b7033"),
+            (100, 100, "0d5535e13cc9708d0ff0289af2fae27e564b6bcbcd9242f5140d96957744a517"),
+            (300, 50, "0d5535e13cc9708d0ff0289af2fae27e564b6bcbcd9242f5140d96957744a517")
+        ]
+        for (radius, sensitivity, digest) in goldens {
+            let parameters = try NativeLumaRangeParameters(start: 64, end: 192, falloffStart: 0,
+                falloffEnd: 255, radius: radius, sensitivity: sensitivity, inverted: true)
+            let mask = try NativeLumaRangeMask.computedMask(guideRGB16: guide, width: 7, height: 5, parameters: parameters)
+            XCTAssertEqual(SHA256.hash(data: Data(mask.pixels)).map { String(format: "%02x", $0) }.joined(),
+                           digest, "radius=\(radius) sensitivity=\(sensitivity)")
+        }
+    }
+
+    func testCompleteComputeValidatesOperationSettingsAndRetainsRawParameterBytes() throws {
+        for (radius, sensitivity): (Float, Float) in [(-1, 50), (300.1, 50), (1, -1), (1, 100.1)] {
+            let parameters = try NativeLumaRangeParameters(start: 0, end: 255, falloffStart: 0,
+                falloffEnd: 255, radius: radius, sensitivity: sensitivity)
+            XCTAssertThrowsError(try NativeLumaRangeMask.computedMask(guideRGB16: [0, 0, 0], width: 1, height: 1, parameters: parameters))
+        }
+        var raw = try NativeLumaRangeParameters(start: 0, end: 255, falloffStart: 0, falloffEnd: 255,
+                                               radius: 3, sensitivity: 70, inverted: true).data
+        raw.replaceSubrange(25..<28, with: [0x12, 0x34, 0x56])
+        let parameters = try NativeLumaRangeParameters(data: raw)
+        _ = try NativeLumaRangeMask.computedMask(guideRGB16: [0, 0, 0], width: 1, height: 1, parameters: parameters)
+        XCTAssertEqual(parameters.data, raw)
+        XCTAssertThrowsError(try NativeLumaRangeMask.computedMask(guideRGB16: [], width: 1, height: 1, parameters: parameters))
+        XCTAssertThrowsError(try NativeLumaRangeMask.computedMask(guideRGB16: [0, 0, 0], width: 1, height: 1,
+                                                                parameters: parameters, maximumPixels: 0))
+        XCTAssertEqual(NativeLumaRangeMask.refinementEpsilon(sensitivity: 0), 1262144)
+        XCTAssertEqual(NativeLumaRangeMask.refinementEpsilon(sensitivity: 50), 4096)
+        XCTAssertEqual(NativeLumaRangeMask.refinementEpsilon(sensitivity: 100), 64)
+    }
+
+    func testRawGuideRefineSettingsRetainOrdinaryToolDefaultsAndValidateNoise() throws {
+        let raster = NativeMaskArchive.Raster(width: 3, height: 2, pixels: [0, 100, 255, 40, 210, 77])
+        let guide: [UInt16] = (0..<18).map { UInt16($0 * 3700) }
+        XCTAssertEqual(try NativeDrawingMaskRefine.refineDrawing(raster, guideRGB16: guide, radius: 1),
+                       try NativeDrawingMaskRefine.refineDrawing(raster, guideRGB16: guide, radius: 1,
+                                                                 epsilon: 32, squareRootGuide: true))
+        for epsilon: Float in [-1, .nan, .infinity, .greatestFiniteMagnitude] {
+            XCTAssertThrowsError(try NativeDrawingMaskRefine.refineDrawing(raster, guideRGB16: guide, radius: 1,
+                                                                           epsilon: epsilon, squareRootGuide: false))
+        }
+    }
     func testNativeParameterLayoutPreservesOpaquePaddingAndCodableValidates() throws {
         let parameters = try NativeLumaRangeParameters(start: 64, end: 192, falloffStart: 0, falloffEnd: 255,
                                                        radius: 7.5, sensitivity: 83, inverted: true)

@@ -1554,8 +1554,9 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     // TODO(original Luma Range): retain the source mask and its native compound
     // graph rather than replacing it with thumbnail coverage. Publish type-257
     // parameters + cache with MaskEditPersistence and one undo transaction only
-    // after the full RGB16/FeatherFast/Refine operation is verified. The new
-    // cachedLumaMask codec alone does not make this legacy Apply path faithful.
+    // after freezing the developed RGB16 guide and applying the source-mask
+    // composition contract. NativeLumaRangeMask.computedMask supplies the now
+    // verified raster stages; the codec alone does not fix this legacy Apply.
     public func computeLumaRange(
         start: Double,
         end: Double,

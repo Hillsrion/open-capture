@@ -3,6 +3,54 @@ import XCTest
 @testable import ImageCore
 
 final class NativeLumaRangeInteropTests: XCTestCase {
+    func testOriginalCompleteLumaWithRawGuideAcrossScaleAndTileBoundaries() throws {
+        try withOracle { oracle in
+            let cases: [(Int, Int, Float, Float)] = [
+                (1, 17, 3, 50), (17, 1, 8, 80), (17, 13, 7.5, 0.5), (17, 13, 15.5, 50),
+                (17, 13, 31.5, 100), (17, 13, 100, 80), (17, 13, 300, 100),
+                (65, 70, 3, 1), (65, 70, 16, 50), (65, 70, 300, 0),
+                (257, 9, 8, 50), (513, 5, 16, 50), (17, 513, 32, 80), (513, 514, 3, 50)
+            ]
+            for (index, item) in cases.enumerated() {
+                let (width, height, radius, sensitivity) = item
+                let guide = rgb(width: width, height: height)
+                let parameters = try NativeLumaRangeParameters(start: 60, end: 185, falloffStart: 10,
+                    falloffEnd: 250, radius: radius, sensitivity: sensitivity, inverted: index % 2 == 0)
+                let actual = try oracle.compute(guide: guide, width: width, height: height, parameters: parameters, complete: true)
+                let expected = try NativeLumaRangeMask.computedMask(guideRGB16: guide, width: width, height: height, parameters: parameters)
+                XCTAssertTrue(actual.pixels == expected.pixels,
+                              "Native full Luma differs \(width)x\(height), radius=\(radius) sensitivity=\(sensitivity)")
+                let id = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
+                let cache = try XCTUnwrap(NativeMaskArchive(data: actual.archive).cachedLumaMask(for: id))
+                XCTAssertEqual(cache.parameters, parameters)
+                XCTAssertTrue(cache.raster.pixels == actual.pixels)
+                let authored = try NativeMaskArchive.cachedLumaMasks([.init(id: id, raster: expected, parameters: parameters)])
+                let reloaded = try oracle.compute(guide: [], width: width, height: height,
+                    parameters: parameters, load: authored.serialized())
+                XCTAssertTrue(reloaded.pixels == actual.pixels)
+            }
+        }
+    }
+    func testOriginalCompleteRasterStagesStartWithNativeBranchBoundaries() throws {
+        try withOracle { oracle in
+            for (radius, sensitivity): (Float, Float) in [
+                (0, 50), (0.01, 50), (0.011, 50), (0.49, 50), (0.5, 50),
+                (1, 0), (1, 0.499), (1, 0.5), (1, 50), (1, 100), (3, 50), (8, 80)
+            ] {
+                let guide = rgb(width: 7, height: 5)
+                let parameters = try NativeLumaRangeParameters(start: 64, end: 192, falloffStart: 0,
+                    falloffEnd: 255, radius: radius, sensitivity: sensitivity, inverted: true)
+                let actual = try oracle.compute(guide: guide, width: 7, height: 5, parameters: parameters, complete: true)
+                let expected = try NativeLumaRangeMask.computedMask(guideRGB16: guide, width: 7, height: 5, parameters: parameters)
+                XCTAssertTrue(actual.pixels == expected.pixels,
+                    "Native full Luma differs radius \(radius) sensitivity \(sensitivity): \(Array(zip(actual.pixels, expected.pixels).enumerated().filter { $0.element.0 != $0.element.1 }.prefix(12)))")
+                let cache = try XCTUnwrap(NativeMaskArchive(data: actual.archive).cachedLumaMask(
+                    for: UUID(uuidString: "11111111-1111-4111-8111-111111111111")!))
+                XCTAssertEqual(cache.parameters, parameters)
+                XCTAssertTrue(cache.raster.pixels == actual.pixels)
+            }
+        }
+    }
     func testOriginalRGB16ThresholdsAcrossTileEdgesAndInversion() throws {
         try withOracle { oracle in
             let handles: [[Float]] = [
@@ -135,7 +183,7 @@ final class NativeLumaRangeInteropTests: XCTestCase {
         let root: URL
 
         func compute(guide: [UInt16], width: Int, height: Int, parameters: NativeLumaRangeParameters,
-                     load: Data? = nil, selection: UUID? = nil) throws -> (pixels: [UInt8], archive: Data) {
+                     load: Data? = nil, selection: UUID? = nil, complete: Bool = false) throws -> (pixels: [UInt8], archive: Data) {
             let name = UUID().uuidString
             let source = root.appendingPathComponent(name + ".rgb16")
             let params = root.appendingPathComponent(name + ".params")
@@ -147,7 +195,7 @@ final class NativeLumaRangeInteropTests: XCTestCase {
             for url in [source, params] { try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: url.path) }
             let process = Process(), errors = Pipe()
             process.executableURL = URL(fileURLWithPath: executable)
-            process.arguments = [library, load == nil ? "draw" : "load", source.path, "\(width)", "\(height)", params.path, output.path, gray8.path]
+            process.arguments = [library, load == nil ? (complete ? "compute" : "draw") : "load", source.path, "\(width)", "\(height)", params.path, output.path, gray8.path]
             if let selection { process.arguments?.append("uuid=\(selection.uuidString)") }
             process.standardOutput = FileHandle.nullDevice
             process.standardError = errors

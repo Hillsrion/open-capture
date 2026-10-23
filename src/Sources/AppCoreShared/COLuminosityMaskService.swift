@@ -4,9 +4,10 @@ import ImageCore
 /// Service for calculating luminosity-based masks (Luma Range).
 /// Ported from UI-204/GAP-401 specifications.
 // TODO(original Luma Range): this thumbnail-luminance compatibility path is NOT
-// IC_MaskRangeLumaCompute. Use NativeLumaRangeMask's verified RGB16 threshold
-// stage only with a frozen developed guide, then port FeatherFast and Refine's
-// non-sqrt-guide/variable-epsilon stages. The box-blur blend below is a legacy
+// IC_MaskRangeLumaCompute. NativeLumaRangeMask.computedMask now implements the
+// verified RGB16/FeatherFast/raw-guide Refine stages. Wire it with the frozen,
+// developed full-resolution guide and preserve the source-mask composition and
+// transactional publication. The box-blur blend below is still a legacy
 // approximation, not native Radius/Sensitivity behavior. See LUMA_RANGE_NOTES.md.
 public class COLuminosityMaskService {
     

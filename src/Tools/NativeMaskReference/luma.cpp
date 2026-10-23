@@ -59,11 +59,12 @@ static bool writeExclusive(const char *path, const void *bytes, size_t count) {
 
 int main(int argc, char **argv) {
     if (argc < 9 || argc > 10) {
-        fprintf(stderr, "Usage: %s ImageCore draw|scalar|simd4|load rgb16.bin|input.comask width height parameters.bin output.comask output.gray8 [uuid=UUID]\n", argv[0]);
+        fprintf(stderr, "Usage: %s ImageCore draw|compute|scalar|simd4|load rgb16.bin|input.comask width height parameters.bin output.comask output.gray8 [uuid=UUID]\n", argv[0]);
         return 2;
     }
     bool loadMode = !strcmp(argv[2], "load");
-    bool drawMode = !strcmp(argv[2], "draw") || loadMode, scalarMode = !strcmp(argv[2], "scalar");
+    bool computeMode = !strcmp(argv[2], "compute");
+    bool drawMode = !strcmp(argv[2], "draw") || loadMode || computeMode, scalarMode = !strcmp(argv[2], "scalar");
     if (!drawMode && !scalarMode && strcmp(argv[2], "simd4")) return 2;
     const char *selection = nullptr;
     if (argc == 10) {
@@ -90,6 +91,8 @@ int main(int argc, char **argv) {
                             parameters.falloffEnd, parameters.radius, parameters.sensitivity};
     for (float value : values) if (!std::isfinite(value)) return 2;
     if (parameters.inverted > 1) return 2;
+    if (computeMode && (parameters.radius < 0 || parameters.radius > 300 ||
+                        parameters.sensitivity < 0 || parameters.sensitivity > 100)) return 2;
     void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!library) { fprintf(stderr, "%s\n", dlerror()); return 2; }
     using Init = int (*)();
@@ -177,10 +180,56 @@ int main(int argc, char **argv) {
         if (!implementation) return 1;
         memcpy(&manager, static_cast<uint8_t *>(implementation) + 0x510, sizeof(void *));
         if (!manager) return 1;
-        auto draw = reinterpret_cast<GetDraw>(base + 0x126c624)(manager, handle);
+        auto getDraw = reinterpret_cast<GetDraw>(base + 0x126c624);
+        auto draw = getDraw(manager, handle);
         if (!draw) return 1;
         using Make = int (*)(void *, const Parameters *, const Buffer *);
         if (!loadMode) REQUIRE(reinterpret_cast<Make>(base + 0x1257160)(draw.get(), &parameters, &rgb));
+        if (computeMode) {
+            // Transcribe IC_MaskRangeLumaCompute after ProcessHighresImage, not
+            // a substitute guide/settings object for that public entry point.
+            using Copy = uint32_t (*)(void *, uint32_t, int, int, bool);
+            using Fast = int (*)(void *, const void *, float);
+            using Refine = int (*)(void *, const Buffer *, const void *, const void *, const void *, bool);
+            auto copy = reinterpret_cast<Copy>(base + 0x126cc94);
+            auto fast = reinterpret_cast<Fast>(base + 0x12596a0);
+            auto nextDraw = [&]() -> std::shared_ptr<void> {
+                uint32_t next = copy(manager, handle, 0, 0, false);
+                if (!next || !owned.handles.insert(next).second) return {};
+                handle = next;
+                return getDraw(manager, handle);
+            };
+            float amount = parameters.sensitivity * -0.01f;
+            amount = amount + 1.0f;
+            amount = amount * 0.1f;
+            float sigma = parameters.radius * amount;
+            if (sigma > 0.01f) {
+                auto destination = nextDraw();
+                if (!destination) return 1;
+                REQUIRE(fast(destination.get(), draw.get(), sigma));
+                draw = destination;
+            }
+            if (parameters.radius > 0.01f) {
+                auto destination = nextDraw();
+                if (!destination) return 1;
+                if (parameters.sensitivity < 0.5f) REQUIRE(fast(destination.get(), draw.get(), parameters.radius * 1.25f));
+                else {
+                    float exponent = parameters.sensitivity / -50.0f;
+                    exponent = exponent + 1.0f;
+                    exponent = exponent * 6.0f;
+                    float baseNoise = exp2f(exponent) * 4096.0f;
+                    float epsilon = exp2f(-parameters.sensitivity) * 1000000.0f;
+                    epsilon = std::fmax(32.0f, epsilon + baseNoise);
+                    float settings[2] = {parameters.radius, epsilon};
+                    REQUIRE(reinterpret_cast<Refine>(base + 0x125a7cc)(destination.get(), &rgb, draw.get(), settings, nullptr, false));
+                }
+                draw = destination;
+            }
+            using Type = void (*)(void *, uint32_t);
+            using Set = int (*)(void *, const Parameters *);
+            reinterpret_cast<Type>(base + 0x1256efc)(draw.get(), 257);
+            REQUIRE(reinterpret_cast<Set>(base + 0x1260a24)(draw.get(), &parameters));
+        }
         int32_t actualWidth = 0, actualHeight = 0;
         memcpy(&actualWidth, static_cast<uint8_t *>(draw.get()) + 4, sizeof(actualWidth));
         memcpy(&actualHeight, static_cast<uint8_t *>(draw.get()) + 8, sizeof(actualHeight));

@@ -35,7 +35,7 @@ falloffs, inversion, and 65,536 grayscale/chromatic samples. Log:
 Build the isolated oracle from the repository root:
 
 ```sh
-clang++ -std=c++17 -Wall -Wextra -Werror \
+clang++ -std=c++17 -ffp-contract=off -Wall -Wextra -Werror \
   src/Tools/NativeMaskReference/luma.cpp \
   -Wl,-rpath,"$PWD/Capture One.app/Contents/Frameworks" \
   -o /private/tmp/capture-native-luma-reference
@@ -80,12 +80,14 @@ mask/guide/history/persistence tests, 1 identical genuine-RAW skip, 0 failures
 native reloading of authored/copied caches. Log:
 `/private/tmp/capture-native-luma-focused-release.log`.
 
-## Remaining Full-Operation Work
+## Verified Developed-Guide Raster Pipeline
 
-The threshold stage is NOT the full `IC_MaskRangeLumaCompute` operation. Its
-public API needs the original processed full-resolution RGB guide. The current
-thumbnail-luminance UI service and its guessed box-blur blending are not native
-equivalents. Do not wire the new threshold stage as if it completed that API.
+`NativeLumaRangeMask.computedMask` now reconstructs all raster steps AFTER
+`IC_MaskRangeLumaCompute` obtains its developed full-resolution RGB16 guide.
+The oracle's new `compute` mode executes the original threshold, copies,
+FeatherFast and drawing Refine methods, then restores type 257 and raw
+parameters with the original SetMaskType / SetMaskParameters. It does NOT
+pretend that a synthetic buffer is an original imageFile / ProcessSettings.
 
 After thresholding, `0x11dc3f0...0x11dc48c` computes Float32
 `sigma = radius * ((sensitivity * -0.01 + 1) * 0.1)` and, if sigma > 0.01,
@@ -120,12 +122,29 @@ publication/performance work, not claimed complete by the raster comparisons.
 
 If radius > 0.01, `0x11dc4c0...0x11dc648` creates another copy: sensitivity
 <0.5 calls FeatherFast(radius*1.25); otherwise it invokes `CDrawBuf::Refine`
-with radius and epsilon (still to verify dynamically):
+with radius and epsilon:
 `max(32, exp2((sensitivity / -50 + 1) * 6) * 4096 + exp2(-sensitivity) * 1000000)`.
-Refine's final Bool is false, unlike the existing ordinary Refine API's true
-sqrt-guide mode. Do not reuse the latter without exposing/verifying this mode
-and its distinct epsilon. The result's type 257 and raw parameters are restored
+Refine's final Bool is false, unlike the ordinary Refine tool's true sqrt-guide
+mode. The independent drawing API now exposes that flag and the native noise
+epsilon (squared for coefficient fit); the ordinary 32/true defaults and
+existing entry points remain unchanged. The result's type 257 and raw parameters are restored
 at `0x11dc55c...0x11dc570`.
+
+Focused developed-guide verification: 10 Debug tests, 0 skips/failures
+(47.131s), including 14 frozen original full-pipeline digests, live native
+comparisons at the 0.01/0.5 branch boundaries, radii through 300,
+sensitivities through 100, raw-guide/variable-epsilon refinement, 1-row/column
+guides, scale transitions, 512 tile edges and native reloading of authored
+result caches. Log: `/private/tmp/capture-native-luma-compute-verified.log`.
+This verifies post-development raster pixels and preserved raw parameters,
+not full original RAW/settings development or all hidden cache allocation.
+
+## Remaining Application Work
+
+The public native operation still needs the original processed full-resolution
+guide. The current thumbnail-luminance UI service and guessed box-blur blend
+are not equivalent; wire the verified computedMask API rather than treating
+threshold-only output or an undeveloped RAW plane as the completed operation.
 
 Further required: recover the full caller-side source-mask composition contract
 (the wrapper at `0x6960` first requires an existing topmost type-257 node, then

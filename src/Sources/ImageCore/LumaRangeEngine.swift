@@ -2,8 +2,8 @@ import Foundation
 import Accelerate
 
 /// Legacy normalized-luminance approximation (currently unused).
-// TODO(original parity): migrate consumers to NativeLumaRangeMask's verified
-// RGB16 threshold stage and the full compute pipeline. This 0...100 API treats
+// TODO(original parity): migrate consumers to NativeLumaRangeMask.computedMask
+// with a frozen developed RGB16 guide. This legacy 0...100 API treats
 // falloffs as offsets; the native record uses absolute 0...255 handles and a
 // separate inversion Bool. It must not be used to serialize native parameters.
 public class LumaRangeEngine {

@@ -5,6 +5,7 @@ public enum NativeDrawingMaskRefine {
         case invalidGeometry
         case invalidGuide
         case invalidRadius
+        case invalidEpsilon
     }
 
     public static func refine(
@@ -23,8 +24,20 @@ public enum NativeDrawingMaskRefine {
         try refine(raster, guideRGB16: guideRGB16, radius: radius, drawing: true)
     }
 
+    /// Luma Range uses the same native drawing Refine stage but supplies its own
+    /// noise epsilon and disables the ordinary tool's square-root guide mapping.
+    /// Epsilon is the native parameter (standard deviation); fit uses its square.
+    public static func refineDrawing(
+        _ raster: NativeMaskArchive.Raster, guideRGB16: [UInt16], radius: Float,
+        epsilon: Float, squareRootGuide: Bool
+    ) throws -> NativeMaskArchive.Raster {
+        try refine(raster, guideRGB16: guideRGB16, radius: radius, drawing: true,
+                   epsilon: epsilon, squareRootGuide: squareRootGuide)
+    }
+
     private static func refine(
-        _ raster: NativeMaskArchive.Raster, guideRGB16: [UInt16], radius: Float, drawing: Bool
+        _ raster: NativeMaskArchive.Raster, guideRGB16: [UInt16], radius: Float, drawing: Bool,
+        epsilon: Float = 32, squareRootGuide: Bool = true
     ) throws -> NativeMaskArchive.Raster {
         // Resource bounds are independent of native tile geometry; do not reject
         // ordinary camera images merely because a dimension exceeds 4096.
@@ -32,14 +45,16 @@ public enum NativeDrawingMaskRefine {
               raster.width * raster.height <= 64 * 1024 * 1024,
               raster.pixels.count == raster.width * raster.height else { throw Failure.invalidGeometry }
         guard let plan = NativeMaskRefinePlan(radius: radius) else { throw Failure.invalidRadius }
+        let squaredEpsilon = epsilon * epsilon
+        guard epsilon.isFinite, epsilon >= 0, squaredEpsilon.isFinite else { throw Failure.invalidEpsilon }
         if plan.radius == 0 { return raster }
         guard guideRGB16.count == raster.pixels.count * 3 else { throw Failure.invalidGuide }
         // A uniform nonzero document is NOT a constant sparse window when a
         // large halo crosses both reflections and reaches implicit zero pixels.
         if raster.pixels.allSatisfy({ $0 == raster.pixels[0] }), !drawing || raster.pixels[0] == 0 { return raster }
-        let guide = guideRGB16.map { channel in
+        let guide = squareRootGuide ? guideRGB16.map { channel in
             UInt16((Float(channel) * Float(bitPattern: 0x477fff00)).squareRoot())
-        }
+        } : guideRGB16
         // TODO(original sparse traversal): retain native 64x64 block indices and
         // BoundRect scheduling when the model is sparse. Dense constant-window
         // scans reproduce pixels, not the original storage/parallel performance.
@@ -57,7 +72,8 @@ public enum NativeDrawingMaskRefine {
                 let height = min(plan.tileSize, raster.height - originY)
                 let tile = try refineTile(raster, guide: guide, originX: originX, originY: originY,
                                           width: drawing ? plan.tileSize : width,
-                                          height: drawing ? plan.tileSize : height, plan: plan, drawing: drawing)
+                                          height: drawing ? plan.tileSize : height, plan: plan, drawing: drawing,
+                                          squaredEpsilon: squaredEpsilon)
                 let tileStride = drawing ? plan.tileSize : width
                 for y in 0..<height {
                     result.replaceSubrange(((y + originY) * raster.width + originX)..<((y + originY) * raster.width + originX + width),
@@ -70,7 +86,7 @@ public enum NativeDrawingMaskRefine {
 
     private static func refineTile(
         _ raster: NativeMaskArchive.Raster, guide: [UInt16], originX: Int, originY: Int,
-        width: Int, height: Int, plan: NativeMaskRefinePlan, drawing: Bool
+        width: Int, height: Int, plan: NativeMaskRefinePlan, drawing: Bool, squaredEpsilon: Float
     ) throws -> [UInt8] {
         let scale = plan.downsample
         let radius = (plan.radius + scale - 1) / scale
@@ -177,7 +193,7 @@ public enum NativeDrawingMaskRefine {
                     meanRed: m[0], meanGreen: m[1], meanBlue: m[2], meanMask: m[3],
                     meanRedRed: m[4], meanGreenGreen: m[5], meanBlueBlue: m[6],
                     meanRedGreen: m[7], meanRedBlue: m[8], meanGreenBlue: m[9],
-                    meanRedMask: m[10], meanGreenMask: m[11], meanBlueMask: m[12]))
+                    meanRedMask: m[10], meanGreenMask: m[11], meanBlueMask: m[12]), epsilon: squaredEpsilon)
                 let destination = fitOffset + y * stride + x
                 coefficients[0][destination] = a.red
                 coefficients[1][destination] = a.green
