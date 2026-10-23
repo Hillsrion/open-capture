@@ -214,6 +214,77 @@ public struct NativeMaskArchive {
         return data
     }
 
+    /// Userdata type 1 is structured mask metadata, NOT the SQL layer name.
+    /// Missing Name is semantically empty, but unchanged roots retain its absence.
+    public func nameData(for id: UUID) throws -> Data {
+        let info = try root.onlyChild("MaskInfo")
+        guard let index = masks.firstIndex(where: { $0.id == id }) else { throw ArchiveError.maskNotFound(id) }
+        let mask = info.children.filter { $0.isNamed("MaskIndex") }[index]
+        let user = try mask.onlyChild("UserInfo")
+        let names = user.children.filter { $0.isNamed("Name") }
+        guard names.count <= 1, names.allSatisfy({ $0.children.isEmpty }) else { throw ArchiveError.invalidMaskTree }
+        return names.first?.payload ?? Data()
+    }
+
+    /// Changes only the selected root's type-1 userdata. Atomic document callers
+    /// must copy an owned root to a fresh UUID first, never overwrite history.
+    public func settingNameData(_ data: Data, for id: UUID) throws -> NativeMaskArchive {
+        guard data.count <= 64 * 1024 * 1024 else { throw RasterError.pixelLimitExceeded }
+        _ = try proceduralParameters(for: id) // Refuse unsupported root semantics.
+        if try nameData(for: id) == data { return self }
+        let infoIndex = try root.onlyChildIndex("MaskInfo")
+        var info = root.children[infoIndex]
+        let rootIndex = try info.children.firstIndex { child in
+            guard child.isNamed("MaskIndex") else { return false }
+            return try Self.maskID(child.onlyChild("UserInfo").onlyChild("Info")) == id
+        }!
+        var mask = info.children[rootIndex]
+        let userIndex = try mask.onlyChildIndex("UserInfo")
+        mask.children[userIndex] = try Self.replacingName(mask.children[userIndex], with: data)
+        info.children[rootIndex] = mask.rebuilt()
+        var copy = root
+        copy.children[infoIndex] = info.rebuilt()
+        return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
+    }
+
+    /// Appends a supported root without re-encoding its drawing blocks, geometry
+    /// or allocation. Metadata-only Rasterize must preserve referenced zero blocks.
+    public func copyingMask(_ sourceID: UUID, to id: UUID, nameData: Data? = nil) throws -> NativeMaskArchive {
+        guard !Self.contains(id, in: masks) else { throw ArchiveError.invalidReplacementID }
+        if let nameData, nameData.count > 64 * 1024 * 1024 { throw RasterError.pixelLimitExceeded }
+        _ = try proceduralParameters(for: sourceID)
+        let infoIndex = try root.onlyChildIndex("MaskInfo")
+        var info = root.children[infoIndex]
+        guard let sourceIndex = masks.firstIndex(where: { $0.id == sourceID }) else { throw ArchiveError.maskNotFound(sourceID) }
+        guard masks.count < Int(Int32.max) else { throw RasterError.pixelLimitExceeded }
+        var added = info.children.filter { $0.isNamed("MaskIndex") }[sourceIndex]
+        added.payload = Self.uint32Data(UInt32(masks.count))
+        let userIndex = try added.onlyChildIndex("UserInfo")
+        var user = added.children[userIndex]
+        user.children[try user.onlyChildIndex("Info")].payload = Data(id.uuidString.utf8)
+        if let nameData { user = try Self.replacingName(user, with: nameData) }
+        added.children[userIndex] = user
+        info.children.append(added.rebuilt())
+        let headerIndex = try info.onlyChildIndex("Hdr")
+        info.children[headerIndex].payload = Self.uint32Data(UInt32(masks.count + 1)) + info.children[headerIndex].payload.dropFirst(4)
+        var copy = root
+        copy.children[infoIndex] = info.rebuilt()
+        return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
+    }
+
+    private static func replacingName(_ user: Chunk, with data: Data) throws -> Chunk {
+        var user = user
+        let names = user.children.indices.filter { user.children[$0].isNamed("Name") }
+        guard names.count <= 1 else { throw ArchiveError.invalidMaskTree }
+        if let index = names.first {
+            guard user.children[index].children.isEmpty else { throw ArchiveError.invalidMaskTree }
+            if user.children[index].payload == data { return user }
+            user.children[index].payload = data
+            user.children[index] = user.children[index].rebuilt()
+        } else { user.children.append(chunk("Name", data)) }
+        return user.rebuilt()
+    }
+
     /// Returns editable native parameters, never geometry inferred from coverage.
     /// Only a validated drawing root returns nil; unsupported semantics throw.
     public func proceduralParameters(for maskID: UUID) throws -> ProceduralParameters? {

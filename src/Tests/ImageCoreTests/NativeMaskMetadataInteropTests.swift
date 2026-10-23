@@ -1,0 +1,146 @@
+import Foundation
+import XCTest
+@testable import ImageCore
+
+/// Calls actual LocalAdjustmentMask wrappers, including their JSON setter passes.
+final class NativeMaskMetadataInteropTests: XCTestCase {
+    private let id = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
+
+    func testOriginalRemovalMatchesPolicyForRecognizedGeneratorsAndUnrelatedJSON() throws {
+        try withOracle { oracle in
+            for generator in ["AISubject", "AIBackground", "AISkin"] {
+                for skin: Any in [NSNull(), ["mode": 3], [1, 2], "custom"] {
+                    let source = try JSONSerialization.data(withJSONObject: [
+                        "MaskGenerator": generator, "SkinOptions": skin, "Keep": "h\u{00e9}llo / path",
+                        "Nested": ["MaskGenerator": "AISubject", "SkinOptions": true], "Number": 1.25
+                    ], options: .sortedKeys)
+                    let expected = try NativeMaskMetadata.removingAI(from: source)
+                    let actual = try oracle.run("remove", input: drawing(name: source)).metadata
+                    XCTAssertEqual(try dictionary(actual), try dictionary(expected))
+                    XCTAssertNil(try dictionary(actual)["MaskGenerator"])
+                    XCTAssertNil(try dictionary(actual)["SkinOptions"])
+                    XCTAssertTrue(actual.contains(10), "Native setter uses prettyPrinted, not compact JSON")
+                }
+            }
+            let source = Data(#"{"MaskGenerator":"AISkin","SkinOptions":null}"#.utf8)
+            let actual = try oracle.run("remove", input: drawing(name: source)).metadata
+            XCTAssertEqual(try dictionary(actual), NSDictionary())
+            XCTAssertFalse(actual.isEmpty)
+        }
+    }
+
+    func testOriginalPreservesUnrecognizedMalformedAndOpaqueDataByteForByte() throws {
+        try withOracle { oracle in
+            let inputs = [Data(), Data([0, 255, 9]), Data("not JSON".utf8), Data("[]".utf8), Data("null".utf8),
+                Data(#"{ "MaskGenerator": "AISelect", "SkinOptions": {"Keep":true} }"#.utf8),
+                Data(#"{"MaskGenerator":"Other","SkinOptions":1}"#.utf8),
+                Data(#"{"MaskGenerator":null,"SkinOptions":1}"#.utf8),
+                Data(#"{"MaskGenerator":3,"SkinOptions":1}"#.utf8),
+                Data(#"{"Keep":"MaskGenerator AISubject","SkinOptions":1}"#.utf8)]
+            for source in inputs {
+                let actual = try oracle.run("remove", input: drawing(name: source)).metadata
+                XCTAssertEqual(actual, source)
+                XCTAssertEqual(try NativeMaskMetadata.removingAI(from: source), source)
+            }
+        }
+    }
+
+    func testOnlyClearAndRasterizeWrappersCleanAIWhileInvertAndFillKeepMetadata() throws {
+        try withOracle { oracle in
+            for generator in ["AISubject", "AIBackground", "AISkin", "AISelect"] {
+                let source = Data("{\"MaskGenerator\":\"\(generator)\",\"SkinOptions\":{},\"Keep\":true}".utf8)
+                for operation in ["clear", "rasterize", "invert", "fill"] {
+                    let actual = try oracle.run(operation, input: drawing(name: source)).metadata
+                    if operation == "clear" || operation == "rasterize" {
+                        if generator == "AISelect" { XCTAssertEqual(actual, source) }
+                        else { XCTAssertEqual(try dictionary(actual), try dictionary(NativeMaskMetadata.removingAI(from: source))) }
+                    } else { XCTAssertEqual(actual, source) }
+                }
+            }
+        }
+    }
+
+    func testOriginalMetadataOnlyCopyPreservesAllocatedZeroBlocks() throws {
+        try withOracle { oracle in
+            let fixture = Data(base64Encoded: "BFhDb27AQga+uv7KAAIEVFlQRcAAD0NhcHR1cmVPbmUgTWFza/4YA1ZFUgAAAgMA/gr//whNYXNrSW5mbwAiAANIZHIAIv8YAQAAAEAAAABAAAAADAAAAAAAAAAAAAAA/iH//wlNYXNrSW5kZXgAIv///wQAAAAACFVzZXJJbmZvACIABEluZm8AIiQxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTH+Lf//BE5hbWUAIgD+Cf5BR////whNYXNrVHlwZQAiBAAAAAD+Ef//CUNvbXBQYXJhbQAi////EAEAAAAAAIA/AAAAAAAAAAD+IQNNYXAAAAMJAAD+C/5CY/5DVgNCbGsAIgD/A0hkcgAi/xABAAAAAAAAAAAAAAAAAAAA/hn//wNJZHgAIv8CQgD+CwNkYXQAAEFCAQB/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39+/kFL/kF+/kZN")!
+            let source = try NativeMaskArchive(data: fixture).settingNameData(Data(#"{"MaskGenerator":"AISubject","Keep":3}"#.utf8), for: id)
+            let expected = try source.drawingAllocation(for: id)
+            for operation in ["remove", "rasterize"] {
+                let actual = try oracle.run(operation, input: source)
+                let outputID = try XCTUnwrap(actual.archive.masks.first?.id)
+                XCTAssertEqual(try actual.archive.drawingAllocation(for: outputID), expected)
+                XCTAssertEqual(try actual.archive.raster(for: outputID).pixels, Array(repeating: 0, count: 4096))
+                XCTAssertEqual(try dictionary(actual.metadata), ["Keep": 3] as NSDictionary)
+            }
+        }
+    }
+
+    func testOriginalUnserializableNumbersRejectBeforeAnyOutputIncludingIntermediateSkinOptions() throws {
+        try withOracle { oracle in
+            for key in ["Keep", "SkinOptions"] {
+                let data = Data("{\"MaskGenerator\":\"AISubject\",\"\(key)\":-1e400}".utf8)
+                let object = try JSONSerialization.jsonObject(with: data)
+                XCTAssertFalse(JSONSerialization.isValidJSONObject(object), "The native negative-infinity failure fixture must actually be exercised")
+                XCTAssertThrowsError(try NativeMaskMetadata.removingAI(from: data))
+                for operation in ["remove", "clear", "rasterize"] {
+                    _ = try oracle.run(operation, input: drawing(name: data), expectedFailure: true)
+                }
+            }
+        }
+    }
+
+    private func drawing(name: Data) throws -> NativeMaskArchive {
+        try NativeMaskArchive.drawingMasks([.init(id: id, raster: .init(width: 8, height: 8, pixels: Array(repeating: 0, count: 64)), nameData: name)])
+    }
+
+    private func dictionary(_ data: Data) throws -> NSDictionary {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+    }
+
+    private func withOracle(_ body: (Oracle) throws -> Void) throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let executable = env["CAPTURE_NATIVE_MASK_METADATA_REFERENCE"] else {
+            throw XCTSkip("Set CAPTURE_NATIVE_MASK_METADATA_REFERENCE for original ImageProcessing wrapper comparisons")
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("MaskMetadataInterop-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        try body(Oracle(executable: executable, core: XCTUnwrap(env["CAPTURE_NATIVE_IMAGECORE"]),
+                        processing: XCTUnwrap(env["CAPTURE_NATIVE_IMAGEPROCESSING"]), root: root))
+    }
+
+    private struct Oracle {
+        let executable: String, core: String, processing: String
+        let root: URL
+
+        func run(_ operation: String, input: NativeMaskArchive, expectedFailure: Bool = false) throws -> (archive: NativeMaskArchive, metadata: Data) {
+            let name = UUID().uuidString
+            let source = root.appendingPathComponent(name + ".source.comask"), output = root.appendingPathComponent(name + ".result.comask")
+            let metadata = root.appendingPathComponent(name + ".metadata")
+            let bytes = input.serialized()
+            try bytes.write(to: source)
+            try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: source.path)
+            let process = Process(), errors = Pipe()
+            process.executableURL = URL(fileURLWithPath: executable)
+            process.arguments = [core, processing, operation, source.path, output.path, metadata.path]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = errors
+            try process.run()
+            let diagnostics = errors.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            XCTAssertEqual(try Data(contentsOf: source), bytes)
+            if expectedFailure {
+                XCTAssertNotEqual(process.terminationStatus, 0)
+                XCTAssertTrue(String(decoding: diagnostics, as: UTF8.self).contains("Original wrapper exception"))
+                XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+                XCTAssertFalse(FileManager.default.fileExists(atPath: metadata.path))
+                return (input, Data())
+            }
+            XCTAssertEqual(process.terminationStatus, 0, String(decoding: diagnostics, as: UTF8.self))
+            let archive = try NativeMaskArchive(data: Data(contentsOf: output))
+            let data = try Data(contentsOf: metadata)
+            XCTAssertEqual(try archive.nameData(for: XCTUnwrap(archive.masks.first?.id)), data)
+            return (archive, data)
+        }
+    }
+}

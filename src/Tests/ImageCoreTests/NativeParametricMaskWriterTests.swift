@@ -247,6 +247,59 @@ final class NativeParametricMaskWriterTests: XCTestCase {
         }
     }
 
+    func testNameDataUpdatesPreserveGeometryMapsBlocksCompositionAndOpaqueOtherRoots() throws {
+        let initial = try NativeMaskArchive(data: NativeMaskPatternFixture.data)
+        let name = Data(#"{"MaskGenerator":"AISkin","SkinOptions":{},"Keep":1}"#.utf8)
+        let source = try initial.settingNameData(name, for: first)
+        let clean = try NativeMaskMetadata.removingAI(from: name)
+        let changed = try source.settingNameData(clean, for: first)
+        XCTAssertEqual(try changed.nameData(for: first), clean)
+        XCTAssertEqual(try changed.raster(for: first), try source.raster(for: first))
+        for part in ["Map", "Blk", "CompParam"] {
+            XCTAssertEqual(try node(part, in: changed.serialized()).raw, try node(part, in: source.serialized()).raw)
+        }
+        XCTAssertEqual(try changed.settingNameData(clean, for: first).serialized(), changed.serialized())
+        XCTAssertEqual(try source.nameData(for: first), name)
+    }
+
+    func testMetadataOnlyRootCopyPreservesSourceAllocationParametersAndUnknownGlobalData() throws {
+        for parameters in representativeParameters() {
+            let source = try NativeMaskArchive.proceduralMasks([
+                .init(id: first, width: 17, height: 13, parameters: parameters, nameData: Data("old metadata".utf8)),
+                .init(id: second, width: 17, height: 13, parameters: parameters)
+            ])
+            var tree = try fixture(source.serialized())
+            tree.children.append(.init(name: "Future", payload: Data([0, 255, 7])))
+            let original = try NativeMaskArchive(data: tree.encoded())
+            let changed = try original.copyingMask(first, to: third, nameData: Data("new metadata".utf8))
+            XCTAssertEqual(changed.masks.map(\.id), [first, second, third])
+            XCTAssertEqual(try changed.proceduralParameters(for: third), parameters)
+            XCTAssertEqual(try changed.nameData(for: first), Data("old metadata".utf8))
+            XCTAssertEqual(try changed.nameData(for: third), Data("new metadata".utf8))
+            let oldRoots = try node("MaskInfo", in: original.serialized()).children.filter { $0.name == "MaskIndex" }
+            let newRoots = try node("MaskInfo", in: changed.serialized()).children.filter { $0.name == "MaskIndex" }
+            XCTAssertEqual(newRoots[0].raw, oldRoots[0].raw)
+            XCTAssertEqual(newRoots[1].raw, oldRoots[1].raw)
+            XCTAssertEqual(try node("Blk", in: changed.serialized()).raw, try node("Blk", in: original.serialized()).raw)
+            XCTAssertEqual(try node("Future", in: changed.serialized()).raw, try node("Future", in: original.serialized()).raw)
+        }
+    }
+
+    func testMissingNameIsPreservedAndMetadataCopyRejectsMissingOrDuplicateIdentities() throws {
+        let source = try NativeMaskArchive.proceduralMasks([.init(id: first, width: 17, height: 13, parameters: representativeParameters()[0])])
+        let bytes = try editing(source.serialized(), "UserInfo") { $0.children.removeAll { $0.name == "Name" } }
+        let absent = try NativeMaskArchive(data: bytes)
+        XCTAssertEqual(try absent.nameData(for: first), Data())
+        XCTAssertEqual(try absent.settingNameData(Data(), for: first).serialized(), bytes)
+        let copy = try absent.copyingMask(first, to: second)
+        XCTAssertEqual(try copy.nameData(for: second), Data())
+        XCTAssertNil(try node("MaskInfo", in: copy.serialized()).children.filter { $0.name == "MaskIndex" }.last?.find("Name"))
+        XCTAssertThrowsError(try absent.copyingMask(first, to: first))
+        XCTAssertThrowsError(try absent.copyingMask(second, to: third))
+        XCTAssertThrowsError(try absent.settingNameData(Data([1]), for: second))
+        XCTAssertThrowsError(try absent.nameData(for: second))
+    }
+
     func testDrawingMetadataCopyRefusesMissingSourceOrConflictingExistingDestination() throws {
         let archive = try NativeMaskArchive.proceduralMasks([
             .init(id: first, width: 17, height: 13, parameters: representativeParameters()[0])
