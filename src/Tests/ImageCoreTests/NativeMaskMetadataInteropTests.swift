@@ -89,6 +89,21 @@ final class NativeMaskMetadataInteropTests: XCTestCase {
         }
     }
 
+    func testOriginalSelectsCleanMetadataCopyWithoutTouchingRetainedSourceRoot() throws {
+        try withOracle { oracle in
+            let name = Data(#"{"MaskGenerator":"AISubject","SkinOptions":{},"Keep":13}"#.utf8)
+            let source = try drawing(name: name)
+            let newID = UUID(uuidString: "22222222-2222-4222-8222-222222222222")!
+            let cleaned = try NativeMaskMetadata.removingAI(from: name)
+            let copied = try source.copyingMask(id, to: newID, nameData: cleaned)
+            let actual = try oracle.run("remove", input: copied, selecting: newID)
+            XCTAssertEqual(actual.metadata, cleaned)
+            XCTAssertEqual(actual.archive.masks.map(\.id), [newID])
+            XCTAssertEqual(try copied.nameData(for: id), name)
+            XCTAssertEqual(try copied.nameData(for: newID), cleaned)
+        }
+    }
+
     private func drawing(name: Data) throws -> NativeMaskArchive {
         try NativeMaskArchive.drawingMasks([.init(id: id, raster: .init(width: 8, height: 8, pixels: Array(repeating: 0, count: 64)), nameData: name)])
     }
@@ -113,7 +128,8 @@ final class NativeMaskMetadataInteropTests: XCTestCase {
         let executable: String, core: String, processing: String
         let root: URL
 
-        func run(_ operation: String, input: NativeMaskArchive, expectedFailure: Bool = false) throws -> (archive: NativeMaskArchive, metadata: Data) {
+        func run(_ operation: String, input: NativeMaskArchive, expectedFailure: Bool = false,
+                 selecting id: UUID? = nil) throws -> (archive: NativeMaskArchive, metadata: Data) {
             let name = UUID().uuidString
             let source = root.appendingPathComponent(name + ".source.comask"), output = root.appendingPathComponent(name + ".result.comask")
             let metadata = root.appendingPathComponent(name + ".metadata")
@@ -123,6 +139,7 @@ final class NativeMaskMetadataInteropTests: XCTestCase {
             let process = Process(), errors = Pipe()
             process.executableURL = URL(fileURLWithPath: executable)
             process.arguments = [core, processing, operation, source.path, output.path, metadata.path]
+            if let id { process.arguments?.append("uuid=\(id.uuidString)") }
             process.standardOutput = FileHandle.nullDevice
             process.standardError = errors
             try process.run()
