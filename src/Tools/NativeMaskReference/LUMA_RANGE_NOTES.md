@@ -68,13 +68,13 @@ independently authored caches at 3x2, 8x8, 65x70 and 259x65, including nonzero
 parameter padding, and selects original/copied roots in a shared pack. Log:
 `/private/tmp/capture-native-luma-cached-final-focused.log`.
 
-Complete Debug verification with all nine original-engine oracles enabled:
+Cached-asset baseline (before FeatherFast/full compute), with all nine oracles:
 1,027 tests, 1 opt-in genuine-RAW fixture skip, 0 failures (297.588s).
 The skip requires `CAPTURE_FULL_RESOLUTION_RAW_TEST_IMAGE`; no substitute RAW
 sample or user photograph was invented/opened. Log:
 `/private/tmp/capture-native-luma-full-debug.log`.
 
-Optimized Release verification with the same nine oracles: 413 focused
+Same baseline, optimized Release with the nine oracles: 413 focused
 mask/guide/history/persistence tests, 1 identical genuine-RAW skip, 0 failures
 (123.406s). This includes all 15 Luma tests, original pixel comparisons and
 native reloading of authored/copied caches. Log:
@@ -139,6 +139,12 @@ result caches. Log: `/private/tmp/capture-native-luma-compute-verified.log`.
 This verifies post-development raster pixels and preserved raw parameters,
 not full original RAW/settings development or all hidden cache allocation.
 
+After integrating these stages, the COMPLETE Debug suite passes 1,038 tests,
+with 0 failures and the same single opt-in genuine-RAW skip (357.921s). All nine
+original-engine reference tools are configured, including legacy ordinary
+Feather/Refine, masks, persistence and history checks. Log:
+`/private/tmp/capture-native-luma-pipeline-full-debug.log`.
+
 ## Remaining Application Work
 
 The public native operation still needs the original processed full-resolution
@@ -146,13 +152,24 @@ guide. The current thumbnail-luminance UI service and guessed box-blur blend
 are not equivalent; wire the verified computedMask API rather than treating
 threshold-only output or an undeveloped RAW plane as the completed operation.
 
-Further required: recover the full caller-side source-mask composition contract
-(the wrapper at `0x6960` first requires an existing topmost type-257 node, then
-passes its own handle/parameters to the compute helper; it does not by itself
-prove how a new range is attached). Preserve the non-destructive compound graph,
+The caller-side source-mask composition contract is now recovered statically;
+see [the attachment/lifecycle evidence](LUMA_RANGE_GRAPH_NOTES.md). The initial
+creation path computes a fresh 257 component, then adds/replaces it in a 255
+composition. Add/Intersect/Subtract and preview/Apply/Cancel must remain distinct.
+Dynamic compound-wrapper verification is still required before wiring the UI.
+Preserve the non-destructive compound graph,
 immutable native asset/SQL
 publication, transaction/history/cancel ownership and live viewer overlay.
 Native RAW/developed-guide parity and GUI screenshot validation remain unproven.
+
+Guide discovery for that integration: `IC_MaskRangeLumaCompute` requests output
+**23** (`potHighresComputedLumaMask`) at `0x11dc394`, not Refine's output 20.
+The real arm64 jump table bytes at `0x1ae0730` route both 20 and 23 to
+`0x1139e50` (pyramid and builtin-profile flags enabled, global color-correction
+count cleared); both get the common geometry/sharpening/profile-8 overrides.
+The distinct output type is nevertheless passed to CJobProperties/cache and
+downstream processing. Reusing the existing type-20 guide renderer verbatim
+requires proving those remaining type-23 differences, not assuming equivalence.
 
 The original resource
 `Capture One.app/Contents/Resources/Base.lproj/LocalAdjustmentLumaRangeDialogController.nib/designable.nib`
