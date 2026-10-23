@@ -57,6 +57,10 @@ Old replacement/removal components are selected from the actual parent's
   child UUID equality is not an error in replace/remove targeting.
 
 These are measured wrapper behaviors, not inferred generic JSON/alpha rules.
+Six focused wrapper tests pass without skips/failures, including native reads
+of structural clones/fresh copies and both replace/remove on the shadowed child.
+The final full Debug and optimized Release runs are recorded in
+`COMPOSITE_NOTES.md`; all eleven original-reference tools are enabled.
 Private probes in `/private/tmp/native-wrapper-probe-tmtbt_gt` also record the
 original before/after reports; no probe files are required at application runtime.
 

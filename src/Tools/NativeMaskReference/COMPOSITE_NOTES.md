@@ -52,7 +52,7 @@ clang++ -std=c++17 -ffp-contract=off -Wall -Wextra -Werror \
 CAPTURE_NATIVE_COMPOSITE_REFERENCE=/private/tmp/capture-native-composite-reference \
 CAPTURE_NATIVE_IMAGECORE="$frameworks/ImageCore.framework/Versions/A/ImageCore" \
   swift test --package-path src --disable-automatic-resolution \
-  --filter NativeCompositeMask
+  --filter 'NativeCompositeMaskTests|NativeCompositeMaskInteropTests'
 ```
 
 CLI: `composite ImageCore load input.comask output.comask output.gray8 rootUUID`
@@ -78,6 +78,27 @@ projections retain exact primitive parameters/cache chunks; calculated Luma can
 be appended to a shared pack without replacing its source. Generic drawing
 APIs still reject compound roots so existing application paths cannot silently
 flatten editable submasks. Unknown/face/nested graph semantics fail explicitly.
+
+## Complete Regression Verification
+
+Final committed implementation verified on 2026-10-23 with all eleven original
+reference tools enabled, including `CAPTURE_NATIVE_COMPOSITE_REFERENCE` and
+`CAPTURE_NATIVE_COMPOSITE_WRAPPER_REFERENCE`:
+
+- Full Debug: **1,059 tests**, one explicitly external RAW sample skipped,
+  zero failures; 396.918 seconds. Log:
+  `/private/tmp/capture-native-composite-final-debug.log`.
+- Optimized Release mask/gradient/guide/persistence/history suite: **445 tests**,
+  same external RAW skip, zero failures; 176.121 seconds. Log:
+  `/private/tmp/capture-native-composite-final-release.log`.
+
+The genuine RAW opt-in variable `CAPTURE_FULL_RESOLUTION_RAW_TEST_IMAGE` is not
+set; no private user photograph is substituted. Synthetic RAW tests do run.
+The focused codec/compound/archive run passes 39 tests with no skips/failures;
+the six wrapper tests also verify native readback of structural clones and
+fresh graph copies, and replacement/removal of a root-shadow child. Independent
+read-only reviews found the fixed block-storage/limit issues and then no further
+actionable regressions in the reviewed projection/framing/identity scope.
 
 ## Remaining Original Parity
 
