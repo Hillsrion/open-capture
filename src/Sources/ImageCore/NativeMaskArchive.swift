@@ -296,6 +296,190 @@ public struct NativeMaskArchive {
         return data
     }
 
+    /// An owned, canonical single-root pack. Only supported root semantics and
+    /// their referenced compressed blocks travel with it; unknown global data
+    /// stays in the source archive. No tile is decompressed or re-encoded.
+    /// Validation is structural (including every Map reference), not a
+    /// certificate of compressed-stream integrity. NativeMaskAsset decodes and
+    /// validates those streams before publishing a runtime/history snapshot.
+    public func isolatingMask(_ id: UUID, maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
+        let dimensions = try proceduralDimensions()
+        let count = dimensions.width.multipliedReportingOverflow(by: dimensions.height)
+        guard !count.overflow, maximumPixels > 0, count.partialValue <= maximumPixels else {
+            throw RasterError.pixelLimitExceeded
+        }
+        guard masks.contains(where: { $0.id == id }) else {
+            if Self.contains(id, in: masks) { throw ArchiveError.submaskSelectionUnsupported(id) }
+            throw ArchiveError.maskNotFound(id)
+        }
+        if try compositeMask(for: id, maximumPixels: maximumPixels, validatingTiles: false) == nil,
+           try lumaRangeParameters(for: id, validatingTiles: false) == nil {
+            _ = try proceduralParameters(for: id, validatingTiles: false)
+        }
+        let sourceBlocks = try rasterBlocks()
+        var selected = try maskChunk(for: id)
+        var blocks: [Data] = [], indices: [Data: Int] = [:]
+        try Self.remappingMaps(in: &selected, width: dimensions.width, height: dimensions.height,
+                               blockCount: sourceBlocks.count) { reference in
+            let bytes = sourceBlocks[reference]
+            if let index = indices[bytes] { return index }
+            let index = blocks.count
+            blocks.append(bytes)
+            indices[bytes] = index
+            return index
+        }
+        selected.payload = Self.uint32Data(0)
+        let header = try root.onlyChild("MaskInfo").onlyChild("Hdr").payload
+        let container = Self.chunk("XCon", root.payload, flags: 0xc0, alignment: 0x42, children: [
+            Self.chunk("TYPE", Data("CaptureOne Mask".utf8), flags: 0xc0, alignment: 0),
+            Self.chunk("VER", Data([3, 0]), alignment: 0),
+            Self.chunk("MaskInfo", children: [Self.chunk("Hdr", Self.uint32Data(1) + header.dropFirst(4)), selected.rebuilt()]),
+            try Self.blockPack(blocks)
+        ])
+        return try NativeMaskArchive(data: container.encoded(preservingChildren: true))
+    }
+
+    /// Appends one independently owned root, preserving all target roots,
+    /// unknown chunks, old blocks and reserved Blk header bytes. Block identity
+    /// is exact compressed-byte equality, never equality of visible pixels.
+    /// As with isolatingMask, compressed streams remain opaque during transfer;
+    /// construct NativeMaskAsset when decoded-stream validation is required.
+    public func importingMask(from source: NativeMaskArchive, id: UUID,
+                              maximumPixels: Int = 64 * 1024 * 1024,
+                              makeUUID: () -> UUID = { UUID() }) throws -> CloneResult {
+        let isolated = try source.isolatingMask(id, maximumPixels: maximumPixels)
+        let dimensions = try proceduralDimensions()
+        let incomingDimensions = try isolated.proceduralDimensions()
+        guard dimensions.width == incomingDimensions.width, dimensions.height == incomingDimensions.height else {
+            throw RasterError.unsupportedRaster
+        }
+        guard masks.count < Int(Int32.max) else { throw RasterError.pixelLimitExceeded }
+        var blocks = try rasterBlocks()
+        let originalBlockCount = blocks.count
+        let incomingBlocks = try isolated.rasterBlocks()
+        var indices: [Data: Int] = [:]
+        for (index, block) in blocks.enumerated() where indices[block] == nil { indices[block] = index }
+        var added = try isolated.maskChunk(for: id)
+        var used = Set<UUID>()
+        func collect(_ masks: [Mask]) {
+            for mask in masks { used.insert(mask.id); collect(mask.submasks) }
+        }
+        collect(masks)
+        collect(source.masks)
+        var idMap: [UUID: UUID] = [:]
+        try Self.rebind(&added, makeUUID: makeUUID, used: &used, idMap: &idMap)
+        // rebind edits fixed-width payloads in place. Mark only the identity
+        // ancestors dirty so unrelated imported metadata retains its framing.
+        Self.rebuildingIdentityFrames(in: &added)
+        try Self.remappingMaps(in: &added, width: dimensions.width, height: dimensions.height,
+                               blockCount: incomingBlocks.count) { reference in
+            let bytes = incomingBlocks[reference]
+            if let index = indices[bytes] { return index }
+            let index = blocks.count
+            guard index < Int(Int32.max) else { throw RasterError.pixelLimitExceeded }
+            blocks.append(bytes)
+            indices[bytes] = index
+            return index
+        }
+        added.payload = Self.uint32Data(UInt32(masks.count))
+        var copy = root
+        let infoIndex = try copy.onlyChildIndex("MaskInfo")
+        var info = copy.children[infoIndex]
+        info.children.append(added.rebuilt())
+        let headerIndex = try info.onlyChildIndex("Hdr")
+        info.children[headerIndex].payload = Self.uint32Data(UInt32(masks.count + 1)) + info.children[headerIndex].payload.dropFirst(4)
+        info.children[headerIndex] = info.children[headerIndex].rebuilt()
+        copy.children[infoIndex] = info.rebuilt()
+        if blocks.count != originalBlockCount {
+            let blockIndex = try copy.onlyChildIndex("Blk")
+            var pack = copy.children[blockIndex]
+            let replacement = try Self.blockPack(blocks)
+            for name in ["Hdr", "Idx", "dat"] {
+                let index = try pack.onlyChildIndex(name)
+                let payload = try replacement.onlyChild(name).payload
+                pack.children[index].payload = name == "Hdr"
+                    ? Data(payload.prefix(4)) + pack.children[index].payload.dropFirst(4) : payload
+                pack.children[index] = pack.children[index].rebuilt()
+            }
+            copy.children[blockIndex] = pack.rebuilt()
+        }
+        return CloneResult(archive: try NativeMaskArchive(data: copy.encoded(preservingChildren: true)), idMap: idMap)
+    }
+
+    private static func rebuildingIdentityFrames(in mask: inout Chunk) {
+        for index in mask.children.indices {
+            if mask.children[index].isNamed("UserInfo") {
+                for child in mask.children[index].children.indices where mask.children[index].children[child].isNamed("Info") {
+                    mask.children[index].children[child] = mask.children[index].children[child].rebuilt()
+                }
+                mask.children[index] = mask.children[index].rebuilt()
+            } else if mask.children[index].isNamed("CompositeMask") {
+                for child in mask.children[index].children.indices {
+                    rebuildingIdentityFrames(in: &mask.children[index].children[child])
+                }
+                mask.children[index] = mask.children[index].rebuilt()
+            }
+        }
+        mask = mask.rebuilt()
+    }
+
+    /// Map tag 8 is relative to the previous BLOCK, not the previous entry;
+    /// constants/repeats leave both block cursors untouched.
+    private static func remappingMaps(in mask: inout Chunk, width: Int, height: Int,
+                                      blockCount: Int, reference: (Int) throws -> Int) throws {
+        for index in mask.children.indices {
+            if mask.children[index].isNamed("CompositeMask") {
+                for child in mask.children[index].children.indices {
+                    try remappingMaps(in: &mask.children[index].children[child], width: width, height: height,
+                                      blockCount: blockCount, reference: reference)
+                }
+                mask.children[index] = mask.children[index].rebuilt()
+            } else if mask.children[index].isNamed("Map") {
+                let bytes = Array(mask.children[index].payload)
+                var position = 0, previous = 0, remappedPrevious = 0
+                var output = Data()
+                func byte() throws -> UInt8 {
+                    guard position < bytes.count else { throw RasterError.malformedRaster }
+                    defer { position += 1 }
+                    return bytes[position]
+                }
+                let tiles = ((width + 63) / 64) * ((height + 63) / 64)
+                for _ in 0..<tiles {
+                    let tag = try byte()
+                    switch tag {
+                    case 0: output.append(contentsOf: [0, try byte()])
+                    case 1: output.append(1)
+                    case 8...11:
+                        var old = previous + 1
+                        if tag != 8 {
+                            var value: UInt32 = 0
+                            for _ in 0..<Int(tag - 7) { value = (value << 8) | UInt32(try byte()) }
+                            guard value <= UInt32(Int32.max) else { throw RasterError.malformedRaster }
+                            old = Int(value)
+                        }
+                        guard old >= 0, old < blockCount else { throw RasterError.malformedRaster }
+                        let new = try reference(old)
+                        guard new >= 0, new < Int(Int32.max) else { throw RasterError.pixelLimitExceeded }
+                        if new == remappedPrevious + 1 { output.append(8) } else {
+                            let length = new <= 0xffff ? 2 : (new <= 0xffffff ? 3 : 4)
+                            output.append(UInt8(length + 7))
+                            for shift in (0..<length).reversed() { output.append(UInt8(truncatingIfNeeded: new >> (shift * 8))) }
+                        }
+                        previous = old
+                        remappedPrevious = new
+                    default: throw RasterError.unsupportedRaster
+                    }
+                }
+                guard position == bytes.count else { throw RasterError.malformedRaster }
+                if output != mask.children[index].payload {
+                    mask.children[index].payload = output
+                    mask.children[index] = mask.children[index].rebuilt()
+                }
+            }
+        }
+        mask = mask.rebuilt()
+    }
+
     /// Userdata type 1 is structured mask metadata, NOT the SQL layer name.
     /// Missing Name is semantically empty, but unchanged roots retain its absence.
     public func nameData(for id: UUID) throws -> Data {
@@ -388,6 +572,10 @@ public struct NativeMaskArchive {
     }
 
     public func lumaRangeParameters(for id: UUID) throws -> NativeLumaRangeParameters? {
+        try lumaRangeParameters(for: id, validatingTiles: true)
+    }
+
+    private func lumaRangeParameters(for id: UUID, validatingTiles: Bool) throws -> NativeLumaRangeParameters? {
         guard let index = masks.firstIndex(where: { $0.id == id }) else {
             if Self.contains(id, in: masks) { throw ArchiveError.submaskSelectionUnsupported(id) }
             throw ArchiveError.maskNotFound(id)
@@ -413,7 +601,7 @@ public struct NativeMaskArchive {
         let payload = try mask.onlyChild("LumaRange")
         guard payload.children.isEmpty else { throw RasterError.malformedRaster }
         let parameters = try NativeLumaRangeParameters(data: payload.payload)
-        try validateDrawingMap(mask, width: dimensions.width, height: dimensions.height)
+        try validateDrawingMap(mask, width: dimensions.width, height: dimensions.height, validatingTiles: validatingTiles)
         return parameters
     }
 
@@ -473,6 +661,10 @@ public struct NativeMaskArchive {
     /// Reads the native flat composition graph without promoting its children
     /// to independent editable layers or forgetting their original mask types.
     public func compositeMask(for id: UUID, maximumPixels: Int = 64 * 1024 * 1024) throws -> CompositeMask? {
+        try compositeMask(for: id, maximumPixels: maximumPixels, validatingTiles: true)
+    }
+
+    private func compositeMask(for id: UUID, maximumPixels: Int, validatingTiles: Bool) throws -> CompositeMask? {
         guard let index = masks.firstIndex(where: { $0.id == id }) else {
             if Self.contains(id, in: masks) { throw ArchiveError.submaskSelectionUnsupported(id) }
             throw ArchiveError.maskNotFound(id)
@@ -503,7 +695,9 @@ public struct NativeMaskArchive {
             let childID = try Self.maskID(child.onlyChild("UserInfo").onlyChild("Info"))
             let view = try projectingPrimitive(child)
             let parameters = try view.compositionParameters(for: childID)
-            if try view.lumaRangeParameters(for: childID) == nil { _ = try view.proceduralParameters(for: childID) }
+            if try view.lumaRangeParameters(for: childID, validatingTiles: validatingTiles) == nil {
+                _ = try view.proceduralParameters(for: childID, validatingTiles: validatingTiles)
+            }
             return CompositeMask.Component(id: childID, composition: parameters,
                 nameData: try view.nameData(for: childID), archive: view)
         }
@@ -646,6 +840,10 @@ public struct NativeMaskArchive {
     /// Returns editable native parameters, never geometry inferred from coverage.
     /// Only a validated drawing root returns nil; unsupported semantics throw.
     public func proceduralParameters(for maskID: UUID) throws -> ProceduralParameters? {
+        try proceduralParameters(for: maskID, validatingTiles: true)
+    }
+
+    private func proceduralParameters(for maskID: UUID, validatingTiles: Bool) throws -> ProceduralParameters? {
         let dimensions = try proceduralDimensions()
         guard let index = masks.firstIndex(where: { $0.id == maskID }) else {
             if Self.contains(maskID, in: masks) { throw ArchiveError.submaskSelectionUnsupported(maskID) }
@@ -685,7 +883,7 @@ public struct NativeMaskArchive {
             randomSeed = try Self.uint32(Data(bytes[4..<8]))
         }
         guard let kind else {
-            try validateDrawingMap(mask, width: dimensions.width, height: dimensions.height)
+            try validateDrawingMap(mask, width: dimensions.width, height: dimensions.height, validatingTiles: validatingTiles)
             return nil
         }
         let payload = try mask.onlyChild(name)
@@ -820,7 +1018,7 @@ public struct NativeMaskArchive {
     }
 
     /// Validate drawing references/tiles without allocating image-sized coverage.
-    private func validateDrawingMap(_ mask: Chunk, width: Int, height: Int) throws {
+    private func validateDrawingMap(_ mask: Chunk, width: Int, height: Int, validatingTiles: Bool = true) throws {
         let maps = mask.children.filter { $0.isNamed("Map") }
         guard maps.count <= 1 else { throw RasterError.malformedRaster }
         let blocks = try rasterBlocks()
@@ -850,7 +1048,7 @@ public struct NativeMaskArchive {
                     block = Int(value)
                 }
                 guard blocks.indices.contains(block) else { throw RasterError.malformedRaster }
-                if checked.insert(block).inserted { _ = try NativeMaskTileDecoder.decode(blocks[block]) }
+                if validatingTiles, checked.insert(block).inserted { _ = try NativeMaskTileDecoder.decode(blocks[block]) }
                 lastBlock = block
             default: throw RasterError.unsupportedRaster
             }
