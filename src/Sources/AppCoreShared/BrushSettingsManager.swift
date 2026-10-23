@@ -55,11 +55,22 @@ public class BrushSettingsManager: ObservableObject {
         }
     }
     
+    /// Preflight without selecting or creating a layer, before brush history starts.
+    public func supportsLegacyMaskBrush(in variant: VariantBase) -> Bool {
+        // TODO(native component editing parity): do not redirect a graph edit
+        // to a different drawing layer just because that layer is editable.
+        guard variant.activeLayer?.nativeMaskAsset == nil else { return false }
+        let candidate = variant.activeLayer.flatMap { $0.type == .adjustment ? $0 : nil }
+            ?? variant.layers.first(where: { $0.type == .adjustment })
+        return candidate?.nativeMaskAsset == nil
+    }
+
     public func appropriateLayerForCursorTool(_ tool: CursorToolType) -> LayerBase? {
         guard let variant = activeVariant else { return nil }
         
         switch tool {
         case .drawMask, .eraseMask:
+            guard supportsLegacyMaskBrush(in: variant) else { return nil }
             if let active = variant.activeLayer, active.type == .adjustment {
                 return active
             }

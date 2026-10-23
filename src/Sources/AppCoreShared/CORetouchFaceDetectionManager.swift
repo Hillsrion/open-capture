@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import DataCore
 import Foundation
 import ImageCore
 import Vision
@@ -81,8 +82,25 @@ public final class CORetouchFaceDetectionManager {
         for variant: VariantBase,
         completion: ((Int) -> Void)? = nil
     ) {
+        let targets = FeatureRole.allCases.map { (role: $0, layer: featureLayer(for: $0, in: variant)) }
+        let image = variant.image
+        let generation = DataCoreManager.shared.databaseGeneration
+        func targetsAreCurrent(_ variant: VariantBase) -> Bool {
+            variant.isAlive && variant.image === image && generation == DataCoreManager.shared.databaseGeneration
+                && targets.allSatisfy {
+                    self.featureLayer(for: $0.role, in: variant) === $0.layer && $0.layer?.nativeMaskAsset == nil
+                }
+        }
+        guard targetsAreCurrent(variant) else {
+            completion?(0)
+            return
+        }
         detectFaceFeatures(in: variant) { [weak variant] faces in
             guard let variant, variant.isAlive, let sourceImage = variant.image else {
+                completion?(0)
+                return
+            }
+            guard targetsAreCurrent(variant) else {
                 completion?(0)
                 return
             }
@@ -97,6 +115,10 @@ public final class CORetouchFaceDetectionManager {
                 options: SkinMaskingOptions(includeBodySkin: false, includeFaceSkin: true)
             ) { [weak self, weak variant] skinResult in
                 guard let self, let variant, variant.isAlive else {
+                    completion?(0)
+                    return
+                }
+                guard targetsAreCurrent(variant) else {
                     completion?(0)
                     return
                 }
@@ -115,6 +137,10 @@ public final class CORetouchFaceDetectionManager {
         skinResult: ICMaskResult? = nil
     ) {
         guard !faces.isEmpty else { return }
+        // TODO(native component editing parity): replacing a feature graph via
+        // its cached pixels is unsupported. Unrelated native layers do not block
+        // creation of independent AI feature layers.
+        guard FeatureRole.allCases.allSatisfy({ featureLayer(for: $0, in: variant)?.nativeMaskAsset == nil }) else { return }
         let fallbackSize = Self.maskSize(
             for: variant.image?.fullImage?.size ?? variant.image?.size ?? .zero,
             maximumDimension: 512

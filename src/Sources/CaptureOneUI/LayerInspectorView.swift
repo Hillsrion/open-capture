@@ -57,6 +57,7 @@ public struct LayerInspectorView: View {
                     .popover(isPresented: $isLumaRangePresented) {
                         LumaRangeToolView(adjustmentController: controller)
                     }
+                    .disabled(variant.activeLayer?.nativeMaskAsset != nil)
                 }
                 .padding(.horizontal, 4)
                 
@@ -95,11 +96,11 @@ public struct LayerInspectorView: View {
                                 Button("Refine Mask...") {
                                     maskOperation = MaskOperation(mode: .refine, layer: layer)
                                 }
-                                .disabled(layer.mask == nil || layer.maskSize == nil)
+                                .disabled(layer.nativeMaskAsset != nil || layer.mask == nil || layer.maskSize == nil)
                                 Button("Feather Mask...") {
                                     maskOperation = MaskOperation(mode: .feather, layer: layer)
                                 }
-                                .disabled(layer.mask == nil || layer.maskSize == nil)
+                                .disabled(layer.nativeMaskAsset != nil || layer.mask == nil || layer.maskSize == nil)
                                 Divider()
                                 Button("Delete Layer", role: .destructive) {
                                     removeLayer(layer)
@@ -150,7 +151,7 @@ public struct LayerInspectorView: View {
                             .font(.system(size: 11, weight: .medium))
                     }
                     .help("Combine Masks")
-                    .disabled(variant.layers.count < 2)
+                    .disabled(variant.layers.count < 2 || variant.activeLayer?.nativeMaskAsset != nil)
                     .popover(isPresented: $isCombineMasksPresented) {
                         CombineMasksModal(variant: variant, isPresented: $isCombineMasksPresented)
                     }
@@ -374,6 +375,7 @@ private struct MaskRefinementPopover: View {
     }
 
     private func beginPreview() {
+        guard layer.nativeMaskAsset == nil else { return }
         session?.cancel()
         maskDisplay?.restore()
         session = MaskRefinementSession(variant: variant, layer: layer)
@@ -563,6 +565,7 @@ struct CombineMasksModal: View {
                                 Image(systemName: isSelected ? "checkmark.square.fill" : "square")
                                     .foregroundColor(isSelected ? CaptureOneTheme.Colors.activeHighlight : .gray)
                                     .onTapGesture {
+                                        guard layer.nativeMaskAsset == nil else { return }
                                         if isSelected {
                                             selectedLayerIDs.remove(layer.id)
                                         } else {
@@ -577,6 +580,7 @@ struct CombineMasksModal: View {
                             .padding(.horizontal, 8)
                             .background(Color.white.opacity(0.05))
                             .cornerRadius(4)
+                            .disabled(layer.nativeMaskAsset != nil)
                         }
                     }
                 }
@@ -628,7 +632,9 @@ struct CombineMasksModal: View {
                 .background(CaptureOneTheme.Colors.activeHighlight)
                 .foregroundColor(.black)
                 .cornerRadius(4)
-                .disabled(selectedLayerIDs.isEmpty || (operationType != 0 && selectedLayerIDs.count < 2))
+                .disabled(!COMaskCompositionEngine.supportsLegacyCombination(
+                    variant.layers.filter { selectedLayerIDs.contains($0.id) }
+                ) || (operationType != 0 && selectedLayerIDs.count < 2))
             }
         }
         .padding(16)
@@ -636,43 +642,9 @@ struct CombineMasksModal: View {
     }
     
     private func performCombine() {
-        print("[Masks] Combining \(selectedLayerIDs.count) masks with operation \(operationType)")
-        
         guard let operation = COBooleanMaskOperator(rawValue: operationType) else { return }
-        let layersToCombine = variant.layers.filter { selectedLayerIDs.contains($0.id) }
-        guard !layersToCombine.isEmpty else { return }
-        
-        let targetSize = layersToCombine.first?.resolvedMaskSize(imageSize: variant.image?.size)
-        var resultingMask = layersToCombine.first?.mask
-        for i in 1..<layersToCombine.count {
-            let sourceSize = layersToCombine[i].resolvedMaskSize(imageSize: variant.image?.size)
-            guard let operand = COMaskCompositionEngine.resample(
-                mask: layersToCombine[i].mask,
-                from: sourceSize,
-                to: targetSize
-            ) else { continue }
-            resultingMask = COMaskCompositionEngine.combine(
-                mask1: resultingMask,
-                mask2: operand,
-                operation: operation
-            )
-        }
-        
-        let targetLayerName = "Combined Mask"
-        
-        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Combine Masks") {
-            if createNewLayer {
-                let newLayer = COLayerManager.shared.createLayer(for: variant, name: targetLayerName, type: .adjustment)
-                newLayer.setMask(resultingMask, preferredSize: targetSize)
-                print("[Masks] Created new layer: \(targetLayerName)")
-            } else if let firstID = selectedLayerIDs.first,
-                      let layer = variant.layers.first(where: { $0.id == firstID }) {
-                    layer.setMask(resultingMask, preferredSize: targetSize)
-                    layer.objectWillChange.send()
-                    variant.isModified = true
-                    print("[Masks] Applied combination directly to layer: \(layer.name)")
-            }
-        }
+        guard COMaskCompositionEngine.applyLegacyCombination(to: variant, layerIDs: selectedLayerIDs,
+                                                              operation: operation, createNewLayer: createNewLayer) else { return }
         AdjustmentToolController.shared.notifyMaskUpdated()
     }
 }

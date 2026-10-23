@@ -9,6 +9,7 @@ public class COStandardBrushController: ObservableObject {
     public static let shared = COStandardBrushController()
 
     private weak var strokeVariant: VariantBase?
+    private weak var strokeLayer: LayerBase?
     private var strokeInitialMask: [Float]?
     private var strokeLayerID: String?
     private var lastCanvasPoint: CGPoint?
@@ -26,6 +27,8 @@ public class COStandardBrushController: ObservableObject {
         pressure: Float = 1
     ) {
         guard let variant = AdjustmentToolController.shared.currentVariant else { return }
+        let manager = BrushSettingsManager.shared
+        guard manager.supportsLegacyMaskBrush(in: variant) else { return }
         finishOpenStrokeIfNeeded()
         strokeSnapshot = COVariantHistorySnapshot(variant: variant)
         strokeDatabaseGeneration = variant.hasLoadedPersistedLayers ? DataCoreManager.shared.databaseGeneration : nil
@@ -35,13 +38,13 @@ public class COStandardBrushController: ObservableObject {
         )
         strokeVariant = variant
 
-        let manager = BrushSettingsManager.shared
         manager.activeVariant = variant
         let tool: CursorToolType = mode == .draw ? .drawMask : .eraseMask
         guard let layer = manager.appropriateLayerForCursorTool(tool) else {
             finishOpenStrokeIfNeeded()
             return
         }
+        strokeLayer = layer
         
         beginMaskOverlayIfNeeded()
         applyBrush(
@@ -64,7 +67,7 @@ public class COStandardBrushController: ObservableObject {
         pressure: Float = 1
     ) {
         guard let variant = strokeVariant else { return }
-        guard let layer = variant.activeLayer else { return }
+        guard let layer = strokeLayer, variant.activeLayer === layer else { return }
         applyBrush(
             at: point,
             image: image,
@@ -104,9 +107,13 @@ public class COStandardBrushController: ObservableObject {
 
     private func finishOpenStrokeIfNeeded() {
         guard let strokeVariant else { return }
-        if strokeDidChange {
+        if strokeDidChange, let layer = strokeLayer, layer.nativeMaskAsset == nil,
+           strokeVariant.layers.contains(where: { $0 === layer }) {
             strokeVariant.isModified = true
             if let strokeSnapshot {
+                // Let the transaction reject a changed document generation and
+                // restore the initial stroke snapshot. Skipping commit here
+                // would leave unsaved pixels and a false successful Undo item.
                 MaskEditPersistence.commit(strokeVariant, restoring: strokeSnapshot,
                                            expectedDatabaseGeneration: strokeDatabaseGeneration)
             }
@@ -115,6 +122,7 @@ public class COStandardBrushController: ObservableObject {
         }
         COUndoRedoManager.shared.endGrouping(for: strokeVariant)
         self.strokeVariant = nil
+        strokeLayer = nil
         strokeInitialMask = nil
         strokeLayerID = nil
         lastCanvasPoint = nil
@@ -132,7 +140,12 @@ public class COStandardBrushController: ObservableObject {
         layer: LayerBase,
         variant: VariantBase
     ) {
-        guard canvasSize.width > 0, canvasSize.height > 0 else { return }
+        // TODO(native component editing parity): cached graph pixels are not a
+        // drawing surface. Recheck on every drag, not just initial selection.
+        guard layer.nativeMaskAsset == nil,
+              variant.layers.contains(where: { $0 === layer }),
+              strokeDatabaseGeneration == nil || strokeDatabaseGeneration == DataCoreManager.shared.databaseGeneration,
+              canvasSize.width > 0, canvasSize.height > 0 else { return }
         let manager = BrushSettingsManager.shared
         let settings = (mode == .draw) ? manager.drawBrushSettings : manager.eraseBrushSettings
         

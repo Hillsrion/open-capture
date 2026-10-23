@@ -1,0 +1,236 @@
+import AppCoreShared
+import CoreGraphics
+import ImageCore
+import ImageIO
+import XCTest
+@testable import CaptureOneUI
+
+@MainActor
+final class NativeMaskMutationGuardTests: XCTestCase {
+    private var imageURL: URL!
+
+    override func setUpWithError() throws {
+        imageURL = FileManager.default.temporaryDirectory.appendingPathComponent("NativeMaskGuard-\(UUID().uuidString).png")
+        let bytes = [UInt8](repeating: 128, count: 8 * 8 * 4)
+        let provider = try XCTUnwrap(CGDataProvider(data: Data(bytes) as CFData))
+        let image = try XCTUnwrap(CGImage(width: 8, height: 8, bitsPerComponent: 8, bitsPerPixel: 32,
+                                        bytesPerRow: 32, space: CGColorSpaceCreateDeviceRGB(),
+                                        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                                        provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(imageURL as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+    }
+
+    override func tearDownWithError() throws {
+        AdjustmentToolController.shared.cancelGradientPreview()
+        AdjustmentToolController.shared.bind(to: nil)
+        BrushSettingsManager.shared.activeVariant = nil
+        if let imageURL { try FileManager.default.removeItem(at: imageURL) }
+    }
+
+    func testNativeProducersRefuseBeforeHistorySelectionDirtyFlagOrPreview() throws {
+        for asset in try assets() {
+            let (image, variant, layer) = makeTarget(asset: asset)
+            let drawing = LayerBase(uuid: UUID().uuidString, name: "Other drawing", context: nil)
+            variant.layers.append(drawing)
+            let history = COUndoRedoManager.shared.stack(for: variant)
+            let baseline = history.currentItem?.id
+            let pixels = layer.mask
+            let controller = AdjustmentToolController.shared
+            let manager = BrushSettingsManager.shared
+            manager.activeVariant = variant
+
+            XCTAssertFalse(manager.supportsLegacyMaskBrush(in: variant))
+            for tool in [CursorToolType.drawMask, .eraseMask] {
+                XCTAssertNil(manager.appropriateLayerForCursorTool(tool))
+            }
+            for mode in [COStandardBrushController.BrushMode.draw, .erase] {
+                COStandardBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image,
+                    canvasSize: CGSize(width: 100, height: 100), mode: mode)
+                COStandardBrushController.shared.handleMouseUp(to: variant)
+            }
+            COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 4, y: 4), in: image)
+            COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
+            let linear = LinearGradientMask(start: .zero, end: CGPoint(x: 1, y: 1))
+            let radial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5), radius: CGSize(width: 1, height: 1),
+                                            rotation: 0, feather: 0.5)
+            XCTAssertThrowsError(try GradientMaskEditor.applyLinear(linear, to: variant))
+            XCTAssertThrowsError(try GradientMaskEditor.applyRadial(radial, to: variant))
+            controller.previewLinearGradient(linear)
+            controller.previewRadialGradient(radial)
+            controller.commitLinearGradient(linear)
+            controller.commitRadialGradient(radial)
+            controller.computeLumaRange(start: 0, end: 255, falloffStart: 0, falloffEnd: 255, radius: 0)
+            controller.runSubjectMasking()
+            XCTAssertNil(MaskRefinementSession(variant: variant, layer: layer))
+
+            XCTAssertEqual(history.currentItem?.id, baseline)
+            XCTAssertFalse(history.canUndo)
+            XCTAssertFalse(variant.isModified)
+            XCTAssertEqual(variant.layers.count, 2)
+            XCTAssertTrue(variant.activeLayer === layer)
+            XCTAssertEqual(layer.nativeMaskAsset, asset)
+            XCTAssertEqual(layer.mask, pixels)
+            XCTAssertNil(layer.maskPreviewOwner)
+            XCTAssertFalse(COMagicBrushController.shared.isInteracting)
+            XCTAssertNil(COMagicBrushController.shared.currentSelectionPreview)
+        }
+    }
+
+    func testNativeFallbackIsNotSelectedAndDoesNotCreateAReplacementLayer() throws {
+        for asset in try assets() {
+            let (image, variant, native) = makeTarget(asset: asset)
+            let background = LayerBase(uuid: UUID().uuidString, name: "Background", type: .background, context: nil)
+            let drawing = LayerBase(uuid: UUID().uuidString, name: "Drawing", context: nil)
+            variant.layers = [background, native, drawing]
+            let manager = BrushSettingsManager.shared
+            manager.activeVariant = variant
+            for index in [0, 2] {
+                variant.activeLayerIndex = index
+                COUndoRedoManager.shared.clearHistory(for: variant)
+                let history = COUndoRedoManager.shared.stack(for: variant)
+                let baseline = history.currentItem?.id
+                if index == 0 {
+                    XCTAssertNil(manager.appropriateLayerForCursorTool(.drawMask))
+                    COStandardBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image,
+                        canvasSize: CGSize(width: 100, height: 100), mode: .draw)
+                    COStandardBrushController.shared.handleMouseUp(to: variant)
+                }
+                COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 4, y: 4), in: image)
+                COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: true)
+                XCTAssertEqual(variant.activeLayerIndex, index)
+                XCTAssertEqual(variant.layers.count, 3)
+                XCTAssertEqual(history.currentItem?.id, baseline)
+                XCTAssertFalse(variant.isModified)
+            }
+        }
+    }
+
+    func testNativeOperandsRejectCombineAndFeatureReplacementWithoutPartialEdits() throws {
+        for asset in try assets() {
+            let (_, variant, native) = makeTarget(asset: asset)
+            native.mcLayer = MCAdjLayer(dictionary: [CORetouchFaceDetectionManager.featureRoleKey:
+                CORetouchFaceDetectionManager.FeatureRole.faceSkin.rawValue])
+            let drawing = LayerBase(uuid: UUID().uuidString, name: "Drawing", context: nil)
+            drawing.setMask(Array(repeating: 1, count: 64), width: 8, height: 8)
+            variant.layers.append(drawing)
+            COUndoRedoManager.shared.clearHistory(for: variant)
+            let history = COUndoRedoManager.shared.stack(for: variant)
+            let baseline = history.currentItem?.id
+            for createNew in [false, true] {
+                for operation in [COBooleanMaskOperator.add, .intersect, .subtract] {
+                    XCTAssertFalse(COMaskCompositionEngine.applyLegacyCombination(to: variant,
+                        layerIDs: [native.id, drawing.id], operation: operation, createNewLayer: createNew))
+                }
+            }
+            CORetouchFaceDetectionManager.shared.installFeatureLayers(for: variant, faces: [face])
+            var completionCount: Int?
+            CORetouchFaceDetectionManager.shared.runAIPortraitRetouch(for: variant) { completionCount = $0 }
+            XCTAssertEqual(completionCount, 0)
+            XCTAssertEqual(history.currentItem?.id, baseline)
+            XCTAssertFalse(variant.isModified)
+            XCTAssertEqual(variant.layers.count, 2)
+            XCTAssertEqual(native.nativeMaskAsset, asset)
+            XCTAssertEqual(drawing.mask, Array(repeating: Float(1), count: 64))
+        }
+    }
+
+    func testRefineCallbacksRejectAnAssetAttachedAfterRequestWithIdenticalPixels() throws {
+        for asset in try assets() {
+            for applying in [false, true] {
+                let (_, variant, layer) = makeTarget()
+                layer.setMask(asset.raster.pixels.map { Float($0) / 255 }, width: 8, height: 8)
+                let session = try XCTUnwrap(MaskRefinementSession(variant: variant, layer: layer))
+                let request = try XCTUnwrap(session.request(mode: .feather, amount: 1, applying: applying, luminanceGuide: nil))
+                layer.setNativeMaskAsset(asset, bindingIdentity: false)
+                let history = COUndoRedoManager.shared.stack(for: variant)
+                let baseline = history.currentItem?.id
+                let pixels = layer.mask
+                if applying {
+                    XCTAssertEqual(session.apply(Array(repeating: 0, count: 64), for: request), false)
+                } else {
+                    XCTAssertFalse(session.showPreview(Array(repeating: 0, count: 64), for: request))
+                }
+                XCTAssertEqual(layer.nativeMaskAsset, asset)
+                XCTAssertEqual(layer.mask, pixels)
+                XCTAssertNil(layer.maskPreviewOwner)
+                XCTAssertFalse(variant.isModified)
+                XCTAssertEqual(history.currentItem?.id, baseline)
+            }
+        }
+    }
+
+    func testDrawingProducersRemainAvailable() throws {
+        let (image, variant, layer) = makeTarget()
+        let manager = BrushSettingsManager.shared
+        manager.activeVariant = variant
+        XCTAssertTrue(manager.supportsLegacyMaskBrush(in: variant))
+        XCTAssertTrue(manager.appropriateLayerForCursorTool(.drawMask) === layer)
+        let session = try XCTUnwrap(MaskRefinementSession(variant: variant, layer: layer))
+        let request = try XCTUnwrap(session.request(mode: .feather, amount: 1, applying: false, luminanceGuide: nil))
+        XCTAssertTrue(session.showPreview(Array(repeating: 1, count: 64), for: request))
+        session.cancel()
+        var settings = BrushSettings()
+        settings.size = 20
+        settings.hardness = 100
+        settings.flow = 100
+        settings.opacity = 100
+        let oldSettings = manager.drawBrushSettings
+        defer { manager.drawBrushSettings = oldSettings }
+        manager.drawBrushSettings = settings
+        COStandardBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image,
+            canvasSize: CGSize(width: 100, height: 100), mode: .draw)
+        COStandardBrushController.shared.handleMouseUp(to: variant)
+        XCTAssertGreaterThan(layer.mask?.max() ?? 0, 0)
+        XCTAssertTrue(try GradientMaskEditor.applyLinear(LinearGradientMask(start: .zero, end: CGPoint(x: 1, y: 1)), to: variant))
+        XCTAssertTrue(COMaskCompositionEngine.applyLegacyCombination(to: variant, layerIDs: [layer.id],
+            operation: .add, createNewLayer: true))
+        XCTAssertEqual(variant.layers.count, 2)
+        XCTAssertTrue(variant.layers.allSatisfy { $0.nativeMaskAsset == nil })
+    }
+
+    func testIndependentNewAIFeatureLayersDoNotReplaceOrBlockUnrelatedNativeAsset() throws {
+        let asset = try XCTUnwrap(assets().first)
+        let (_, variant, native) = makeTarget(asset: asset)
+        CORetouchFaceDetectionManager.shared.installFeatureLayers(for: variant, faces: [face])
+        XCTAssertGreaterThan(variant.layers.count, 1)
+        XCTAssertTrue(variant.layers.first === native)
+        XCTAssertEqual(native.nativeMaskAsset, asset)
+        XCTAssertTrue(variant.layers.dropFirst().allSatisfy { $0.nativeMaskAsset == nil && $0.mask != nil })
+    }
+
+    private func makeTarget(asset: NativeMaskAsset? = nil) -> (ImageBase, VariantBase, VariantMagicBrushLayer) {
+        let image = ImageBase(imageUUID: UUID().uuidString, path: imageURL.path, context: nil)
+        let variant = VariantBase(variantUUID: UUID().uuidString, image: image, context: ObjectContext())
+        variant.mcVariant = MCVariant(dictionary: [:])
+        let layer = VariantMagicBrushLayer(uuid: UUID().uuidString, name: "Mask", type: .adjustment, context: nil)
+        if let asset { layer.setNativeMaskAsset(asset) }
+        else { layer.setMask(Array(repeating: 0, count: 64), width: 8, height: 8) }
+        variant.layers = [layer]
+        AdjustmentToolController.shared.bind(to: variant)
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        variant.isModified = false
+        return (image, variant, layer)
+    }
+
+    private func assets() throws -> [NativeMaskAsset] {
+        let lumaID = UUID(), drawingID = UUID(), rootID = UUID()
+        let raster = NativeMaskArchive.Raster(width: 8, height: 8, pixels: Array(repeating: 128, count: 64))
+        let parameters = try NativeLumaRangeParameters(start: 64, end: 192, falloffStart: 0, falloffEnd: 255)
+        var archive = try NativeMaskArchive.cachedLumaMasks([.init(id: lumaID, raster: raster, parameters: parameters)])
+        let luma = try NativeMaskAsset(archive: archive, id: lumaID)
+        archive = try archive.settingDrawingMask(.init(id: drawingID, raster: raster))
+        archive = try archive.composingMask(rootID, components: [
+            .init(sourceID: drawingID, id: UUID()),
+            .init(sourceID: lumaID, id: UUID(), composition: try NativeMaskCompositionParameters(mode: .intersect))
+        ])
+        return [luma, try NativeMaskAsset(archive: archive, id: rootID)]
+    }
+
+    private var face: CORetouchFaceDetectionManager.FaceLandmarks {
+        .init(faceRect: CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8),
+              leftEye: CGPoint(x: 0.3, y: 0.4), rightEye: CGPoint(x: 0.7, y: 0.4),
+              nose: CGPoint(x: 0.5, y: 0.55), mouth: CGPoint(x: 0.5, y: 0.7), blemishes: [])
+    }
+}

@@ -12,6 +12,9 @@ public enum LayerMaskEditor {
         guard variant.isAlive, !variant.isReadOnly, layer.type == .adjustment,
               variant.layers.contains(where: { $0 === layer }), layer.maskLoadingError == nil,
               layer.maskPreviewOwner == nil, layer.mask != nil || layer.maskUUID == nil else { return false }
+        // TODO(original selected-submask commands): loaded native graph coverage
+        // is a render cache, not permission to flatten its editable components.
+        guard layer.nativeMaskAsset == nil else { return false }
         // MOVariant checks hasFillMaskSupport; IC_MaskFill rejects native types
         // 1/3/4 with 202. Never silently flatten a gradient to enable this command.
         if operation == .fill {

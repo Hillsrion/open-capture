@@ -127,6 +127,7 @@ private struct LayerSnapshot {
     let linearGradient: Data?
     let radialGradient: Data?
     let nativeProceduralParameters: Data?
+    let nativeMaskAsset: NativeMaskAsset?
     let modelProperties: [String: Any]?
     let modelLayerKey: String?
     let magicBrushSettings: MagicBrushSettingsSnapshot?
@@ -148,6 +149,7 @@ private struct LayerSnapshot {
         linearGradient = layer.linearGradient.flatMap(encodeHistory)
         radialGradient = layer.radialGradient.flatMap(encodeHistory)
         nativeProceduralParameters = layer.nativeProceduralParameters.flatMap(encodeHistory)
+        nativeMaskAsset = layer.nativeMaskAsset
         modelProperties = layer.mcLayer?.properties
         modelLayerKey = layer.mcLayer?.layerKey
         if let magicLayer = layer as? VariantMagicBrushLayer {
@@ -205,6 +207,9 @@ private struct LayerSnapshot {
         layer.nativeProceduralParameters = nativeProceduralParameters.flatMap {
             try? JSONDecoder().decode(NativeMaskArchive.ProceduralParameters.self, from: $0)
         }
+        // Reattach only AFTER pixels and UUIDs; their setters invalidate native
+        // descriptors. Detached clipboard copies retain the graph but no binding.
+        layer.nativeMaskAsset = nativeMaskAsset
         if let modelProperties {
             layer.mcLayer = MCAdjLayer(dictionary: modelProperties)
             layer.mcLayer?.layerKey = replacementUUID != nil && modelLayerKey != nil
@@ -229,6 +234,7 @@ private struct LayerSnapshot {
             && linearGradient == other.linearGradient
             && radialGradient == other.radialGradient
             && nativeProceduralParameters == other.nativeProceduralParameters
+            && nativeMaskAsset == other.nativeMaskAsset
             && optionalDictionariesEqual(modelProperties, other.modelProperties)
             && modelLayerKey == other.modelLayerKey
             && magicBrushSettings == other.magicBrushSettings

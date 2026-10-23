@@ -917,17 +917,22 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     public func runSubjectMasking() {
         guard let variant = currentVariant, 
               let activeLayer = variant.activeLayer,
+              activeLayer.nativeMaskAsset == nil,
               let image = variant.image else { return }
         
         print("[AI] Requesting Subject Mask for layer: \(activeLayer.name)")
         
-        let targetLayerID = activeLayer.id
-        SubjectMaskingEngine.shared.selectSubjectResult(for: image) { [weak self, weak variant] result in
+        let generation = DataCoreManager.shared.databaseGeneration
+        SubjectMaskingEngine.shared.selectSubjectResult(for: image) { [weak self, weak variant, weak activeLayer] result in
             guard let self,
                   let variant,
                   variant.isAlive,
                   let result,
-                  let targetLayer = variant.layers.first(where: { $0.id == targetLayerID }) else { return }
+                  let targetLayer = activeLayer,
+                  targetLayer.nativeMaskAsset == nil,
+                  variant.layers.contains(where: { $0 === targetLayer }),
+                  variant.image === image,
+                  generation == DataCoreManager.shared.databaseGeneration else { return }
 
             COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Select Subject") {
                 targetLayer.setMask(result.samples, width: result.width, height: result.height)
@@ -1567,6 +1572,9 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     ) {
         guard let variant = currentVariant,
               let layer = variant.activeLayer,
+              // TODO(native component editing parity): attach/edit a Luma child,
+              // never replace a native graph with this legacy luminance buffer.
+              layer.nativeMaskAsset == nil,
               layer.type != .background,
               let luminance = variant.luminanceData,
               !luminance.isEmpty else { return }
@@ -1810,6 +1818,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     }
 
     public func commitLinearGradient(_ gradient: LinearGradientMask) {
+        guard currentVariant?.activeLayer?.nativeMaskAsset == nil else { return }
         cancelGradientPreview()
         defer { currentLinearGradient = nil; currentRadialGradient = nil }
         guard let variant = currentVariant else { return }
@@ -1821,6 +1830,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     }
 
     public func commitRadialGradient(_ gradient: RadialGradientMask) {
+        guard currentVariant?.activeLayer?.nativeMaskAsset == nil else { return }
         cancelGradientPreview()
         defer { currentLinearGradient = nil; currentRadialGradient = nil }
         guard let variant = currentVariant else { return }
@@ -1852,6 +1862,9 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     }
 
     private func previewGradient(_ make: (LayerBase, GradientMaskGeometry.Dimensions) throws -> NativeMaskArchive.ProceduralParameters) {
+        // TODO(native component editing parity): previews must not imply that a
+        // native compound/Luma root can be replaced by the legacy gradient tool.
+        guard currentVariant?.activeLayer?.nativeMaskAsset == nil else { return }
         guard let variant = currentVariant, variant.isAlive, !variant.isReadOnly,
               let layer = variant.activeLayer, layer.type == .adjustment else {
             cancelGradientPreview()
@@ -1876,7 +1889,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
                 DispatchQueue.main.async {
                     guard let self, let variant, let layer, !job.isCancelled,
                           self.gradientPreviewJob === job else { return }
-                    guard target.matches(self.currentVariant) else {
+                    guard layer.nativeMaskAsset == nil, target.matches(self.currentVariant) else {
                         self.cancelGradientPreview()
                         return
                     }

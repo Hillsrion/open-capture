@@ -10,6 +10,7 @@ enum LayerMaskPersistence {
         let id: String
         let raster: NativeMaskArchive.Raster
         let parameters: NativeMaskArchive.ProceduralParameters?
+        var asset: NativeMaskAsset? = nil
     }
     struct Plan {
         let bindings: [Binding]
@@ -19,7 +20,7 @@ enum LayerMaskPersistence {
     static func prepare(variant: VariantBase, locals: [LayerBase], reader: DatabaseReader,
                         databaseURL: URL, documentType: Int?, canonicalizingDrawingLayers: Set<String> = [],
                         rasterizingDrawingLayers: Set<String> = [], cleaningAIMetadataLayers: Set<String> = []) throws -> Plan {
-        guard locals.contains(where: { $0.mask != nil || $0.linearGradient != nil || $0.radialGradient != nil }) else {
+        guard locals.contains(where: { $0.mask != nil || $0.linearGradient != nil || $0.radialGradient != nil || $0.nativeMaskAsset != nil }) else {
             return Plan(bindings: [], file: nil)
         }
         let location = try location(variant: variant, reader: reader, databaseURL: databaseURL, documentType: documentType)
@@ -28,13 +29,53 @@ enum LayerMaskPersistence {
         var bindings: [Binding] = []
         var changed = false
         for layer in locals {
-            guard layer.mask != nil || layer.linearGradient != nil || layer.radialGradient != nil else { continue }
+            guard layer.mask != nil || layer.linearGradient != nil || layer.radialGradient != nil || layer.nativeMaskAsset != nil else { continue }
             guard layer.type == .adjustment else {
                 // TODO(native parity): composite/face/clone/heal and differing
                 // resolutions require separate native semantics, not flattening.
                 throw failure("Only adjustment-layer masks have a proven native save format.")
             }
             let size = try GradientMaskGeometry.dimensions(layer: layer, image: variant.image)
+            if let asset = layer.nativeMaskAsset {
+                guard layer.nativeProceduralParameters == nil, layer.linearGradient == nil, layer.radialGradient == nil,
+                      size.width == asset.raster.width, size.height == asset.raster.height,
+                      layer.mask == asset.raster.pixels.map({ Float($0) / 255 }) else {
+                    throw failure("Native mask coverage and graph must describe the same source grid.")
+                }
+                // TODO(original selected-submask commands): Fill/Invert/Refine/
+                // Rasterize must target the correct native component, not erase
+                // the editable graph just because Gray8 coverage is available.
+                guard !canonicalizingDrawingLayers.contains(layer.id), !rasterizingDrawingLayers.contains(layer.id),
+                      !cleaningAIMetadataLayers.contains(layer.id) else {
+                    throw failure("This operation needs a native compound/Luma component target.")
+                }
+                if let current = archive, layer.maskUUID.flatMap(UUID.init(uuidString:)) == asset.id,
+                   current.masks.contains(where: { $0.id == asset.id }),
+                   try (current.compositeMask(for: asset.id) != nil || current.lumaRangeParameters(for: asset.id) != nil),
+                   try NativeMaskAsset(archive: current, id: asset.id) == asset {
+                    // Opacity/visibility/settings saves and Undo/Redo reuse an
+                    // existing immutable root, even if other pack roots changed.
+                    bindings.append(Binding(layer: layer, id: asset.id.uuidString, raster: asset.raster,
+                                            parameters: nil, asset: asset))
+                    continue
+                }
+                let installed: NativeMaskAsset
+                if let current = archive {
+                    let imported = try current.importingMask(from: asset.archive, id: asset.id)
+                    guard let id = imported.idMap[asset.id] else { throw failure("Native root cloning did not return a binding.") }
+                    archive = imported.archive
+                    installed = try NativeMaskAsset(archive: imported.archive, id: id)
+                } else {
+                    let cloned = try asset.archive.cloningMaskIDs()
+                    guard let id = cloned.idMap[asset.id] else { throw failure("Native root cloning did not return a binding.") }
+                    archive = cloned.archive
+                    installed = try NativeMaskAsset(archive: cloned.archive, id: id)
+                }
+                bindings.append(Binding(layer: layer, id: installed.id.uuidString, raster: installed.raster,
+                                        parameters: nil, asset: installed))
+                changed = true
+                continue
+            }
             let parameters = try GradientMaskGeometry.parameters(for: layer, dimensions: size)
             // Gray8 storage is proven. TODO(native brush parity): compare the
             // reconstructed Float kernel's coverage/rounding with native stamps;
@@ -57,6 +98,12 @@ enum LayerMaskPersistence {
             var metadataOnlySource: UUID?
             if let id = layer.maskUUID.flatMap(UUID.init(uuidString:)), let archive,
                archive.masks.contains(where: { $0.id == id }) {
+                // A legacy pixel-only producer cannot implicitly convert a
+                // compound/Luma into drawing. An explicit native command must
+                // prepare that transition and preserve the old graph for Undo.
+                if try archive.compositeMask(for: id) != nil || archive.lumaRangeParameters(for: id) != nil {
+                    throw failure("Editing this native mask requires a component-aware graph operation.")
+                }
                 // Unsupported/corrupt roots are errors, not permission to flatten them.
                 let oldParameters = try archive.proceduralParameters(for: id)
                 let old = try archive.raster(for: id)

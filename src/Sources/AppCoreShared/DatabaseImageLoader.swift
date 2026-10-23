@@ -55,9 +55,13 @@ public enum DatabaseImageLoader {
                 }
                 do {
                     let archive = try maskArchive!.get()
-                    let raster = try archive.raster(for: id)
-                    layer.setMask(raster.pixels.map { Float($0) / 255 }, width: raster.width, height: raster.height)
-                    try GradientMaskGeometry.hydrate(layer, parameters: archive.proceduralParameters(for: id))
+                    if try archive.compositeMask(for: id) != nil || archive.lumaRangeParameters(for: id) != nil {
+                        layer.setNativeMaskAsset(try NativeMaskAsset(archive: archive, id: id))
+                    } else {
+                        let raster = try archive.raster(for: id)
+                        layer.setMask(raster.pixels.map { Float($0) / 255 }, width: raster.width, height: raster.height)
+                        try GradientMaskGeometry.hydrate(layer, parameters: archive.proceduralParameters(for: id))
+                    }
                 } catch {
                     // Preserve SQL controls/visibility/UUID and keep the Browser usable.
                     // RawImageEngine skips missing masks; never substitute a filled mask.
@@ -116,7 +120,7 @@ public enum DatabaseImageLoader {
                     layer.mcLayer?.layerKey = String(rowID)
                     hydrateMask(layer)
                     // TODO(original parity): decode clone/heal spot payloads,
-                    // parametric/composite/face masks and persist those native formats.
+                    // face masks and cross-resolution/selected-submask editing.
                     // LayerInspector exposes maskLoadingError for missing/unsupported assets
                     // rather than silently hiding incomplete effects.
                     return layer

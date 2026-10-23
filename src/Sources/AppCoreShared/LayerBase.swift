@@ -26,6 +26,9 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
     public var maskUUID: String? {
         didSet {
             maskPreview = nil
+            if let nativeMaskAsset, maskUUID.flatMap(UUID.init(uuidString:)) != nativeMaskAsset.id {
+                self.nativeMaskAsset = nil
+            }
             if maskUUID == nil { maskLoadingError = nil }
         }
     }
@@ -41,6 +44,7 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
             // A pixel edit explicitly rasterizes the mask. Loading/publishing a
             // procedural root reattaches its parameters AFTER assigning pixels.
             nativeProceduralParameters = nil
+            nativeMaskAsset = nil
             linearGradient = nil
             radialGradient = nil
             if mask != nil { maskLoadingError = nil }
@@ -167,6 +171,16 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
     /// Raw native parameters retain Float bit patterns, arbitrary radial flags and
     /// axis vectors that a normalized UI ellipse cannot round-trip losslessly.
     public internal(set) var nativeProceduralParameters: NativeMaskArchive.ProceduralParameters?
+    /// Immutable compound/Luma graph. `mask` is only its derived Gray8 coverage;
+    /// history and persistence must retain this descriptor, not flatten it.
+    public internal(set) var nativeMaskAsset: NativeMaskAsset?
+
+    public func setNativeMaskAsset(_ asset: NativeMaskAsset, bindingIdentity: Bool = true) {
+        setMask(asset.raster.pixels.map { Float($0) / 255 }, width: asset.raster.width, height: asset.raster.height)
+        nativeMaskAsset = asset
+        if bindingIdentity { maskUUID = asset.id.uuidString }
+        maskLoadingError = nil
+    }
     
     public var isMagicBrush: Bool {
         return self is VariantMagicBrushLayer

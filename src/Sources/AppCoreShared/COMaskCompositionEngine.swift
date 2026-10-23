@@ -9,6 +9,41 @@ public enum COBooleanMaskOperator: Int {
 
 public class COMaskCompositionEngine {
 
+    public static func supportsLegacyCombination(_ layers: [LayerBase]) -> Bool {
+        // TODO(native component editing parity): a graph operand cannot be
+        // flattened even when the destination would be a new drawing layer.
+        !layers.isEmpty && layers.allSatisfy { $0.nativeMaskAsset == nil }
+    }
+
+    /// Layer-aware entry point; the pixel-only helpers cannot validate ownership.
+    @discardableResult
+    public static func applyLegacyCombination(
+        to variant: VariantBase, layerIDs: Set<String>, operation: COBooleanMaskOperator, createNewLayer: Bool
+    ) -> Bool {
+        let layers = variant.layers.filter { layerIDs.contains($0.id) }
+        guard layers.count == layerIDs.count, supportsLegacyCombination(layers) else { return false }
+        let targetSize = layers.first?.resolvedMaskSize(imageSize: variant.image?.size)
+        var resultingMask = layers.first?.mask
+        for layer in layers.dropFirst() {
+            guard let operand = resample(mask: layer.mask,
+                                         from: layer.resolvedMaskSize(imageSize: variant.image?.size),
+                                         to: targetSize) else { continue }
+            resultingMask = combine(mask1: resultingMask, mask2: operand, operation: operation)
+        }
+
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Combine Masks") {
+            if createNewLayer {
+                let layer = COLayerManager.shared.createLayer(for: variant, name: "Combined Mask", type: .adjustment)
+                layer.setMask(resultingMask, preferredSize: targetSize)
+            } else if let firstID = layerIDs.first, let layer = layers.first(where: { $0.id == firstID }) {
+                layer.setMask(resultingMask, preferredSize: targetSize)
+                layer.objectWillChange.send()
+                variant.isModified = true
+            }
+        }
+        return true
+    }
+
     /// Resamples a raster mask while preserving soft edges. The original performs
     /// this through `ICMaskHandle`; this CPU path keeps mixed-resolution masks valid.
     public static func resample(

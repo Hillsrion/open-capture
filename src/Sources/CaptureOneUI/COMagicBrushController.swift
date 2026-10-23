@@ -1,5 +1,6 @@
 import Foundation
 import AppCoreShared
+import DataCore
 import ImageCore
 import Combine
 
@@ -15,6 +16,10 @@ public class COMagicBrushController: ObservableObject {
     private var selectionService = COSmartSelectionService.shared
     private var cancellables = Set<AnyCancellable>()
     private weak var interactionVariant: VariantBase?
+    private weak var interactionLayer: VariantMagicBrushLayer?
+    private weak var interactionImage: ImageBase?
+    private var interactionDatabaseGeneration: UUID?
+    private var selectionRequestID: UUID?
     
     private init() {
         // Observer for tolerance changes during interaction
@@ -30,10 +35,14 @@ public class COMagicBrushController: ObservableObject {
     /// Handle the initial mouse click.
     public func handleMouseDown(at point: CGPoint, in image: ImageBase) {
         guard let variant = AdjustmentToolController.shared.currentVariant else { return }
+        guard legacyTargetIsAvailable(in: variant) else { return }
         finishInteractionHistoryIfNeeded()
         COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Magic Brush")
         interactionVariant = variant
         ensureMagicBrushLayer()
+        interactionLayer = variant.activeLayer as? VariantMagicBrushLayer
+        interactionImage = image
+        interactionDatabaseGeneration = DataCoreManager.shared.databaseGeneration
         beginMaskOverlayIfNeeded()
         self.isInteracting = true
         self.updateSelection(at: point, in: image)
@@ -41,7 +50,7 @@ public class COMagicBrushController: ObservableObject {
     
     /// Handle mouse drag for real-time tolerance adjustment or position update.
     public func handleMouseDrag(at point: CGPoint, in image: ImageBase) {
-        guard isInteracting else { return }
+        guard isInteracting, hasValidInteraction else { return }
         // Logic: horizontal drag often adjusts tolerance in Capture One
         self.updateSelection(at: point, in: image)
     }
@@ -59,7 +68,7 @@ public class COMagicBrushController: ObservableObject {
             endMaskOverlayIfNeeded()
             finishInteractionHistoryIfNeeded()
         }
-        guard let preview = currentSelectionPreview else { return }
+        guard hasValidInteraction, let preview = currentSelectionPreview else { return }
         
         print("[MagicBrush] Finalizing mask for variant: \(targetVariant.variantUUID)")
         
@@ -88,6 +97,9 @@ public class COMagicBrushController: ObservableObject {
     }
     
     private func updateSelection(at point: CGPoint, in image: ImageBase) {
+        guard hasValidInteraction, interactionImage === image else { return }
+        let requestID = UUID()
+        selectionRequestID = requestID
         let tolerance = Float(settings.tolerance / 100.0)
         let mask = selectionService.selectRegion(at: point, 
                                                 tolerance: tolerance, 
@@ -95,6 +107,8 @@ public class COMagicBrushController: ObservableObject {
                                                 settings: settings)
         
         DispatchQueue.main.async {
+            guard self.isInteracting, self.hasValidInteraction,
+                  self.selectionRequestID == requestID else { return }
             self.currentSelectionPreview = mask
         }
     }
@@ -106,6 +120,7 @@ public class COMagicBrushController: ObservableObject {
     
     private func ensureMagicBrushLayer() {
         guard let variant = AdjustmentToolController.shared.currentVariant else { return }
+        guard legacyTargetIsAvailable(in: variant) else { return }
         if variant.activeLayer is VariantMagicBrushLayer { return }
         if let index = variant.layers.firstIndex(where: { $0 is VariantMagicBrushLayer }) {
             variant.activeLayerIndex = index
@@ -138,5 +153,25 @@ public class COMagicBrushController: ObservableObject {
         guard let interactionVariant else { return }
         COUndoRedoManager.shared.endGrouping(for: interactionVariant)
         self.interactionVariant = nil
+        interactionLayer = nil
+        interactionImage = nil
+        interactionDatabaseGeneration = nil
+        selectionRequestID = nil
+    }
+
+    private func legacyTargetIsAvailable(in variant: VariantBase) -> Bool {
+        // TODO(native component editing parity): do not bypass a native target
+        // by switching to another Magic Brush layer or creating a replacement.
+        guard variant.activeLayer?.nativeMaskAsset == nil else { return false }
+        if variant.activeLayer is VariantMagicBrushLayer { return true }
+        return variant.layers.first(where: { $0 is VariantMagicBrushLayer })?.nativeMaskAsset == nil
+    }
+
+    private var hasValidInteraction: Bool {
+        guard let variant = interactionVariant, let layer = interactionLayer else { return false }
+        return variant.isAlive && AdjustmentToolController.shared.currentVariant === variant
+            && variant.activeLayer === layer && variant.layers.contains(where: { $0 === layer })
+            && layer.nativeMaskAsset == nil && variant.image === interactionImage
+            && interactionDatabaseGeneration == DataCoreManager.shared.databaseGeneration
     }
 }

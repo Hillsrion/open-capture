@@ -1,0 +1,339 @@
+import DataCore
+import Foundation
+import ImageCore
+import XCTest
+@testable import AppCoreShared
+
+final class NativeMaskAssetPersistenceTests: XCTestCase {
+    private var directory: URL!
+    private var databaseURL: URL!
+    private var variant: VariantBase!
+    private var layer: LayerBase!
+    private var maskURL: URL { directory.appendingPathComponent("CaptureOne/Settings1674/frame.nef.comask") }
+    private let a = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
+    private let b = UUID(uuidString: "22222222-2222-4222-8222-222222222222")!
+    private let root = UUID(uuidString: "33333333-3333-4333-8333-333333333333")!
+    private let c = UUID(uuidString: "44444444-4444-4444-8444-444444444444")!
+    private let d = UUID(uuidString: "55555555-5555-4555-8555-555555555555")!
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("NativeAssetDocument-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        databaseURL = directory.appendingPathComponent("Session.cosessiondb")
+        let image = directory.appendingPathComponent("frame.nef")
+        try Data([0]).write(to: image)
+        try DataCoreManager.shared.createDatabase(at: databaseURL, for: 0)
+        let writer = DataCoreManager.shared.writer()
+        let imageID = try writer.registerImportedImage(uuid: "image", path: image.path, fileName: image.lastPathComponent, copyIntoCatalog: false)
+        try writer.createVariant(uuid: "variant", imagePK: imageID)
+        variant = try XCTUnwrap(try images().first?.primaryVariant)
+        layer = LayerBase(uuid: "native", name: "Native graph", context: nil)
+        variant.layers.append(layer)
+        variant.activeLayerIndex = 1
+        COUndoRedoManager.shared.clearHistory(for: variant)
+    }
+
+    override func tearDownWithError() throws {
+        if let variant { COUndoRedoManager.shared.clearHistory(for: variant) }
+        DataCoreManager.shared.closeDatabase()
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    func testCompoundAndCachedLumaPublishFreshBindingsAndReopenEditableDescriptors() throws {
+        for compound in [false, true] {
+            layer.setNativeMaskAsset(try asset(compound: compound))
+            let original = try XCTUnwrap(layer.nativeMaskAsset)
+            XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+            let installed = try XCTUnwrap(layer.nativeMaskAsset)
+            XCTAssertNotEqual(installed.id, original.id)
+            XCTAssertEqual(installed.kind, original.kind)
+            XCTAssertEqual(installed.raster, original.raster)
+            let reopened = try savedLayer()
+            XCTAssertNil(reopened.maskLoadingError)
+            XCTAssertEqual(reopened.nativeMaskAsset, installed)
+            XCTAssertEqual(reopened.maskUUID, installed.id.uuidString)
+            XCTAssertEqual(reopened.mask, layer.mask)
+            XCTAssertEqual(VariantProcessSettingsBuilder.makeSettings(for: variant).localAdjustments[0].maskData, layer.mask)
+            let pack = try NativeMaskArchive(data: Data(contentsOf: maskURL))
+            if compound {
+                let graph = try XCTUnwrap(pack.compositeMask(for: installed.id))
+                XCTAssertEqual(graph.components.count, 2)
+                XCTAssertEqual(graph.components[1].composition.mode, .intersect)
+                let luma = try XCTUnwrap(graph.components[0].archive.cachedLumaMask(for: graph.components[0].id))
+                XCTAssertEqual(luma.parameters.data.suffix(3), Data([0x12, 0x34, 0x56]))
+                XCTAssertEqual(luma.nameData, Data([0, 255, 17]))
+                try verifyOriginal(pack: maskURL, root: installed.id, expected: installed.raster)
+            } else {
+                XCTAssertNotNil(try pack.cachedLumaMask(for: installed.id))
+            }
+        }
+    }
+
+    func testRootChildAliasAndNoOpSettingsSavesPreserveNativePackBytes() throws {
+        layer.setNativeMaskAsset(try asset(compound: true, alias: true))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let installed = try XCTUnwrap(layer.nativeMaskAsset)
+        let graph = try XCTUnwrap(installed.archive.compositeMask(for: installed.id))
+        XCTAssertEqual(graph.components[0].id, installed.id)
+        let bytes = try Data(contentsOf: maskURL)
+        let before = try FileManager.default.attributesOfItem(atPath: maskURL.path)[.modificationDate] as? Date
+        layer.opacity = 0.375
+        layer.isVisible = false
+        layer.name = "Renamed native graph"
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: maskURL.path)[.modificationDate] as? Date, before)
+        XCTAssertEqual(layer.nativeMaskAsset, installed)
+        let reopened = try savedLayer()
+        XCTAssertEqual(reopened.nativeMaskAsset, installed)
+        XCTAssertEqual(reopened.opacity, 0.375)
+        XCTAssertFalse(reopened.isVisible)
+        XCTAssertEqual(reopened.name, layer.name)
+    }
+
+    func testNativeGraphUsingPriorDrawingUUIDCreatesNewVersionRatherThanRejectingTypeTransition() throws {
+        let graph = try asset(compound: true)
+        layer.setMask(graph.raster.pixels.map { Float($0) / 255 }, width: graph.raster.width, height: graph.raster.height)
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let drawingID = try XCTUnwrap(layer.maskUUID.flatMap(UUID.init(uuidString:)))
+        let oldPixels = try XCTUnwrap(layer.mask)
+        var data = graph.data
+        data.replaceSubrange(try XCTUnwrap(data.range(of: Data(graph.id.uuidString.utf8))), with: Data(drawingID.uuidString.utf8))
+        let changed = try NativeMaskAsset(archive: NativeMaskArchive(data: data), id: drawingID)
+        layer.setNativeMaskAsset(changed)
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        XCTAssertNotEqual(layer.maskUUID, drawingID.uuidString)
+        let pack = try NativeMaskArchive(data: Data(contentsOf: maskURL))
+        XCTAssertEqual(try pack.raster(for: drawingID).pixels, oldPixels.map { UInt8(($0 * 255).rounded()) })
+        XCTAssertNotNil(try pack.compositeMask(for: XCTUnwrap(layer.maskUUID.flatMap(UUID.init(uuidString:)))))
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, layer.nativeMaskAsset)
+    }
+
+    func testDetachedSnapshotCopyKeepsSourceAndUsesDistinctRootAndChildBindings() throws {
+        layer.setNativeMaskAsset(try asset(compound: true, alias: true))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        let copy = try XCTUnwrap(COVariantHistorySnapshot(variant: variant)
+            .makeLayerCopies(context: nil, regeneratingIdentifiers: true).last)
+        XCTAssertEqual(copy.nativeMaskAsset, original)
+        XCTAssertNil(copy.maskUUID)
+        XCTAssertNil(copy.databaseRowID)
+        variant.layers.append(copy)
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let copied = try XCTUnwrap(copy.nativeMaskAsset)
+        XCTAssertNotEqual(copied.id, original.id)
+        XCTAssertEqual(copied.raster, original.raster)
+        XCTAssertEqual(layer.nativeMaskAsset, original)
+        let first = try XCTUnwrap(original.archive.compositeMask(for: original.id))
+        let second = try XCTUnwrap(copied.archive.compositeMask(for: copied.id))
+        XCTAssertTrue(Set(first.components.map(\.id)).isDisjoint(with: second.components.map(\.id)))
+        XCTAssertEqual(first.components.map(\.composition), second.components.map(\.composition))
+        let reopened = try XCTUnwrap(try images().first?.primaryVariant)
+        XCTAssertEqual(reopened.layers.count, 3)
+        XCTAssertEqual(reopened.layers[1].nativeMaskAsset, original)
+        XCTAssertEqual(reopened.layers[2].nativeMaskAsset, copied)
+    }
+
+    func testNativeSnapshotTransferIntoDifferentImagePackPreservesBothDocumentsAndOldTargetDrawing() throws {
+        layer.setNativeMaskAsset(try asset(compound: true, alias: true))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        let sourceBytes = try Data(contentsOf: maskURL)
+        let copy = try XCTUnwrap(COVariantHistorySnapshot(variant: variant)
+            .makeLayerCopies(context: nil, regeneratingIdentifiers: true).last)
+        let image = directory.appendingPathComponent("other.nef")
+        try Data([1]).write(to: image)
+        let writer = DataCoreManager.shared.writer()
+        let imageID = try writer.registerImportedImage(uuid: "other-image", path: image.path, fileName: image.lastPathComponent, copyIntoCatalog: false)
+        try writer.createVariant(uuid: "other-variant", imagePK: imageID)
+        let target = try XCTUnwrap(try images().flatMap(\.variants).first { $0.variantUUID == "other-variant" })
+        let drawing = LayerBase(uuid: "target-drawing", name: "Target drawing", context: nil)
+        let samples = original.raster.pixels.map { Float(255 - $0) / 255 }
+        drawing.setMask(samples, width: original.raster.width, height: original.raster.height)
+        target.layers.append(drawing)
+        XCTAssertTrue(try LayerStackPersistence.synchronize(target))
+        let oldDrawingID = try XCTUnwrap(drawing.maskUUID.flatMap(UUID.init(uuidString:)))
+        target.layers.append(copy)
+        XCTAssertTrue(try LayerStackPersistence.synchronize(target))
+        let copied = try XCTUnwrap(copy.nativeMaskAsset)
+        XCTAssertNotEqual(copied.id, original.id)
+        XCTAssertEqual(copied.raster, original.raster)
+        let destinationURL = directory.appendingPathComponent("CaptureOne/Settings1674/other.nef.comask")
+        let destination = try NativeMaskArchive(data: Data(contentsOf: destinationURL))
+        XCTAssertEqual(try destination.raster(for: oldDrawingID).pixels, samples.map { UInt8(($0 * 255).rounded()) })
+        XCTAssertEqual(try NativeMaskAsset(archive: destination, id: copied.id), copied)
+        XCTAssertEqual(try Data(contentsOf: maskURL), sourceBytes)
+        XCTAssertEqual(layer.nativeMaskAsset, original)
+        let reopened = try XCTUnwrap(try images().flatMap(\.variants).first { $0.variantUUID == "other-variant" })
+        XCTAssertEqual(reopened.layers.last?.nativeMaskAsset, copied)
+        try verifyOriginal(pack: destinationURL, root: copied.id, expected: copied.raster)
+    }
+
+    func testOtherDrawingSaveRetainsNativeGraphAndOriginalCompressedCache() throws {
+        layer.setNativeMaskAsset(try asset(compound: true))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        let drawing = LayerBase(uuid: "drawing", name: "Separate drawing", context: nil)
+        drawing.setMask(Array(repeating: Float(0.5), count: original.raster.width * original.raster.height),
+                        width: original.raster.width, height: original.raster.height)
+        variant.layers.append(drawing)
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        XCTAssertEqual(layer.nativeMaskAsset, original)
+        let pack = try NativeMaskArchive(data: Data(contentsOf: maskURL))
+        XCTAssertEqual(try NativeMaskAsset(archive: pack, id: original.id), original)
+        XCTAssertNotNil(drawing.maskUUID)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+    }
+
+    func testSamePixelsDifferentLumaParametersRemainDistinctHistoryAndDurableUndoRedo() throws {
+        layer.setNativeMaskAsset(try asset(compound: true, radius: 3))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let old = try XCTUnwrap(layer.nativeMaskAsset)
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        let changed = try asset(compound: true, radius: 12)
+        XCTAssertEqual(old.raster, changed.raster)
+        history.performGrouped(for: variant, actionName: "Luma Range Mask") {
+            layer.setNativeMaskAsset(changed)
+            XCTAssertTrue(try! LayerStackPersistence.synchronize(variant))
+        }
+        let updated = try XCTUnwrap(layer.nativeMaskAsset)
+        XCTAssertNotEqual(updated.id, old.id)
+        let bytes = try Data(contentsOf: maskURL)
+        history.undo(for: variant)
+        XCTAssertEqual(variant.layers.last?.nativeMaskAsset, old)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, old)
+        history.redo(for: variant)
+        XCTAssertEqual(variant.layers.last?.nativeMaskAsset, updated)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, updated)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+    }
+
+    func testSQLFailureRollsBackWholeNativeDescriptorAndAssetWithoutStagingResidue() throws {
+        layer.setNativeMaskAsset(try asset(compound: true))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let old = try XCTUnwrap(layer.nativeMaskAsset)
+        let bytes = try Data(contentsOf: maskURL)
+        let previous = COVariantHistorySnapshot(variant: variant)
+        try DataCoreManager.shared.execute(query: "CREATE TRIGGER rejectNative BEFORE UPDATE ON ZVARIANTLAYER BEGIN SELECT RAISE(ABORT,'reject native'); END;")
+        layer.setNativeMaskAsset(try asset(compound: false, radius: 17))
+        XCTAssertFalse(MaskEditPersistence.commit(variant, restoring: previous))
+        XCTAssertEqual(variant.layers.last?.nativeMaskAsset, old)
+        XCTAssertEqual(variant.layers.last?.maskUUID, old.id.uuidString)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, old)
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: maskURL.deletingLastPathComponent().path).contains { $0.hasSuffix(".stage") })
+    }
+
+    func testLegacyPixelMutationCannotSilentlyFlattenAnAttachedNativeGraph() throws {
+        layer.setNativeMaskAsset(try asset(compound: true))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let old = try XCTUnwrap(layer.nativeMaskAsset)
+        let bytes = try Data(contentsOf: maskURL)
+        let previous = COVariantHistorySnapshot(variant: variant)
+        var samples = try XCTUnwrap(layer.mask)
+        samples[0] = 1 - samples[0]
+        layer.setMask(samples, width: old.raster.width, height: old.raster.height)
+        XCTAssertNil(layer.nativeMaskAsset)
+        XCTAssertFalse(MaskEditPersistence.commit(variant, restoring: previous))
+        XCTAssertEqual(variant.layers.last?.nativeMaskAsset, old)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+    }
+
+    func testCrossResolutionNativeTransferFailsWithoutChangingSavedRoot() throws {
+        layer.setNativeMaskAsset(try asset(compound: true))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let old = try XCTUnwrap(layer.nativeMaskAsset)
+        let bytes = try Data(contentsOf: maskURL)
+        let previous = COVariantHistorySnapshot(variant: variant)
+        layer.setNativeMaskAsset(try asset(compound: true, width: 3, height: 2))
+        XCTAssertFalse(MaskEditPersistence.commit(variant, restoring: previous))
+        XCTAssertEqual(variant.layers.last?.nativeMaskAsset, old)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, old)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+    }
+
+    func testPreviewAndSnapshotCopiesKeepCommittedGraphAndIgnoreUnrelatedPackHistory() throws {
+        let original = try asset(compound: true)
+        layer.setNativeMaskAsset(original)
+        let snapshot = COVariantHistorySnapshot(variant: variant)
+        let owner = UUID()
+        XCTAssertTrue(layer.setMaskPreview(Array(repeating: 0, count: original.raster.pixels.count),
+                                          width: original.raster.width, height: original.raster.height, owner: owner))
+        XCTAssertEqual(layer.nativeMaskAsset, original)
+        XCTAssertEqual(VariantProcessSettingsBuilder.makeSettings(for: variant).localAdjustments[0].maskData, layer.mask)
+        let restored = try XCTUnwrap(snapshot.makeLayerCopies(context: nil).last)
+        XCTAssertNil(restored.maskPreviewOwner)
+        XCTAssertEqual(restored.nativeMaskAsset, original)
+        for operation in LayerMaskEditor.Operation.allCases {
+            XCTAssertFalse(LayerMaskEditor.supports(operation, layer: layer, variant: variant))
+        }
+    }
+
+    func testDetachedHistoryDistinguishesParameterOnlyChangeWithSameUUIDAndPixels() throws {
+        variant.hasLoadedPersistedLayers = false
+        let old = try asset(compound: true, radius: 3)
+        let changed = try asset(compound: true, radius: 17)
+        XCTAssertEqual(old.id, changed.id)
+        XCTAssertEqual(old.raster, changed.raster)
+        XCTAssertNotEqual(old, changed)
+        layer.setNativeMaskAsset(old)
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        history.performGrouped(for: variant, actionName: "Luma parameters") { layer.setNativeMaskAsset(changed) }
+        history.undo(for: variant)
+        XCTAssertEqual(variant.layers.last?.nativeMaskAsset, old)
+        history.redo(for: variant)
+        XCTAssertEqual(variant.layers.last?.nativeMaskAsset, changed)
+    }
+
+    private func asset(compound: Bool, alias: Bool = false, radius: Float = 3, width: Int = 65, height: Int = 70) throws -> NativeMaskAsset {
+        var parameters = try NativeLumaRangeParameters(start: 64, end: 192, falloffStart: 0, falloffEnd: 255,
+                                                       radius: radius, sensitivity: 50).data
+        parameters.replaceSubrange(25..<28, with: [0x12, 0x34, 0x56])
+        let raster = NativeMaskArchive.Raster(width: width, height: height,
+            pixels: (0..<(width * height)).map { UInt8(truncatingIfNeeded: $0 * 37 + ($0 / width) * 19) })
+        var archive = try NativeMaskArchive.cachedLumaMasks([.init(id: a, raster: raster,
+            parameters: NativeLumaRangeParameters(data: parameters), nameData: Data([0, 255, 17]))])
+        if !compound { return try NativeMaskAsset(archive: archive, id: a) }
+        archive = try archive.settingDrawingMask(.init(id: b, raster: .init(width: width, height: height,
+            pixels: raster.pixels.reversed().map { $0 }), nameData: Data("drawing".utf8)))
+        archive = try archive.composingMask(root, components: [
+            .init(sourceID: a, id: c), .init(sourceID: b, id: d, composition: NativeMaskCompositionParameters(mode: .intersect))
+        ], nameData: Data("{\"SelectedSubmaskIndex\":0}".utf8))
+        if alias {
+            var bytes = archive.serialized()
+            bytes.replaceSubrange(try XCTUnwrap(bytes.range(of: Data(root.uuidString.utf8))), with: Data(c.uuidString.utf8))
+            archive = try NativeMaskArchive(data: bytes)
+        }
+        return try NativeMaskAsset(archive: archive, id: alias ? c : root)
+    }
+
+    private func images() throws -> [ImageBase] {
+        try DatabaseImageLoader.loadImages(reader: DataCoreManager.shared.reader(), databaseURL: databaseURL, context: nil)
+    }
+
+    private func savedLayer() throws -> LayerBase {
+        try XCTUnwrap(try images().first?.primaryVariant?.layers.first { $0.type != .background })
+    }
+
+    private func verifyOriginal(pack: URL, root: UUID, expected: NativeMaskArchive.Raster) throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let executable = environment["CAPTURE_NATIVE_COMPOSITE_REFERENCE"] else { return }
+        let library = try XCTUnwrap(environment["CAPTURE_NATIVE_IMAGECORE"])
+        let output = directory.appendingPathComponent("original-\(UUID()).comask")
+        let gray = output.appendingPathExtension("gray8")
+        let bytes = try Data(contentsOf: pack)
+        let process = Process(), errors = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = [library, "load", pack.path, output.path, gray.path, root.uuidString]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = errors
+        try process.run()
+        let diagnostics = errors.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, String(decoding: diagnostics, as: UTF8.self))
+        XCTAssertEqual(Array(try Data(contentsOf: gray)), expected.pixels)
+        XCTAssertEqual(try Data(contentsOf: pack), bytes)
+    }
+}

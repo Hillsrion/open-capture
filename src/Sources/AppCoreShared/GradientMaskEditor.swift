@@ -32,6 +32,13 @@ public enum GradientMaskEditor {
                 NSLocalizedDescriptionKey: "Select an editable adjustment layer before drawing a gradient."
             ])
         }
+        // TODO(native component editing parity): edit a selected graph component,
+        // never replace a compound or cached Luma asset with a legacy gradient.
+        guard layer.nativeMaskAsset == nil else {
+            throw NSError(domain: "NativeGradientMask", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Native compound and Luma masks require component editing."
+            ])
+        }
         return layer
     }
 
