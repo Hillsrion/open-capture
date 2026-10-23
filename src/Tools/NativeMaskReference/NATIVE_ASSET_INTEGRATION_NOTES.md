@@ -82,6 +82,18 @@ The reviewed focused Debug run passes 173 tests without skips/failures, with all
 eleven original-reference tools configured:
 `/private/tmp/capture-native-asset-reviewed-focused.log`.
 
+The complete Debug suite on 2026-10-23 passes **1,090 tests**, zero failures,
+with only the explicitly external genuine RAW sample skipped; 398.138 seconds.
+All eleven original-reference tools are enabled. Log:
+`/private/tmp/capture-native-asset-full-debug.log`.
+
+The optimized Release mask/guide/persistence/history suite passes **476 tests**,
+zero failures, with the same external RAW skip; 174.868 seconds. All eleven
+reference tools remain enabled. Log:
+`/private/tmp/capture-native-asset-focused-release.log`.
+Neither run substitutes a private user photograph for the opt-in RAW fixture;
+the generated synthetic RAW tests execute normally.
+
 The new storage tests include genuine native Delta/partial-block fixtures,
 first-use relative-map references across constants, exact compressed-byte
 deduplication, off-canvas bytes, root aliases, concurrent/repeated imports,
