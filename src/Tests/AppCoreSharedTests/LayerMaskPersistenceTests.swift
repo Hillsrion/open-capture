@@ -981,6 +981,156 @@ final class LayerMaskPersistenceTests: XCTestCase {
         XCTAssertFalse(COUndoRedoManager.shared.canUndo)
     }
 
+    func testMetadataOnlyClearAndRasterizePublishCleanNameWithDurableUndoRedoAndDirtyFlag() throws {
+        for operation in [LayerMaskEditor.Operation.clear, .rasterize] {
+            let name = Data(#"{"MaskGenerator":"AISubject","SkinOptions":{"mode":3},"Keep":{"label":"original"}}"#.utf8)
+            try installDrawingMetadata(name)
+            let sourceID = try XCTUnwrap(layer.maskUUID), displayName = layer.name
+            let rowID = layer.databaseRowID
+            XCTAssertTrue(try LayerMaskEditor.apply(operation, to: layer, in: variant))
+            let newID = try XCTUnwrap(layer.maskUUID)
+            XCTAssertNotEqual(newID, sourceID)
+            XCTAssertEqual(layer.databaseRowID, rowID)
+            XCTAssertEqual(layer.name, displayName)
+            XCTAssertEqual(try savedLayer().name, displayName)
+            XCTAssertEqual(layer.mask, Array(repeating: 0, count: 64))
+            XCTAssertTrue(variant.isModified)
+            XCTAssertEqual(try images().first?.primaryVariant?.isModified, true)
+            let bytes = try Data(contentsOf: file), archive = try NativeMaskArchive(data: bytes)
+            XCTAssertEqual(try archive.nameData(for: UUID(uuidString: sourceID)!), name)
+            let cleaned = try archive.nameData(for: UUID(uuidString: newID)!)
+            let dictionary = try XCTUnwrap(JSONSerialization.jsonObject(with: cleaned) as? [String: Any])
+            XCTAssertNil(dictionary["MaskGenerator"])
+            XCTAssertNil(dictionary["SkinOptions"])
+            XCTAssertEqual(dictionary["Keep"] as? [String: String], ["label": "original"])
+            XCTAssertTrue(try LayerMaskEditor.apply(operation, to: layer, in: variant))
+            XCTAssertEqual(layer.maskUUID, newID)
+            XCTAssertEqual(try Data(contentsOf: file), bytes)
+            COUndoRedoManager.shared.undo(for: variant)
+            layer = try XCTUnwrap(variant.activeLayer)
+            XCTAssertEqual(layer.maskUUID, sourceID)
+            XCTAssertFalse(variant.isModified)
+            XCTAssertEqual(try savedLayer().maskUUID, sourceID)
+            COUndoRedoManager.shared.redo(for: variant)
+            layer = try XCTUnwrap(variant.activeLayer)
+            XCTAssertEqual(layer.maskUUID, newID)
+            XCTAssertTrue(variant.isModified)
+            XCTAssertEqual(try Data(contentsOf: file), bytes)
+            try reopenGradientDocument()
+            XCTAssertEqual(layer.maskUUID, newID)
+            XCTAssertEqual(try NativeMaskArchive(data: Data(contentsOf: file)).nameData(for: UUID(uuidString: newID)!), cleaned)
+        }
+    }
+
+    func testMetadataOnlyRasterizePreservesAllocatedZeroDrawingBeforeFillAndHistory() throws {
+        try installAllocatedZeroDrawing()
+        let name = Data(#"{"MaskGenerator":"AISkin","SkinOptions":{},"Keep":true}"#.utf8)
+        try setFixtureNameAndReopen(name)
+        let sourceID = try XCTUnwrap(layer.maskUUID)
+        XCTAssertTrue(try LayerMaskEditor.apply(.rasterize, to: layer, in: variant))
+        let cleanID = try XCTUnwrap(layer.maskUUID)
+        XCTAssertNotEqual(cleanID, sourceID)
+        let archive = try NativeMaskArchive(data: Data(contentsOf: file))
+        XCTAssertEqual(try archive.drawingAllocation(for: UUID(uuidString: cleanID)!), .bounds(x: 0, y: 0, width: 64, height: 64))
+        XCTAssertEqual(try archive.nameData(for: UUID(uuidString: sourceID)!), name)
+        XCTAssertTrue(try LayerMaskEditor.apply(.fill, to: layer, in: variant))
+        XCTAssertEqual(layer.mask, Array(repeating: 0, count: 4096))
+        XCTAssertTrue(try LayerMaskEditor.apply(.fill, to: layer, in: variant))
+        XCTAssertEqual(layer.mask, Array(repeating: 1, count: 4096))
+        COUndoRedoManager.shared.undo(for: variant)
+        COUndoRedoManager.shared.undo(for: variant)
+        layer = try XCTUnwrap(variant.activeLayer)
+        XCTAssertEqual(layer.maskUUID, cleanID)
+        COUndoRedoManager.shared.undo(for: variant)
+        layer = try XCTUnwrap(variant.activeLayer)
+        XCTAssertEqual(layer.maskUUID, sourceID)
+        XCTAssertFalse(variant.isModified)
+        XCTAssertEqual(try savedLayer().maskUUID, sourceID)
+    }
+
+    func testAISelectOpaqueNamesAndNonCleanupCommandsPreserveExactMetadata() throws {
+        for name in [Data(#"{ "MaskGenerator":"AISelect", "SkinOptions":7, "Keep":true }"#.utf8), Data([0, 255, 7])] {
+            for operation in [LayerMaskEditor.Operation.clear, .rasterize] {
+                try installDrawingMetadata(name)
+                let bytes = try Data(contentsOf: file), id = layer.maskUUID
+                XCTAssertTrue(try LayerMaskEditor.apply(operation, to: layer, in: variant))
+                XCTAssertEqual(layer.maskUUID, id)
+                XCTAssertEqual(try Data(contentsOf: file), bytes)
+                XCTAssertFalse(variant.isModified)
+                XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+            }
+        }
+        let name = Data(#"{"MaskGenerator":"AISubject","SkinOptions":{}}"#.utf8)
+        for operation in [LayerMaskEditor.Operation.invert, .fill] {
+            try installDrawingMetadata(name)
+            XCTAssertTrue(try LayerMaskEditor.apply(operation, to: layer, in: variant))
+            XCTAssertEqual(try NativeMaskArchive(data: Data(contentsOf: file)).nameData(for: UUID(uuidString: layer.maskUUID!)!), name)
+        }
+    }
+
+    func testFailedMetadataOnlyPublicationRestoresNameSQLCleanFlagAndHistory() throws {
+        let name = Data(#"{"MaskGenerator":"AIBackground","Keep":"never lose this"}"#.utf8)
+        try installDrawingMetadata(name)
+        let bytes = try Data(contentsOf: file), id = layer.maskUUID
+        let rows = try DataCoreManager.shared.reader().fetchVariantLayerRows()
+        try rejectWrites()
+        XCTAssertFalse(try LayerMaskEditor.apply(.rasterize, to: layer, in: variant))
+        XCTAssertEqual(variant.activeLayer?.maskUUID, id)
+        XCTAssertFalse(variant.isModified)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertEqual(try savedLayer().maskUUID, id)
+        XCTAssertTrue(NSArray(array: try DataCoreManager.shared.reader().fetchVariantLayerRows()).isEqual(to: rows))
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+        try assertNoGradientStagingFiles()
+    }
+
+    func testOtherVariantSharingMaskKeepsOriginalAIMetadataAfterCleanup() throws {
+        let name = Data(#"{"MaskGenerator":"AISubject","SkinOptions":{},"Keep":17}"#.utf8)
+        try installDrawingMetadata(name)
+        let sourceID = try XCTUnwrap(layer.maskUUID)
+        let imageID = try XCTUnwrap(try DataCoreManager.shared.reader().fetchImageRows().first?["Z_PK"] as? Int)
+        try DataCoreManager.shared.writer().createVariant(uuid: "other", imagePK: imageID)
+        try DataCoreManager.shared.execute(query: "INSERT INTO ZVARIANTLAYER (Z_ENT,ZVARIANT,ZINDEX,ZMASKUUID,ZENABLED,ZOPACITY) SELECT 23,Z_PK,0,'\(sourceID)',1,100 FROM ZVARIANT WHERE ZVARIANTUUID='other';")
+        XCTAssertTrue(try LayerMaskEditor.apply(.clear, to: layer, in: variant))
+        XCTAssertNotEqual(layer.maskUUID, sourceID)
+        let other = try XCTUnwrap(try images().first?.variants.first { $0.variantUUID == "other" })
+        XCTAssertEqual(other.layers.last?.maskUUID, sourceID)
+        XCTAssertEqual(try NativeMaskArchive(data: Data(contentsOf: file)).nameData(for: UUID(uuidString: sourceID)!), name)
+    }
+
+    func testUnserializableAIMetadataRefusesPublicationAndPreservesOriginalAndRedo() throws {
+        let name = Data(#"{"MaskGenerator":"AISubject","SkinOptions":-1e400}"#.utf8)
+        try installDrawingMetadata(name)
+        XCTAssertTrue(try LayerMaskEditor.apply(.invert, to: layer, in: variant))
+        COUndoRedoManager.shared.undo(for: variant)
+        layer = try XCTUnwrap(variant.activeLayer)
+        let bytes = try Data(contentsOf: file), id = layer.maskUUID
+        XCTAssertFalse(try LayerMaskEditor.apply(.clear, to: layer, in: variant))
+        XCTAssertEqual(variant.activeLayer?.maskUUID, id)
+        XCTAssertFalse(variant.isModified)
+        XCTAssertTrue(COUndoRedoManager.shared.canRedo)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertEqual(try savedLayer().maskUUID, id)
+        try assertNoGradientStagingFiles()
+    }
+
+    private func installDrawingMetadata(_ data: Data) throws {
+        layer.setMask(Array(repeating: 0, count: 64), width: 8, height: 8)
+        variant.activeLayerIndex = variant.layers.count - 1
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        try setFixtureNameAndReopen(data)
+    }
+
+    private func setFixtureNameAndReopen(_ data: Data) throws {
+        // Fixture setup only: mutation happens BEFORE history is seeded. The
+        // application itself must always copy an owned root before changing Name.
+        let id = try XCTUnwrap(layer.maskUUID.flatMap(UUID.init(uuidString:)))
+        let source = try NativeMaskArchive(data: Data(contentsOf: file))
+        try source.settingNameData(data, for: id).serialized().write(to: file)
+        try reopenGradientDocument()
+        try markVariantClean()
+    }
+
     private func installAllocatedZeroDrawing() throws {
         // Same native-verified synthetic zero-block fixture as the pixel oracle.
         let bytes = Data(base64Encoded: "BFhDb27AQga+uv7KAAIEVFlQRcAAD0NhcHR1cmVPbmUgTWFza/4YA1ZFUgAAAgMA/gr//whNYXNrSW5mbwAiAANIZHIAIv8YAQAAAEAAAABAAAAADAAAAAAAAAAAAAAA/iH//wlNYXNrSW5kZXgAIv///wQAAAAACFVzZXJJbmZvACIABEluZm8AIiQxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTH+Lf//BE5hbWUAIgD+Cf5BR////whNYXNrVHlwZQAiBAAAAAD+Ef//CUNvbXBQYXJhbQAi////EAEAAAAAAIA/AAAAAAAAAAD+IQNNYXAAAAMJAAD+C/5CY/5DVgNCbGsAIgD/A0hkcgAi/xABAAAAAAAAAAAAAAAAAAAA/hn//wNJZHgAIv8CQgD+CwNkYXQAAEFCAQB/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39+/kFL/kF+/kZN")!

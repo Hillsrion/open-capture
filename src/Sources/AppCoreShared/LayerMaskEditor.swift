@@ -23,8 +23,8 @@ public enum LayerMaskEditor {
     @discardableResult
     public static func apply(_ operation: Operation, to layer: LayerBase, in variant: VariantBase) throws -> Bool {
         guard supports(operation, layer: layer, variant: variant) else {
-            // TODO(original parity): compound/face submask selection, repair arrows
-            // and AI metadata removal need dedicated native commands. Do not
+            // TODO(original parity): compound/face submask selection and repair
+            // arrows need dedicated native commands. Do not
             // reinterpret a missing/opaque root as an empty drawing or edit the
             // Background, clone/heal layer or a stale pre-Undo layer instance.
             throw failure("This mask does not support \(operation.rawValue).")
@@ -102,7 +102,8 @@ public enum LayerMaskEditor {
             // blocks. Otherwise a second Fill could incorrectly stay empty forever.
             committed = MaskEditPersistence.commit(variant, restoring: previous, expectedDatabaseGeneration: generation,
                                                    canonicalizingDrawingLayers: parameters == nil && operation != .rasterize ? [layer.id] : [],
-                                                   rasterizingDrawingLayers: operation == .rasterize ? [layer.id] : [])
+                                                   rasterizingDrawingLayers: operation == .rasterize ? [layer.id] : [],
+                                                   cleaningAIMetadataLayers: operation == .clear || operation == .rasterize ? [layer.id] : [])
         }
         if committed {
             layer.objectWillChange.send()

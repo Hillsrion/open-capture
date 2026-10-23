@@ -18,7 +18,7 @@ enum LayerMaskPersistence {
 
     static func prepare(variant: VariantBase, locals: [LayerBase], reader: DatabaseReader,
                         databaseURL: URL, documentType: Int?, canonicalizingDrawingLayers: Set<String> = [],
-                        rasterizingDrawingLayers: Set<String> = []) throws -> Plan {
+                        rasterizingDrawingLayers: Set<String> = [], cleaningAIMetadataLayers: Set<String> = []) throws -> Plan {
         guard locals.contains(where: { $0.mask != nil || $0.linearGradient != nil || $0.radialGradient != nil }) else {
             return Plan(bindings: [], file: nil)
         }
@@ -53,6 +53,8 @@ enum LayerMaskPersistence {
                 let pixels = samples.map { UInt8((min(max($0, 0), 1) * 255).rounded()) }
                 raster = NativeMaskArchive.Raster(width: size.width, height: size.height, pixels: pixels)
             }
+            var cleanedName: Data?
+            var metadataOnlySource: UUID?
             if let id = layer.maskUUID.flatMap(UUID.init(uuidString:)), let archive,
                archive.masks.contains(where: { $0.id == id }) {
                 // Unsupported/corrupt roots are errors, not permission to flatten them.
@@ -69,19 +71,31 @@ enum LayerMaskPersistence {
                     }
                 }
                 if rasterizingDrawingLayers.contains(layer.id) { sameRepresentation = oldParameters == nil }
-                if parameters != nil ? oldParameters == parameters : (old == raster && sameRepresentation) {
+                if cleaningAIMetadataLayers.contains(layer.id) {
+                    let originalName = try archive.nameData(for: id)
+                    let cleaned = try NativeMaskMetadata.removingAI(from: originalName)
+                    if cleaned != originalName { cleanedName = cleaned }
+                }
+                let sameMask = parameters != nil ? oldParameters == parameters : (old == raster && sameRepresentation)
+                if sameMask, cleanedName == nil {
                     // Geometry changes matter even when Gray8 pixels coincide.
                     // No-op pixel saves retain the original procedural parameters.
                     bindings.append(Binding(layer: layer, id: id.uuidString, raster: raster,
                                             parameters: parameters ?? oldParameters))
                     continue
                 }
+                if sameMask { metadataOnlySource = id }
             }
             // Each changed layer receives its own immutable version. SQL never sees
             // a new ID before its pack is published. A crash before SQL COMMIT leaves
             // only unreferenced roots; all old SQL UUIDs still have their old pixels.
             let id = UUID()
-            if let parameters {
+            if let metadataOnlySource, let current = archive {
+                // Native metadata updates copy the existing drawing rather than
+                // canonicalizing its map. In particular, allocated zero blocks
+                // must survive metadata-only Rasterize and subsequent Fill.
+                archive = try current.copyingMask(metadataOnlySource, to: id, nameData: cleanedName)
+            } else if let parameters {
                 let procedural = NativeMaskArchive.ProceduralMask(id: id, width: size.width, height: size.height,
                                                                  parameters: parameters)
                 if let current = archive {
@@ -101,6 +115,9 @@ enum LayerMaskPersistence {
                     archive = try current.settingDrawingMask(drawing, copyingMetadataFrom: sourceID)
                 }
                 else { archive = try NativeMaskArchive.drawingMasks([drawing]) }
+            }
+            if metadataOnlySource == nil, let cleanedName, let current = archive {
+                archive = try current.settingNameData(cleanedName, for: id)
             }
             bindings.append(Binding(layer: layer, id: id.uuidString, raster: raster, parameters: parameters))
             changed = true

@@ -6,7 +6,7 @@ public enum LayerStackPersistence {
     /// Returns false for detached variants that do not belong to the active document.
     @discardableResult
     public static func synchronize(_ variant: VariantBase, canonicalizingDrawingLayers: Set<String> = [],
-                                   rasterizingDrawingLayers: Set<String> = []) throws -> Bool {
+                                   rasterizingDrawingLayers: Set<String> = [], cleaningAIMetadataLayers: Set<String> = []) throws -> Bool {
         guard variant.hasLoadedPersistedLayers,
               DataCoreManager.shared.db != nil,
               try DataCoreManager.shared.reader().containsVariant(uuid: variant.variantUUID) else {
@@ -33,7 +33,8 @@ public enum LayerStackPersistence {
                                                            reader: DataCoreManager.shared.reader(), databaseURL: databaseURL,
                                                            documentType: DataCoreManager.shared.documentType.map(Int.init),
                                                            canonicalizingDrawingLayers: canonicalizingDrawingLayers,
-                                                           rasterizingDrawingLayers: rasterizingDrawingLayers)
+                                                           rasterizingDrawingLayers: rasterizingDrawingLayers,
+                                                           cleaningAIMetadataLayers: cleaningAIMetadataLayers)
                     try plan?.file?.publish()
                 }
                 let bindings = Dictionary(uniqueKeysWithValues: (plan?.bindings ?? []).map { ($0.layer.id, $0.id) })
