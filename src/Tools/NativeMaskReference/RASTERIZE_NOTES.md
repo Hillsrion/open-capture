@@ -5,8 +5,8 @@ the Layers Rasterize command uses it through atomic mask publication and history
 The isolated operations oracle independently verifies native Rasterize output,
 not just a preview or the Swift evaluator's own expected values. Request boundaries
 affect both Float32 coordinates and dither noise. The original GUI and user
-documents were not opened. Extreme/nonfinite/Int32 behavior and AI/composite/face
-semantics remain explicit limits, not claims of complete original parity.
+documents were not opened. Extreme/nonfinite/Int32 behavior, AI mask generation
+and composite/face semantics remain explicit limits, not claims of complete parity.
 
 ## Call And Request Contract
 
@@ -94,15 +94,15 @@ procedural parameters/editable handles on Undo and the drawing on Redo. Tests
 cover reopening, allocation-only dirty flags, failed publication and stale runtime
 pixels still bound to a same-coverage procedural root.
 
-Remaining native parity: AI-specific metadata stripping, compound/face/repair and
-cross-resolution semantics, extreme Int32 crossings and original GUI/modal/keyboard
+Remaining native parity: compound/face/repair and cross-resolution semantics,
+extreme Int32 crossings and original GUI/modal/keyboard
 validation. Their absence must not be hidden by enabling unsupported targets or
 assuming that successful serialization proves every rendering/UI path complete.
 
-## Next Metadata Gap: Statically Identified, Not Implemented
+## AI Metadata Cleanup: Rule And Wrapper Verification
 
-Further local evidence narrows the AI-metadata TODO without guessing or stripping
-arbitrary userdata. In `ImageProcessing_Disassembly.S`,
+Local binary evidence and the isolated original-wrapper oracle establish the
+cleanup rule without guessing or stripping arbitrary userdata. In `ImageProcessing_Disassembly.S`,
 `maskByRemovingAIMetadata:` begins at `0x682c` (line 5612). It reads the generator
 value, and ONLY when that value equals AISubject, AIBackground or AISkin does it
 remove two keys. AISelect is intentionally not in that comparison.
@@ -124,7 +124,37 @@ NSDictionary. Thus this is structured JSON in UserInfo.Name, not the SQL layer
 display name. Invalid/opaque data must not be blindly cleared: the initial
 generator lookup ignores its error and a nonmatching/nil generator returns the
 existing mask. Removal uses NSNull/setMetadataValue for individual keys
-(`0xee1c..0xeeb4`); parsing/update failure semantics and reserialization still
-need an isolated original-ImageProcessing wrapper oracle before implementation.
-Preserve unrelated JSON keys, arbitrary non-JSON Name bytes, source versions,
-composition metadata, and metadata-only transaction/Undo semantics.
+(`0xee1c..0xeeb4`). Each setter reparses the intermediate bytes, removes ONE key,
+then serializes with writing options 1 / prettyPrinted (`0x99b0..0x99c4`).
+`NativeMaskMetadata` now implements both ordered passes. It preserves unrelated
+JSON values and returns exact original bytes for nonmatching/opaque input.
+
+`metadata.mm` loads the genuine ImageProcessing helper/LocalAdjustmentMask objects
+and invokes remove/Clear/Rasterize/Invert/Fill without the GUI. It gates the
+inspected arm64 ImageProcessing LC_UUID `0B2811A9-BD3B-3016-B81F-E3A66078ED73`
+and the existing ImageCore UUID before creating genuine ARC-owned handles. Inputs
+are read-only and outputs exclusive. Native tests verify matching/nonmatching
+generators, opaque blobs, allocation preservation and selection of the cleaned
+copy within a multi-root pack.
+
+Only Clear and Rasterize request cleanup during atomic publication. Metadata-only
+changes append a copied root with new UUID, preserve its Map/Blk/allocation and
+composition data, and mark the variant modified. Unchanged AISelect/opaque data
+remain no-ops; Invert/Fill retain the original metadata. Undo/Redo, failed saves,
+reopen and variants sharing the original root are covered by document tests.
+
+The original writer can raise an Objective-C exception for negative-infinite
+numbers accepted by its parser (for example -1e400). The Swift policy checks
+isValidJSONObject on EACH intermediate update and reports a controlled failure
+before publication rather than allowing that exception to crash the application.
+The original-wrapper oracle confirms refusal without output; rollback retains
+the old metadata and Redo branch. This also proves why deleting both keys first
+and serializing only once would incorrectly accept invalid SkinOptions.
+
+Compound/face/repair and other unsupported root semantics remain separate work;
+this does not claim those masks or AI generation/model behavior are implemented.
+
+The complete post-cleanup Debug run passes 1012 tests and the focused optimized
+Release run passes 398, both with all eight original-reference tools enabled,
+zero failures and only the external-camera RAW sample skipped (2026-10-23).
+See the adjacent README for exact log paths and reproducible oracle compilation.

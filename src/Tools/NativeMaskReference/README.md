@@ -259,7 +259,7 @@ set only after success. Clean genuine no-ops and failed saves remain clean, and
 Undo restores the previous dirty flag together with the original allocation.
 
 Remaining original parity is intentionally explicit in code: compound/face
-submask selection, repair-arrow payloads, clearing AI-specific metadata, differing
+submask selection, repair-arrow payloads, differing
 mask resolutions, native gesture/modifier behavior and original visual/modal
 validation. Unknown userdata is retained rather than guessed or blindly stripped.
 The application does not depend on the original framework or these optional tools.
@@ -303,7 +303,7 @@ native parameters on Undo, reapplies the stored drawing on Redo and survives
 document reopen. Dirty flags include representation-only edits. Failed saves
 restore model/SQL/file/history; stale, read-only, opaque, repair/background and
 preview-owned targets are refused before publication. This is the supported
-adjustment-layer slice, not inferred completion of native AI/face/composite or
+adjustment-layer slice, not inferred completion of native AI generation/face/composite or
 repair metadata, cross-resolution transforms or original GUI/modal behavior.
 
 Original-engine comparisons cover all 14 procedural goldens, 511/512/513 edges,
@@ -323,8 +323,62 @@ Logs: `/private/tmp/capture-native-rasterize-final-debug.log`,
 `/private/tmp/capture-native-rasterize-final-release.log`,
 `/private/tmp/capture-native-rasterize-focused.log` and
 `/private/tmp/capture-native-rasterize-sql-focused.log`.
-This verifies the covered rendering/storage/transaction contracts, not native AI
-metadata cleanup, unsupported mask kinds or original GUI visual/modal parity.
+This baseline predates the AI cleanup verification below. It verifies the covered
+rendering/storage/transaction contracts, not unsupported mask kinds or original
+GUI visual/modal parity.
+
+## Native AI Metadata Wrapper Oracle
+
+`metadata.mm` additionally loads the original ImageProcessing framework and
+invokes actual LocalAdjustmentMask wrappers, not a reimplementation of their JSON
+policy. Both inspected arm64 LC_UUIDs are checked before private Objective-C calls;
+genuine ICMaskHandle instances own their native handles through ARC. No original
+GUI or user document is opened. Input archives are bounded/read-only; output
+archives and type-1 metadata files are exclusively created.
+
+```sh
+clang++ -std=c++17 -fobjc-arc -Wall -Wextra -Werror \
+  src/Tools/NativeMaskReference/metadata.mm -framework Foundation \
+  -Wl,-rpath,"$frameworks" -o /private/tmp/capture-native-mask-metadata-reference
+/private/tmp/capture-native-mask-metadata-reference "$imagecore" \
+  "$frameworks/ImageProcessing.framework/Versions/A/ImageProcessing" \
+  remove synthetic.comask cleaned.comask cleaned.metadata
+```
+
+Supported commands are `remove`, `clear`, `rasterize`, `invert` and `fill`, with
+optional `uuid=UUID` selection for a multi-root pack. Tests opt in using
+`CAPTURE_NATIVE_MASK_METADATA_REFERENCE`, `CAPTURE_NATIVE_IMAGECORE` and
+`CAPTURE_NATIVE_IMAGEPROCESSING`. Document tests additionally use the existing
+mask/operations reference variables; full verification enables all eight tools.
+
+The verified rule is exact: only MaskGenerator values AISubject, AIBackground and
+AISkin cause removal of the top-level MaskGenerator and SkinOptions keys. AISelect,
+unknown generators, malformed/non-dictionary JSON and opaque bytes are untouched.
+Two ordered Foundation pretty-printed setter round trips match the original.
+Unserializable intermediate numbers are refused before publication without
+exposing the original Objective-C exception to the reconstructed application.
+
+Clear/Rasterize apply cleanup; Invert/Fill do not. Copy-on-write metadata-only
+publication preserves raw drawing allocation, maps, blocks, parameters and
+composition metadata rather than accidentally rasterizing them. The old source
+and unrelated variants keep their exact metadata. Actual edits mark the variant
+modified; genuine no-ops and failed updates preserve clean flags/history/Redo.
+The metadata is UserInfo.Name, not the SQL layer display name. The original wrapper
+tests, source-frame preservation tests and real temporary-session Undo/Redo/reopen
+tests establish these contracts; AI generation and unsupported masks remain gaps.
+
+AI cleanup verification on 2026-10-23: the complete Debug suite passes 1012 tests;
+the optimized Release mask/gradient/refinement/guide/history suite passes 398 tests.
+All eight original-reference tools are enabled; both runs have zero failures and
+skip only the explicitly external-camera RAW sample. The focused suite passes
+95 tests, and the final original-wrapper suite passes six, including the added
+multi-root selection check. Logs:
+`/private/tmp/capture-native-mask-metadata-final-debug.log`,
+`/private/tmp/capture-native-mask-metadata-final-release.log`,
+`/private/tmp/capture-native-mask-metadata-focused.log` and
+`/private/tmp/capture-native-mask-metadata-interop.log`.
+These are the supported metadata/rendering/publication contracts, not proof of
+AI generation, compound/face/repair geometry or original GUI/modal equivalence.
 
 ## Feather Pixel Oracle
 
