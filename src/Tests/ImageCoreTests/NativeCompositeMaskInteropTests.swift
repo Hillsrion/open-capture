@@ -124,6 +124,39 @@ final class NativeCompositeMaskInteropTests: XCTestCase {
         }
     }
 
+    func testOriginalGradientCompoundsMatchTheirEffectivePostLoadSeeds() throws {
+        try withOracle { oracle in
+            for fixture in NativeParametricMaskFixture.goldens where fixture.type == "linear" || fixture.type == "radial" {
+                let original = try NativeMaskArchive(data: fixture.archive)
+                let parameters = try XCTUnwrap(original.proceduralParameters(for: a))
+                let source = try original.settingDrawingMask(.init(id: b,
+                    raster: pattern(width: fixture.width, height: fixture.height, offset: 97)))
+                for mode in Parameters.Mode.allCases {
+                    let composition = try record(mode: mode, opacity: 0.375)
+                    let authored = try source.composingMask(root, components: [
+                        .init(sourceID: a, id: c), .init(sourceID: b, id: d, composition: composition)
+                    ])
+                    for actual in [try oracle.load(authored, root: root),
+                                   try oracle.build(source, root: root, components: [(a, Parameters()), (b, composition)])] {
+                        let graph = try XCTUnwrap(actual.archive.compositeMask(for: root))
+                        let child = try XCTUnwrap(graph.components.first)
+                        let loadedParameters = try XCTUnwrap(child.archive.proceduralParameters(for: child.id))
+                        XCTAssertEqual(loadedParameters.kind, parameters.kind)
+                        XCTAssertEqual(loadedParameters.data, parameters.data)
+                        // Native load reseeds gradients from transient cache IDs.
+                        // Compare against the state the oracle actually saved,
+                        // never against an invented deterministic load seed.
+                        XCTAssertTrue(try graph.rawRaster().pixels == actual.pixels, "\(fixture.name) \(mode)")
+                        XCTAssertEqual(graph.components[1].composition, composition)
+                    }
+                    let authoredChild = try XCTUnwrap(authored.compositeMask(for: root)?.components.first)
+                    XCTAssertEqual(try authoredChild.archive.proceduralParameters(for: c), parameters)
+                }
+                XCTAssertEqual(original.serialized(), fixture.archive)
+            }
+        }
+    }
+
     private func record(mode: Parameters.Mode, opacity: Float) throws -> Parameters {
         var bytes = try Parameters(opacity: opacity, mode: mode).data
         bytes.replaceSubrange(1..<4, with: [0x12, 0x34, 0x56])

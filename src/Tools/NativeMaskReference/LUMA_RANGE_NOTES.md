@@ -175,7 +175,10 @@ The real arm64 jump table bytes at `0x1ae0730` route both 20 and 23 to
 count cleared); both get the common geometry/sharpening/profile-8 overrides.
 The distinct output type is nevertheless passed to CJobProperties/cache and
 downstream processing. Reusing the existing type-20 guide renderer verbatim
-requires proving those remaining type-23 differences, not assuming equivalence.
+is now known to be incorrect: [destination-specific early exits, post-resampling
+stages, GPU eligibility and cache keys differ](LUMA_GUIDE_DESTINATIONS.md).
+The existing producer's full reconstructed chain also lacks output 20's native
+early cut. It must not be relabeled as faithful type-23 development.
 
 The original resource
 `Capture One.app/Contents/Resources/Base.lproj/LocalAdjustmentLumaRangeDialogController.nib/designable.nib`

@@ -368,8 +368,8 @@ public struct NativeMaskArchive {
         return user.rebuilt()
     }
 
-    private func validateSupportedOrCachedRoot(_ id: UUID) throws {
-        if try compositeMask(for: id) != nil { return }
+    private func validateSupportedOrCachedRoot(_ id: UUID, maximumPixels: Int = 64 * 1024 * 1024) throws {
+        if try compositeMask(for: id, maximumPixels: maximumPixels) != nil { return }
         if try lumaRangeParameters(for: id) == nil { _ = try proceduralParameters(for: id) }
     }
 
@@ -554,7 +554,7 @@ public struct NativeMaskArchive {
         var user: Chunk
         if let sourceRootID {
             guard masks.contains(where: { $0.id == sourceRootID }) else { throw ArchiveError.maskNotFound(sourceRootID) }
-            try validateSupportedOrCachedRoot(sourceRootID)
+            try validateSupportedOrCachedRoot(sourceRootID, maximumPixels: maximumPixels)
             user = try maskChunk(for: sourceRootID).onlyChild("UserInfo")
             user.children[try user.onlyChildIndex("Info")].payload = Data(id.uuidString.utf8)
             if let nameData { user = try Self.replacingName(user, with: nameData) }
@@ -575,10 +575,16 @@ public struct NativeMaskArchive {
         info.children[headerIndex].payload = Self.uint32Data(UInt32(masks.count + 1)) + info.children[headerIndex].payload.dropFirst(4)
         info.children[headerIndex] = info.children[headerIndex].rebuilt()
         copy.children[infoIndex] = info.rebuilt()
-        // TODO(original wrapper integration): selected-submask Name metadata is
-        // a separate policy. The caller must remap selection when creating new
-        // component identities; opaque strings are never rewritten by guessing.
+        // TODO(original wrapper integration): SelectedSubmaskIndex is numeric,
+        // not a UUID. Preserve it when order is unchanged; add/remove must use
+        // the original selection policy. SubmaskName is a separate JSON field;
+        // opaque strings are never rewritten merely because UUIDs change.
         return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
+    }
+
+    private init(validatedRoot: Chunk, masks: [Mask]) {
+        self.root = validatedRoot
+        self.masks = masks
     }
 
     private func maskChunk(for id: UUID) throws -> Chunk {
@@ -609,7 +615,12 @@ public struct NativeMaskArchive {
         info.children[headerIndex] = info.children[headerIndex].rebuilt()
         info.children.append(selected.rebuilt())
         copy.children[infoIndex] = info.rebuilt()
-        return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
+        // This is a validated subtree of this archive, not an untrusted input.
+        // Reframe only changed ancestors; reparsing the whole serialized pack
+        // here would retain a private copy of ALL shared Blk data per component.
+        var ids = Set<UUID>()
+        let model = try Self.mask(from: selected, ids: &ids)
+        return NativeMaskArchive(validatedRoot: try copy.rebuilt().framedPreservingChildren(), masks: [model])
     }
 
     /// Returns editable native parameters, never geometry inferred from coverage.
@@ -1375,6 +1386,39 @@ public struct NativeMaskArchive {
         func rebuilt() -> Chunk {
             Chunk(identifier: identifier, flags: flags, alignment: alignment,
                   prefix: Data(), payload: payload, children: children, suffix: Data())
+        }
+
+        /// Repairs dirty framing without serializing/copying untouched payloads.
+        /// Used for read-only component views that share a potentially large Blk.
+        func framedPreservingChildren() throws -> Chunk {
+            if !prefix.isEmpty { return self }
+            var header = Self.encodeNumber(identifier.count)
+            header.append(identifier)
+            header.append(contentsOf: [flags, alignment])
+            let length = Self.encodeNumber(payload.count)
+            if !payload.isEmpty { Self.align(&header, exponent: Int(alignment & 0x0f), extra: length.count) }
+            header.append(length)
+            var offset = header.count + payload.count
+            var framed: [Chunk] = []
+            for child in children {
+                let parentAlignment = Int(alignment >> 4)
+                guard parentAlignment >= Int(child.alignment >> 4),
+                      parentAlignment >= Int(child.alignment & 0x0f) else { throw ArchiveError.unsupportedFormat }
+                var retained = try child.framedPreservingChildren()
+                let padding = (-offset) & ((1 << Int(child.alignment >> 4)) - 1)
+                retained.leadingPadding = Data(repeating: 0xff, count: padding)
+                offset += padding + retained.framedByteCount
+                framed.append(retained)
+            }
+            let footer = Data([0xfe]) + Self.encodeNumber(offset + 1)
+            var result = Chunk(identifier: identifier, flags: flags, alignment: alignment,
+                               prefix: header, payload: payload, children: framed, suffix: footer)
+            result.leadingPadding = leadingPadding
+            return result
+        }
+
+        private var framedByteCount: Int {
+            prefix.count + payload.count + suffix.count + children.reduce(0) { $0 + $1.leadingPadding.count + $1.framedByteCount }
         }
 
         // xconWriteChunk 0x767370 / Data 0x7677e0 / Done 0x767af8.

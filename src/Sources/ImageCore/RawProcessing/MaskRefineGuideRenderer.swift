@@ -48,7 +48,13 @@ public enum MaskRefineGuideRenderer {
         }
     }
 
-    /// Recovered potHighresAutomask (20) overrides, applied to a value copy.
+    /// Recovered potHighresAutomask (20) outer overrides, applied to a value copy.
+    /// TODO(original stage parity): output 20 and computed-Luma output 23 share
+    /// these overrides but NOT their chains. RAW 20 exits at 0x15298f8; developed
+    /// RGB 20/21 exit at 0x1530814. Output 23 keeps post-resampling exposure,
+    /// curves and ICC before 0x152b704. The full reconstructed chain below does
+    /// not yet implement those distinct cut points. Do not alias guide caches
+    /// or advertise this producer as native type-23 development for Luma Range.
     /// The caller must first exclude the current and later local mask handles.
     public static func guideSettings(from snapshot: IC_ProcessSettings) -> IC_ProcessSettings {
         var settings = snapshot

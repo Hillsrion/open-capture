@@ -59,15 +59,21 @@ CLI: `composite ImageCore load input.comask output.comask output.gray8 rootUUID`
 or `composite ImageCore build input.comask output.comask output.gray8 rootUUID
 childUUID composition16.bin [childUUID composition16.bin ...]`.
 
-Eleven targeted Debug tests pass with zero failures/skips. Dynamic comparisons
+Fifteen targeted Debug tests pass with zero failures/skips. Dynamic comparisons
 cover all 65,536 Gray8 pairs in all six modes; disabled/first-child order;
 opacities -1, 0, .125, .5, 1 and 2; 1/15/16/17/65/513-column tile boundaries;
-opaque names/padding/last words; constant/drawing/cached Luma children and fresh
-copy-on-write root/child identities. A genuine 744-byte native compound is
+opaque names/padding/last words; constant/drawing/cached Luma and linear/radial
+children; fresh copy-on-write root/child identities. Gradient comparisons use
+the effective native post-load seeds, not a guessed load-cache allocator. A
+genuine 744-byte native compound is
 embedded for offline decoding, byte retention and coverage tests. Log:
-`/private/tmp/capture-native-composite-first-interop.log`.
+`/private/tmp/capture-native-composite-review-fixes.log`.
 
-The writer retains old roots and the shared compressed block table. Component
+The writer retains old roots and the shared compressed block table. Sixteen
+component projections are checked for identical retained block storage pointers
+and valid independently reloadable serialization, not just low temporary RSS.
+An explicit 72-million-pixel limit survives compound metadata copying without
+allocating a raster. Component
 projections retain exact primitive parameters/cache chunks; calculated Luma can
 be appended to a shared pack without replacing its source. Generic drawing
 APIs still reject compound roots so existing application paths cannot silently
@@ -79,8 +85,10 @@ flatten editable submasks. Unknown/face/nested graph semantics fail explicitly.
   name/selected-submask remapping to fresh immutable identities.
 - Model/renderer support, file/SQL atomic publication, dialog preview/Apply/
   Cancel and grouped Undo/Redo. See `LUMA_RANGE_GRAPH_NOTES.md` for caller evidence.
-- Dynamic compound comparisons for linear/radial children with explicit native
-  cache-ID seed control; ordinary primitive arithmetic is separately verified.
+- Native load-cache seed allocation: linear/radial compounds now match the
+  original full rectangle using the effective post-load seeds saved by the
+  oracle. The independent writer retains exact imported seeds; it does not
+  invent the original transient cache-ID allocation lifecycle.
 - GPU cover/layer-opacity evaluation, meaning of CompParam +12, partial-block
   allocation parity, sparse/vector performance and old-block garbage collection.
 - Actual original type-23 developed guide and RAW/color equivalence, separate

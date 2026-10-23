@@ -144,6 +144,77 @@ final class NativeCompositeMaskTests: XCTestCase {
         XCTAssertEqual(try disabled.compositeMask(for: root)?.rawRaster().pixels, [0, 0, 0, 0])
     }
 
+    func testComponentViewsShareBlockStorageAndStillSerializeValidArchives() throws {
+        let raster = NativeMaskArchive.Raster(width: 513, height: 257,
+            pixels: (0..<(513 * 257)).map { UInt8(truncatingIfNeeded: $0 * 37 + ($0 / 513) * 19) })
+        let source = try NativeMaskArchive.drawingMasks([.init(id: a, raster: raster)])
+        let graph = try source.composingMask(root, components: (0..<16).map { _ in .init(sourceID: a, id: UUID()) })
+        let compound = try XCTUnwrap(graph.compositeMask(for: root))
+        // Test the actual retained Data storage, not a timing/RSS threshold that
+        // can pass accidentally after temporary whole-pack copies are released.
+        func blocks(_ archive: NativeMaskArchive) throws -> Data {
+            let children = try XCTUnwrap(Mirror(reflecting: archive).descendant("root", "children") as? [Any])
+            let block = try XCTUnwrap(children.first { Mirror(reflecting: $0).descendant("identifier") as? Data == Data("Blk".utf8) })
+            let fields = try XCTUnwrap(Mirror(reflecting: block).descendant("children") as? [Any])
+            let dat = try XCTUnwrap(fields.first { Mirror(reflecting: $0).descendant("identifier") as? Data == Data("dat".utf8) })
+            return try XCTUnwrap(Mirror(reflecting: dat).descendant("payload") as? Data)
+        }
+        let shared = try blocks(graph)
+        XCTAssertGreaterThan(shared.count, 1024)
+        try shared.withUnsafeBytes { expected in
+            for component in compound.components {
+                let retained = try blocks(component.archive)
+                retained.withUnsafeBytes { actual in XCTAssertEqual(actual.baseAddress, expected.baseAddress) }
+                let bytes = component.archive.serialized()
+                let reloaded = try NativeMaskArchive(data: bytes)
+                XCTAssertEqual(reloaded.masks.map(\.id), [component.id])
+                XCTAssertEqual(try reloaded.raster(for: component.id), raster)
+                XCTAssertEqual(reloaded.serialized(), bytes)
+            }
+        }
+    }
+
+    func testExplicitPixelLimitSurvivesCompoundMetadataCopyWithoutRasterAllocation() throws {
+        let width = 12000, height = 6000, limit = width * height
+        let constant = NativeMaskArchive.ProceduralParameters(kind: .constant, data: Data([0, 0, 0, 63]))
+        let source = try NativeMaskArchive.proceduralMasks([
+            .init(id: a, width: width, height: height, parameters: constant)
+        ], maximumPixels: limit)
+        let graph = try source.composingMask(root, components: [.init(sourceID: a, id: c)],
+                                            nameData: Data("metadata".utf8), maximumPixels: limit)
+        let copyID = UUID()
+        let copy = try graph.composingMask(copyID, components: [.init(sourceID: c, id: UUID())],
+                                           copyingMetadataFrom: root, maximumPixels: limit)
+        XCTAssertEqual(try copy.compositeMask(for: copyID, maximumPixels: limit)?.nameData, Data("metadata".utf8))
+        XCTAssertThrowsError(try copy.compositeMask(for: copyID))
+        XCTAssertThrowsError(try graph.composingMask(UUID(), components: [.init(sourceID: c, id: UUID())],
+                                                    copyingMetadataFrom: root, maximumPixels: limit - 1))
+        XCTAssertLessThan(copy.serialized().count, 4096)
+    }
+
+    func testGradientComponentsRetainExactParametersSeedsAndFrozenCoverage() throws {
+        for fixture in NativeParametricMaskFixture.goldens where fixture.type == "linear" || fixture.type == "radial" {
+            let original = try NativeMaskArchive(data: fixture.archive)
+            let parameters = try XCTUnwrap(original.proceduralParameters(for: a))
+            let source = try original.settingDrawingMask(.init(id: b,
+                raster: .init(width: fixture.width, height: fixture.height,
+                              pixels: Array(repeating: 127, count: fixture.width * fixture.height))))
+            for mode in NativeMaskCompositionParameters.Mode.allCases {
+                let graph = try source.composingMask(root, components: [
+                    .init(sourceID: a, id: c), .init(sourceID: b, id: d, composition: NativeMaskCompositionParameters(mode: mode))
+                ])
+                let compound = try XCTUnwrap(graph.compositeMask(for: root))
+                XCTAssertEqual(try compound.components[0].archive.proceduralParameters(for: c), parameters)
+                XCTAssertEqual(try compound.components[0].archive.raster(for: c).pixels, fixture.pixels)
+                let expected = try NativeMaskCompositionParameters.blending(
+                    Array(repeating: 127, count: fixture.width * fixture.height), over: fixture.pixels, mode: mode)
+                XCTAssertEqual(try compound.rawRaster().pixels, expected, "\(fixture.name) \(mode)")
+                XCTAssertEqual(try graph.proceduralParameters(for: a), parameters)
+            }
+            XCTAssertEqual(original.serialized(), fixture.archive)
+        }
+    }
+
     func testNestedGraphsBadIdentitiesMissingSourcesAndLimitsAreRejected() throws {
         let source = try NativeMaskArchive(data: golden)
         XCTAssertThrowsError(try source.composingMask(root, components: [.init(sourceID: a, id: UUID())]))
