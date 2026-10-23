@@ -68,6 +68,18 @@ independently authored caches at 3x2, 8x8, 65x70 and 259x65, including nonzero
 parameter padding, and selects original/copied roots in a shared pack. Log:
 `/private/tmp/capture-native-luma-cached-final-focused.log`.
 
+Complete Debug verification with all nine original-engine oracles enabled:
+1,027 tests, 1 opt-in genuine-RAW fixture skip, 0 failures (297.588s).
+The skip requires `CAPTURE_FULL_RESOLUTION_RAW_TEST_IMAGE`; no substitute RAW
+sample or user photograph was invented/opened. Log:
+`/private/tmp/capture-native-luma-full-debug.log`.
+
+Optimized Release verification with the same nine oracles: 413 focused
+mask/guide/history/persistence tests, 1 identical genuine-RAW skip, 0 failures
+(123.406s). This includes all 15 Luma tests, original pixel comparisons and
+native reloading of authored/copied caches. Log:
+`/private/tmp/capture-native-luma-focused-release.log`.
+
 ## Remaining Full-Operation Work
 
 The threshold stage is NOT the full `IC_MaskRangeLumaCompute` operation. Its
@@ -77,8 +89,22 @@ equivalents. Do not wire the new threshold stage as if it completed that API.
 
 After thresholding, `0x11dc3f0...0x11dc48c` computes Float32
 `sigma = radius * ((sensitivity * -0.01 + 1) * 0.1)` and, if sigma > 0.01,
-calls `CDrawBuf::FeatherFast` on a copy. This is NOT the already-implemented
-ordinary `CDrawBuf::Feather` radius mapping.
+calls `CDrawBuf::FeatherFast` on a copy. Do not replace this with ordinary
+`CDrawBuf::Feather`: the initial radius-to-sigma mapping is shared, but Fast
+uses a different quantized two-box Gray8 kernel instead of Gaussian/Gray16
+convolutions.
+
+Static evidence for the next port: `FeatherFast` at `0x12596a0` computes the
+same piecewise sigma (`0` below/equal 0.09, `sqrt(radius-0.09)*0.97` below 0.5,
+otherwise `radius*0.7+0.3`, each operation Float32). It rounds
+`sigma * Float(bitPattern: 0x401cc471)` (sqrt(6)) to an integer halo using FCVTAS
+(nearest, ties away). A nonpositive halo copies the source. Its worker at
+`0x1263f30` reads one reflected source rectangle with that halo around a full
+512x512 tile and calls `ICPP_FilterBox_8u_C1R` twice, with radii
+`floor(halo/2)` then `halo-floor(halo/2)` (`0x1264260`, `0x1264324`). Each pass
+shrinks the valid region and quantizes to Gray8. Native single-reflection/zero
+borders, sparse BoundRect scheduling, box-filter rounding and partial-tile
+storage still need dynamic oracle verification before implementing this path.
 
 If radius > 0.01, `0x11dc4c0...0x11dc648` creates another copy: sensitivity
 <0.5 calls FeatherFast(radius*1.25); otherwise it invokes `CDrawBuf::Refine`
@@ -96,3 +122,14 @@ prove how a new range is attached). Preserve the non-destructive compound graph,
 immutable native asset/SQL
 publication, transaction/history/cancel ownership and live viewer overlay.
 Native RAW/developed-guide parity and GUI screenshot validation remain unproven.
+
+The original resource
+`Capture One.app/Contents/Resources/Base.lproj/LocalAdjustmentLumaRangeDialogController.nib/designable.nib`
+provides further UI evidence without launching the application: Radius is
+0...300 (one fractional digit), Sensitivity 0...100 (zero fractional digits),
+both with step 1 / Shift-step 10. Invert Range is a checkbox, not a threshold
+reflection button. It also has four editable numeric range/falloff fields, a
+progress indicator, Display Mask, Apply and Cancel. Runtime defaults still
+require controller evidence; Interface Builder's saved checkbox state is not
+proof of the effective opening state. The current SwiftUI Radius 0...50,
+threshold-reflection Invert action and inert Cancel remain UI parity gaps.
