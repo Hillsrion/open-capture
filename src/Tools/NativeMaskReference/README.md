@@ -2,7 +2,7 @@
 
 Luma Range: [verified threshold kernel and cached type-257 assets](LUMA_RANGE_NOTES.md).
 The developed-guide FeatherFast/raw-guide Refine raster stages are also verified;
-original RAW/type-23 guide development and the dialog/initial ordinary-mask attachment remain
+original RAW/type-23 guide development and the dialog remain
 explicit parity gaps. The [recovered compound/lifecycle contract](LUMA_RANGE_GRAPH_NOTES.md)
 guides that remaining integration; the dialog is not claimed complete.
 
@@ -21,7 +21,9 @@ the Luma dialog/developed guide remain explicitly outstanding.
 The [wrapper-compatible graph editor](COMPOSITE_WRAPPER_NOTES.md) now supports
 add/replace/remove and one-step atomic application history, including attached
 collapse to drawing/gradient/Luma without flattening the other components.
-This does not yet wire the Luma dialog or initial attachment to ordinary masks.
+Committed drawings/gradients can now receive a computed Luma cache in Add,
+Intersect or Subtract mode, using exact read-only SQL/native-root acquisition.
+This does not yet wire the Luma dialog or attach to detached/unbound primitives.
 Final graph-edit regression (2026-10-24): 1,106 full Debug tests and 492 focused
 optimized Release tests pass with all eleven reference tools enabled; only the
 opt-in genuine RAW fixture is skipped. Details/logs are in the integration notes.

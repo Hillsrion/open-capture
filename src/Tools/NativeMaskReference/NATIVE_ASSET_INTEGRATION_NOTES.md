@@ -97,12 +97,32 @@ Failure restores the complete prior snapshot and does not leave an Undo item.
 
 Detached collapse to a drawing/gradient is deliberately refused: its history
 does not yet own primitive raw metadata/storage independently of a document.
-The entry point currently starts from a loaded compound/cached-Luma descriptor;
-initial attachment to an ordinary drawing/gradient still needs exact persisted
-root acquisition, not reconstruction from a Float thumbnail/cache. No graph
-command here implements Luma guide generation or opens/enables the legacy dialog.
+Initial attachment to committed ordinary drawings/gradients now uses
+`LayerNativeMaskEditor.source`: read-only acquisition from the exact local SQL
+row and current per-image pack, validating variant ownership, UUID, source grid,
+runtime coverage and raw procedural parameters. It rejects dirty render caches,
+stale row bindings, missing graph descriptors and missing/corrupt packs rather
+than re-encoding Float pixels. Detached/unbound primitive acquisition remains
+refused until its raw metadata/storage has an owned representation.
+
+`addLuma` attaches an already computed source-sized cache using the measured user
+modes Add (0), Intersect (2), Subtract (5), with enabled=true, opacity=1 and final
+word=0. The copy-on-write `settingCompositionParameters` changes only CompParam,
+preserving cache/Name/parameters and opaque raw bytes. Existing native graph
+source validation and atomic history apply equally to these initial transitions.
+No graph command here generates a developed guide or opens/enables the dialog.
 
 ## Verification Scope
+
+Initial-attachment focused Debug verification passes **98 tests** without skips
+or failures, all eleven oracles configured:
+`/private/tmp/capture-native-initial-attachment-debug.log`. New cases cover
+read-only exact acquisition, the three attachment modes with original-engine
+coverage readback, source-root/unrelated-root preservation, one-step durable
+history, genuine original linear/radial/constant fixtures, raw seed/geometry,
+stale same-pixel metadata, wrong-variant row ownership despite an equal mask UUID,
+dirty pixels/geometry, missing descriptors/assets, unsupported modes and SQL
+rollback without an Undo item.
 
 The graph-command focused Debug run on 2026-10-24 passes **113 tests** without
 skips/failures, with all eleven original-reference tools enabled. It includes
@@ -164,8 +184,8 @@ drawing behavior. The existing attached brush test verifies generation rollback.
 - Original Luma add/edit/preview/Apply/Cancel UI wiring, its distinct developed
   guide destination 23 and destination-specific original development stages.
 - Component-aware brush/gradient/Refine/Invert/Fill/Clear/Rasterize commands,
-  native submask tree/interaction/keyboard/visual verification, initial graph
-  attachment to ordinary primitives and owned detached primitive history.
+  native submask tree/interaction/keyboard/visual verification, initial attachment
+  to detached/unbound primitives and owned detached primitive history.
 - Actual clipboard application transaction coordination; cross-resolution
   transforms remain refused, not guessed or silently resampled.
 - Original RAW/CFA/color/ICC/GPU pixel parity, active-component preparation,

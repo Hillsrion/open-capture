@@ -782,6 +782,29 @@ public struct NativeMaskArchive {
         return try NativeMaskCompositionParameters(data: comp.payload)
     }
 
+    /// Value-copy equivalent of IC_MaskCompositionSet (0x11dd43c), for an owned
+    /// root/newly computed component. It changes only the raw 16-byte record;
+    /// callers must publish a fresh version instead of overwriting a shared pack.
+    public func settingCompositionParameters(_ parameters: NativeMaskCompositionParameters,
+                                             for id: UUID) throws -> NativeMaskArchive {
+        try validateSupportedOrCachedRoot(id)
+        if try compositionParameters(for: id) == parameters { return self }
+        var copy = root
+        let infoIndex = try copy.onlyChildIndex("MaskInfo")
+        var info = copy.children[infoIndex]
+        guard let index = try info.children.firstIndex(where: { child in
+            guard child.isNamed("MaskIndex") else { return false }
+            return try Self.maskID(child.onlyChild("UserInfo").onlyChild("Info")) == id
+        }) else { throw ArchiveError.maskNotFound(id) }
+        var mask = info.children[index]
+        let parameterIndex = try mask.onlyChildIndex("CompParam")
+        mask.children[parameterIndex].payload = parameters.data
+        mask.children[parameterIndex] = mask.children[parameterIndex].rebuilt()
+        info.children[index] = mask.rebuilt()
+        copy.children[infoIndex] = info.rebuilt()
+        return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
+    }
+
     /// Reads the native flat composition graph without promoting its children
     /// to independent editable layers or forgetting their original mask types.
     public func compositeMask(for id: UUID, maximumPixels: Int = 64 * 1024 * 1024) throws -> CompositeMask? {

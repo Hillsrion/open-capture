@@ -226,6 +226,42 @@ enum LayerMaskPersistence {
         return try archive.drawingAllocation(for: id)
     }
 
+    /// Read-only acquisition for initial native composition. Ordinary layers do
+    /// not own raw Name/CompParam/compressed storage in memory, so their Float
+    /// coverage must never be used as a substitute for the committed root.
+    static func ownedPrimitiveMask(layer: LayerBase, variant: VariantBase) throws -> NativeMaskArchive {
+        guard variant.hasLoadedPersistedLayers, let rowID = layer.databaseRowID,
+              let id = layer.maskUUID.flatMap(UUID.init(uuidString:)),
+              let databaseURL = DataCoreManager.shared.documentURL else {
+            // TODO(original detached primitives/new empty layers): retain owned
+            // native storage before enabling initial attachment without a binding.
+            throw failure("Initial mask composition requires a committed native layer binding.")
+        }
+        let reader = DataCoreManager.shared.reader()
+        guard let variantRow = try reader.fetchVariantRows().first(where: { $0["ZVARIANTUUID"] as? String == variant.variantUUID }),
+              let variantID = variantRow["Z_PK"] as? Int,
+              let layerRow = try reader.fetchVariantLayerRows().first(where: { ($0["Z_PK"] as? Int).map(Int64.init) == rowID }),
+              layerRow["ZVARIANT"] as? Int == variantID,
+              (layerRow["ZMASKUUID"] as? String).flatMap(UUID.init(uuidString:)) == id else {
+            throw failure("The source layer binding no longer belongs to this variant.")
+        }
+        let location = try location(variant: variant, reader: reader, databaseURL: databaseURL,
+                                    documentType: DataCoreManager.shared.documentType.map(Int.init))
+        let archive = try NativeMaskArchive(data: PersistedMaskLoader.read(location.fileURL))
+        guard try archive.compositeMask(for: id) == nil, try archive.lumaRangeParameters(for: id) == nil else {
+            throw failure("The native graph descriptor is missing; reload this layer before editing it.")
+        }
+        let raster = try archive.raster(for: id)
+        let parameters = try archive.proceduralParameters(for: id)
+        let size = try GradientMaskGeometry.dimensions(layer: layer, image: variant.image)
+        guard size.width == raster.width, size.height == raster.height,
+              layer.mask == raster.pixels.map({ Float($0) / 255 }),
+              try GradientMaskGeometry.parameters(for: layer, dimensions: size) == parameters else {
+            throw failure("The runtime mask has unsaved pixel or geometry changes.")
+        }
+        return try archive.isolatingMask(id)
+    }
+
     private static func location(variant: VariantBase, reader: DatabaseReader, databaseURL: URL, documentType: Int?) throws
         -> PersistedMaskLoader.Location {
         guard let variantRow = try reader.fetchVariantRows().first(where: { $0["ZVARIANTUUID"] as? String == variant.variantUUID }),

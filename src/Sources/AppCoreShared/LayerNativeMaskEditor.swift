@@ -6,37 +6,65 @@ import ImageCore
 /// immutable source pack containing the exact current root plus incoming roots.
 /// This is the publication boundary, not a thumbnail-based Luma computation.
 public enum LayerNativeMaskEditor {
-    // TODO(original initial Luma attachment): acquire an ordinary drawing or
-    // gradient's exact persisted root (or owned detached primitive), rather than
-    // constructing a source graph by quantizing its Float render cache. This
-    // entry point currently requires a loaded compound/cached-Luma descriptor.
-    @discardableResult
-    public static func apply(_ edit: NativeMaskArchive.GraphEdit, using source: NativeMaskArchive,
-                             to layer: LayerBase, in variant: VariantBase,
-                             actionName: String = "Edit Mask", expectedDatabaseGeneration: UUID? = nil) throws -> Bool {
+    /// Capture before asynchronous computation. Primitive roots are read-only
+    /// acquisitions from their exact SQL/file binding, never Float re-encodings.
+    public static func source(for layer: LayerBase, in variant: VariantBase,
+                              expectedDatabaseGeneration: UUID? = nil) throws -> NativeMaskArchive {
         guard variant.isAlive, !variant.isReadOnly, layer.type == .adjustment,
               variant.layers.contains(where: { $0 === layer }), layer.maskLoadingError == nil,
-              layer.maskPreviewOwner == nil, let original = layer.nativeMaskAsset,
-              layer.mask == original.raster.pixels.map({ Float($0) / 255 }),
-              layer.maskWidth == original.raster.width, layer.maskHeight == original.raster.height else {
-            throw failure("This layer has no editable, committed native mask graph.")
+              layer.maskPreviewOwner == nil else {
+            throw failure("This layer has no editable, committed native mask.")
         }
         let generation = expectedDatabaseGeneration ?? DataCoreManager.shared.databaseGeneration
         guard !variant.hasLoadedPersistedLayers || generation == DataCoreManager.shared.databaseGeneration else {
             throw failure("The active document changed before the native mask edit finished.")
         }
+        if let asset = layer.nativeMaskAsset {
+            guard layer.nativeProceduralParameters == nil, layer.linearGradient == nil, layer.radialGradient == nil,
+                  layer.mask == asset.raster.pixels.map({ Float($0) / 255 }),
+                  layer.maskWidth == asset.raster.width, layer.maskHeight == asset.raster.height else {
+                throw failure("Native graph coverage and parameters no longer match.")
+            }
+            return asset.archive
+        }
+        return try LayerMaskPersistence.ownedPrimitiveMask(layer: layer, variant: variant)
+    }
+
+    /// Attaches an already computed, source-grid Luma cache. The native user
+    /// actions support Add/Intersect/Subtract, not an implicit multiplication.
+    /// Guide generation and dialog preview ownership remain separate work.
+    @discardableResult
+    public static func addLuma(_ mask: NativeMaskArchive.CachedLumaMask,
+                               mode: NativeMaskCompositionParameters.Mode, using source: NativeMaskArchive,
+                               to layer: LayerBase, in variant: VariantBase,
+                               expectedDatabaseGeneration: UUID? = nil) throws -> Bool {
+        guard mode == .add || mode == .intersect || mode == .subtract else {
+            throw failure("Luma attachment supports Add, Intersect or Subtract.")
+        }
+        let parameters = try NativeMaskCompositionParameters(mode: mode)
+        let input = try source.addingCachedLumaMask(mask).settingCompositionParameters(parameters, for: mask.id)
+        return try apply(.add(sourceID: mask.id), using: input, to: layer, in: variant,
+                         actionName: "Luma Range Mask", expectedDatabaseGeneration: expectedDatabaseGeneration)
+    }
+    @discardableResult
+    public static func apply(_ edit: NativeMaskArchive.GraphEdit, using source: NativeMaskArchive,
+                             to layer: LayerBase, in variant: VariantBase,
+                             actionName: String = "Edit Mask", expectedDatabaseGeneration: UUID? = nil) throws -> Bool {
+        let generation = expectedDatabaseGeneration ?? DataCoreManager.shared.databaseGeneration
+        let current = try self.source(for: layer, in: variant, expectedDatabaseGeneration: generation)
+        guard let rootID = current.masks.first?.id else { throw failure("The source mask has no root.") }
         // Reject stale async computations, not just stale layer UUIDs. Identical
         // coverage can hide changed Luma parameters, names or raw composition.
-        guard try source.isolatingMask(original.id).serialized() == original.data else {
+        guard try source.isolatingMask(rootID).serialized() == current.serialized() else {
             throw failure("The source mask graph changed before this edit could be applied.")
         }
-        let result = try source.editingGraph(for: original.id, edit)
-        if result.serialized() == original.data { return true }
+        let result = try source.editingGraph(for: rootID, edit)
+        if result.serialized() == current.serialized() { return true }
         let asset: NativeMaskAsset?
         let raster: NativeMaskArchive.Raster
         let parameters: NativeMaskArchive.ProceduralParameters?
-        if try result.compositeMask(for: original.id) != nil || result.lumaRangeParameters(for: original.id) != nil {
-            let owned = try NativeMaskAsset(archive: result, id: original.id)
+        if try result.compositeMask(for: rootID) != nil || result.lumaRangeParameters(for: rootID) != nil {
+            let owned = try NativeMaskAsset(archive: result, id: rootID)
             asset = owned; raster = owned.raster; parameters = nil
         } else {
             // TODO(original detached editors): retain an owned primitive's raw
@@ -46,8 +74,8 @@ public enum LayerNativeMaskEditor {
                 throw failure("Collapsing this graph to a primitive requires an attached document.")
             }
             asset = nil
-            raster = try result.raster(for: original.id)
-            parameters = try result.proceduralParameters(for: original.id)
+            raster = try result.raster(for: rootID)
+            parameters = try result.proceduralParameters(for: rootID)
             let size = GradientMaskGeometry.Dimensions(width: raster.width, height: raster.height)
             if let parameters {
                 if parameters.kind == .linear { _ = try GradientMaskGeometry.linear(parameters, dimensions: size) }

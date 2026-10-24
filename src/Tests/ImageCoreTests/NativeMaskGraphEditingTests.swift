@@ -97,6 +97,23 @@ final class NativeMaskGraphEditingTests: XCTestCase {
         XCTAssertEqual(source.serialized(), bytes)
     }
 
+    func testCompositionSetterCopiesRawRecordWithoutChangingCachesOrOtherRoots() throws {
+        let source = try input()
+        let bytes = source.serialized()
+        var raw = try NativeMaskCompositionParameters(opacity: -0.0, mode: .intersect).data
+        raw.replaceSubrange(1..<4, with: [0xab, 0xcd, 0xef])
+        raw.replaceSubrange(12..<16, with: [0x12, 0x34, 0x56, 0x78])
+        let parameters = try NativeMaskCompositionParameters(data: raw)
+        let changed = try source.settingCompositionParameters(parameters, for: c)
+        XCTAssertEqual(try changed.compositionParameters(for: c).data, raw)
+        XCTAssertEqual(try changed.cachedLumaMask(for: c), try source.cachedLumaMask(for: c))
+        XCTAssertEqual(try changed.isolatingMask(root).serialized(), try source.isolatingMask(root).serialized())
+        XCTAssertEqual(try changed.settingCompositionParameters(parameters, for: c).serialized(), changed.serialized())
+        XCTAssertThrowsError(try source.settingCompositionParameters(parameters, for: childA))
+        XCTAssertThrowsError(try source.settingCompositionParameters(parameters, for: UUID()))
+        XCTAssertEqual(source.serialized(), bytes)
+    }
+
     private func input(incomingName: String? = nil) throws -> NativeMaskArchive {
         let parameters = try NativeLumaRangeParameters(start: 64, end: 192, falloffStart: 0, falloffEnd: 255)
         var source = try NativeMaskArchive.cachedLumaMasks([.init(id: a,
