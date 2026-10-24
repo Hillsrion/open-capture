@@ -118,6 +118,20 @@ carry the captured database generation separately from the owned source archive.
 
 ## Verification Scope
 
+Final initial-attachment/destination regression on 2026-10-24 (code snapshot
+`9835a37a`), with all eleven reference tools enabled:
+
+- Complete Debug: **1,124 tests**, zero failures, one opt-in genuine RAW sample
+  skip, 401.587 seconds. `/private/tmp/capture-luma-attachment-full-debug.log`.
+- Optimized Release mask/guide/persistence/history: **510 tests**, zero failures,
+  the same genuine RAW skip, 177.786 seconds.
+  `/private/tmp/capture-luma-attachment-focused-release.log`.
+
+No Swift source changes followed those runs. The initial attachment was also
+reviewed read-only for data-loss, stale binding, owner and history issues; no
+concrete finding was reported. Guide policy tests and genuine original mask
+readbacks do not establish native RAW/ICC development pixels or a finished UI.
+
 Initial-attachment focused Debug verification passes **98 tests** without skips
 or failures, all eleven oracles configured:
 `/private/tmp/capture-native-initial-attachment-debug.log`. New cases cover

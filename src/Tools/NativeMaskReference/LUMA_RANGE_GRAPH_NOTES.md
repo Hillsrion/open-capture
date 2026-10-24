@@ -99,8 +99,11 @@ codec/arithmetic foundations are implemented; supported assets now also retain
 model/history ownership and atomic transaction integration (see
 `NATIVE_ASSET_INTEGRATION_NOTES.md`). The wrapper-compatible graph commands now
 also publish through one-step application history, including attached collapse
-to supported primitives. Next connect initial drawing/gradient acquisition and
-the dialog without losing the measured root/child identities,
+to supported primitives. Initial committed drawing/gradient acquisition and
+computed-Luma attachment now preserve their exact native roots; user modes
+0/2/5 are explicit. Guide sources now carry distinct immutable 20/23 destination
+and cache identity, with the proven output-23 finishing policy (not native pixel
+parity). Next connect the dialog without losing the measured root/child identities,
 order, full raw CompParam and native Gray8 coverage. Preserve the
 source graph, not just a flattened bitmap. Retain native metadata and shared
 roots, frozen guide ownership, obsolete-callback rejection and failure rollback.

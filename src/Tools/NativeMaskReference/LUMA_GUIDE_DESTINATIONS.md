@@ -67,3 +67,7 @@ even for identical operation lists, fixed-profile RGB16/source-grid readback,
 separate immutable guide caches and Refine's wrong-destination refusal. Existing
 full-resolution/synthetic RAW, Refine session/settings and retouch tests pass.
 These are reconstruction policy/ownership tests, not original guide-pixel goldens.
+The subsequent complete Debug run passes 1,124 tests and the optimized Release
+mask/guide/persistence/history run passes 510, zero failures with only the opt-in
+genuine RAW sample skipped in each. Logs and exact scope are recorded in
+`NATIVE_ASSET_INTEGRATION_NOTES.md`.

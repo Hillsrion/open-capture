@@ -24,7 +24,11 @@ collapse to drawing/gradient/Luma without flattening the other components.
 Committed drawings/gradients can now receive a computed Luma cache in Add,
 Intersect or Subtract mode, using exact read-only SQL/native-root acquisition.
 This does not yet wire the Luma dialog or attach to detached/unbound primitives.
-Final graph-edit regression (2026-10-24): 1,106 full Debug tests and 492 focused
+Guide sources now have [explicit Refine-20/Luma-23 destination and cache
+policies](LUMA_GUIDE_DESTINATIONS.md), with ordinary rendering kept separate.
+Original output-20 early cuts and RAW/ICC pixel parity remain unproven; this
+split does not make the existing legacy Luma dialog a faithful implementation.
+Final attachment/destination regression (2026-10-24): 1,124 full Debug tests and 510 focused
 optimized Release tests pass with all eleven reference tools enabled; only the
 opt-in genuine RAW fixture is skipped. Details/logs are in the integration notes.
 
