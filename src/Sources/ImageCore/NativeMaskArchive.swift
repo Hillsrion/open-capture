@@ -147,6 +147,130 @@ public struct NativeMaskArchive {
         }
     }
 
+    public enum GraphEdit {
+        case add(sourceID: UUID)
+        case replace(componentID: UUID, sourceID: UUID)
+        case remove(componentID: UUID)
+    }
+
+    /// ImageProcessing LocalAdjustmentMask wrapper policies (0x5cd4/0x5edc/
+    /// 0x61f0), distinct from the low-level copy/composition writer. Returns an
+    /// OWNED single-root result with the same logical root identity. The source
+    /// pack is unchanged; document publication must import this as a new version.
+    /// Incoming masks must be independent primitive roots in this same pack.
+    public func editingGraph(for id: UUID, _ edit: GraphEdit,
+                             maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
+        let owned = try isolatingMask(id, maximumPixels: maximumPixels)
+        let graph = try owned.compositeMask(for: id, maximumPixels: maximumPixels)
+        let original = try owned.maskChunk(for: id)
+        var children = try graph == nil ? [maskChunk(for: id)] : maskChunk(for: id).onlyChild("CompositeMask").children
+        var rootName = Data()
+
+        func incoming(_ sourceID: UUID) throws -> Chunk {
+            guard sourceID != id, masks.contains(where: { $0.id == sourceID }),
+                  !children.contains(where: { child in
+                      (try? Self.maskID(child.onlyChild("UserInfo").onlyChild("Info"))) == sourceID
+                  }) else { throw ArchiveError.invalidReplacementID }
+            let source = try maskChunk(for: sourceID)
+            guard try Self.uint32(source.onlyChild("MaskType").payload) != 255 else {
+                throw RasterError.unsupportedRaster
+            }
+            // Validate the supported primitive contract without flattening it.
+            let view = try projectingPrimitive(source)
+            _ = try view.isolatingMask(sourceID, maximumPixels: maximumPixels)
+            return source
+        }
+
+        func componentIndex(_ childID: UUID) throws -> Int {
+            guard graph != nil, let index = try children.firstIndex(where: {
+                try Self.maskID($0.onlyChild("UserInfo").onlyChild("Info")) == childID
+            }) else { throw ArchiveError.maskNotFound(childID) }
+            return index
+        }
+
+        switch edit {
+        case let .add(sourceID):
+            guard children.count < 1024 else { throw RasterError.pixelLimitExceeded }
+            let added = try incoming(sourceID)
+            if graph == nil {
+                let userIndex = try children[0].onlyChildIndex("UserInfo")
+                let name = try nameData(for: id)
+                // The native wrapper logs setter errors and keeps opaque Name
+                // bytes. Only the source clone loses its selection, not its name.
+                if let cleared = try? NativeMaskMetadata.settingSelectedSubmaskIndex(nil, in: name) {
+                    children[0].children[userIndex] = try Self.replacingName(children[0].children[userIndex], with: cleared)
+                }
+            }
+            children.append(added)
+        case let .replace(childID, sourceID):
+            let index = try componentIndex(childID)
+            var added = try incoming(sourceID)
+            let old = children[index]
+            let parameterIndex = try added.onlyChildIndex("CompParam")
+            added.children[parameterIndex] = try old.onlyChild("CompParam")
+            let oldName = graph!.components[index].nameData
+            let newName = try nameData(for: sourceID)
+            if NativeMaskMetadata.submaskName(in: newName) == nil,
+               let inherited = NativeMaskMetadata.submaskName(in: oldName),
+               let updated = try? NativeMaskMetadata.settingSubmaskName(inherited, in: newName) {
+                let userIndex = try added.onlyChildIndex("UserInfo")
+                added.children[userIndex] = try Self.replacingName(added.children[userIndex], with: updated)
+            }
+            children[index] = added
+            rootName = try NativeMaskMetadata.settingSelectedSubmaskIndex(
+                NativeMaskMetadata.selectedSubmaskIndex(in: graph!.nameData), in: Data())
+        case let .remove(childID):
+            let index = try componentIndex(childID)
+            // Original wrapper succeeds without changing a singleton graph,
+            // including its root metadata/selection. It does not delete the root.
+            if children.count == 1 { return owned }
+            children.remove(at: index)
+        }
+
+        var replacement: Chunk
+        if children.count == 1 {
+            replacement = children[0]
+            let userIndex = try replacement.onlyChildIndex("UserInfo")
+            let infoIndex = try replacement.children[userIndex].onlyChildIndex("Info")
+            replacement.children[userIndex].children[infoIndex].payload = Data(id.uuidString.utf8)
+            replacement.children[userIndex] = replacement.children[userIndex].rebuilt()
+        } else {
+            for index in children.indices {
+                children[index].payload = Self.uint32Data(UInt32(index))
+                children[index] = children[index].rebuilt()
+            }
+            replacement = Self.chunk("MaskIndex", original.payload, children: [
+                Self.chunk("UserInfo", children: [Self.chunk("Info", Data(id.uuidString.utf8)), Self.chunk("Name", rootName)]),
+                Self.chunk("MaskType", Self.uint32Data(255)),
+                Self.chunk("CompParam", try NativeMaskCompositionParameters().data),
+                Self.chunk("CompositeMask", Self.uint32Data(UInt32(children.count)), children: children)
+            ])
+        }
+        // Replace in a temporary view instead of appending a duplicate UUID.
+        // Isolation then remaps the exact compressed blocks referenced by the
+        // surviving graph, including hidden pixels in partial blocks.
+        var copy = root
+        let infoIndex = try copy.onlyChildIndex("MaskInfo")
+        var info = copy.children[infoIndex]
+        let index = try info.children.firstIndex {
+            guard $0.isNamed("MaskIndex") else { return false }
+            return try Self.maskID($0.onlyChild("UserInfo").onlyChild("Info")) == id
+        }!
+        replacement.payload = info.children[index].payload
+        info.children[index] = replacement.rebuilt()
+        // Drop other roots before parsing: an incoming root is now also a child.
+        info.children.removeAll { child in
+            child.isNamed("MaskIndex") && (try? Self.maskID(child.onlyChild("UserInfo").onlyChild("Info"))) != id
+        }
+        let headerIndex = try info.onlyChildIndex("Hdr")
+        info.children[headerIndex].payload = Self.uint32Data(1) + info.children[headerIndex].payload.dropFirst(4)
+        let maskIndex = try info.onlyChildIndex("MaskIndex")
+        info.children[maskIndex].payload = Self.uint32Data(0)
+        info.children[maskIndex] = info.children[maskIndex].rebuilt()
+        copy.children[infoIndex] = info.rebuilt()
+        return try NativeMaskArchive(data: copy.encoded(preservingChildren: true)).isolatingMask(id, maximumPixels: maximumPixels)
+    }
+
     /// Native BoundRect distinguishes referenced zero-valued blocks from absence.
     public enum DrawingAllocation: Equatable {
         case empty
@@ -775,10 +899,9 @@ public struct NativeMaskArchive {
         info.children[headerIndex].payload = Self.uint32Data(UInt32(masks.count + 1)) + info.children[headerIndex].payload.dropFirst(4)
         info.children[headerIndex] = info.children[headerIndex].rebuilt()
         copy.children[infoIndex] = info.rebuilt()
-        // TODO(original wrapper integration): SelectedSubmaskIndex is numeric,
-        // not a UUID. Preserve it when order is unchanged; add/remove must use
-        // the original selection policy. SubmaskName is a separate JSON field;
-        // opaque strings are never rewritten merely because UUIDs change.
+        // This is the low-level writer. editingGraph applies the measured
+        // wrapper selection/name policies; cloning UUIDs alone must not rewrite
+        // numeric SelectedSubmaskIndex or opaque metadata strings.
         return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
     }
 

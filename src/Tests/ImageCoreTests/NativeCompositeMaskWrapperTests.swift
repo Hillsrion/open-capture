@@ -150,6 +150,63 @@ final class NativeCompositeMaskWrapperTests: XCTestCase {
         }
     }
 
+    func testOriginalAddPreservesOpaqueMetadataButClearsSelectionInObjects() throws {
+        try withOracle { oracle in
+            let base = try input(newName: nil)
+            for name in [Data(), Data([0, 255]), Data("not JSON".utf8), Data("[]".utf8),
+                         Data("null".utf8), Data("{\"SelectedSubmaskIndex\":\"bad\",\"keep\":true}".utf8)] {
+                let source = try base.settingNameData(name, for: a)
+                let changed = try oracle.run("add", source, root: a, component: b)
+                let child = try XCTUnwrap(changed.compositeMask(for: a)?.components.first)
+                if name.isEmpty {
+                    XCTAssertEqual(child.nameData, Data("{\n\n}".utf8))
+                } else if let object = (try? JSONSerialization.jsonObject(with: name)) as? NSDictionary {
+                    let updated = try json(child.nameData)
+                    XCTAssertNil(updated["SelectedSubmaskIndex"])
+                    XCTAssertEqual(updated["keep"] as? Bool, object["keep"] as? Bool)
+                } else { XCTAssertEqual(child.nameData, name) }
+            }
+        }
+    }
+
+    func testOriginalReplaceNormalizesSelectionAndWrongTypedNames() throws {
+        try withOracle { oracle in
+            let base = try input(newName: nil)
+            for value: Any in [NSNull(), 7, true, [], ["x": 1]] {
+                let source = try base.settingNameData(JSONSerialization.data(withJSONObject:
+                    ["SubmaskName": value, "incoming": true]), for: incoming)
+                let result = try oracle.run("replace", source, root: root, component: c, incoming: incoming)
+                let component = try XCTUnwrap(result.compositeMask(for: root)?.components.first)
+                XCTAssertEqual(NativeMaskMetadata.submaskName(in: component.nameData), "old-luma")
+                XCTAssertEqual(try json(component.nameData)["incoming"] as? Bool, true)
+            }
+            for value: Any in [-1, "1", NSNull(), true, 1.75, [], ["x": 1]] {
+                let source = try base.settingNameData(JSONSerialization.data(withJSONObject:
+                    ["SelectedSubmaskIndex": value, "rootSentinel": true]), for: root)
+                let result = try oracle.run("replace", source, root: root, component: c, incoming: incoming)
+                let name = try json(result.nameData(for: root))
+                XCTAssertEqual(name["SelectedSubmaskIndex"] as? Int, (value as? NSNumber)?.intValue ?? -1)
+                XCTAssertNil(name["rootSentinel"])
+            }
+            let source = try base.settingNameData(Data(), for: root)
+            let result = try oracle.run("replace", source, root: root, component: c, incoming: incoming)
+            XCTAssertEqual(try json(result.nameData(for: root))["SelectedSubmaskIndex"] as? Int, -1)
+        }
+    }
+
+    func testOriginalRemovingOnlyComponentIsNoOpIncludingRootMetadata() throws {
+        try withOracle { oracle in
+            let source = try input(newName: nil).composingMask(UUID(), components: [.init(sourceID: a, id: UUID())],
+                composition: NativeMaskCompositionParameters(opacity: 0.3, mode: .erase),
+                nameData: JSONSerialization.data(withJSONObject: ["SelectedSubmaskIndex": 0, "keep": true]))
+            let single = try XCTUnwrap(source.masks.last)
+            let result = try oracle.run("remove", source, root: single.id, component: single.submasks[0].id)
+            XCTAssertEqual(try result.nameData(for: single.id), try source.nameData(for: single.id))
+            XCTAssertEqual(try result.compositionParameters(for: single.id), try source.compositionParameters(for: single.id))
+            XCTAssertEqual(result.masks.first?.submasks.map(\.id), single.submasks.map(\.id))
+        }
+    }
+
     private func input(newName: String?) throws -> NativeMaskArchive {
         let parameters = try NativeLumaRangeParameters(start: 64, end: 192, falloffStart: 0, falloffEnd: 255)
         var source = try NativeMaskArchive.cachedLumaMasks([.init(id: a,
@@ -214,7 +271,42 @@ final class NativeCompositeMaskWrapperTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: input), bytes)
             let result = try NativeMaskArchive(data: Data(contentsOf: output))
             XCTAssertEqual(try result.nameData(for: root), try Data(contentsOf: metadata))
+            let edit: NativeMaskArchive.GraphEdit
+            switch operation {
+            case "add": edit = .add(sourceID: component)
+            case "replace": edit = .replace(componentID: component, sourceID: try XCTUnwrap(incoming))
+            default: edit = .remove(componentID: component)
+            }
+            let independent = try source.editingGraph(for: root, edit)
+            XCTAssertEqual(independent.masks.count, 1)
+            try assertEquivalent(independent, result, id: root)
             return result
+        }
+
+        private func assertEquivalent(_ actual: NativeMaskArchive, _ expected: NativeMaskArchive, id: UUID) throws {
+            XCTAssertEqual(try actual.compositionParameters(for: id), try expected.compositionParameters(for: id))
+            let a = try actual.nameData(for: id), b = try expected.nameData(for: id)
+            if let aJSON = (try? JSONSerialization.jsonObject(with: a)) as? NSDictionary,
+               let bJSON = (try? JSONSerialization.jsonObject(with: b)) as? NSDictionary {
+                XCTAssertEqual(aJSON, bJSON)
+            } else { XCTAssertEqual(a, b) }
+            let aGraph = try actual.compositeMask(for: id), bGraph = try expected.compositeMask(for: id)
+            if let aGraph, let bGraph {
+                XCTAssertEqual(aGraph.components.map(\.id), bGraph.components.map(\.id))
+                XCTAssertEqual(try aGraph.rawRaster(), try bGraph.rawRaster())
+                for (aChild, bChild) in zip(aGraph.components, bGraph.components) {
+                    try assertEquivalent(aChild.archive, bChild.archive, id: aChild.id)
+                }
+            } else {
+                XCTAssertNil(aGraph); XCTAssertNil(bGraph)
+                let aLuma = try actual.cachedLumaMask(for: id), bLuma = try expected.cachedLumaMask(for: id)
+                XCTAssertEqual(aLuma?.parameters, bLuma?.parameters)
+                XCTAssertEqual(aLuma?.raster, bLuma?.raster)
+                if aLuma == nil {
+                    XCTAssertEqual(try actual.proceduralParameters(for: id), try expected.proceduralParameters(for: id))
+                    XCTAssertEqual(try actual.raster(for: id), try expected.raster(for: id))
+                }
+            }
         }
     }
 }

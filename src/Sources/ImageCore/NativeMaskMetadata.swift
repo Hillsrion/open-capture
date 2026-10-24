@@ -18,6 +18,51 @@ public enum NativeMaskMetadata {
         }
     }
 
+    /// LocalAdjustmentMask 0x9ca0 uses NSNumber.integerValue, including JSON
+    /// booleans, with -1 for absent, opaque or nonnumeric values. This is NOT a UUID.
+    public static func selectedSubmaskIndex(in data: Data) -> Int {
+        (dictionary(in: data)?["SelectedSubmaskIndex"] as? NSNumber)?.intValue ?? -1
+    }
+
+    /// The native getter (0x9c1c) accepts NSString only; an empty string is present.
+    public static func submaskName(in data: Data) -> String? {
+        dictionary(in: data)?["SubmaskName"] as? String
+    }
+
+    public static func settingSelectedSubmaskIndex(_ index: Int?, in data: Data) throws -> Data {
+        try settingValue(index.map { NSNumber(value: $0) }, forKey: "SelectedSubmaskIndex", in: data)
+    }
+
+    public static func settingSubmaskName(_ name: String?, in data: Data) throws -> Data {
+        try settingValue(name, forKey: "SubmaskName", in: data)
+    }
+
+    private static func dictionary(in data: Data) -> NSDictionary? {
+        guard !data.isEmpty, data.count <= maximumParsingBytes else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data, options: [])) as? NSDictionary
+    }
+
+    /// Native setMetadataValue:forKey: (0x9728) starts an empty dictionary for
+    /// zero-length userdata, but refuses malformed/non-dictionary JSON. Callers
+    /// decide whether its error is fatal; never discard opaque metadata here.
+    private static func settingValue(_ value: Any?, forKey key: String, in data: Data) throws -> Data {
+        guard data.count <= maximumParsingBytes else { throw UpdateError.parsingLimitExceeded }
+        let updated: NSMutableDictionary
+        if data.isEmpty { updated = NSMutableDictionary() }
+        else {
+            let object = try JSONSerialization.jsonObject(with: data, options: [])
+            guard let dictionary = object as? NSDictionary,
+                  let copy = dictionary.mutableCopy() as? NSMutableDictionary else {
+                throw UpdateError.expectedDictionary
+            }
+            updated = copy
+        }
+        if let value { updated[key] = value }
+        else { updated.removeObject(forKey: key) }
+        guard JSONSerialization.isValidJSONObject(updated) else { throw UpdateError.invalidJSONObject }
+        return try JSONSerialization.data(withJSONObject: updated, options: .prettyPrinted)
+    }
+
     /// Removes only the AI metadata recognized by LocalAdjustmentMask (0x682c).
     /// Empty, opaque, nonmatching and oversized inputs are returned verbatim.
     /// Matched updates either complete both native setter passes or throw; this

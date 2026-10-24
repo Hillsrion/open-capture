@@ -76,8 +76,32 @@ than overwriting the root's identity-map entry with another UUID that could be
 published as the wrong SQL mask binding. This is an identity-preserving codec
 contract, not a claim of full native clone-wrapper cache lifecycle equivalence.
 
-TODO(original application integration): implement these policies in the layer
-graph editor before connecting preview/Apply/Cancel. Supported graph descriptors
+## Independent Editing Implementation
+
+`NativeMaskArchive.editingGraph` now applies the measured add/replace/remove
+policies and returns a canonical, owned single-root pack. It retains the logical
+root UUID (including flat-Add's root/child alias), incoming/component identities,
+raw CompParam bytes and compressed caches; it never mutates the input or flattens
+procedural/Luma components. Persistence must import that owned result as a fresh
+version, not overwrite the root in a shared document pack.
+
+Additional isolated probes established that wrong-typed incoming SubmaskName
+values inherit the old string; nonnumeric selection becomes explicit -1, JSON
+booleans and fractional numbers follow NSNumber.integerValue. Flat Add preserves
+malformed/non-object Name bytes when its setter fails; empty bytes become a
+pretty-printed empty dictionary. Removing the sole child is a successful no-op,
+including root composition and metadata, rather than an empty graph.
+
+All nine wrapper tests compare the independent output against genuine native
+output recursively (identities, ordered graph, raw composition, typed parameters,
+metadata and Gray8 coverage). Five independent tests also execute without any
+original library. These are owned graph transformations, not UI completion.
+The focused Debug run (2026-10-24) passes 40 tests without skips or failures,
+with both compound oracles enabled, including native asset storage and metadata
+regressions: `/private/tmp/capture-native-graph-edit-debug.log`.
+
+TODO(original application integration): connect the layer graph editor to
+preview/Apply/Cancel. Supported graph descriptors
 now survive model/history/reopen and the existing atomic file/SQL transaction;
 see `NATIVE_ASSET_INTEGRATION_NOTES.md`. The low-level APIs intentionally do not perform wrapper metadata changes
 implicitly. Arbitrary cross-root shared-child identities, nested/face graphs,
