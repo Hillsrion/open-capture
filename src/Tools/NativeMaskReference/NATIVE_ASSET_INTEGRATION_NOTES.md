@@ -116,6 +116,19 @@ coverage refusal, stale/read-only/preview/document checks and singleton no-ops.
 The independent read-only production review found no concrete issue in its
 transaction/history/type-transition/stale-validation scope.
 
+Final graph-edit regression on 2026-10-24, with all eleven reference tools:
+
+- Complete Debug: **1,106 tests**, zero failures, one opt-in genuine RAW sample
+  skip, 400.133 seconds. `/private/tmp/capture-native-graph-full-debug.log`.
+- Optimized Release mask/guide/persistence/history: **492 tests**, zero failures,
+  the same genuine RAW skip, 177.469 seconds.
+  `/private/tmp/capture-native-graph-focused-release.log`.
+
+No Swift source changes followed these runs. The original-wrapper comparisons
+and synthetic RAW cases execute; no private user image/document substitutes for
+the explicitly optional RAW fixture. These results verify graph commands and
+existing regression coverage, not the still-unwired Luma UI or native guide 23.
+
 The reviewed focused Debug run passes 173 tests without skips/failures, with all
 eleven original-reference tools configured:
 `/private/tmp/capture-native-asset-reviewed-focused.log`.

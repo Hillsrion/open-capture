@@ -97,8 +97,10 @@ shadowing, name fallback and numeric selection. The minimal public
 oracle and independent Swift implementation (see `COMPOSITE_NOTES.md`). Those
 codec/arithmetic foundations are implemented; supported assets now also retain
 model/history ownership and atomic transaction integration (see
-`NATIVE_ASSET_INTEGRATION_NOTES.md`). Next connect the application graph editor
-and dialog without losing the measured root/child identities,
+`NATIVE_ASSET_INTEGRATION_NOTES.md`). The wrapper-compatible graph commands now
+also publish through one-step application history, including attached collapse
+to supported primitives. Next connect initial drawing/gradient acquisition and
+the dialog without losing the measured root/child identities,
 order, full raw CompParam and native Gray8 coverage. Preserve the
 source graph, not just a flattened bitmap. Retain native metadata and shared
 roots, frozen guide ownership, obsolete-callback rejection and failure rollback.
@@ -107,5 +109,7 @@ Composition arithmetic rounding, cached Luma/gradient descriptors and opaque
 component names are covered by that low-level oracle. The wrapper's selection
 metadata is `SelectedSubmaskIndex` (numeric), not a child UUID; `SubmaskName` is
 a separate field. Fresh UUIDs alone do not require index remapping. Wrapper
-policy's application integration, closed-dialog races, final disk/SQL atomicity
-and CompParam +12's meaning remain separate verification boundaries.
+policy is now applied in the graph command; actual dialog integration and
+closed-dialog races remain outstanding. Temporary-session tests verify the
+command's final disk/SQL atomicity and failure rollback, not the future async
+dialog's entire lifecycle. CompParam +12's meaning remains unproven.
