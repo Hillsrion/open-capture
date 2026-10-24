@@ -28,18 +28,42 @@ settings or repair operations can make the resulting guides differ.
 
 ## Reconstruction Boundary
 
-`MaskRefineGuideRenderer` currently applies the full reconstructed development
-chain after the common outer overrides. It has no faithful native output-20
-early cut, nor a distinct output-23 destination/cache identity. Existing tests
-prove source ownership, grid, caching, earlier-local settings and readback, not
-the original destination-specific RAW/developed pipeline. The missing cut points
-are now explicit in code; silently reusing this producer for Luma would obscure
-an existing Refine guide fidelity gap rather than solve it.
+`MaskRefineGuideRenderer.Source` now has an immutable explicit destination,
+automask20 (default for existing callers) or computedLuma23. It carries that
+destination through render, process parameters, operation-chain selection and
+the cache signature. Identical operation lists no longer imply identical cache
+identity. Each source continues to own its settings snapshot and lazy RGB16 data.
 
-Next implementation: share source acquisition/grid/locking and common override
-code, but give each immutable guide source an explicit destination. Implement
-the proven destination-specific stages before connecting Luma. Compare actual
+The guide-23 control policy preserves exposure, brightness/contrast, levels,
+curves, repairs, eligible earlier locals and conditional NR. It excludes variant
+geometry, global sharpening, global color-editor corrections and screen proofing/
+recipe output profiles. A single fixed Adobe RGB RGB16 readback substitutes for
+native builtin 8; no ordinary export-finishing path is called. Normal rendering
+retains its previous geometry/sharpening/proofing/output-profile behavior. Refine
+rejects an explicitly output-23 source before computation/preview publication
+(the native rounded-zero no-guide shortcut is retained).
+
+This is a destination/control-flow split, NOT a new claim of native development
+pixel parity. The legacy output-20 path still uses the reconstructed development
+chain and lacks its native source-dependent early cut; for now the two guide
+destinations may produce identical pixels for the same source/settings. Splitting
+their immutable ownership/cache identity does not pretend to fix that gap.
+
+Still required before faithful dialog completion: retain source provenance for
+RAW/mono/developed branch cuts, implement native stage placement and compare actual
 original guide pixels independently for RAW, developed RGB and mono branches;
 retain Apple CFA/calibration/WB, native pyramid, ICC matrix/TRC/rounding and
 CPU/GPU parity as explicit gaps until measured. Builtin profile 8's native gamma
 563/256 is not asserted bit-identical to the platform Adobe RGB profile.
+
+## Verification
+
+The focused Debug run passes 73 tests, zero failures and the one opt-in genuine
+RAW fixture skipped: `/private/tmp/capture-mask-guide-destinations-debug.log`.
+All eleven reference tools are configured. Tests cover guide operation policy,
+normal geometry/sharpen/proof/output-profile retention, retained development/
+repairs/locals/NR, global-color-editor-only suppression, destination cache keys
+even for identical operation lists, fixed-profile RGB16/source-grid readback,
+separate immutable guide caches and Refine's wrong-destination refusal. Existing
+full-resolution/synthetic RAW, Refine session/settings and retouch tests pass.
+These are reconstruction policy/ownership tests, not original guide-pixel goldens.

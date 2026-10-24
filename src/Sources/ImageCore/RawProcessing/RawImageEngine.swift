@@ -83,9 +83,15 @@ public class RawImageEngine {
             settings: IC_ProcessSettings,
             quality: IC_ProcessQuality,
             isLiveDrag: Bool,
-            viewport: CGRect?
+            viewport: CGRect?,
+            destination: IC_RenderDestination = .normal
         ) -> CIImage {
             processQueue.sync { () -> CIImage in
+                // Guide destinations use the original source-grid/profile/global
+                // overrides, not viewer/export settings. Readback performs their
+                // single fixed-profile conversion, outside this operation chain.
+                let settings = destination.isMaskGuide
+                    ? MaskRefineGuideRenderer.guideSettings(from: settings) : settings
                 let displayScale = isLiveDrag ? displayScaleFactor(for: viewport) : 1
                 let canTile = canTileProcess(settings: settings, quality: quality)
                 let chainBuilder = isLiveDrag ? displayChainBuilder : renderChainBuilder
@@ -101,9 +107,10 @@ public class RawImageEngine {
                                                               quality: quality,
                                                               isInteractive: isLiveDrag,
                                                               viewport: viewport,
-                                                              fullSize: extent.size)
+                                                              fullSize: extent.size,
+                                                              destination: destination)
                 let chain = chainBuilder.buildChain(parameters)
-                let operationKey = operationSignature(for: chain)
+                let operationKey = operationSignature(for: chain, destination: destination)
                 
                 let applyChain: (CIImage) -> CIImage = { input in
                     var current = input
@@ -269,8 +276,9 @@ public class RawImageEngine {
             return 0
         }
         
-        private func operationSignature(for chain: [ImageOperation]) -> Int {
+        func operationSignature(for chain: [ImageOperation], destination: IC_RenderDestination = .normal) -> Int {
             var hasher = Hasher()
+            hasher.combine(destination.rawValue)
             for operation in chain {
                 hasher.combine(ObjectIdentifier(type(of: operation)))
             }
@@ -1134,7 +1142,8 @@ internal final class OperationChainBuilder {
     private let softProofing = SoftProofingOperation()
     
     func buildChain(_ parameters: SImageOperationAllParameters) -> [ImageOperation] {
-        let settings = parameters.settings
+        let isGuide = parameters.destination.isMaskGuide
+        let settings = isGuide ? MaskRefineGuideRenderer.guideSettings(from: parameters.settings) : parameters.settings
         var chain: [ImageOperation] = []
         
         if shouldApplyExposure(settings) { chain.append(exposure) }
@@ -1150,14 +1159,24 @@ internal final class OperationChainBuilder {
         if shouldApplyLocalAdjustments(settings) { chain.append(localAdjustments) }
         // Masks and repair arrows are stored in source-image coordinates. Geometry is
         // consequently applied after their pixels have been composited.
-        if shouldApplyGeometry(settings) { chain.append(geometry) }
+        if !isGuide, shouldApplyGeometry(settings) { chain.append(geometry) }
         
         if parameters.quality != .display {
             if shouldApplyNoiseReduction(settings) { chain.append(noiseReduction) }
-            if shouldApplySharpen(settings) { chain.append(sharpen) }
+            if !isGuide, shouldApplySharpen(settings) { chain.append(sharpen) }
         }
-        if settings.isSoftProofingEnabled { chain.append(softProofing) }
-        else if parameters.quality != .display, shouldApplyICCOutput(settings) { chain.append(iccOutput) }
+        if !isGuide {
+            if settings.isSoftProofingEnabled { chain.append(softProofing) }
+            else if parameters.quality != .display, shouldApplyICCOutput(settings) { chain.append(iccOutput) }
+        }
+        // Native 23 returns after ApplyICCOut/ConvertNormalised32fTo16 at
+        // 0x152b6e8..0x152b710, before ordinary screen/export finishing. Keep
+        // tonal development, repairs, earlier locals and conditional NR here;
+        // blanket removal is not supported by that trace. The guide renderer
+        // performs the fixed-profile RGB16 readback. TODO(original): reconstruct
+        // the source-dependent early cut for output 20, and native RAW/ICC/NR
+        // arithmetic. The legacy 20 chain still uses the same reconstructed
+        // development stages; that is NOT proof of matching native 20/23 pixels.
         
         return chain
     }

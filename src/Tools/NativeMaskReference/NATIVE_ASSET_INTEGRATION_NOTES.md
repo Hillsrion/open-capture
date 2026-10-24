@@ -111,6 +111,10 @@ word=0. The copy-on-write `settingCompositionParameters` changes only CompParam,
 preserving cache/Name/parameters and opaque raw bytes. Existing native graph
 source validation and atomic history apply equally to these initial transitions.
 No graph command here generates a developed guide or opens/enables the dialog.
+The renderer now has explicit immutable output-20/output-23 destinations and
+destination-aware chain/cache policy; see `LUMA_GUIDE_DESTINATIONS.md` for the
+remaining native stage and pixel-parity boundaries. Async callers must still
+carry the captured database generation separately from the owned source archive.
 
 ## Verification Scope
 
@@ -181,8 +185,8 @@ drawing behavior. The existing attached brush test verifies generation rollback.
 
 ## Still Outstanding
 
-- Original Luma add/edit/preview/Apply/Cancel UI wiring, its distinct developed
-  guide destination 23 and destination-specific original development stages.
+- Original Luma add/edit/preview/Apply/Cancel UI wiring and destination-specific
+  original development stages/pixel parity beyond the implemented guide-23 policy.
 - Component-aware brush/gradient/Refine/Invert/Fill/Clear/Rasterize commands,
   native submask tree/interaction/keyboard/visual verification, initial attachment
   to detached/unbound primitives and owned detached primitive history.

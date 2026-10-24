@@ -100,7 +100,9 @@ final class MaskRefinementSession {
         }
         if mode == .refine, let guideSource,
            let plan = NativeMaskRefinePlan(radius: Float(amount)), plan.radius > 0,
-           (guideSource.width != width || guideSource.height != height || width > 16384 || height > 16384) {
+           (guideSource.destination != .automask20 || guideSource.width != width || guideSource.height != height
+                || width > 16384 || height > 16384) {
+            // Luma's output-23 guide is not an interchangeable Refine input.
             cancel()
             return nil
         }

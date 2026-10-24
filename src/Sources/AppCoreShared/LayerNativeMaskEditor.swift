@@ -8,6 +8,8 @@ import ImageCore
 public enum LayerNativeMaskEditor {
     /// Capture before asynchronous computation. Primitive roots are read-only
     /// acquisitions from their exact SQL/file binding, never Float re-encodings.
+    /// Async callers must retain the starting databaseGeneration and pass it to
+    /// both acquisition and Apply; an archive alone is not a document token.
     public static func source(for layer: LayerBase, in variant: VariantBase,
                               expectedDatabaseGeneration: UUID? = nil) throws -> NativeMaskArchive {
         guard variant.isAlive, !variant.isReadOnly, layer.type == .adjustment,
@@ -100,8 +102,9 @@ public enum LayerNativeMaskEditor {
             variant.objectWillChange.send()
             NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
         }
-        // TODO(original UI): the Luma session still needs the distinct developed
-        // guide destination 23, component selection, owned preview and Apply/Cancel.
+        // TODO(original UI): connect the explicit guide-23 destination to a Luma
+        // session with frozen document ownership, component selection, owned
+        // preview and Apply/Cancel. Native development/color parity is still open.
         return committed
     }
 

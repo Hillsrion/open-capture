@@ -382,10 +382,21 @@ public enum IC_ProcessQuality: Int32 {
     case export = 2
 }
 
+/// Destination is independent of quality. Native cache identity includes the
+/// output type (0x11f3104), even when two destinations happen to share operations.
+public enum IC_RenderDestination: Int32, Hashable {
+    case normal = 0
+    case automask20 = 20
+    case computedLuma23 = 23
+
+    var isMaskGuide: Bool { self != .normal }
+}
+
 /// Aggregates parameters used when building an operation chain.
 public struct SImageOperationAllParameters {
     public var settings: IC_ProcessSettings
     public var quality: IC_ProcessQuality
+    public var destination: IC_RenderDestination
     public var isInteractive: Bool
     public var viewport: CGRect?
     public var fullSize: CGSize?
@@ -396,9 +407,11 @@ public struct SImageOperationAllParameters {
                 isInteractive: Bool = false,
                 viewport: CGRect? = nil,
                 fullSize: CGSize? = nil,
-                tileRect: CGRect? = nil) {
+                tileRect: CGRect? = nil,
+                destination: IC_RenderDestination = .normal) {
         self.settings = settings
         self.quality = quality
+        self.destination = destination
         self.isInteractive = isInteractive
         self.viewport = viewport
         self.fullSize = fullSize

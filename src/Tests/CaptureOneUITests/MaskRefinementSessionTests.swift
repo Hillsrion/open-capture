@@ -63,6 +63,25 @@ final class MaskRefinementSessionTests: XCTestCase {
         XCTAssertFalse(COUndoRedoManager.shared.canUndo)
     }
 
+    func testComputedLumaGuideCannotBeUsedByRefineOrLeaveItsPreviewBehind() throws {
+        let source = MaskRefineGuideRenderer.Source(url: root.appendingPathComponent("not-read.png"),
+            width: 9, height: 5, settings: IC_ProcessSettings(), destination: .computedLuma23)
+        let session = try makeSession()
+        let preview = try request(session)
+        XCTAssertTrue(session.showPreview(preview.process(), for: preview))
+        let bytes = try Data(contentsOf: file)
+        XCTAssertNil(session.request(mode: .refine, amount: 1, applying: true, luminanceGuide: nil, guideSource: source))
+        XCTAssertTrue(session.isFinished)
+        XCTAssertNil(layer.maskPreviewOwner)
+        XCTAssertEqual(layer.mask, original)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+        // The native rounded-zero branch does not read any guide, so retain its
+        // existing geometry/source bypass rather than forcing a decode here.
+        let zero = try request(makeSession(), mode: .refine, amount: 0, guideSource: source)
+        XCTAssertEqual(try zero.processChecked(), original)
+    }
+
     func testDismissalInvalidatesPendingApplyAndAllEarlierPreviews() throws {
         let session = try makeSession()
         let preview = try request(session)

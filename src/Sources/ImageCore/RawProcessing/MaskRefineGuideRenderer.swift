@@ -4,6 +4,18 @@ import Foundation
 
 /// Full source-coordinate RGB16 guide, never a viewer thumbnail or luminance proxy.
 public enum MaskRefineGuideRenderer {
+    public enum Destination: Int32, CaseIterable {
+        case automask20 = 20
+        case computedLuma23 = 23
+
+        var renderDestination: IC_RenderDestination {
+            switch self {
+            case .automask20: return .automask20
+            case .computedLuma23: return .computedLuma23
+            }
+        }
+    }
+
     public struct Guide {
         public let width: Int
         public let height: Int
@@ -25,14 +37,17 @@ public enum MaskRefineGuideRenderer {
         public let width: Int
         public let height: Int
         public let settings: IC_ProcessSettings
+        public let destination: Destination
         private let lock = NSLock()
         private var cached: Result<Guide, Error>?
 
-        public init(url: URL, width: Int, height: Int, settings: IC_ProcessSettings) {
+        public init(url: URL, width: Int, height: Int, settings: IC_ProcessSettings,
+                    destination: Destination = .automask20) {
             self.url = url
             self.width = width
             self.height = height
             self.settings = settings
+            self.destination = destination
         }
 
         public func load() throws -> Guide {
@@ -41,7 +56,7 @@ public enum MaskRefineGuideRenderer {
             if let cached { return try cached.get() }
             let result = Result {
                 try MaskRefineGuideRenderer.render(from: url, settings: settings,
-                                                   width: width, height: height)
+                                                   width: width, height: height, destination: destination)
             }
             cached = result
             return try result.get()
@@ -52,9 +67,10 @@ public enum MaskRefineGuideRenderer {
     /// TODO(original stage parity): output 20 and computed-Luma output 23 share
     /// these overrides but NOT their chains. RAW 20 exits at 0x15298f8; developed
     /// RGB 20/21 exit at 0x1530814. Output 23 keeps post-resampling exposure,
-    /// curves and ICC before 0x152b704. The full reconstructed chain below does
-    /// not yet implement those distinct cut points. Do not alias guide caches
-    /// or advertise this producer as native type-23 development for Luma Range.
+    /// curves and ICC before 0x152b704. The reconstructed chain below now has
+    /// a distinct destination/cache identity for 23 with the proven
+    /// source-grid/fixed-profile/finishing policy. Output 20's early cut and
+    /// native development arithmetic are still missing; do not claim pixel parity.
     /// The caller must first exclude the current and later local mask handles.
     public static func guideSettings(from snapshot: IC_ProcessSettings) -> IC_ProcessSettings {
         var settings = snapshot
@@ -82,14 +98,14 @@ public enum MaskRefineGuideRenderer {
     }
 
     public static func render(from url: URL, settings: IC_ProcessSettings,
-                              width: Int, height: Int) throws -> Guide {
+                              width: Int, height: Int, destination: Destination = .automask20) throws -> Guide {
         guard validGeometry(width: width, height: height) else { throw Failure.invalidGeometry }
         let source = try FullResolutionImageSource.load(from: url)
-        return try render(source: source, settings: settings, width: width, height: height)
+        return try render(source: source, settings: settings, width: width, height: height, destination: destination)
     }
 
     static func render(source: CIImage, settings: IC_ProcessSettings,
-                       width: Int, height: Int) throws -> Guide {
+                       width: Int, height: Int, destination: Destination = .automask20) throws -> Guide {
         guard validGeometry(width: width, height: height) else { throw Failure.invalidGeometry }
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         guard source.extent == bounds else { throw Failure.sourceDimensionsMismatch }
@@ -104,10 +120,11 @@ public enum MaskRefineGuideRenderer {
         ])
         let pipeline = RawImageEngine.RenderPipeline(sourceImage: source, context: context)
         let image = pipeline.process(settings: guideSettings(from: settings), quality: .render,
-                                     isLiveDrag: false, viewport: nil)
+                                     isLiveDrag: false, viewport: nil, destination: destination.renderDestination)
         // TODO(original RAW/color parity): replace Apple's CFA decoder and the
-        // reconstructed development operations with the original type-20 stages
-        // (including pyramid prepasses). The recovered source/layer/profile contract
+        // reconstructed development operations with the original destination-
+        // specific stages (including output-20 cuts and pyramid prepasses). The
+        // recovered source/layer/profile/destination contract
         // is implemented here, NOT bitwise native RAW/ICC parity. Apple's nominal
         // Adobe RGB profile is not asserted equal to builtin 8's matrix/TRC bits
         // (the native curv gamma is 563/256). Do not use a viewer/sRGB fallback.
