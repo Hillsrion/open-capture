@@ -100,8 +100,15 @@ The focused Debug run (2026-10-24) passes 40 tests without skips or failures,
 with both compound oracles enabled, including native asset storage and metadata
 regressions: `/private/tmp/capture-native-graph-edit-debug.log`.
 
-TODO(original application integration): connect the layer graph editor to
-preview/Apply/Cancel. Supported graph descriptors
+`LayerNativeMaskEditor` now publishes these graph commands through one history
+group and the atomic native file/SQL transaction. Attached removal can collapse
+to a primitive without re-encoding its cache or copying old compound metadata;
+the supported drawing/gradient descriptor is hydrated after publication.
+See `NATIVE_ASSET_INTEGRATION_NOTES.md` for tests and the remaining detached
+primitive/initial attachment boundaries.
+
+TODO(original application integration): connect these commands to the real
+submask tree and Luma preview/Apply/Cancel. Supported graph descriptors
 now survive model/history/reopen and the existing atomic file/SQL transaction;
 see `NATIVE_ASSET_INTEGRATION_NOTES.md`. The low-level APIs intentionally do not perform wrapper metadata changes
 implicitly. Arbitrary cross-root shared-child identities, nested/face graphs,

@@ -1,12 +1,14 @@
 import DataCore
 import Foundation
+import ImageCore
 
 /// Synchronizes the editable local-layer stack with ZVARIANTLAYER.
 public enum LayerStackPersistence {
     /// Returns false for detached variants that do not belong to the active document.
     @discardableResult
     public static func synchronize(_ variant: VariantBase, canonicalizingDrawingLayers: Set<String> = [],
-                                   rasterizingDrawingLayers: Set<String> = [], cleaningAIMetadataLayers: Set<String> = []) throws -> Bool {
+                                   rasterizingDrawingLayers: Set<String> = [], cleaningAIMetadataLayers: Set<String> = [],
+                                   nativePrimitiveReplacements: [String: NativeMaskArchive] = [:]) throws -> Bool {
         guard variant.hasLoadedPersistedLayers,
               DataCoreManager.shared.db != nil,
               try DataCoreManager.shared.reader().containsVariant(uuid: variant.variantUUID) else {
@@ -17,8 +19,14 @@ public enum LayerStackPersistence {
             throw NSError(domain: "NativeMaskPersistence", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "Local layers must have distinct runtime identities."])
         }
+        guard Set(nativePrimitiveReplacements.keys).isSubset(of: Set(locals.map(\.id))) else {
+            throw NSError(domain: "NativeMaskPersistence", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "A native mask replacement has no local layer owner."])
+        }
         let writer = DataCoreManager.shared.writer()
-        let hasMasks = locals.contains { $0.mask != nil || $0.linearGradient != nil || $0.radialGradient != nil || $0.nativeMaskAsset != nil }
+        let hasMasks = !nativePrimitiveReplacements.isEmpty || locals.contains {
+            $0.mask != nil || $0.linearGradient != nil || $0.radialGradient != nil || $0.nativeMaskAsset != nil
+        }
         if hasMasks { try writer.requireIndependentTransaction() }
         var plan: LayerMaskPersistence.Plan?
         let rowIDs: [Int64]
@@ -34,7 +42,8 @@ public enum LayerStackPersistence {
                                                            documentType: DataCoreManager.shared.documentType.map(Int.init),
                                                            canonicalizingDrawingLayers: canonicalizingDrawingLayers,
                                                            rasterizingDrawingLayers: rasterizingDrawingLayers,
-                                                           cleaningAIMetadataLayers: cleaningAIMetadataLayers)
+                                                           cleaningAIMetadataLayers: cleaningAIMetadataLayers,
+                                                           nativePrimitiveReplacements: nativePrimitiveReplacements)
                     try plan?.file?.publish()
                 }
                 let bindings = Dictionary(uniqueKeysWithValues: (plan?.bindings ?? []).map { ($0.layer.id, $0.id) })

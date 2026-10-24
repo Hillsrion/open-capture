@@ -1,5 +1,6 @@
 import Foundation
 import DataCore
+import ImageCore
 
 /// Completes a mask interaction before its history group closes. Detached preview
 /// variants remain in-memory; attached variants must publish their native assets.
@@ -7,7 +8,8 @@ public enum MaskEditPersistence {
     @discardableResult
     public static func commit(_ variant: VariantBase, restoring previous: COVariantHistorySnapshot,
                               expectedDatabaseGeneration: UUID? = nil, canonicalizingDrawingLayers: Set<String> = [],
-                              rasterizingDrawingLayers: Set<String> = [], cleaningAIMetadataLayers: Set<String> = []) -> Bool {
+                              rasterizingDrawingLayers: Set<String> = [], cleaningAIMetadataLayers: Set<String> = [],
+                              nativePrimitiveReplacements: [String: NativeMaskArchive] = [:]) -> Bool {
         do {
             if variant.hasLoadedPersistedLayers, let expectedDatabaseGeneration,
                expectedDatabaseGeneration != DataCoreManager.shared.databaseGeneration {
@@ -15,7 +17,8 @@ public enum MaskEditPersistence {
             }
             let saved = try LayerStackPersistence.synchronize(variant, canonicalizingDrawingLayers: canonicalizingDrawingLayers,
                                                               rasterizingDrawingLayers: rasterizingDrawingLayers,
-                                                              cleaningAIMetadataLayers: cleaningAIMetadataLayers)
+                                                              cleaningAIMetadataLayers: cleaningAIMetadataLayers,
+                                                              nativePrimitiveReplacements: nativePrimitiveReplacements)
             guard saved || !variant.hasLoadedPersistedLayers else {
                 throw failure("The edited variant is no longer in the active document.")
             }

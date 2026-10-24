@@ -2,8 +2,9 @@
 
 This connects supported flat compounds (255) and cached Luma masks (257) to the
 application model, source-grid Gray8 rendering inputs, snapshot history and the
-existing atomic file/SQL save path. It does not complete the Luma dialog or
-selected-submask editing. Production code does not call the reference binaries.
+existing atomic file/SQL save path. Add/replace/remove graph commands are now
+available through `LayerNativeMaskEditor`; the Luma dialog and component-aware
+pixel tools are not complete. Production code does not call the reference binaries.
 
 ## Representation And Lossless Transfer
 
@@ -76,7 +77,44 @@ commands instead of silent graph-to-drawing conversion. A changed document
 generation must still pass through the brush transaction's rollback/error path;
 merely skipping publication would leave unsaved pixels and a false Undo item.
 
+## Graph Commands
+
+`NativeMaskArchive.editingGraph` implements the original wrapper's measured
+add/replace/remove policies; see `COMPOSITE_WRAPPER_NOTES.md`. The application
+command checks layer identity, read-only/alive/loading/preview state, document
+generation and exact source graph ownership before opening one history group.
+Equal pixels do not permit a stale parameter/name/composition update. Singleton
+removal is a genuine no-op, with no history or pack churn.
+
+Compound/cached-Luma results use the immutable native descriptor. An attached
+graph collapsing to a drawing or procedural survivor uses an explicit primitive
+replacement in the same file/SQL transaction. It validates pixels, dimensions,
+geometry, supported type and local layer ownership, and imports the survivor's
+exact compressed cache, CompParam and Name; it does not re-encode the render
+cache or copy the old compound's metadata. Runtime bindings change after commit.
+Undo/Redo retain both saved roots and reuse their UUIDs without growing the pack.
+Failure restores the complete prior snapshot and does not leave an Undo item.
+
+Detached collapse to a drawing/gradient is deliberately refused: its history
+does not yet own primitive raw metadata/storage independently of a document.
+The entry point currently starts from a loaded compound/cached-Luma descriptor;
+initial attachment to an ordinary drawing/gradient still needs exact persisted
+root acquisition, not reconstruction from a Float thumbnail/cache. No graph
+command here implements Luma guide generation or opens/enables the legacy dialog.
+
 ## Verification Scope
+
+The graph-command focused Debug run on 2026-10-24 passes **113 tests** without
+skips/failures, with all eleven original-reference tools enabled. It includes
+the independent wrapper comparisons, native asset storage, application graph
+commands, existing mask persistence and legacy mutation guards. Log:
+`/private/tmp/capture-native-graph-reviewed-debug.log`. New application cases
+cover one-step replacement history, flat-Luma Add, collapse to cached Luma,
+drawing and each supported procedural type (linear/radial/constant), exact
+drawing cache/metadata retention, SQL rollback with no Undo item, invalid owner/
+coverage refusal, stale/read-only/preview/document checks and singleton no-ops.
+The independent read-only production review found no concrete issue in its
+transaction/history/type-transition/stale-validation scope.
 
 The reviewed focused Debug run passes 173 tests without skips/failures, with all
 eleven original-reference tools configured:
@@ -113,8 +151,8 @@ drawing behavior. The existing attached brush test verifies generation rollback.
 - Original Luma add/edit/preview/Apply/Cancel UI wiring, its distinct developed
   guide destination 23 and destination-specific original development stages.
 - Component-aware brush/gradient/Refine/Invert/Fill/Clear/Rasterize commands,
-  selection/name wrapper policies in the application graph editor, and native
-  submask tree/interaction/keyboard/visual verification.
+  native submask tree/interaction/keyboard/visual verification, initial graph
+  attachment to ordinary primitives and owned detached primitive history.
 - Actual clipboard application transaction coordination; cross-resolution
   transforms remain refused, not guessed or silently resampled.
 - Original RAW/CFA/color/ICC/GPU pixel parity, active-component preparation,

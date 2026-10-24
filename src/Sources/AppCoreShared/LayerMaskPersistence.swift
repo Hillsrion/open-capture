@@ -19,8 +19,11 @@ enum LayerMaskPersistence {
 
     static func prepare(variant: VariantBase, locals: [LayerBase], reader: DatabaseReader,
                         databaseURL: URL, documentType: Int?, canonicalizingDrawingLayers: Set<String> = [],
-                        rasterizingDrawingLayers: Set<String> = [], cleaningAIMetadataLayers: Set<String> = []) throws -> Plan {
-        guard locals.contains(where: { $0.mask != nil || $0.linearGradient != nil || $0.radialGradient != nil || $0.nativeMaskAsset != nil }) else {
+                        rasterizingDrawingLayers: Set<String> = [], cleaningAIMetadataLayers: Set<String> = [],
+                        nativePrimitiveReplacements: [String: NativeMaskArchive] = [:]) throws -> Plan {
+        guard !nativePrimitiveReplacements.isEmpty || locals.contains(where: {
+            $0.mask != nil || $0.linearGradient != nil || $0.radialGradient != nil || $0.nativeMaskAsset != nil
+        }) else {
             return Plan(bindings: [], file: nil)
         }
         let location = try location(variant: variant, reader: reader, databaseURL: databaseURL, documentType: documentType)
@@ -29,13 +32,46 @@ enum LayerMaskPersistence {
         var bindings: [Binding] = []
         var changed = false
         for layer in locals {
-            guard layer.mask != nil || layer.linearGradient != nil || layer.radialGradient != nil || layer.nativeMaskAsset != nil else { continue }
+            guard layer.mask != nil || layer.linearGradient != nil || layer.radialGradient != nil || layer.nativeMaskAsset != nil
+                    || nativePrimitiveReplacements[layer.id] != nil else { continue }
             guard layer.type == .adjustment else {
                 // TODO(native parity): composite/face/clone/heal and differing
                 // resolutions require separate native semantics, not flattening.
                 throw failure("Only adjustment-layer masks have a proven native save format.")
             }
             let size = try GradientMaskGeometry.dimensions(layer: layer, image: variant.image)
+            if let replacement = nativePrimitiveReplacements[layer.id] {
+                // An explicit graph command may collapse to a primitive. Import
+                // its exact cache/CompParam/Name instead of quantizing coverage
+                // or copying metadata from the previous compound root.
+                guard replacement.masks.count == 1, let sourceID = replacement.masks.first?.id,
+                      layer.nativeMaskAsset == nil,
+                      !canonicalizingDrawingLayers.contains(layer.id), !rasterizingDrawingLayers.contains(layer.id),
+                      !cleaningAIMetadataLayers.contains(layer.id),
+                      try replacement.compositeMask(for: sourceID) == nil,
+                      try replacement.lumaRangeParameters(for: sourceID) == nil else {
+                    throw failure("A primitive replacement must contain exactly one supported drawing or gradient.")
+                }
+                let parameters = try replacement.proceduralParameters(for: sourceID)
+                let raster = try replacement.raster(for: sourceID)
+                guard size.width == raster.width, size.height == raster.height,
+                      layer.mask == raster.pixels.map({ Float($0) / 255 }),
+                      try GradientMaskGeometry.parameters(for: layer, dimensions: size) == parameters else {
+                    throw failure("Primitive replacement and runtime mask must describe the same source grid and geometry.")
+                }
+                if let parameters {
+                    if parameters.kind == .linear { _ = try GradientMaskGeometry.linear(parameters, dimensions: size) }
+                    if parameters.kind == .radial { _ = try GradientMaskGeometry.radial(parameters, dimensions: size) }
+                }
+                let imported: NativeMaskArchive.CloneResult
+                if let current = archive { imported = try current.importingMask(from: replacement, id: sourceID) }
+                else { imported = try replacement.cloningMaskIDs() }
+                guard let id = imported.idMap[sourceID] else { throw failure("Primitive cloning did not return a binding.") }
+                archive = imported.archive
+                bindings.append(Binding(layer: layer, id: id.uuidString, raster: raster, parameters: parameters))
+                changed = true
+                continue
+            }
             if let asset = layer.nativeMaskAsset {
                 guard layer.nativeProceduralParameters == nil, layer.linearGradient == nil, layer.radialGradient == nil,
                       size.width == asset.raster.width, size.height == asset.raster.height,
