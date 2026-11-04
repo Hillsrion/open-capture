@@ -450,9 +450,10 @@ public struct NativeMaskArchive {
         let index = UInt16(bytes[2]) | UInt16(bytes[3]) << 8
         let type = try uint32(Data(bytes[4..<8]))
         let count = try uint32(Data(bytes[8..<12]))
-        // Explicit type-0 Cover, arrows/Vec and unknown versions have not been
-        // established by this oracle. Preserve opaque archives, never promote
-        // these forms to a supported drawing or guess the meaning of101/102.
+        // TODO(native arrow ownership): the separate arrow oracle now proves
+        // bounded Hdr/Vec records and type0 WITH arrows. This codec still owns
+        // zero-arrow drawing Covers only. Keep other forms opaque/unsupported,
+        // not flattened; explicit type0/count0 and unknown versions are unproven.
         guard version == 2, [1, 2, 101, 102].contains(type), count == 0 else {
             throw RasterError.unsupportedRaster
         }

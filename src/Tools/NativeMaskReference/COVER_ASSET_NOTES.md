@@ -93,3 +93,18 @@ The separate `COVER_ARROWS_NOTES.md` / `cover-arrows.c` oracle now establishes
 bounded native Hdr/Vec metadata, ephemeral IDs and Cover2-to0 arrow retention.
 It prepares the next integration step; this zero-arrow ownership implementation
 continues to refuse nonempty vectors rather than invent their rendering.
+
+## Complete Regression
+
+The final unfiltered suites pass with all twelve original reference tools
+enabled (including the new Cover readback):
+
+- Debug:1,172 tests, zero failures, one opt-in genuine RAW skip;407.473s.
+  `/private/tmp/capture-cover-full-debug.log`.
+- Optimized Release:1,172 tests, zero failures, the same genuine RAW skip;200.173s.
+  `/private/tmp/capture-cover-full-release.log`.
+
+All Cover native/readback/UI tests execute; none is skipped. The actual
+application executable is also compiled/linked. Following these runs, only
+documentation/comments change, not Swift behavior. The arrow oracle is a
+separate standalone executable, not an undeclared application dependency.

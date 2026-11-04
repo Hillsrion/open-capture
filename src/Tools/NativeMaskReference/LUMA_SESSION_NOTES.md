@@ -81,10 +81,11 @@ policy. Proven native named roles map adjustment/filled to cover0, clone to1,
 heal to2 (AC0x1cc718..0x1cc810 and table0x4a326c). Current/later clone/heal
 contributions remain, even with zero arrows. Loaded native Cover/Hdr metadata
 is still authoritative: type is stored at+4 in a12-byte version2 header,
-including valid nonzero101/102. Such unsupported roots currently fail loading;
-the guide refuses loading errors instead of guessing zero cover from enum/arrows.
-TODO(original imported covers): preserve/load those roles and their complete
-repair payloads before enabling them in this path.
+including valid nonzero101/102. Supported zero-arrow drawing Covers now have
+immutable metadata ownership (see `COVER_ASSET_NOTES.md`), but their raw drawing
+is not the native repair result. The guide refuses owned Covers/diagnostics
+instead of guessing zero cover from enum/arrows. TODO(original imported covers):
+complete native repair/arrow/analysis rendering before enabling their contribution.
 
 The session reserves its layer's preview at opening with the unchanged source
 samples, before any worker returns. Refine and Luma also share an exclusive weak
@@ -143,4 +144,5 @@ The unfiltered optimized Release suite also passes1,155 tests, zero failures,
 one opt-in genuine RAW skip (197.917s), with all eleven reference tools enabled:
 `/private/tmp/capture-luma-dialog-final-release.log`. The application executable
 is compiled/linked in that run. No behavioral Swift changes follow these full
-runs; remaining Cover copy/index work is explicitly commented at `cloningMasks`.
+runs at that checkpoint. Subsequent Cover copy/index implementation and its
+independent original-engine readback are documented in `COVER_ASSET_NOTES.md`.

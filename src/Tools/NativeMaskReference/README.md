@@ -39,9 +39,12 @@ copy/export remapping; repair rendering/nonempty arrows remain separate work.
 Original output-20 early cuts and RAW/ICC pixel parity remain unproven; this
 split does not establish original RAW/ICC pixels. The old thumbnail-based Apply,
 random histogram and inert Cancel have been replaced; see the session notes.
-Full dialog regression (2026-11-04): 1,155 tests in each unfiltered Debug and
-optimized Release suite pass with all eleven reference tools enabled; only the
-opt-in genuine RAW fixture is skipped. Details/logs are in the session notes.
+Full Cover regression (2026-11-04): 1,172 tests in each unfiltered Debug and
+optimized Release suite pass with all twelve reference tools enabled; only the
+opt-in genuine RAW fixture is skipped. Details/logs are in `COVER_ASSET_NOTES.md`.
+The separate [native arrow oracle](COVER_ARROWS_NOTES.md) proves bounded Hdr/Vec
+metadata and Cover2-to0 arrow retention; application arrow integration/rendering
+remain explicitly outstanding.
 
 Optional macOS arm64 test tool. Loads the original ImageCore in an isolated
 process; never launches Capture One or opens a session/catalog database. The

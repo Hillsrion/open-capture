@@ -13,6 +13,9 @@ public class RepairArrow: Identifiable, Codable, ObservableObject {
     public var hardness: Float
     public var opacity: Float
     
+    // Legacy renderer/UI roles, NOT IC_MaskCoverArrowType values. TODO(original
+    // arrow integration): retain native Vec type/options/Float bits separately;
+    // its runtime integer ID is regenerated on load and is not a saved Vec field.
     public enum ArrowType: Int, Codable {
         case heal = 0
         case clone = 1
