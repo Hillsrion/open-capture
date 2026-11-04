@@ -953,6 +953,16 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     public func notifyMaskUpdated() {
         maskOverlayVersion &+= 1
     }
+
+    /// A modal mask preview changes viewer display, not image adjustments/history.
+    /// Suppress observers synchronously, before their debounce queues a commit.
+    func setTransientMaskDisplay(mode: Int, overlay: Bool? = nil) {
+        let previous = isUpdatingFromModel
+        isUpdatingFromModel = true
+        defer { isUpdatingFromModel = previous }
+        maskVisibilityMode = mode
+        if let overlay { showMaskOverlay = overlay }
+    }
     
     private func applyMaskVisibilityMode() {
         switch maskVisibilityMode {

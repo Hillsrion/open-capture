@@ -4,6 +4,10 @@ import Foundation
 /// The last word is a Bool byte followed by three opaque padding bytes, not a
 /// UInt32 inversion flag. Imported padding is retained byte-for-byte.
 public struct NativeLumaRangeParameters: Equatable, Codable, Sendable {
+    /// _COLumaMaskDefaultParameters: arm64 ImageProcessing 0x44910 -> 0x4b578.
+    /// Runtime presentation copies this record, not the nib's saved control state.
+    public static let nativeDefault = try! NativeLumaRangeParameters(
+        start: 20, end: 235, falloffStart: 0, falloffEnd: 255, radius: 0, sensitivity: 50)
     public let data: Data
 
     public init(data: Data) throws {
@@ -57,6 +61,35 @@ public struct NativeLumaRangeParameters: Equatable, Codable, Sendable {
 /// full-resolution RGB guide and composing the layer's source mask are separate
 /// caller responsibilities, not replaced with thumbnail luminance here.
 public enum NativeLumaRangeMask {
+    public enum Attachment {
+        case add(NativeMaskCompositionParameters.Mode)
+        case edit(UUID)
+    }
+
+    /// AppCoreShared LumaMaskingPreviewHelper policy, above ImageProcessing's
+    /// generic add/replace wrapper. Adding to a compound restores its numeric
+    /// selection (0x3d27f0..0x3d280c), not arbitrary old root metadata.
+    public static func attaching(_ mask: NativeMaskArchive.CachedLumaMask, to source: NativeMaskArchive,
+                                 operation: Attachment) throws -> NativeMaskAsset {
+        guard source.masks.count == 1, let rootID = source.masks.first?.id else { throw Failure.invalidParameters }
+        var input = try source.addingCachedLumaMask(mask)
+        let edit: NativeMaskArchive.GraphEdit
+        switch operation {
+        case let .add(mode):
+            guard mode == .add || mode == .intersect || mode == .subtract else { throw Failure.invalidParameters }
+            input = try input.settingCompositionParameters(NativeMaskCompositionParameters(mode: mode), for: mask.id)
+            edit = .add(sourceID: mask.id)
+        case let .edit(component): edit = .replace(componentID: component, sourceID: mask.id)
+        }
+        var result = try input.editingGraph(for: rootID, edit)
+        if case .add = operation, let original = try source.compositeMask(for: rootID) {
+            let name = try NativeMaskMetadata.settingSelectedSubmaskIndex(
+                NativeMaskMetadata.selectedSubmaskIndex(in: original.nameData), in: Data())
+            result = try result.settingNameData(name, for: rootID)
+        }
+        return try NativeMaskAsset(archive: result, id: rootID)
+    }
+
     public enum Failure: Error, Equatable {
         case invalidGeometry
         case invalidGuide

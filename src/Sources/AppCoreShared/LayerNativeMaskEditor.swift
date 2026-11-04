@@ -6,6 +6,36 @@ import ImageCore
 /// immutable source pack containing the exact current root plus incoming roots.
 /// This is the publication boundary, not a thumbnail-based Luma computation.
 public enum LayerNativeMaskEditor {
+    /// Publish an already validated worker result (preview and Apply use the same
+    /// owned graph). Reacquire the source binding, but never redevelop the guide
+    /// or rerasterize the graph on the UI thread merely to save it.
+    @discardableResult
+    public static func publish(_ asset: NativeMaskAsset, replacing original: NativeMaskArchive,
+                               to layer: LayerBase, in variant: VariantBase,
+                               expectedDatabaseGeneration: UUID) throws -> Bool {
+        let current = try source(for: layer, in: variant, expectedDatabaseGeneration: expectedDatabaseGeneration)
+        guard current.masks.first?.id == asset.id, original.masks.count == 1,
+              original.serialized() == current.serialized(),
+              asset.raster.width == layer.maskWidth, asset.raster.height == layer.maskHeight else {
+            throw failure("The source mask changed before the prepared graph could be published.")
+        }
+        if asset.data == current.serialized() { return true }
+        let previous = COVariantHistorySnapshot(variant: variant)
+        var committed = false
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Luma Range Mask") {
+            layer.setNativeMaskAsset(asset)
+            variant.isModified = true
+            committed = MaskEditPersistence.commit(variant, restoring: previous,
+                expectedDatabaseGeneration: expectedDatabaseGeneration)
+        }
+        if committed {
+            layer.objectWillChange.send()
+            variant.objectWillChange.send()
+            NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
+        }
+        return committed
+    }
+
     /// Capture before asynchronous computation. Primitive roots are read-only
     /// acquisitions from their exact SQL/file binding, never Float re-encodings.
     /// Async callers must retain the starting databaseGeneration and pass it to
@@ -43,10 +73,9 @@ public enum LayerNativeMaskEditor {
         guard mode == .add || mode == .intersect || mode == .subtract else {
             throw failure("Luma attachment supports Add, Intersect or Subtract.")
         }
-        let parameters = try NativeMaskCompositionParameters(mode: mode)
-        let input = try source.addingCachedLumaMask(mask).settingCompositionParameters(parameters, for: mask.id)
-        return try apply(.add(sourceID: mask.id), using: input, to: layer, in: variant,
-                         actionName: "Luma Range Mask", expectedDatabaseGeneration: expectedDatabaseGeneration)
+        let asset = try NativeLumaRangeMask.attaching(mask, to: source, operation: .add(mode))
+        return try publish(asset, replacing: source, to: layer, in: variant,
+                           expectedDatabaseGeneration: expectedDatabaseGeneration ?? DataCoreManager.shared.databaseGeneration)
     }
     @discardableResult
     public static func apply(_ edit: NativeMaskArchive.GraphEdit, using source: NativeMaskArchive,

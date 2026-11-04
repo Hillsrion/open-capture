@@ -24,8 +24,8 @@ final class MaskRefinementMaskDisplaySession {
     func update(showMask: Bool) {
         precondition(Thread.isMainThread)
         guard !isFinished, let controller, ownsDocument(controller) else { return }
-        controller.maskVisibilityMode = MaskRefinementDialogSettings.displayedMaskMode(
-            showMask: showMask, originalMode: originalMode)
+        controller.setTransientMaskDisplay(mode: MaskRefinementDialogSettings.displayedMaskMode(
+            showMask: showMask, originalMode: originalMode))
         displayedMode = controller.maskVisibilityMode
         displayedOverlay = controller.showMaskOverlay
     }
@@ -41,8 +41,7 @@ final class MaskRefinementMaskDisplaySession {
         // mode setter. Restore actual state too, unless a distinct edit supersedes it.
         // TODO(original modal parity): nonmodal windows with identical display
         // values need a shared ownership token; the native modal excludes that race.
-        controller.maskVisibilityMode = originalMode
-        controller.showMaskOverlay = originalOverlay
+        controller.setTransientMaskDisplay(mode: originalMode, overlay: originalOverlay)
     }
 
     private func ownsDocument(_ controller: AdjustmentToolController) -> Bool {

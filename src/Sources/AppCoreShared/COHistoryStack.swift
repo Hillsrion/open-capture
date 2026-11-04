@@ -87,7 +87,8 @@ public struct COVariantHistorySnapshot {
         variant.objectWillChange.send()
     }
 
-    fileprivate func isEquivalent(to other: COVariantHistorySnapshot) -> Bool {
+    /// Committed state only: transient mask previews are intentionally excluded.
+    public func isEquivalent(to other: COVariantHistorySnapshot) -> Bool {
         dictionariesEqual(properties, other.properties)
             && modelLayers.elementsEqual(other.modelLayers, by: { $0.isEquivalent(to: $1) })
             && layers.elementsEqual(other.layers, by: { $0.isEquivalent(to: $1) })
