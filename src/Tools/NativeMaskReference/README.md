@@ -2,32 +2,39 @@
 
 Luma Range: [verified threshold kernel and cached type-257 assets](LUMA_RANGE_NOTES.md).
 The developed-guide FeatherFast/raw-guide Refine raster stages are also verified;
-original RAW/type-23 guide development and the dialog remain
-explicit parity gaps. The [recovered compound/lifecycle contract](LUMA_RANGE_GRAPH_NOTES.md)
-guides that remaining integration; the dialog is not claimed complete.
+original RAW/type-23 development pixels remain explicit parity gaps. The
+[connected Luma session/dialog](LUMA_SESSION_NOTES.md) now uses the verified
+raster stages, source-grid guide, native assets and atomic Apply/Cancel history.
+The original submask tree, imported covers and exact modal/custom-control parity
+are not claimed complete.
 
 Flat type-255 compounds now have a [verified codec and six-mode raw Gray8
 composition implementation](COMPOSITE_NOTES.md), including an optional tenth
 oracle (`CAPTURE_NATIVE_COMPOSITE_REFERENCE`). This does not yet connect the
-application's Luma dialog or establish GPU cover/opacity parity.
+establish whole-viewer GPU cover/opacity parity. The Luma dialog now uses these
+graph primitives rather than replacing a source mask with thumbnail coverage.
 The [original ImageProcessing add/replace/remove wrapper](COMPOSITE_WRAPPER_NOTES.md)
 has an eleventh optional oracle (`CAPTURE_NATIVE_COMPOSITE_WRAPPER_REFERENCE`),
 including native root/child UUID alias and selection/name evidence.
 
 Supported 255/257 assets now have [layer/history ownership and atomic native
 persistence](NATIVE_ASSET_INTEGRATION_NOTES.md), including document reopen and
-cross-image snapshot transfers without flattening. Selected-component tools and
-the Luma dialog/developed guide remain explicitly outstanding.
+cross-image snapshot transfers without flattening. Luma component add/edit is
+connected; other selected-component tools and original developed-guide pixels
+remain explicitly outstanding.
 The [wrapper-compatible graph editor](COMPOSITE_WRAPPER_NOTES.md) now supports
 add/replace/remove and one-step atomic application history, including attached
 collapse to drawing/gradient/Luma without flattening the other components.
 Committed drawings/gradients can now receive a computed Luma cache in Add,
 Intersect or Subtract mode, using exact read-only SQL/native-root acquisition.
-This does not yet wire the Luma dialog or attach to detached/unbound primitives.
+The dialog is wired. A truly new, empty layer uses an owned native empty drawing
+on the source image grid, without creating a durable binding until Apply.
+Arbitrary detached/dirty primitive masks and missing persisted roots remain refused.
 Guide sources now have [explicit Refine-20/Luma-23 destination and cache
 policies](LUMA_GUIDE_DESTINATIONS.md), with ordinary rendering kept separate.
 Original output-20 early cuts and RAW/ICC pixel parity remain unproven; this
-split does not make the existing legacy Luma dialog a faithful implementation.
+split does not establish original RAW/ICC pixels. The old thumbnail-based Apply,
+random histogram and inert Cancel have been replaced; see the session notes.
 Final attachment/destination regression (2026-10-24): 1,124 full Debug tests and 510 focused
 optimized Release tests pass with all eleven reference tools enabled; only the
 opt-in genuine RAW fixture is skipped. Details/logs are in the integration notes.

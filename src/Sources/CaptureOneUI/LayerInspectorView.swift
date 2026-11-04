@@ -222,8 +222,9 @@ public struct LayerInspectorView: View {
         guard controller.currentVariant === variant, variant.isAlive, !variant.isReadOnly,
               !MaskRefinementMaskDisplaySession.hasActiveOwner(for: controller),
               let layer = variant.activeLayer, layer.type == .adjustment,
-              layer.mask != nil, layer.maskLoadingError == nil, layer.maskPreviewOwner == nil else { return false }
-        return layer.nativeMaskAsset != nil || (variant.hasLoadedPersistedLayers && layer.maskUUID != nil)
+              layer.mask != nil || layer.hasUnboundEmptyMask,
+              layer.maskLoadingError == nil, layer.maskPreviewOwner == nil else { return false }
+        return layer.hasUnboundEmptyMask || layer.nativeMaskAsset != nil || (variant.hasLoadedPersistedLayers && layer.maskUUID != nil)
     }
 
     private var lumaComponents: [NativeMaskArchive.CompositeMask.Component] {

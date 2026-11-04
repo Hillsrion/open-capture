@@ -4,8 +4,9 @@ import CoreGraphics
 import ImageIO
 @testable import CaptureOneUI
 
+@MainActor
 final class LumaRangeMaskTests: XCTestCase {
-    func testLumaRangeWritesDimensionedMaskAndParticipatesInUndo() throws {
+    func testLumaRangeWritesDimensionedMaskAndParticipatesInUndo() async throws {
         let imageURL = try makeTemporaryPNG(width: 4, height: 2, value: 128)
         defer { try? FileManager.default.removeItem(at: imageURL) }
         let image = ImageBase(imageUUID: UUID().uuidString, path: imageURL.path, context: nil)
@@ -24,6 +25,8 @@ final class LumaRangeMaskTests: XCTestCase {
         variant.layers = [layer]
         let history = COUndoRedoManager.shared
         history.clearHistory(for: variant)
+        let handler = COTetherCaptureService.shared.onVariantIngested
+        defer { COTetherCaptureService.shared.onVariantIngested = handler }
         let controller = AdjustmentToolController()
         controller.bind(to: variant)
 
@@ -36,6 +39,13 @@ final class LumaRangeMaskTests: XCTestCase {
             sensitivity: 100
         )
 
+        // The real source-grid operation is asynchronous, not an immediate
+        // thumbnail-luminance replacement. Keep the original outcome/Undo gate.
+        for _ in 0..<300 {
+            if layer.nativeMaskAsset != nil { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertNotNil(layer.nativeMaskAsset)
         XCTAssertEqual(layer.mask?.count, 8)
         XCTAssertEqual(layer.maskSize, CGSize(width: 4, height: 2))
         XCTAssertTrue(layer.mask?.allSatisfy { $0 == 1 } == true)
@@ -51,6 +61,8 @@ final class LumaRangeMaskTests: XCTestCase {
         let variant = VariantBase(variantUUID: UUID().uuidString, image: nil, context: ObjectContext())
         let layer = LayerBase(uuid: UUID().uuidString, name: "Luma Range", type: .adjustment, context: nil)
         variant.layers = [layer]
+        let handler = COTetherCaptureService.shared.onVariantIngested
+        defer { COTetherCaptureService.shared.onVariantIngested = handler }
         let controller = AdjustmentToolController()
         controller.bind(to: variant)
 

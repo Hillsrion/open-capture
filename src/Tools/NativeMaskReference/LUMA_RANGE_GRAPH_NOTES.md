@@ -103,7 +103,8 @@ to supported primitives. Initial committed drawing/gradient acquisition and
 computed-Luma attachment now preserve their exact native roots; user modes
 0/2/5 are explicit. Guide sources now carry distinct immutable 20/23 destination
 and cache identity, with the proven output-23 finishing policy (not native pixel
-parity). Next connect the dialog without losing the measured root/child identities,
+parity). The dialog is now connected through `LumaRangeSession` and prepared
+atomic publication (see `LUMA_SESSION_NOTES.md`), retaining root/child identities,
 order, full raw CompParam and native Gray8 coverage. Preserve the
 source graph, not just a flattened bitmap. Retain native metadata and shared
 roots, frozen guide ownership, obsolete-callback rejection and failure rollback.
@@ -112,7 +113,8 @@ Composition arithmetic rounding, cached Luma/gradient descriptors and opaque
 component names are covered by that low-level oracle. The wrapper's selection
 metadata is `SelectedSubmaskIndex` (numeric), not a child UUID; `SubmaskName` is
 a separate field. Fresh UUIDs alone do not require index remapping. Wrapper
-policy is now applied in the graph command; actual dialog integration and
-closed-dialog races remain outstanding. Temporary-session tests verify the
-command's final disk/SQL atomicity and failure rollback, not the future async
-dialog's entire lifecycle. CompParam +12's meaning remains unproven.
+policy is now applied in the graph command and async dialog. Temporary-session
+tests verify cancellation, superseded work, document/source changes, genuine
+pending/hardware edits, shared preview ownership, final disk/SQL atomicity and
+rollback. Native submask tree/index/keyboard traversal and exact modal visual
+parity remain incomplete. CompParam +12's meaning remains unproven.

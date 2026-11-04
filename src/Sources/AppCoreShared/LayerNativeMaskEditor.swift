@@ -14,9 +14,10 @@ public enum LayerNativeMaskEditor {
                                to layer: LayerBase, in variant: VariantBase,
                                expectedDatabaseGeneration: UUID) throws -> Bool {
         let current = try source(for: layer, in: variant, expectedDatabaseGeneration: expectedDatabaseGeneration)
+        let size = try GradientMaskGeometry.dimensions(layer: layer, image: variant.image)
         guard current.masks.first?.id == asset.id, original.masks.count == 1,
               original.serialized() == current.serialized(),
-              asset.raster.width == layer.maskWidth, asset.raster.height == layer.maskHeight else {
+              asset.raster.width == size.width, asset.raster.height == size.height else {
             throw failure("The source mask changed before the prepared graph could be published.")
         }
         if asset.data == current.serialized() { return true }
@@ -59,6 +60,20 @@ public enum LayerNativeMaskEditor {
             }
             return asset.archive
         }
+        if layer.hasUnboundEmptyMask {
+            // A NEW unbound layer has known native empty-drawing semantics.
+            // This is not permission to reconstruct missing persisted roots or
+            // arbitrary dirty/detached Float masks and discard their metadata.
+            try LayerMaskPersistence.validateEmptyBinding(layer: layer, variant: variant)
+            let size = try GradientMaskGeometry.dimensions(layer: layer, image: variant.image)
+            guard (1...16384).contains(size.width), (1...16384).contains(size.height),
+                  size.width * size.height <= 64 * 1024 * 1024 else {
+                throw failure("An empty mask requires the full source image grid.")
+            }
+            return try NativeMaskArchive.drawingMasks([.init(id: layer.unboundEmptyMaskID,
+                raster: .init(width: size.width, height: size.height,
+                              pixels: Array(repeating: 0, count: size.width * size.height)))])
+        }
         return try LayerMaskPersistence.ownedPrimitiveMask(layer: layer, variant: variant)
     }
 
@@ -73,7 +88,8 @@ public enum LayerNativeMaskEditor {
         guard mode == .add || mode == .intersect || mode == .subtract else {
             throw failure("Luma attachment supports Add, Intersect or Subtract.")
         }
-        guard let rootID = layer.nativeMaskAsset?.id ?? layer.maskUUID.flatMap(UUID.init(uuidString:)) else {
+        guard let rootID = layer.nativeMaskAsset?.id ?? layer.maskUUID.flatMap(UUID.init(uuidString:))
+                ?? (layer.hasUnboundEmptyMask ? layer.unboundEmptyMaskID : nil) else {
             throw failure("The Luma source has no native root binding.")
         }
         // A caller may retain a shared per-image pack, not only source(for:)'s

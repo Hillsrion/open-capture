@@ -3,8 +3,10 @@
 This connects supported flat compounds (255) and cached Luma masks (257) to the
 application model, source-grid Gray8 rendering inputs, snapshot history and the
 existing atomic file/SQL save path. Add/replace/remove graph commands are now
-available through `LayerNativeMaskEditor`; the Luma dialog and component-aware
-pixel tools are not complete. Production code does not call the reference binaries.
+available through `LayerNativeMaskEditor`; the Luma dialog now uses the real
+source-grid compute/preview/Apply/Cancel path. Native development pixel parity
+and other component-aware tools remain incomplete. Production code does not
+call the reference binaries.
 
 ## Representation And Lossless Transfer
 
@@ -102,7 +104,7 @@ Initial attachment to committed ordinary drawings/gradients now uses
 row and current per-image pack, validating variant ownership, UUID, source grid,
 runtime coverage and raw procedural parameters. It rejects dirty render caches,
 stale row bindings, missing graph descriptors and missing/corrupt packs rather
-than re-encoding Float pixels. Detached/unbound primitive acquisition remains
+than re-encoding Float pixels. Arbitrary detached/dirty primitive acquisition remains
 refused until its raw metadata/storage has an owned representation.
 
 `addLuma` attaches an already computed source-sized cache using the measured user
@@ -110,7 +112,9 @@ modes Add (0), Intersect (2), Subtract (5), with enabled=true, opacity=1 and fin
 word=0. The copy-on-write `settingCompositionParameters` changes only CompParam,
 preserving cache/Name/parameters and opaque raw bytes. Existing native graph
 source validation and atomic history apply equally to these initial transitions.
-No graph command here generates a developed guide or opens/enables the dialog.
+The connected dialog is documented in `LUMA_SESSION_NOTES.md`: it computes
+complete prepared assets off-thread, reserves preview ownership at opening and
+publishes them with one grouped atomic Apply. Its source is not thumbnail luma.
 The renderer now has explicit immutable output-20/output-23 destinations and
 destination-aware chain/cache policy; see `LUMA_GUIDE_DESTINATIONS.md` for the
 remaining native stage and pixel-parity boundaries. Async callers must still
@@ -199,11 +203,13 @@ drawing behavior. The existing attached brush test verifies generation rollback.
 
 ## Still Outstanding
 
-- Original Luma add/edit/preview/Apply/Cancel UI wiring and destination-specific
-  original development stages/pixel parity beyond the implemented guide-23 policy.
+- Destination-specific original development stages/pixel parity beyond the
+  implemented guide-23 policy, and complete native modal/custom-control/focus
+  fidelity beyond the connected Luma dialog and recovered layout/controls.
 - Component-aware brush/gradient/Refine/Invert/Fill/Clear/Rasterize commands,
   native submask tree/interaction/keyboard/visual verification, initial attachment
-  to detached/unbound primitives and owned detached primitive history.
+  to arbitrary detached/dirty primitives and owned detached primitive history
+  (truly new empty layers now have a known native empty-drawing source).
 - Actual clipboard application transaction coordination; cross-resolution
   transforms remain refused, not guessed or silently resampled.
 - Original RAW/CFA/color/ICC/GPU pixel parity, active-component preparation,

@@ -67,7 +67,14 @@ final class LumaRangeSession {
         guard variant.activeLayer === layer else { throw Self.failure("The source layer is not active.") }
         databaseGeneration = DataCoreManager.shared.databaseGeneration
         source = try LayerNativeMaskEditor.source(for: layer, in: variant, expectedDatabaseGeneration: databaseGeneration)
-        width = layer.maskWidth; height = layer.maskHeight
+        let initialSamples: [Float]
+        if layer.maskWidth > 0, layer.maskHeight > 0, let mask = layer.mask {
+            width = layer.maskWidth; height = layer.maskHeight; initialSamples = mask
+        } else {
+            let blank = try source.raster(for: source.masks[0].id)
+            width = blank.width; height = blank.height
+            initialSamples = layer.mask ?? blank.pixels.map { Float($0) / 255 }
+        }
         guard width <= 16384, height <= 16384,
               (guideSource == nil) != (guideRGB16 == nil) else { throw Self.failure("Luma Range requires one source-grid guide.") }
         if let guideSource {
@@ -96,7 +103,7 @@ final class LumaRangeSession {
         snapshot = COVariantHistorySnapshot(variant: variant)
         // Reserve ownership before the first worker returns. Showing the same
         // committed samples is visually neutral and blocks competing producers.
-        guard layer.setMaskPreview(layer.mask ?? [], width: width, height: height, owner: previewOwner) else {
+        guard layer.setMaskPreview(initialSamples, width: width, height: height, owner: previewOwner) else {
             throw Self.failure("Another mask operation owns the source preview.")
         }
     }

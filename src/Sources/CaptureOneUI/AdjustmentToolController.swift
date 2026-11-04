@@ -1617,7 +1617,8 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     ) {
         guard let layer = currentVariant?.activeLayer, layer.type == .adjustment, layer.nativeMaskAsset == nil else { return }
         directLumaOperation?.cancel()
-        let operation = COLumaRangeViewController(adjustmentController: self, operation: .add(.intersect))
+        let operation = COLumaRangeViewController(adjustmentController: self,
+            operation: .add(layer.hasUnboundEmptyMask ? .add : .intersect))
         directLumaOperation = operation
         operation.completion = { [weak self, weak operation] _ in
             if self?.directLumaOperation === operation { self?.directLumaOperation = nil }

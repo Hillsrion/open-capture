@@ -26,9 +26,10 @@ struct LumaRangeInspectorLauncher: View {
     private var canOpen: Bool {
         guard let variant = adjustmentController.currentVariant, variant.isAlive, !variant.isReadOnly,
               let layer = variant.activeLayer, layer.type == .adjustment,
-              layer.mask != nil, layer.maskLoadingError == nil, layer.maskPreviewOwner == nil,
+              layer.mask != nil || layer.hasUnboundEmptyMask,
+              layer.maskLoadingError == nil, layer.maskPreviewOwner == nil,
               !MaskRefinementMaskDisplaySession.hasActiveOwner(for: adjustmentController) else { return false }
-        return layer.nativeMaskAsset != nil || (variant.hasLoadedPersistedLayers && layer.maskUUID != nil)
+        return layer.hasUnboundEmptyMask || layer.nativeMaskAsset != nil || (variant.hasLoadedPersistedLayers && layer.maskUUID != nil)
     }
     private func open(_ attachment: NativeLumaRangeMask.Attachment) {
         operation = attachment; presentationID = UUID(); presented = true

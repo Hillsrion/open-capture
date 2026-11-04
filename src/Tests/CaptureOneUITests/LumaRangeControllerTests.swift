@@ -250,6 +250,51 @@ final class LumaRangeControllerTests: XCTestCase {
         XCTAssertFalse(COUndoRedoManager.shared.canUndo)
     }
 
+    func testNewEmptyLayerHasOnlyTransientBlankSourceUntilNativeApplyThenDurableUndoRedo() async throws {
+        let empty = LayerBase(uuid: "empty", name: "New Empty Layer", context: nil)
+        variant.layers.append(empty); variant.activeLayerIndex = 2; layer = empty
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        controller.refreshToolValues(); COUndoRedoManager.shared.clearHistory(for: variant)
+        let oldBytes = try Data(contentsOf: maskURL)
+        let source = try LayerNativeMaskEditor.source(for: empty, in: variant)
+        XCTAssertEqual(try source.raster(for: source.masks[0].id).pixels, Array(repeating: 0, count: 45))
+        XCTAssertEqual(try LayerNativeMaskEditor.source(for: empty, in: variant).serialized(), source.serialized())
+        let preview = open()
+        try await settled(preview)
+        XCTAssertNil(preview.processingError)
+        XCTAssertNil(empty.mask); XCTAssertNil(empty.maskUUID)
+        XCTAssertEqual(try Data(contentsOf: maskURL), oldBytes)
+        preview.cancel()
+        XCTAssertNil(empty.maskPreviewOwner)
+        let apply = open()
+        apply.apply(); try await settled(apply)
+        XCTAssertNil(apply.processingError)
+        let asset = try XCTUnwrap(empty.nativeMaskAsset)
+        XCTAssertTrue(asset.raster.pixels.contains { $0 > 0 })
+        let reopened = try XCTUnwrap(try images().first?.primaryVariant?.layers.last)
+        XCTAssertEqual(reopened.nativeMaskAsset, asset)
+        COUndoRedoManager.shared.undo(for: variant)
+        XCTAssertNil(variant.layers.last?.mask)
+        XCTAssertNil(try images().first?.primaryVariant?.layers.last?.maskUUID)
+        COUndoRedoManager.shared.redo(for: variant)
+        XCTAssertEqual(try images().first?.primaryVariant?.layers.last?.nativeMaskAsset, asset)
+    }
+
+    func testEmptyRuntimeLayerCannotOverwriteASavedBindingThatChangedBehindIt() throws {
+        let oldID = try XCTUnwrap(layer.maskUUID)
+        let empty = LayerBase(uuid: "empty", name: "Empty", context: nil)
+        variant.layers.append(empty); variant.activeLayerIndex = 2
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let source = try LayerNativeMaskEditor.source(for: empty, in: variant)
+        XCTAssertNotNil(source.masks.first)
+        let rowID = try XCTUnwrap(empty.databaseRowID)
+        let bytes = try Data(contentsOf: maskURL)
+        try DataCoreManager.shared.execute(query: "UPDATE ZVARIANTLAYER SET ZMASKUUID='\(oldID)' WHERE Z_PK=\(rowID);")
+        XCTAssertThrowsError(try LayerNativeMaskEditor.source(for: empty, in: variant))
+        XCTAssertNil(empty.mask); XCTAssertNil(empty.maskUUID)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+    }
+
     private func open(_ attachment: NativeLumaRangeMask.Attachment = .add(.add)) -> COLumaRangeViewController {
         dialog?.cancel()
         let result = COLumaRangeViewController(adjustmentController: controller, operation: attachment)

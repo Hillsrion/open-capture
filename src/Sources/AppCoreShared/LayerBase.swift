@@ -174,6 +174,14 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
     /// Immutable compound/Luma graph. `mask` is only its derived Gray8 coverage;
     /// history and persistence must retain this descriptor, not flatten it.
     public internal(set) var nativeMaskAsset: NativeMaskAsset?
+    /// Stable only for this runtime layer object; not a published SQL binding.
+    /// Undo/copy creates a new object/token and invalidates outstanding sources.
+    let unboundEmptyMaskID = UUID()
+    public var hasUnboundEmptyMask: Bool {
+        type == .adjustment && mask == nil && maskUUID == nil && maskLoadingError == nil
+            && nativeMaskAsset == nil && nativeProceduralParameters == nil
+            && linearGradient == nil && radialGradient == nil && maskWidth == 0 && maskHeight == 0
+    }
 
     public func setNativeMaskAsset(_ asset: NativeMaskAsset, bindingIdentity: Bool = true) {
         setMask(asset.raster.pixels.map { Float($0) / 255 }, width: asset.raster.width, height: asset.raster.height)

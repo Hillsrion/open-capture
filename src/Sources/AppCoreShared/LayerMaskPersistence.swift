@@ -262,6 +262,21 @@ enum LayerMaskPersistence {
         return try archive.isolatingMask(id)
     }
 
+    static func validateEmptyBinding(layer: LayerBase, variant: VariantBase) throws {
+        guard variant.hasLoadedPersistedLayers else { return }
+        let reader = DataCoreManager.shared.reader()
+        guard let row = try reader.fetchVariantRows().first(where: { $0["ZVARIANTUUID"] as? String == variant.variantUUID }),
+              let variantID = row["Z_PK"] as? Int else { throw failure("The empty mask's document is no longer active.") }
+        guard let rowID = layer.databaseRowID else { return } // Newly created unsaved local layer.
+        let reserved = ["ZDEFAULTLAYER", "ZADJUSTMENTLAYER", "ZCOMBINEDSETTINGS"].compactMap { row[$0] as? Int }
+        guard !reserved.contains(where: { Int64($0) == rowID }),
+              let local = try reader.fetchVariantLayerRows().first(where: { ($0["Z_PK"] as? Int).map(Int64.init) == rowID }),
+              local["ZVARIANT"] as? Int == variantID,
+              local["ZMASKUUID"] == nil || local["ZMASKUUID"] is NSNull else {
+            throw failure("The empty layer acquired a different native binding; reload it before editing.")
+        }
+    }
+
     private static func location(variant: VariantBase, reader: DatabaseReader, databaseURL: URL, documentType: Int?) throws
         -> PersistedMaskLoader.Location {
         guard let variantRow = try reader.fetchVariantRows().first(where: { $0["ZVARIANTUUID"] as? String == variant.variantUUID }),

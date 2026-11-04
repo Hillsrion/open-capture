@@ -85,8 +85,9 @@ public final class COLumaRangeViewController: ObservableObject {
                   let settings = VariantProcessSettingsBuilder.makeLumaRangeSettings(for: variant, layer: layer) else {
                 throw failure("Select a supported adjustment-layer mask before opening Luma Range.")
             }
+            let size = try GradientMaskGeometry.dimensions(layer: layer, image: image)
             let guide = MaskRefineGuideRenderer.Source(url: URL(fileURLWithPath: image.path),
-                width: layer.maskWidth, height: layer.maskHeight, settings: settings, destination: .computedLuma23)
+                width: size.width, height: size.height, settings: settings, destination: .computedLuma23)
             let opened = try LumaRangeSession(variant: variant, layer: layer, operation: operation, guideSource: guide)
             session = opened; sourceVariant = variant; sourceLayer = layer
             initialParameters = opened.initialParameters ?? .nativeDefault

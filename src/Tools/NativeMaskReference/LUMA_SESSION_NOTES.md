@@ -110,3 +110,23 @@ Native RAW/CFA/WB/ICC/NR pixels, output20's early cut, imported covers,
 native histogram binning, submask tree/index selection and full original modal/
 custom-control/focus visual parity remain unproven. The layout/control/source
 lifecycle implementation does not assert those remaining contracts complete.
+
+## New Empty Layers
+
+A genuinely new adjustment layer with no mask, dimensions, binding, procedural
+parameters or loading error acquires a native empty drawing on the source grid.
+Its temporary root UUID is stable for that layer object only; preview/Cancel
+do not write pixels, dimensions, SQL or files. Apply uses the same graph and
+atomic publication; reopen and durable Undo/Redo retain the result. A persisted
+empty layer's SQL row is revalidated before capture/publication, so an external
+binding change cannot be overwritten by a stale empty runtime model.
+
+This is not a fallback for missing persisted masks or arbitrary dirty/detached
+Float masks. Their original metadata cannot be reconstructed safely. Detached
+collapse to a primitive still needs owned raw metadata/history support.
+
+The legacy dimensioned-mask/Undo test now waits for the real asynchronous
+source-grid operation instead of assuming immediate thumbnail replacement;
+its original full-coverage, dimensions and Undo assertions remain. The reviewed
+focused Debug run passes92 tests with no failures/skips, all eleven references
+configured: `/private/tmp/capture-luma-empty-source-reviewed-debug.log`.

@@ -49,7 +49,12 @@ chain and lacks its native source-dependent early cut; for now the two guide
 destinations may produce identical pixels for the same source/settings. Splitting
 their immutable ownership/cache identity does not pretend to fix that gap.
 
-Still required before faithful dialog completion: retain source provenance for
+The dialog now explicitly requests computedLuma23 and applies the distinct
+zero-cover-only current/later exclusion policy; it does not reuse Refine's
+unconditional removal of later clone/heal contributions. Original cover roles
+are described in `LUMA_SESSION_NOTES.md`.
+
+Still required for original development pixel parity: retain source provenance for
 RAW/mono/developed branch cuts, implement native stage placement and compare actual
 original guide pixels independently for RAW, developed RGB and mono branches;
 retain Apple CFA/calibration/WB, native pyramid, ICC matrix/TRC/rounding and
