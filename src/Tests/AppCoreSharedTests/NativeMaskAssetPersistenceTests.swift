@@ -39,6 +39,137 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    func testNonemptyNativeCoverVectorsHydrateAndReopenWithoutLegacySyntheticArrows() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let installed = try XCTUnwrap(layer.nativeMaskAsset)
+        let loaded = try savedLayer()
+        XCTAssertEqual(loaded.type, .heal)
+        XCTAssertEqual(loaded.nativeMaskAsset, installed)
+        XCTAssertEqual(loaded.nativeMaskAsset?.coverMetadata?.arrowCount, 3)
+        XCTAssertEqual(loaded.nativeMaskAsset?.coverMetadata?.arrows.last?.sourceX, 0.375)
+        XCTAssertTrue(loaded.repairArrows.isEmpty)
+        XCTAssertNil(loaded.mask)
+        XCTAssertNotNil(loaded.maskLoadingError)
+        XCTAssertTrue(VariantProcessSettingsBuilder.makeSettings(for: variant).localAdjustments[0].repairArrows.isEmpty)
+        let bytes = try Data(contentsOf: maskURL)
+        layer.opacity = 0.4
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+    }
+
+    func testTypeZeroWithNativeVectorsCannotBecomeAnUnboundEmptyOrOrdinaryDrawingLayer() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3, zeroType: true))
+        XCTAssertFalse(layer.hasUnboundEmptyMask)
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let loaded = try savedLayer()
+        XCTAssertEqual(loaded.nativeMaskAsset?.coverMetadata?.type, 0)
+        XCTAssertEqual(loaded.nativeMaskAsset?.coverMetadata?.arrowCount, 3)
+        XCTAssertNil(loaded.mask)
+        XCTAssertNotNil(loaded.maskLoadingError)
+        XCTAssertNil(VariantProcessSettingsBuilder.makeLumaRangeSettings(for: variant, layer: layer))
+        XCTAssertNil(VariantProcessSettingsBuilder.makeMaskRefineSettings(for: variant, layer: layer))
+        XCTAssertThrowsError(try LayerNativeMaskEditor.source(for: layer, in: variant))
+    }
+
+    func testEqualRawPixelsDifferentNativeVectorsHaveDistinctDurableUndoRedo() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 1))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        let changed = try nativeArrowAsset(count: 3)
+        XCTAssertEqual(original.raster, changed.raster)
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        history.performGrouped(for: variant, actionName: "Native Repair Vectors") {
+            layer.setNativeMaskAsset(changed)
+            XCTAssertTrue(try! LayerStackPersistence.synchronize(variant))
+        }
+        let installed = try XCTUnwrap(layer.nativeMaskAsset)
+        XCTAssertNotEqual(installed.id, original.id)
+        let bytes = try Data(contentsOf: maskURL)
+        history.undo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+        history.redo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, installed)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+    }
+
+    func testNativeVectorSnapshotCopiesKeepOrderedRecordsAndRemapOnlyOwningIndex() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        let copy = try XCTUnwrap(COVariantHistorySnapshot(variant: variant)
+            .makeLayerCopies(context: nil, regeneratingIdentifiers: true).last)
+        XCTAssertNil(copy.maskUUID); XCTAssertNil(copy.mask)
+        XCTAssertEqual(copy.nativeMaskAsset, original)
+        variant.layers.append(copy)
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let installed = try XCTUnwrap(copy.nativeMaskAsset)
+        let pack = try NativeMaskArchive(data: Data(contentsOf: maskURL))
+        XCTAssertNotEqual(installed.id, original.id)
+        XCTAssertEqual(try pack.coverMetadata(for: installed.id)?.maskIndex, 1)
+        XCTAssertEqual(try pack.coverMetadata(for: installed.id)?.arrows, original.coverMetadata?.arrows)
+        XCTAssertEqual(installed.coverMetadata?.maskIndex, 0)
+        let reopened = try XCTUnwrap(try images().first?.primaryVariant)
+        XCTAssertEqual(reopened.layers[1].nativeMaskAsset, original)
+        XCTAssertEqual(reopened.layers[2].nativeMaskAsset, installed)
+    }
+
+    func testVectorSQLFailureRestoresOriginalNativeBodyAndLeavesNoHistoryEdit() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 1))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset), bytes = try Data(contentsOf: maskURL)
+        let previous = COVariantHistorySnapshot(variant: variant), changed = try nativeArrowAsset(count: 3)
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        try DataCoreManager.shared.execute(query: "CREATE TRIGGER rejectVector BEFORE UPDATE ON ZVARIANTLAYER BEGIN SELECT RAISE(ABORT,'reject vector'); END;")
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Native Repair Vectors") {
+            layer.setNativeMaskAsset(changed)
+            XCTAssertFalse(MaskEditPersistence.commit(variant, restoring: previous))
+        }
+        XCTAssertEqual(variant.layers.last?.nativeMaskAsset, original)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+    }
+
+    // Genuine native Save64 arrow fixtures, all empty3x2, same UUID.
+    private func nativeArrowAsset(count: Int, zeroType: Bool = false) throws -> NativeMaskAsset {
+        let data: Data
+        switch (count, zeroType) {
+        case (1, false):
+            data = Data(base64Encoded:
+                "BFhDb27AQga+uv7KAAIEVFlQRcAAD0NhcHR1cmVPbmUgTWFza/4YA1ZFUgAAAgMA/gr//whNYXNrSW5mbwAiAANIZHIAIv8Y" +
+                "AQAAAAMAAAACAAAADAAAAAAAAAAAAAAA/iH//wlNYXNrSW5kZXgAIv///wQAAAAACFVzZXJJbmZvACIABEluZm8AIiQ0NDQ0" +
+                "NDQ0NC00NDQ0LTQ0NDQtODQ0NC00NDQ0NDQ0NDQ0NDT+Lf//BE5hbWUAIgD+Cf5BR////whNYXNrVHlwZQAiBAAAAAD+Ef//" +
+                "CUNvbXBQYXJhbQAi////EAEAAAAAAIA/AAAAAAAAAAD+If//BUNvdmVyACIA////A0hkcgAi/wwCAAAAAgAAAAEAAAD+Ff//" +
+                "A1ZlYwAi/xgBAAAAAAAAPgAAgD4AAEA/AABgPwAAAAD+If5BR/5DYv5EVf8DQmxrACIA/wNIZHIAIv8QAAAAAAAAAAAAAAAA" +
+                "AAAAAP4Z//8DSWR4ACIA/ggDZGF0AAAA/gj+N/5GRQ=="
+            )!
+        case (3, false):
+            data = Data(base64Encoded:
+                "BFhDb27AQga+uv7KAAIEVFlQRcAAD0NhcHR1cmVPbmUgTWFza/4YA1ZFUgAAAgMA/gr//whNYXNrSW5mbwAiAANIZHIAIv8Y" +
+                "AQAAAAMAAAACAAAADAAAAAAAAAAAAAAA/iH//wlNYXNrSW5kZXgAIv///wQAAAAACFVzZXJJbmZvACIABEluZm8AIiQ0NDQ0" +
+                "NDQ0NC00NDQ0LTQ0NDQtODQ0NC00NDQ0NDQ0NDQ0NDT+Lf//BE5hbWUAIgD+Cf5BR////whNYXNrVHlwZQAiBAAAAAD+Ef//" +
+                "CUNvbXBQYXJhbQAi////EAEAAAAAAIA/AAAAAAAAAAD+If//BUNvdmVyACIA////A0hkcgAi/wwCAAAAAgAAAAMAAAD+Ff//" +
+                "A1ZlYwAi/xgBAAAAAAAAPgAAgD4AAEA/AABgPwAAAAD+If//A1ZlYwAi/xgBAAAAAABAPgAAoD4AADA/AABQPwAAAAD+If//" +
+                "A1ZlYwAi/xgBAAAAAADAPgAA4D4AABA/AAAgPwAAAAD+If5CT/5Eav5FXf8DQmxrACIA/wNIZHIAIv8QAAAAAAAAAAAAAAAA" +
+                "AAAAAP4Z//8DSWR4ACIA/ggDZGF0AAAA/gj+N/5HTQ=="
+            )!
+        case (3, true):
+            data = Data(base64Encoded:
+                "BFhDb27AQga+uv7KAAIEVFlQRcAAD0NhcHR1cmVPbmUgTWFza/4YA1ZFUgAAAgMA/gr//whNYXNrSW5mbwAiAANIZHIAIv8Y" +
+                "AQAAAAMAAAACAAAADAAAAAAAAAAAAAAA/iH//wlNYXNrSW5kZXgAIv///wQAAAAACFVzZXJJbmZvACIABEluZm8AIiQ0NDQ0" +
+                "NDQ0NC00NDQ0LTQ0NDQtODQ0NC00NDQ0NDQ0NDQ0NDT+Lf//BE5hbWUAIgD+Cf5BR////whNYXNrVHlwZQAiBAAAAAD+Ef//" +
+                "CUNvbXBQYXJhbQAi////EAEAAAAAAIA/AAAAAAAAAAD+If//BUNvdmVyACIA////A0hkcgAi/wwCAAAAAAAAAAMAAAD+Ff//" +
+                "A1ZlYwAi/xgBAAAAAAAAPgAAgD4AAEA/AABgPwAAAAD+If//A1ZlYwAi/xgBAAAAAABAPgAAoD4AADA/AABQPwAAAAD+If//" +
+                "A1ZlYwAi/xgBAAAAAADAPgAA4D4AABA/AAAgPwAAAAD+If5CT/5Eav5FXf8DQmxrACIA/wNIZHIAIv8QAAAAAAAAAAAAAAAA" +
+                "AAAAAP4Z//8DSWR4ACIA/ggDZGF0AAAA/gj+N/5HTQ=="
+            )!
+        default: throw NSError(domain: "NativeArrowFixture", code: 1)
+        }
+        return try NativeMaskAsset(archive: NativeMaskArchive(data: data), id: c)
+    }
+
     func testNativeCoverHydratesOwnedMetadataWithoutPretendingRawDrawingIsRepairOutput() throws {
         layer.setNativeMaskAsset(try coverAsset())
         XCTAssertNil(layer.mask)

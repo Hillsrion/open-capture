@@ -227,7 +227,7 @@ final class NativeCoverMaskTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0, String(decoding: bytes, as: UTF8.self))
     }
 
-    private struct Tree {
+    struct Tree {
         var name: String
         var payload: Data
         var alignment: UInt8
@@ -280,7 +280,7 @@ final class NativeCoverMaskTests: XCTestCase {
         }
     }
 
-    private struct TreeReader {
+    struct TreeReader {
         let bytes: [UInt8]
         var offset = 0
         mutating func take(_ count: Int) throws -> Data {

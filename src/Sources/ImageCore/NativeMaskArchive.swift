@@ -421,12 +421,13 @@ public struct NativeMaskArchive {
     }
 
     /// Authoritative native Cover/Hdr metadata, not MaskType or a repair enum.
-    /// Only the measured version-2, zero-arrow drawing form is editable as
-    /// metadata. Generic raster/brush APIs continue to reject repair semantics.
+    /// Version-2 drawing Cover metadata, including ordered raw Vec records.
+    /// Generic raster/brush APIs continue to reject repair semantics.
     public struct CoverMetadata: Equatable {
         public let maskIndex: UInt16
         public let type: UInt32
         public let arrowCount: UInt32
+        public let arrows: [NativeCoverArrow]
     }
 
     public func coverMetadata(for id: UUID) throws -> CoverMetadata? {
@@ -441,7 +442,7 @@ public struct NativeMaskArchive {
         let kind = try mask.onlyChild("MaskType")
         guard kind.children.isEmpty, try uint32(kind.payload) == 0,
               cover.flags == 0, cover.alignment == 0x22, cover.payload.isEmpty,
-              cover.children.count == 1 else { throw RasterError.unsupportedRaster }
+              cover.children.first?.isNamed("Hdr") == true else { throw RasterError.unsupportedRaster }
         let header = try cover.onlyChild("Hdr")
         let bytes = Array(header.payload)
         guard header.children.isEmpty, header.flags == 0, header.alignment == 0x22,
@@ -450,15 +451,21 @@ public struct NativeMaskArchive {
         let index = UInt16(bytes[2]) | UInt16(bytes[3]) << 8
         let type = try uint32(Data(bytes[4..<8]))
         let count = try uint32(Data(bytes[8..<12]))
-        // TODO(native arrow ownership): the separate arrow oracle now proves
-        // bounded Hdr/Vec records and type0 WITH arrows. This codec still owns
-        // zero-arrow drawing Covers only. Keep other forms opaque/unsupported,
-        // not flattened; explicit type0/count0 and unknown versions are unproven.
-        guard version == 2, [1, 2, 101, 102].contains(type), count == 0 else {
+        // A type0 Cover still owns its arrows. Only type0 AND count0 omits
+        // Cover in native Save64. Never silently discard nonempty Vec records.
+        guard version == 2, [0, 1, 2, 101, 102].contains(type), type != 0 || count > 0 else {
             throw RasterError.unsupportedRaster
         }
         guard UInt32(index) == (try uint32(mask.payload)) else { throw RasterError.malformedRaster }
-        return CoverMetadata(maskIndex: index, type: type, arrowCount: count)
+        guard UInt32(exactly: cover.children.count - 1) == count else { throw RasterError.malformedRaster }
+        let arrows = try cover.children.dropFirst().map { vector -> NativeCoverArrow in
+            // TODO(original analysis caches): Data and other nested payloads
+            // need independent ownership/invalidations, never just dropping.
+            guard vector.isNamed("Vec"), vector.flags == 0, vector.alignment == 0x22,
+                  vector.children.isEmpty else { throw RasterError.unsupportedRaster }
+            return try NativeCoverArrow(data: vector.payload)
+        }
+        return CoverMetadata(maskIndex: index, type: type, arrowCount: count, arrows: arrows)
     }
 
     /// Raw drawing coverage only, NOT native GetCover/repair/viewer output.
