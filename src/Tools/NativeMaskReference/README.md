@@ -38,9 +38,9 @@ separate work, not implied by successful raw-mask sampling.
 Original output-20 early cuts and RAW/ICC pixel parity remain unproven; this
 split does not establish original RAW/ICC pixels. The old thumbnail-based Apply,
 random histogram and inert Cancel have been replaced; see the session notes.
-Final attachment/destination regression (2026-10-24): 1,124 full Debug tests and 510 focused
-optimized Release tests pass with all eleven reference tools enabled; only the
-opt-in genuine RAW fixture is skipped. Details/logs are in the integration notes.
+Full dialog regression (2026-11-04): 1,155 tests in each unfiltered Debug and
+optimized Release suite pass with all eleven reference tools enabled; only the
+opt-in genuine RAW fixture is skipped. Details/logs are in the session notes.
 
 Optional macOS arm64 test tool. Loads the original ImageCore in an isolated
 process; never launches Capture One or opens a session/catalog database. The

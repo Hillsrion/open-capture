@@ -130,3 +130,17 @@ source-grid operation instead of assuming immediate thumbnail replacement;
 its original full-coverage, dimensions and Undo assertions remain. The reviewed
 focused Debug run passes92 tests with no failures/skips, all eleven references
 configured: `/private/tmp/capture-luma-empty-source-reviewed-debug.log`.
+
+The subsequent unfiltered Debug suite passes1,155 tests with zero failures
+(407.675s), all eleven original reference tools configured:
+`/private/tmp/capture-luma-dialog-final-debug.log`. The only skip is the explicitly
+opt-in genuine RAW fixture, not a native-oracle or Luma test. This verifies the
+new empty-source case together with import/export, persisted masks, history,
+adjustment timing, native codecs and UI regressions. It does not establish
+the still-unproven RAW/ICC/Cover or native visual contracts listed above.
+
+The unfiltered optimized Release suite also passes1,155 tests, zero failures,
+one opt-in genuine RAW skip (197.917s), with all eleven reference tools enabled:
+`/private/tmp/capture-luma-dialog-final-release.log`. The application executable
+is compiled/linked in that run. No behavioral Swift changes follow these full
+runs; remaining Cover copy/index work is explicitly commented at `cloningMasks`.

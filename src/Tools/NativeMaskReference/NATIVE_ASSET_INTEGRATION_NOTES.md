@@ -169,7 +169,8 @@ Final graph-edit regression on 2026-10-24, with all eleven reference tools:
 No Swift source changes followed these runs. The original-wrapper comparisons
 and synthetic RAW cases execute; no private user image/document substitutes for
 the explicitly optional RAW fixture. These results verify graph commands and
-existing regression coverage, not the still-unwired Luma UI or native guide 23.
+existing regression coverage at that checkpoint, before the subsequent Luma UI
+and guide-destination integration described in `LUMA_SESSION_NOTES.md`.
 
 The reviewed focused Debug run passes 173 tests without skips/failures, with all
 eleven original-reference tools configured:
@@ -202,6 +203,13 @@ flattening, and preview exclusion. UI tests cover mutation refusal and unchanged
 drawing behavior. The existing attached brush test verifies generation rollback.
 
 ## Still Outstanding
+
+The connected Luma dialog and truly new empty-layer path now pass both complete
+Debug and optimized Release suites:1,155 tests each, zero failures, only the
+opt-in genuine RAW fixture skipped. All eleven native references are enabled;
+see `LUMA_SESSION_NOTES.md` for the2026-11-04 logs and exact verification scope.
+The separate Cover oracle proves native zero-arrow drawing metadata, including
+indices0/1, not runtime Cover ownership or complete Clone/Heal rendering.
 
 - Destination-specific original development stages/pixel parity beyond the
   implemented guide-23 policy, and complete native modal/custom-control/focus

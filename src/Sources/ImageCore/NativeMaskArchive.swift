@@ -1582,6 +1582,12 @@ public struct NativeMaskArchive {
         _ maskIDs: [UUID], preservingMaskIDs: Set<UUID> = [],
         makeUUID: () -> UUID = { UUID() }
     ) throws -> RequestedCloneResult {
+        // TODO(original Cover index parity): Cover/Hdr has its own UInt16 root
+        // index (native two-root drawing fixtures prove 0/1). Selective cloning
+        // renumbers the outer indices below, but opaque preservation alone does
+        // not validate/remap embedded Cover indices, including retained roots.
+        // Add strict metadata ownership/native readback before claiming Cover
+        // copy/export parity; do not infer this field from UUIDs or repair enums.
         let infoIndex = try root.onlyChildIndex("MaskInfo")
         let sourceRoots = root.children[infoIndex].children.filter { $0.isNamed("MaskIndex") }
         let rootsByID = Dictionary(uniqueKeysWithValues: zip(masks.map(\.id), sourceRoots))

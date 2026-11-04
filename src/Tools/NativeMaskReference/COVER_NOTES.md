@@ -269,3 +269,39 @@ e19e2025709f46fdfb0ff29effaa54fd15506944de9b92e66301234723926f1d  filled-65x70-t
 - Type-0-with-arrows, transitions from an existing nonzero cover type, unknown
   header versions/types, hostile input handling and nonzero Vec records require
   separate evidence before reader/model behavior is broadened.
+
+## Integration Follow-Up
+
+The structural archive already preserves unknown Cover chunks byte-for-byte;
+do not confuse this with supported raster/edit semantics. The closed accepted
+lists in `NativeMaskArchive.proceduralParameters` and its drawing raster reader
+currently reject Cover. `DatabaseImageLoader` retains the binding/diagnostic,
+but does not hydrate an authoritative Cover descriptor or Clone/Heal role.
+`LayerBase`, history and process settings have no equivalent immutable owner.
+Opening the raster reader alone would therefore misclassify imported covers as
+ordinary adjustments, and primitive rewrite helpers could lose their metadata.
+
+Next implementation must add strict metadata ownership separately from repair
+rendering, retain numeric101/102 without guessing their roles, and validate
+cardinality/version/type/count/framing and the ORIGINAL outer/inner index before
+any normalization. `isolatingMask`/`projectingPrimitive` set the outer index0;
+`importingMask` appends roots; `cloningMasks` reorders both cloned and retained
+roots. Those paths must handle Cover/Hdr indices explicitly (including catalogue
+export) rather than merely retaining a stale header. UUIDs, UInt32 outer indices,
+UInt16 Cover indices and Map block references are different identities.
+Keep unsupported arrows/nesting/rendering refused until their contracts are
+proved, and compare transformed archives with native Load/getters before
+enabling application edits. Unchanged opaque archive preservation remains valid.
+
+Static preparation for a separate arrow oracle, NOT dynamic arrow verification:
+`IC_MaskCoverArrowsInsert` at0x11da198 receives handle/output/type in x0/x1/x2,
+two float-pair POD points in s0..s3, and optional integer-ID output in x3. The
+wrapper forwards these at0x11da210..0x11da230. The named CImgCore implementation
+builds a28-byte arrow at0x11356bc..0x11356cc: type, zero word, generated ID,
+then the two points. GetInfo copies28-byte records at0x1135428..0x1135434.
+The Save writer at0x126e8dc..0x126e910 emits a24-byte Vec containing type,
+the two point pairs, then the extra word; it omits the runtime ID. The loader
+generates a new ID at0x1273054..0x127309c. Do not persist a runtime arrow ID as
+though it were a saved Vec field, or infer native enum meanings from the
+reconstruction's `RepairArrow.ArrowType` values. Point orientation, arrow types,
+options, placement mutations and analysis Data still need their own oracle.
