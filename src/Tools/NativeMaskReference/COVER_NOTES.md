@@ -2,8 +2,8 @@
 
 Bounded synthetic oracle for the original 16.7.4 arm64 ImageCore. This is evidence
 for subsequent reader/model work, not a Swift implementation or completed cover
-rendering/repair model. Only `cover.c` and this new note are delivered; no existing
-sources, tests, packages or git state are written by this sidecar.
+rendering/repair model. The reference is isolated from the Swift package; it
+does not modify application documents, settings or native libraries.
 
 ## ABI Evidence And Safety
 
@@ -60,7 +60,7 @@ failed new-file write can leave a partial new file; publication is not atomic.
 
 ## Observed Hierarchy
 
-All 20 synthetic fixtures use UUID `11111111-1111-4111-8111-111111111111`, one
+The initial 20 synthetic fixtures use UUID `11111111-1111-4111-8111-111111111111`, one
 root, native Save64 flags 0, and version-3 little-endian XCon framing:
 
 ```text
@@ -90,7 +90,7 @@ Header layout (little-endian, no padding inside the payload):
 | Offset | Width | Field | Observed |
 | --- | --- | --- | --- |
 | +0 | UInt16 | version | 2 |
-| +2 | UInt16 | mask index | 0 in every single-root fixture |
+| +2 | UInt16 | mask index | 0 in single-root fixtures; 0/1 in two-root fixtures below |
 | +4 | UInt32 | cover type | 1, 2, 101 or 102 |
 | +8 | UInt32 | arrow count | 0 |
 
@@ -154,6 +154,42 @@ verification or output creation/write; 2 invalid command/numbers/types,
 missing library/symbol or UUID mismatch. `reject-type` intentionally accepts
 only types OUTSIDE the proven allowed set; it expects native status 4 and
 an unchanged zero output variable, and checks the real input mask afterward.
+
+`generate-pair output width height firstType secondType` additionally creates
+two independent drawing roots: an empty first root with the UUID above and a
+filled second root with UUID `22222222-2222-4222-8222-222222222222`. It sets both
+cover types independently, links only the returned real handles with exported
+`IC_SetNextMask`, saves the pair and reloads it. Each root's type, UUID, zero
+arrows and every pixel are verified; GetNextMask must yield exactly two roots.
+Links are detached before individually freeing owned handles.
+
+The link ABI is independently established at `0x11d8720`: x1/x0 are retained in
+x19/x20 at `0x11d8734..0x11d8738`; the matching handle's next word receives w19
+at `0x11d8790..0x11d8798`. The reference never manipulates the private list.
+
+```sh
+"$tool" "$imagecore" generate-pair "$out/pair-3x2-t1-t102.comask" 3 2 1 102
+```
+
+## Two-Root Verification
+
+All25 combinations of `{0,1,2,101,102}` on the two roots pass at both3x2 and
+65x70:50 native Save/Load/getter/UUID/pixel cases. Independent structural
+inspection of every result verifies MaskIndex payloads0/1 and, when nonzero,
+exact Cover/Hdr bytes `UInt16(2), UInt16(rootIndex), UInt32(type), UInt32(0)`.
+Cover omission for type0 and flags/alignment remain unchanged. In particular,
+the second root with type102 has `020001006600000000000000`, not an index-zero
+copy of the first root's metadata. Projection/import must account for this
+index; retaining the payload unchanged across renumbering is not established.
+
+Fixtures and a size/SHA-256 manifest are in
+`/private/tmp/capture-cover-pairs.cMNnnL/manifest.json`. The independent3x2 pair
+with types1/102 has559 bytes and SHA-256
+`e6170a9a7571857a8ba220f4495e9dfa3eefe304a358af244636c4e87763de73`.
+The extended tool also passes all48 initial CLI checks plus6 pair argument/
+exclusive-output cases (`/private/tmp/capture-cover-pair-cli.xkdybng5/`), and
+warning-clean compilation/static analysis. This proves root indices0/1 for
+these native drawing pairs, not arbitrary nested or large-index collections.
 
 In this environment a sandboxed `IC_StaticInit` aborts in its C2PA dependency
 (`system-configuration-0.5.1`, `Attempted to create a NULL object`). The successful
@@ -223,7 +259,7 @@ e19e2025709f46fdfb0ff29effaa54fd15506944de9b92e66301234723926f1d  filled-65x70-t
 
 - No arrow payloads are generated, decoded, mutated or claimed complete. The
   native writer's nonempty-arrow condition is static evidence, not a dynamic
-  nonempty-arrow fixture. Multi-root/nonzero-index Cover behavior is untested.
+  nonempty-arrow fixture. Root indices beyond1 and nested Cover are untested.
 - 101 and 102 are proven accepted, persisted and reloaded numeric values only.
   Their repair/heal/clone/render semantics are NOT established by this work.
 - Zero-arrow persistence is NOT evidence that cover sampling, generated cover
