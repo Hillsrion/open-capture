@@ -5,6 +5,50 @@ import XCTest
 @testable import AppCoreShared
 
 final class MaskRefineProcessSettingsTests: XCTestCase {
+    func testLumaExcludesNormalCoversButKeepsLaterCloneAndHealEvenWithoutArrows() throws {
+        let variant = makeVariant(properties: ["ZEXPOSURE": 1.5])
+        let earlier = makeLayer("earlier", exposure: 2)
+        let current = makeLayer("current", exposure: 3)
+        let clone = makeLayer("clone", exposure: 4, type: .clone)
+        let heal = makeLayer("heal", exposure: 5, type: .heal)
+        let later = makeLayer("later", exposure: 6)
+        variant.layers += [earlier, current, clone, heal, later]
+        let luma = try XCTUnwrap(VariantProcessSettingsBuilder.makeLumaRangeSettings(for: variant, layer: current))
+        let refine = try XCTUnwrap(VariantProcessSettingsBuilder.makeMaskRefineSettings(for: variant, layer: current))
+        XCTAssertEqual(luma.exposure, 1.5)
+        XCTAssertEqual(luma.localAdjustments[0].maskData, earlier.mask)
+        assertExcluded(luma.localAdjustments[1]); assertExcluded(luma.localAdjustments[4])
+        XCTAssertEqual(luma.localAdjustments[2].maskData, clone.mask)
+        XCTAssertEqual(luma.localAdjustments[3].maskData, heal.mask)
+        XCTAssertTrue(luma.localAdjustments[2].repairArrows.isEmpty)
+        assertExcluded(refine.localAdjustments[2]); assertExcluded(refine.localAdjustments[3])
+    }
+
+    func testLumaPreservesLaterRepairArrowsAndIgnoresTheirTransientPreviews() throws {
+        let variant = makeVariant()
+        let current = makeLayer("current")
+        let repair = makeLayer("repair", type: .heal)
+        repair.repairArrows = [RepairArrow(source: CGPoint(x: 0.2, y: 0.3), destination: CGPoint(x: 0.6, y: 0.7),
+                                         type: .heal, radius: 0.04, hardness: 0.75, opacity: 0.8)]
+        variant.layers += [current, repair]
+        XCTAssertTrue(repair.setMaskPreview([0, 0], width: 2, height: 1, owner: UUID()))
+        let settings = try XCTUnwrap(VariantProcessSettingsBuilder.makeLumaRangeSettings(for: variant, layer: current))
+        XCTAssertEqual(settings.localAdjustments[1].maskData, repair.mask)
+        XCTAssertEqual(settings.localAdjustments[1].repairArrows.count, 1)
+        XCTAssertEqual(settings.localAdjustments[1].repairArrows[0].kind, .heal)
+        XCTAssertNotNil(repair.maskPreviewOwner)
+    }
+
+    func testLumaRefusesOpaqueImportedMaskRolesRatherThanGuessingZeroCover() throws {
+        let variant = makeVariant()
+        let current = makeLayer("current"), imported = makeLayer("imported")
+        variant.layers += [current, imported]
+        imported.maskLoadingError = "Unsupported native Cover/Hdr type101"
+        XCTAssertNil(VariantProcessSettingsBuilder.makeLumaRangeSettings(for: variant, layer: current))
+        imported.maskLoadingError = nil
+        XCTAssertNotNil(VariantProcessSettingsBuilder.makeLumaRangeSettings(for: variant, layer: current))
+    }
+
     func testSnapshotPreservesGlobalSettingsAndEarlierLocalStack() throws {
         let variant = makeVariant(properties: [
             "ZEXPOSURE": 1.25, "ZCONTRAST": 12, "ZBRIGHTNESS": 7, "ZSATURATION": -4,

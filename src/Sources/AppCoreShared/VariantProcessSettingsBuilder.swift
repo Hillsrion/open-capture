@@ -42,6 +42,30 @@ public enum VariantProcessSettingsBuilder {
         return settings
     }
 
+    /// IC_MaskRangeLumaCompute 0x11dc238..0x11dc2a8 excludes current/later
+    /// resolved ZERO-COVER handles only, unlike Refine's unconditional exclusion.
+    public static func makeLumaRangeSettings(for variant: VariantBase, layer: LayerBase) -> IC_ProcessSettings? {
+        let locals = variant.layers.filter { $0.type != .background }
+        guard variant.mcVariant != nil, layer.type == .adjustment,
+              let index = locals.firstIndex(where: { $0 === layer }), index < 16,
+              locals.prefix(16).allSatisfy({ $0.maskLoadingError == nil }) else { return nil }
+        var settings = makeSettings(for: variant, includeMaskPreviews: false, useGlobalRetouchingFallback: false)
+        for slot in index..<settings.localAdjustments.count {
+            if slot < locals.count, locals[slot].type == .clone || locals[slot].type == .heal { continue }
+            settings.localAdjustments[slot].maskData = nil
+            settings.localAdjustments[slot].maskWidth = 0
+            settings.localAdjustments[slot].maskHeight = 0
+            settings.localAdjustments[slot].repairArrows = []
+        }
+        // AC createEmptyMaskOfType table 0x4a326c maps named ordinary/filled
+        // adjustment roles to cover0, clone to1 and heal to2. Map SEMANTIC
+        // cases: our enum raw values are not the original creation enum.
+        // TODO(original imported covers): preserve authoritative Cover/Hdr type
+        // (including101/102) in the model. Such roots currently fail native load;
+        // refuse their guide above, rather than reinterpret them as ordinary0.
+        return settings
+    }
+
     private static func makeSettings(
         for variant: VariantBase,
         includeMaskPreviews: Bool,

@@ -73,8 +73,14 @@ public enum LayerNativeMaskEditor {
         guard mode == .add || mode == .intersect || mode == .subtract else {
             throw failure("Luma attachment supports Add, Intersect or Subtract.")
         }
-        let asset = try NativeLumaRangeMask.attaching(mask, to: source, operation: .add(mode))
-        return try publish(asset, replacing: source, to: layer, in: variant,
+        guard let rootID = layer.nativeMaskAsset?.id ?? layer.maskUUID.flatMap(UUID.init(uuidString:)) else {
+            throw failure("The Luma source has no native root binding.")
+        }
+        // A caller may retain a shared per-image pack, not only source(for:)'s
+        // owned projection. Select the actual bound root, never the first root.
+        let owned = try source.isolatingMask(rootID)
+        let asset = try NativeLumaRangeMask.attaching(mask, to: owned, operation: .add(mode))
+        return try publish(asset, replacing: owned, to: layer, in: variant,
                            expectedDatabaseGeneration: expectedDatabaseGeneration ?? DataCoreManager.shared.databaseGeneration)
     }
     @discardableResult
@@ -131,9 +137,9 @@ public enum LayerNativeMaskEditor {
             variant.objectWillChange.send()
             NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
         }
-        // TODO(original UI): connect the explicit guide-23 destination to a Luma
-        // session with frozen document ownership, component selection, owned
-        // preview and Apply/Cancel. Native development/color parity is still open.
+        // The Luma session now publishes a prepared asset through publish().
+        // TODO(original parity): native development/color pixels, imported cover
+        // payloads and complete submask tree/selection interaction remain open.
         return committed
     }
 

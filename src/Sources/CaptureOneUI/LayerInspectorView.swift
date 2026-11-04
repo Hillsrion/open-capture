@@ -11,6 +11,8 @@ public struct LayerInspectorView: View {
     @State private var isRefineExpanded: Bool = false
     @State private var isCombineMasksPresented: Bool = false
     @State private var isLumaRangePresented: Bool = false
+    @State private var lumaOperation: NativeLumaRangeMask.Attachment = .add(.add)
+    @State private var lumaPresentationID = UUID()
     @State private var maskOperation: MaskOperation?
     @State private var opacityEditSnapshot: COVariantHistorySnapshot?
     
@@ -43,9 +45,19 @@ public struct LayerInspectorView: View {
                     .frame(width: 60)
                     .scaleEffect(0.8)
                     
-                    Button(action: {
-                        isLumaRangePresented = true
-                    }) {
+                    Menu {
+                        Button("Add Luma Range...") { showLuma(.add(.add)) }
+                        Button("Intersect Luma Range...") { showLuma(.add(.intersect)) }
+                        Button("Subtract Luma Range...") { showLuma(.add(.subtract)) }
+                        if !lumaComponents.isEmpty {
+                            Divider()
+                            ForEach(lumaComponents, id: \.id) { component in
+                                Button("Edit \(NativeMaskMetadata.submaskName(in: component.nameData) ?? "Luma Range")...") {
+                                    showLuma(.edit(component.id))
+                                }
+                            }
+                        }
+                    } label: {
                         Text("Luma Range...")
                             .font(.system(size: 10, weight: .semibold))
                             .padding(.horizontal, 6)
@@ -55,9 +67,11 @@ public struct LayerInspectorView: View {
                     }
                     .buttonStyle(.plain)
                     .popover(isPresented: $isLumaRangePresented) {
-                        LumaRangeToolView(adjustmentController: controller)
+                        LumaRangeToolView(adjustmentController: controller, operation: lumaOperation) {
+                            isLumaRangePresented = false
+                        }.id(lumaPresentationID)
                     }
-                    .disabled(variant.activeLayer?.nativeMaskAsset != nil)
+                    .disabled(!isLumaRangePresented && !canOpenLuma)
                 }
                 .padding(.horizontal, 4)
                 
@@ -72,6 +86,7 @@ public struct LayerInspectorView: View {
                             onToggleVisibility: { toggleVisibility(layer) }
                         )
                         .onTapGesture {
+                            controller.flushPendingAdjustments()
                             variant.activeLayerIndex = index
                             variant.objectWillChange.send()
                             controller.refreshToolValues()
@@ -201,6 +216,26 @@ public struct LayerInspectorView: View {
                 onDismiss: { maskOperation = nil }
             )
         }
+    }
+
+    private var canOpenLuma: Bool {
+        guard controller.currentVariant === variant, variant.isAlive, !variant.isReadOnly,
+              !MaskRefinementMaskDisplaySession.hasActiveOwner(for: controller),
+              let layer = variant.activeLayer, layer.type == .adjustment,
+              layer.mask != nil, layer.maskLoadingError == nil, layer.maskPreviewOwner == nil else { return false }
+        return layer.nativeMaskAsset != nil || (variant.hasLoadedPersistedLayers && layer.maskUUID != nil)
+    }
+
+    private var lumaComponents: [NativeMaskArchive.CompositeMask.Component] {
+        guard let asset = variant.activeLayer?.nativeMaskAsset,
+              let graph = try? asset.archive.compositeMask(for: asset.id) else { return [] }
+        return graph.components.filter { (try? $0.archive.cachedLumaMask(for: $0.id)) != nil }
+    }
+
+    private func showLuma(_ operation: NativeLumaRangeMask.Attachment) {
+        lumaOperation = operation; lumaPresentationID = UUID(); isLumaRangePresented = true
+        // Component menu entries are explicit targets. TODO(original submask
+        // tree): reproduce native row/index selection and keyboard traversal.
     }
     
     private func addLayer() {
@@ -365,6 +400,9 @@ private struct MaskRefinementPopover: View {
         .padding(14)
         .frame(width: 310)
         .onAppear(perform: beginPreview)
+        .onReceive(NotificationCenter.default.publisher(for: .COAdjustmentUserEditDidBegin, object: controller)) { _ in
+            cancel()
+        }
         .onChange(of: amount) { _ in updatePreview() }
         .onChange(of: showMask) { _ in updateMaskVisibility() }
         .onDisappear {
@@ -376,6 +414,7 @@ private struct MaskRefinementPopover: View {
 
     private func beginPreview() {
         guard layer.nativeMaskAsset == nil else { return }
+        controller.flushPendingAdjustments()
         session?.cancel()
         maskDisplay?.restore()
         session = MaskRefinementSession(variant: variant, layer: layer)
@@ -393,6 +432,11 @@ private struct MaskRefinementPopover: View {
         isProcessing = false
         isApplying = false
         maskDisplay = MaskRefinementMaskDisplaySession(controller: controller)
+        guard maskDisplay?.hasOwnership == true else {
+            session?.cancel()
+            processingError = "Another mask dialog already owns the viewer preview."
+            return
+        }
         originalMaskVisibilityMode = maskDisplay?.originalMode ?? controller.maskVisibilityMode
         showMask = MaskRefinementDialogSettings.initiallyDisplaysMask(originalMode: originalMaskVisibilityMode)
         updateMaskVisibility()

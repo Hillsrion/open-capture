@@ -58,7 +58,55 @@ raw parameters, atomic Apply/rollback/reopen/UndoRedo, missing and real cached
 PNG guides, native default bytes and restored compound selection, plus native
 Luma raster comparisons and existing persistence/initial-attachment tests.
 
-The actual controller/view wiring and Luma-specific developed-guide exclusion
-are the next integration step. Native RAW/CFA/WB/ICC/NR pixels, output20's early
-cut, native histogram binning and full original modal/keyboard/visual parity
-remain separate unproven contracts; this session does not assert them complete.
+## Dialog Integration
+
+`COLumaRangeViewController` now runs cancellable serialized jobs against the
+frozen output23 guide, with busy/error state and current-request publication.
+`LumaRangeToolView` opens the session explicitly as a dialog; the registered
+inline inspector now contains only a launcher. Merely mounting the inspector
+does not acquire a preview, compute an image or change shared mask visibility.
+The Layers menu exposes explicit Add/Intersect/Subtract and Luma child targets.
+
+The resource's392x257 content grid and control alignment are reproduced. Radius
+is0..300 with the native log2(value+1) transform and one fractional digit;
+sensitivity is0..100 with integer display, and arrow/Shift-arrow increments
+are1/10. Four numeric fields and the independent inversion Bool retain loaded
+parameter bytes/padding. Return/Escape perform Apply/Cancel; outside dismissal
+invalidates pending work. A real transfer curve replaces the fake random
+histogram. Offscreen AppKit/SwiftUI rendering was inspected at the original size
+(`/private/tmp/capture-luma-range-dialog.png`); no original GUI was launched.
+
+Guide exclusion now uses `makeLumaRangeSettings`, not Refine's unconditional
+policy. Proven native named roles map adjustment/filled to cover0, clone to1,
+heal to2 (AC0x1cc718..0x1cc810 and table0x4a326c). Current/later clone/heal
+contributions remain, even with zero arrows. Loaded native Cover/Hdr metadata
+is still authoritative: type is stored at+4 in a12-byte version2 header,
+including valid nonzero101/102. Such unsupported roots currently fail loading;
+the guide refuses loading errors instead of guessing zero cover from enum/arrows.
+TODO(original imported covers): preserve/load those roles and their complete
+repair payloads before enabling them in this path.
+
+The session reserves its layer's preview at opening with the unchanged source
+samples, before any worker returns. Refine and Luma also share an exclusive weak
+viewer-display lease. A second dialog cannot change or restore over the first.
+Real pending controller adjustments are committed/grouped before source capture;
+debounced16/100ms callbacks become no-ops rather than crossing Luma's history
+boundary. A subsequent genuine/hardware edit synchronously cancels the frozen
+dialog and restores temporary display BEFORE the pending adjustment can commit.
+Refine uses the same opening flush/cancellation/lease protection and refuses
+read-only targets. Internal initial zoom/viewport synchronization is preserved
+but cannot seed a spurious first user adjustment.
+
+Read-only review identified the pre-opening pending-edit, during-Apply hardware,
+shared display ownership and inline-mount races; these are fixed and have focused
+regressions. The reviewed focused Debug run passes129 tests without skips or
+failures, all eleven reference tools configured:
+`/private/tmp/capture-luma-dialog-reviewed-debug.log`. It includes12 real dialog
+tests,11 session tests, Refine guide/settings/display/ownership, original-mask
+initial attachment, adjustments and Undo/Redo regressions. The offscreen
+dialog render was inspected, not assumed correct from a green test alone.
+
+Native RAW/CFA/WB/ICC/NR pixels, output20's early cut, imported covers,
+native histogram binning, submask tree/index selection and full original modal/
+custom-control/focus visual parity remain unproven. The layout/control/source
+lifecycle implementation does not assert those remaining contracts complete.

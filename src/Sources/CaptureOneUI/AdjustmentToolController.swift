@@ -27,7 +27,16 @@ private final class GradientMaskPreviewJob: @unchecked Sendable {
     func cancel() { lock.lock(); cancelled = true; lock.unlock() }
 }
 
+private final class PendingAdjustmentEdit {
+    weak var variant: VariantBase?
+    weak var layer: LayerBase?
+    let databaseGeneration = DataCoreManager.shared.databaseGeneration
+    var committed = false
+    init(variant: VariantBase) { self.variant = variant; layer = variant.activeLayer }
+}
+
 extension Notification.Name {
+    static let COAdjustmentUserEditDidBegin = Notification.Name("COAdjustmentUserEditDidBegin")
 }
 
 // Composition State (UI-204)
@@ -49,8 +58,13 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     public static let shared = AdjustmentToolController()
     
     @Published public var currentVariant: VariantBase? {
+        willSet {
+            if currentVariant !== newValue { flushPendingAdjustments() }
+        }
         didSet {
             if oldValue !== currentVariant {
+                pendingAdjustmentEdit = nil
+                isInteracting = false
                 cancelGradientPreview()
                 currentLinearGradient = nil
                 currentRadialGradient = nil
@@ -64,6 +78,8 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     }
     private var cancellables = Set<AnyCancellable>()
     private var isUpdatingFromModel = false
+    private var directLumaOperation: COLumaRangeViewController?
+    private var pendingAdjustmentEdit: PendingAdjustmentEdit?
     
     // MARK: - Published State
     @Published public var exposure: Float = 0.0
@@ -421,6 +437,11 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     }
     
     private func setupZoomViewportSync() {
+        // Keep the initial zoom/viewport calculation, but classify its immediate
+        // subscription emission as internal setup, not an image adjustment.
+        let previous = isUpdatingFromModel
+        isUpdatingFromModel = true
+        defer { isUpdatingFromModel = previous }
         $zoomLevel
             .sink { [weak self] zoom in
                 guard let self = self else { return }
@@ -684,10 +705,14 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         // Track interacting state: set true on any change
         mergedPublishers
             .sink { [weak self] _ in
-                guard let self = self else { return }
+                guard let self, let variant = self.currentVariant else { return }
+                self.pendingAdjustmentEdit = PendingAdjustmentEdit(variant: variant)
                 if !self.isInteracting {
                     self.isInteracting = true
                 }
+                // Invalidate frozen mask guides BEFORE this pending edit's
+                //16ms commit, including hardware edits during an async Apply.
+                NotificationCenter.default.post(name: .COAdjustmentUserEditDidBegin, object: self)
             }
             .store(in: &cancellables)
             
@@ -695,13 +720,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         mergedPublishers
             .debounce(for: .milliseconds(100), scheduler: RunLoop.main)
             .sink { [weak self] _ in
-                guard let self = self else { return }
-                if self.isInteracting {
-                    self.isInteracting = false
-                    if let variant = self.currentVariant {
-                        COUndoRedoManager.shared.pushState(for: variant, actionName: "Adjustment")
-                    }
-                }
+                self?.flushPendingAdjustments()
             }
             .store(in: &cancellables)
             
@@ -718,10 +737,30 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         mergedPublishers
             .debounce(for: .milliseconds(16), scheduler: RunLoop.main) // ~60fps
             .sink { [weak self] _ in
-                guard let self = self else { return }
-                self.commitChanges(to: self.currentVariant)
+                self?.commitPendingAdjustment()
             }
             .store(in: &cancellables)
+    }
+
+    /// Close a real pending user edit before a modal captures its source. Queued
+    /// debounce callbacks become no-ops, not late commits over the mask session.
+    func flushPendingAdjustments() {
+        guard let pending = pendingAdjustmentEdit else { return }
+        commitPendingAdjustment()
+        guard pendingAdjustmentEdit === pending, let variant = pending.variant, pending.committed else { return }
+        COUndoRedoManager.shared.pushState(for: variant, actionName: "Adjustment")
+        pendingAdjustmentEdit = nil; isInteracting = false
+    }
+
+    private func commitPendingAdjustment() {
+        guard !isUpdatingFromModel else { return }
+        guard let pending = pendingAdjustmentEdit else { return }
+        guard let variant = pending.variant, variant.isAlive, !variant.isReadOnly,
+              variant === currentVariant, variant.activeLayer === pending.layer,
+              pending.databaseGeneration == DataCoreManager.shared.databaseGeneration else {
+            pendingAdjustmentEdit = nil; isInteracting = false; return
+        }
+        if !pending.committed { commitChanges(to: variant); pending.committed = true }
     }
     
     /// Temporarily applies a style for live preview (hover).
@@ -1566,50 +1605,28 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     
     // MARK: - AI Masking (GAP-401)
     
-    // TODO(original Luma Range): retain the source mask and its native compound
-    // graph rather than replacing it with thumbnail coverage. Publish type-257
-    // parameters + cache with MaskEditPersistence and one undo transaction only
-    // after freezing the developed RGB16 guide and applying the source-mask
-    // composition contract. NativeLumaRangeMask.computedMask supplies the now
-    // verified raster stages; the codec alone does not fix this legacy Apply.
+    // Compatibility entry point for the old single-layer action. The dialog
+    // exposes explicit Add/Intersect/Subtract and native component editing.
     public func computeLumaRange(
         start: Double,
         end: Double,
         falloffStart: Double,
         falloffEnd: Double,
-        radius: Double = 5,
+        radius: Double = 0,
         sensitivity: Double = 50
     ) {
-        guard let variant = currentVariant,
-              let layer = variant.activeLayer,
-              // TODO(native component editing parity): attach/edit a Luma child,
-              // never replace a native graph with this legacy luminance buffer.
-              layer.nativeMaskAsset == nil,
-              layer.type != .background,
-              let luminance = variant.luminanceData,
-              !luminance.isEmpty else { return }
-        print("[AdjustmentToolController] Requesting Luma Range mask for \(variant.variantUUID)")
-        let settings = COLuminosityMaskService.LumaRangeSettings(
-            rangeMin: start,
-            rangeMax: end,
-            falloffMin: falloffStart,
-            falloffMax: falloffEnd,
-            radius: radius,
-            sensitivity: sensitivity
-        )
-        let size = variant.luminanceSize
-        let mask = COLuminosityMaskService.generateMask(
-            fromLuminance: luminance,
-            size: size,
-            settings: settings
-        )
-        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Luma Range") {
-            layer.setMask(mask, preferredSize: size)
-            layer.objectWillChange.send()
-            variant.isModified = true
+        guard let layer = currentVariant?.activeLayer, layer.type == .adjustment, layer.nativeMaskAsset == nil else { return }
+        directLumaOperation?.cancel()
+        let operation = COLumaRangeViewController(adjustmentController: self, operation: .add(.intersect))
+        directLumaOperation = operation
+        operation.completion = { [weak self, weak operation] _ in
+            if self?.directLumaOperation === operation { self?.directLumaOperation = nil }
         }
-        notifyMaskUpdated()
-        NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
+        operation.begin()
+        operation.rangeMin = start; operation.rangeMax = end
+        operation.falloffMin = falloffStart; operation.falloffMax = falloffEnd
+        operation.radius = radius; operation.sensitivity = sensitivity
+        operation.apply()
     }
     
     public func applyMagicBrush(at point: CGPoint, tolerance: Double) {

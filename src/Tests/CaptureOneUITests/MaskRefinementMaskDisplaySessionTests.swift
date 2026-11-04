@@ -4,6 +4,22 @@ import AppCoreShared
 
 @MainActor
 final class MaskRefinementMaskDisplaySessionTests: XCTestCase {
+    func testSharedLeasePreventsTwoDialogsFromRestoringOverOneAnother() {
+        controller.setTransientMaskDisplay(mode: 2, overlay: false)
+        let first = MaskRefinementMaskDisplaySession(controller: controller)
+        XCTAssertTrue(first.hasOwnership)
+        first.update(showMask: true)
+        let second = MaskRefinementMaskDisplaySession(controller: controller)
+        XCTAssertFalse(second.hasOwnership)
+        second.update(showMask: false)
+        XCTAssertEqual(controller.maskVisibilityMode, 1)
+        second.restore()
+        XCTAssertTrue(first.hasOwnership)
+        first.restore()
+        XCTAssertEqual(controller.maskVisibilityMode, 2)
+        XCTAssertFalse(controller.showMaskOverlay)
+        XCTAssertFalse(MaskRefinementMaskDisplaySession.hasActiveOwner(for: controller))
+    }
     private var controller: AdjustmentToolController!
     private var originalMode: Int!
     private var originalOverlay: Bool!

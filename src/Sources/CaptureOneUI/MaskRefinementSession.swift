@@ -72,7 +72,7 @@ final class MaskRefinementSession {
         precondition(Thread.isMainThread)
         // TODO(native component editing parity): Refine/Feather must not flatten
         // an immutable compound or cached Luma asset through its display cache.
-        guard variant.isAlive, variant.layers.contains(where: { $0 === layer }),
+        guard variant.isAlive, !variant.isReadOnly, variant.layers.contains(where: { $0 === layer }),
               layer.nativeMaskAsset == nil,
               layer.maskPreviewOwner == nil,
               let mask = layer.mask, layer.maskWidth > 0, layer.maskHeight > 0,
@@ -197,7 +197,7 @@ final class MaskRefinementSession {
     }
 
     private var hasValidTarget: Bool {
-        guard let variant, variant.isAlive, ownsSourceMask else { return false }
+        guard let variant, variant.isAlive, !variant.isReadOnly, ownsSourceMask else { return false }
         return databaseGeneration == nil || databaseGeneration == DataCoreManager.shared.databaseGeneration
     }
 

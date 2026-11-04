@@ -51,6 +51,17 @@ final class NativeMaskInitialAttachmentTests: XCTestCase {
         XCTAssertFalse(COUndoRedoManager.shared.stack(for: variant).canUndo)
     }
 
+    func testAddLumaMaySelectBoundRootFromSharedPackRatherThanRequiringAnOwnedProjection() throws {
+        let input = try drawing()
+        try install(input)
+        XCTAssertEqual(input.masks.count, 2)
+        XCTAssertTrue(try LayerNativeMaskEditor.addLuma(luma(), mode: .add, using: input, to: layer, in: variant))
+        let saved = try NativeMaskArchive(data: Data(contentsOf: maskURL))
+        XCTAssertEqual(try saved.isolatingMask(rootID).serialized(), try input.isolatingMask(rootID).serialized())
+        XCTAssertEqual(try saved.raster(for: unrelatedID), try input.raster(for: unrelatedID))
+        XCTAssertNotNil(try savedLayer().nativeMaskAsset)
+    }
+
     func testDrawingLumaAttachmentSupportsAllThreeNativeModesAndOneStepHistory() throws {
         for mode: NativeMaskCompositionParameters.Mode in [.add, .intersect, .subtract] {
             let input = try drawing()

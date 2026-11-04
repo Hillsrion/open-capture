@@ -94,6 +94,11 @@ final class LumaRangeSession {
         self.variant = variant; self.layer = layer; self.image = variant.image; imagePath = variant.image?.path
         self.operation = operation; self.guideSource = guideSource; self.guideRGB16 = guideRGB16
         snapshot = COVariantHistorySnapshot(variant: variant)
+        // Reserve ownership before the first worker returns. Showing the same
+        // committed samples is visually neutral and blocks competing producers.
+        guard layer.setMaskPreview(layer.mask ?? [], width: width, height: height, owner: previewOwner) else {
+            throw Self.failure("Another mask operation owns the source preview.")
+        }
     }
 
     func request(parameters: NativeLumaRangeParameters, applying: Bool) -> Request? {

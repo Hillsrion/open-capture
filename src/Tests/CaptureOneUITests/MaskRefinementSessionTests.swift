@@ -82,6 +82,20 @@ final class MaskRefinementSessionTests: XCTestCase {
         XCTAssertEqual(try zero.processChecked(), original)
     }
 
+    func testReadOnlySourceCannotOpenOrPublishAPendingRefine() throws {
+        variant.isReadOnly = true
+        XCTAssertNil(MaskRefinementSession(variant: variant, layer: layer))
+        variant.isReadOnly = false
+        let session = try makeSession()
+        let work = try request(session, applying: true)
+        let bytes = try Data(contentsOf: file)
+        variant.isReadOnly = true
+        XCTAssertEqual(session.apply(work.process(), for: work), false)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertEqual(layer.mask, original)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+    }
+
     func testDismissalInvalidatesPendingApplyAndAllEarlierPreviews() throws {
         let session = try makeSession()
         let preview = try request(session)

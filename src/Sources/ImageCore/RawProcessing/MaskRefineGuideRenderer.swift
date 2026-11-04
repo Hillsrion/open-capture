@@ -71,7 +71,8 @@ public enum MaskRefineGuideRenderer {
     /// a distinct destination/cache identity for 23 with the proven
     /// source-grid/fixed-profile/finishing policy. Output 20's early cut and
     /// native development arithmetic are still missing; do not claim pixel parity.
-    /// The caller must first exclude the current and later local mask handles.
+    /// The caller applies destination-specific handle exclusion: Refine clears
+    /// every current/later handle; Luma clears resolved zero-cover handles only.
     public static func guideSettings(from snapshot: IC_ProcessSettings) -> IC_ProcessSettings {
         var settings = snapshot
         // ProcessHighresImage 0x1139f50...0x1139f88 disables the global color
