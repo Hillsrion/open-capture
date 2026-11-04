@@ -50,11 +50,19 @@ cache/mutex stand-ins, GUI, preferences, documents, sessions or web are used.
 Like the existing oracles, the UUID check is after `dlopen`, not a claim to
 sandbox dynamic-library constructors.
 
-Only bytes just returned by successful native Save64 are submitted to Load64.
-There is deliberately no arbitrary-archive input mode: malformed native loader
-inputs are outside this bounded ABI experiment. Numeric/command/library/output
-failures are exercised instead. Dimensions are bounded to 1..1024 on each axis;
-numbers are strict decimal UInt32; Save64 output is capped at 64 MiB. Outputs
+Generation submits only bytes just returned by successful native Save64 to
+Load64. The new `check-pack` mode additionally reads TRUSTED GENERATED SYNTHETIC
+fixtures and valid transformations of those fixtures, for independent native
+readback of the parent's Swift transformations. It is NOT an arbitrary-archive
+validator: no malformed, hostile, user-document or unknown-origin input may be
+submitted. File guards do not prove provenance or make the native loader safe.
+Only valid synthetic archives have been loaded in this experiment; rejection
+checks change CLI expectations, not archive bytes. Dimensions are bounded to
+1..1024 on each axis; numbers are digit-only decimal UInt32 (leading zeros are
+accepted); roots are bounded to 1..32; Save64 output/input are capped at 64 MiB.
+`check-pack` refuses empty files, symlinks and non-regular files before opening
+ImageCore; it reads a bounded snapshot, but callers must keep inputs immutable.
+Outputs
 use `fopen(..., "wbx")` and cannot overwrite an existing file or symlink. A
 failed new-file write can leave a partial new file; publication is not atomic.
 
@@ -90,7 +98,7 @@ Header layout (little-endian, no padding inside the payload):
 | Offset | Width | Field | Observed |
 | --- | --- | --- | --- |
 | +0 | UInt16 | version | 2 |
-| +2 | UInt16 | mask index | 0 in single-root fixtures; 0/1 in two-root fixtures below |
+| +2 | UInt16 | mask index | original outer MaskIndex ordinal; verified through 31 below |
 | +4 | UInt32 | cover type | 1, 2, 101 or 102 |
 | +8 | UInt32 | arrow count | 0 |
 
@@ -119,6 +127,168 @@ zero arrows, the same UUID, and every pixel equal to 0 or 255 as appropriate.
 GetNextMask reports no additional loaded roots. Raw mask samples remaining
 unchanged does NOT establish GetCover/GPU/viewer equivalence.
 
+## Bounded Many-Root And Readback API
+
+Reusable executable: `/private/tmp/capture-native-mask-cover-reference`.
+Source: `src/Tools/NativeMaskReference/cover.c`. No new native primitive/POD ABI
+was introduced: generation and readback reuse the UUID-gated exports above and
+the existing Create/Fill/SetData/GetData/Sample/Save/Load/link/free calls.
+All commands start with the executable and the original ImageCore path:
+
+```text
+tool ImageCore generate-many output width height count
+tool ImageCore check-pack input width height UUID coverType pixel [UUID coverType pixel ...]
+```
+
+`generate-many` creates 1..32 independently owned drawing roots. For zero-based
+root `i`, UUID is `33333333-3333-4333-8333-` followed by decimal `i+1` padded to
+12 digits. Type is `[0,1,2,101,102][i % 5]`; pixels are 0 on even roots, 255 on
+odd roots. The first root is empty. Each source remains type0/unchanged; every
+SetType result is distinct. It links only returned real handles, native-saves,
+native-loads, verifies every root and every expected pixel, and exclusively
+creates the output. All native Save64/Load64 flags remain0.
+
+`check-pack` takes 1..32 expectation TRIPLES, in exact loaded root order. There
+is no separate count argument; the number of triples is the exact expected
+root count. UUID must have the exact 36-byte hex/hyphen layout and is compared
+byte-for-byte (case is NOT normalized). coverType must be0/1/2/101/102. `pixel`
+is a decimal constant0..255, or the literal `pattern`, accepted ONLY at65x70:
+
+```c
+(uint8_t)(x * 17 + y * 29 + (x / 16) * 23 + (y / 16) * 37)
+```
+
+This is the existing genuine `NativeMaskPatternFixture.edgeData` formula, not
+new bitmap/private-object ABI. `check-pack` calls native Load64 directly on the
+trusted input snapshot without rewriting/canonicalizing it. It enumerates the
+whole bounded root chain, rejects missing/extra/cyclic/aliased roots, compares
+each root's type, zero arrow count and exact36-byte UUID, and samples every
+coordinate in the supplied width/height rectangle. It does not add a native
+geometry getter: callers separately validate the archive dimensions and strict
+structural ownership/remapping. It does not inspect native Cover/Hdr bytes;
+structural header proof below is independent of the native getter readback.
+There is no inferred rendering or type101/102 semantic claim.
+
+Exit codes:0 only after every comparison AND handle cleanup succeeds;1 for
+native/readback/file failures;2 for invalid CLI or library/symbol/UUID failure.
+CLI validation happens before file/library opening. Input file guards precede
+library loading. Successful stdout has one line per expected root followed by
+one summary, for example:
+
+```text
+root index=0 uuid=33333333-3333-4333-8333-000000000001 type=0 arrows=0 pixel=0 pixels=6
+verified mode=check-pack roots=1 width=3 height=2 bytes=315
+```
+
+The summary's byte count is the actual input/save size, not a fixed API value.
+For the edge fixture, `pixel=pattern pixels=4550` is reported. Failures report
+stderr and return nonzero; callers must use the exit status rather than parse
+success text. Handles are retained until all roots are discovered, all known
+links are detached before any free, and each unique owned handle is freed
+once. Native Save64 bytes use SaveFree; file input uses malloc/free.
+
+Examples (native initialization requires approved unsandboxed execution in
+this environment; never launch the GUI or substitute fabricated native state):
+
+```sh
+repo=/Users/ismaelsebbane/dev/lab/apps/capture-uncompile
+frameworks="$repo/Capture One.app/Contents/Frameworks"
+imagecore="$frameworks/ImageCore.framework/Versions/A/ImageCore"
+tool=/private/tmp/capture-native-mask-cover-reference
+out=$(mktemp -d /private/tmp/capture-cover-many.XXXXXX)
+"$tool" "$imagecore" generate-many "$out/many.comask" 65 70 32
+
+# Minimal illustration with three expectations; pass ALL32 for the pack above.
+"$tool" "$imagecore" generate-many "$out/three.comask" 3 2 3
+"$tool" "$imagecore" check-pack "$out/three.comask" 3 2 \
+  33333333-3333-4333-8333-000000000001 0 0 \
+  33333333-3333-4333-8333-000000000002 1 255 \
+  33333333-3333-4333-8333-000000000003 2 0
+
+# Parent supplies a VALID synthetic Swift transformation, with its new root UUID.
+# Supply the other triples too if the transformed archive has more than one root.
+"$tool" "$imagecore" check-pack "$out/transformed-edge.comask" 65 70 \
+  11111111-1111-4111-8111-111111111111 101 pattern
+```
+
+The original `generate-empty`, `generate-filled`, `generate-pair` and
+`reject-type` positional APIs remain available. Success stdout now consistently
+uses the root/summary format above (bad-type rejection retains its old line).
+
+## General Root-Index Evidence
+
+The native writer's index is not a first-root special case. In the inspected
+arm64 `CDrawBufManager::writeDrawBufList`,0x126dfe0 initializes the UInt32 loop
+ordinal at frame offset-0x64. The four-byte MaskIndex payload is written from
+that same variable at0x126e0b0..0x126e0c0. The Cover writer loads it at0x126e838
+and writes its UInt16 low half into Hdr+2 at0x126e83c; the version2 store is at
+0x126e830..0x126e834, type/count at0x126e844. The ordinal increments at
+0x126ece0..0x126ece8 and controls the next-list-entry loop at0x126ecec..0x126ed00.
+These offsets are static disassembly evidence ONLY; the oracle never accesses
+private native object/frame layouts. No additional ABI was guessed.
+
+Dynamic native generation covers EVERY count1..32 at both3x2 and65x70, with
+Save64 -> Load64 -> all-root type/UUID/zero-arrow/every-pixel comparisons. An
+independent Python XCon inspector validates the recursive six-bit framing and
+closing spans, MaskInfo/Hdr count/geometry, consecutive UInt32 MaskIndex values,
+Cover omission exactly for type0, and exact twelve-byte Cover/Hdr payloads
+`UInt16(2), UInt16(i), UInt32(type), UInt32(0)` at every nonzero-type root.
+Cover/Hdr flags0/alignment0x22 and child cardinality remain unchanged.
+Native-generated type0 roots at multiples of5 have no Cover to inspect.
+
+Trusted, structurally checked temporary transformations additionally reverse
+all32 roots, isolate original roots17 and31 at index0, and clone16 then retain16
+with fresh UUIDs and explicit outer/inner index remapping, at both grids.
+All pass independent native readback. Original+reversed packs expose a nonzero
+Cover/Hdr at EVERY index0..31 across the two orders. This supports the bounded
+index contract, not arbitrary UInt16 values, >32 roots or nested collections.
+These temporary Python transforms test the oracle, NOT the parent's Swift code.
+
+The existing genuine65x70 edge Map/Blk fixture also passes `pattern` readback
+unmodified and wrapped with each proven zero-arrow Cover type0/1/2/101/102.
+Map/Blk bytes are retained; no native bitmap ABI is used. Every one of4550
+pixels is compared, including partial right/bottom tile edges. This establishes
+raw drawing-sample preservation for these inputs, not repair/viewer rendering.
+
+## Extension Checks And Artifacts
+
+Final tool compilation and Clang static analysis are warning-clean with
+`-std=c11 -Wall -Wextra -Werror`. Full final regression:357 process checks,
+137 structurally inspected native fixtures. An additional20 process checks
+cover13 valid synthetic transforms, edge-pattern expectations and rejection
+of wrong expectations/invalid pattern CLI. The earlier pre-pattern full matrix
+also passed356 process checks. All20 earlier single-root fixtures remain
+byte-identical, all50 two-root type/grid combinations pass, and count1/6/32
+regeneration at each grid is byte-identical. Boundaries1x1,1024x1,1x1024 pass.
+
+Negative checks never load malformed archives: they use valid saved bytes with
+wrong expected UUID/type/pixel/root count, invalid numeric/UUID/command/triple
+CLI, absent/wrong-UUID libraries, exclusive-output failures, and file guards
+(empty, directory, FIFO, symlink, >64MiB) rejected BEFORE ImageCore is opened.
+The pattern serializer is checked byte-identical on all137 native saves and
+the existing edge fixture BEFORE any valid transformed fixture is loaded.
+No Swift builds/tests, GUI, preferences, sessions, network, or git edits/commits
+are part of this sidecar's execution.
+
+```text
+/private/tmp/capture-native-mask-cover-reference
+/private/tmp/capture-cover-many-final/{checks.log,checks.json,manifest.json}
+/private/tmp/capture-cover-many-final/many-{3x2,65x70}-n{1..32}.comask
+/private/tmp/capture-cover-many-work/{checks.json,manifest.json,run_checks.py,run_final_checks.py}
+/private/tmp/capture-cover-many-work/{transform-checks.log,transform-checks.json,transform-manifest.json,run_transforms.py}
+/private/tmp/capture-cover-many-work/transform-{reverse,project-index31,project-index17,clone-and-retain}-{3x2,65x70}.comask
+/private/tmp/capture-cover-many-work/edge-original-65x70.comask
+/private/tmp/capture-cover-many-work/edge-cover-t{0,1,2,101,102}.comask
+/private/tmp/capture-cover-many-work/{cover-analysis.plist,cover-final-analysis.plist}
+```
+
+Native32-root fixtures (same bytes in work/final directories):
+
+| Grid | Bytes | SHA-256 |
+| --- | --- | --- |
+|3x2|6236|`08331976650778a856817ae4768f115e777eb0e14b5d90215d133fed3346e4ca`|
+|65x70|6248|`eecdaea85f1c11633c7d1bd4c7aac29ee0280d9ae8a681f33e4d859524bf1719`|
+
 ## Reproduction
 
 Run from the repository. Build/run artifacts belong in `/private/tmp`, not
@@ -132,6 +302,9 @@ tool=/private/tmp/capture-native-mask-cover-reference
 clang -std=c11 -Wall -Wextra -Werror \
   "$repo/src/Tools/NativeMaskReference/cover.c" \
   -Wl,-rpath,"$frameworks" -o "$tool"
+clang --analyze -std=c11 -Wall -Wextra -Werror \
+  "$repo/src/Tools/NativeMaskReference/cover.c" \
+  -o /private/tmp/capture-cover-analysis.plist
 
 out=$(mktemp -d /private/tmp/capture-cover-fixtures.XXXXXX)
 for grid in 3x2 65x70; do
@@ -188,8 +361,9 @@ with types1/102 has559 bytes and SHA-256
 `e6170a9a7571857a8ba220f4495e9dfa3eefe304a358af244636c4e87763de73`.
 The extended tool also passes all48 initial CLI checks plus6 pair argument/
 exclusive-output cases (`/private/tmp/capture-cover-pair-cli.xkdybng5/`), and
-warning-clean compilation/static analysis. This proves root indices0/1 for
-these native drawing pairs, not arbitrary nested or large-index collections.
+warning-clean compilation/static analysis. This initial pair experiment proves root indices0/1. The bounded many-root
+extension below adds indices2..31; arbitrary nested/large-index collections
+remain outside the evidence.
 
 In this environment a sandboxed `IC_StaticInit` aborts in its C2PA dependency
 (`system-configuration-0.5.1`, `Attempted to create a NULL object`). The successful
@@ -259,18 +433,25 @@ e19e2025709f46fdfb0ff29effaa54fd15506944de9b92e66301234723926f1d  filled-65x70-t
 
 - No arrow payloads are generated, decoded, mutated or claimed complete. The
   native writer's nonempty-arrow condition is static evidence, not a dynamic
-  nonempty-arrow fixture. Root indices beyond1 and nested Cover are untested.
+  nonempty-arrow fixture. Root indices beyond31 and nested Cover are untested.
 - 101 and 102 are proven accepted, persisted and reloaded numeric values only.
   Their repair/heal/clone/render semantics are NOT established by this work.
 - Zero-arrow persistence is NOT evidence that cover sampling, generated cover
   cache lifetime, GPU upload, layer opacity or viewer pixels are complete.
-- Only freshly created type-0 drawing masks (empty or filled) are covered here;
-  parametric, Luma, compound, face and imported foreign cover cases are untested.
+- Native generation starts from freshly created type-0 drawing masks (empty or
+  filled). Readback also covers the existing genuine65x70 edge-pattern drawing
+  fixture with proven zero-arrow headers and valid synthetic root transforms.
+  Parametric, Luma, compound, face and foreign-origin cover cases are untested.
 - Type-0-with-arrows, transitions from an existing nonzero cover type, unknown
   header versions/types, hostile input handling and nonzero Vec records require
   separate evidence before reader/model behavior is broadened.
 
 ## Integration Follow-Up
+
+Historical integration baseline, recorded before the parent's strict Cover
+reader/ownership/remapping implementation: the following describes the original
+integration gap, not the current Swift implementation's status. This sidecar
+modifies no Swift/package/tests and does not certify the parent's test results.
 
 The structural archive already preserves unknown Cover chunks byte-for-byte;
 do not confuse this with supported raster/edit semantics. The closed accepted
