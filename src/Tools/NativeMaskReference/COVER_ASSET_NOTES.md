@@ -88,3 +88,8 @@ before preflight; that is fixed without weakening the original no-history gate.
 This does not certify GetCover/GPU/viewer equivalence, native repair arrows or
 analysis Data,101/102 rendering semantics, nested graphs or cross-resolution
 transformations. Those remain part of the full reconstruction goal.
+
+The separate `COVER_ARROWS_NOTES.md` / `cover-arrows.c` oracle now establishes
+bounded native Hdr/Vec metadata, ephemeral IDs and Cover2-to0 arrow retention.
+It prepares the next integration step; this zero-arrow ownership implementation
+continues to refuse nonempty vectors rather than invent their rendering.

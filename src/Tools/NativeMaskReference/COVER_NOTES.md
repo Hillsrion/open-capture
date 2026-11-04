@@ -1,5 +1,9 @@
 # Native Zero-Arrow Cover Reference
 
+For the separate bounded nonempty-arrow experiment, see
+`COVER_ARROWS_NOTES.md`. Application zero-arrow ownership and verified Swift
+transfers are documented in `COVER_ASSET_NOTES.md`; neither is repair rendering.
+
 Bounded synthetic oracle for the original 16.7.4 arm64 ImageCore. This is evidence
 for subsequent reader/model work, not a Swift implementation or completed cover
 rendering/repair model. The reference is isolated from the Swift package; it
