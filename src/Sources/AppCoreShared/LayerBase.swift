@@ -171,8 +171,9 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
     /// Raw native parameters retain Float bit patterns, arbitrary radial flags and
     /// axis vectors that a normalized UI ellipse cannot round-trip losslessly.
     public internal(set) var nativeProceduralParameters: NativeMaskArchive.ProceduralParameters?
-    /// Immutable compound/Luma graph. `mask` is only its derived Gray8 coverage;
-    /// history and persistence must retain this descriptor, not flatten it.
+    /// Immutable compound/Luma/Cover storage. For compound/Luma, `mask` is its
+    /// derived coverage. Cover keeps `mask` nil until repair rendering exists;
+    /// history/persistence still retain its complete descriptor without flattening.
     public internal(set) var nativeMaskAsset: NativeMaskAsset?
     /// Stable only for this runtime layer object; not a published SQL binding.
     /// Undo/copy creates a new object/token and invalidates outstanding sources.

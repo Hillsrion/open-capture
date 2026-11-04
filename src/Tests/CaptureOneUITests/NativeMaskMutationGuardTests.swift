@@ -29,6 +29,60 @@ final class NativeMaskMutationGuardTests: XCTestCase {
         if let imageURL { try FileManager.default.removeItem(at: imageURL) }
     }
 
+    func testLegacyRetouchCannotEditOwnedCoverOrRedirectItsSelection() throws {
+        // Native Save64 zero-arrow Cover2, not a synthetic runtime repair.
+        let data = Data(base64Encoded:
+            "BFhDb27AQga+uv7KAAIEVFlQRcAAD0NhcHR1cmVPbmUgTWFza/4YA1ZFUgAAAgMA/gr//whNYXNrSW5mbwAiAANIZHIAIv8Y" +
+            "AQAAAAMAAAACAAAADAAAAAAAAAAAAAAA/iH//wlNYXNrSW5kZXgAIv///wQAAAAACFVzZXJJbmZvACIABEluZm8AIiQxMTEx" +
+            "MTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTH+Lf//BE5hbWUAIgD+Cf5BR////whNYXNrVHlwZQAiBAAAAAD+Ef//" +
+            "CUNvbXBQYXJhbQAi////EAEAAAAAAIA/AAAAAAAAAAD+IQNNYXAAAAIA//4K////BUNvdmVyACIA////A0hkcgAi/wwCAAAA" +
+            "AgAAAAAAAAD+Ff4j/kNJ/kN8//8DQmxrACIA/wNIZHIAIv8QAAAAAAAAAAAAAAAAAAAAAP4Z//8DSWR4ACIA/ggDZGF0AAAA" +
+            "/gj+N/5FbQ=="
+        )!
+        let asset = try NativeMaskAsset(archive: NativeMaskArchive(data: data),
+            id: UUID(uuidString: "11111111-1111-4111-8111-111111111111")!)
+        let (_, variant, layer) = makeTarget(asset: asset)
+        let legacy = LayerBase(uuid: "legacy", name: "Legacy Heal", type: .heal, context: nil)
+        variant.layers.append(legacy)
+        let controller = AdjustmentToolController.shared, manager = BrushSettingsManager.shared
+        manager.activeVariant = variant
+        let baseline = COUndoRedoManager.shared.stack(for: variant).currentItem?.id
+        for tool in [CursorToolType.heal, .clone] { XCTAssertNil(manager.appropriateLayerForCursorTool(tool)) }
+        controller.addRepairArrow(at: CGPoint(x: 0.5, y: 0.5), type: .heal)
+        variant.addRepairArrow(source: .zero, destination: CGPoint(x: 0.5, y: 0.5), type: .heal)
+        CORetouchBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), canvasSize: CGSize(width: 100, height: 100), mode: .heal)
+        CORetouchBrushController.shared.handleMouseUp(at: CGPoint(x: 50, y: 50), canvasSize: CGSize(width: 100, height: 100), mode: .heal)
+        XCTAssertTrue(layer.repairArrows.isEmpty)
+        XCTAssertEqual(layer.nativeMaskAsset, asset)
+        XCTAssertEqual(variant.activeLayerIndex, 0)
+        XCTAssertEqual(variant.layers.count, 2)
+        XCTAssertFalse(variant.isModified)
+        XCTAssertEqual(COUndoRedoManager.shared.stack(for: variant).currentItem?.id, baseline)
+        variant.activeLayerIndex = 1
+        XCTAssertNil(manager.appropriateLayerForCursorTool(.heal))
+        XCTAssertEqual(variant.activeLayerIndex, 1)
+        variant.activeLayerIndex = 0
+
+        // Even direct legacy state injection must not leak into either render
+        // snapshot. A diagnostic string alone is not a capability boundary.
+        let arrow = RepairArrow(source: CGPoint(x: 0.2, y: 0.3), destination: CGPoint(x: 0.5, y: 0.6), type: .heal)
+        layer.repairArrows = [arrow]
+        let owner = UUID()
+        XCTAssertTrue(layer.setMaskPreview(Array(repeating: 1, count: 6), width: 3, height: 2, owner: owner))
+        for previews in [false, true] {
+            let config = VariantProcessSettingsBuilder.makeSettings(for: variant, includeMaskPreviews: previews).localAdjustments[0]
+            XCTAssertTrue(config.repairArrows.isEmpty)
+            XCTAssertNil(config.maskData)
+            XCTAssertEqual(config.maskWidth, 0); XCTAssertEqual(config.maskHeight, 0)
+        }
+        controller.resetRetouching(); controller.autoPickSource(for: arrow)
+        controller.beginRepairArrowEditing(); controller.repairArrowDidChange(); controller.endRepairArrowEditing()
+        XCTAssertEqual(layer.repairArrows.count, 1)
+        XCTAssertEqual(arrow.sourcePoint, CGPoint(x: 0.2, y: 0.3))
+        XCTAssertFalse(variant.isModified)
+        layer.clearMaskPreview(owner: owner)
+    }
+
     func testNativeProducersRefuseBeforeHistorySelectionDirtyFlagOrPreview() throws {
         for asset in try assets() {
             let (image, variant, layer) = makeTarget(asset: asset)

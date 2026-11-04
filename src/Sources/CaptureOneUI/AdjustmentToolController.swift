@@ -1733,7 +1733,8 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         opacity: Float = 1
     ) {
         guard let variant = currentVariant, let image = variant.image else { return }
-        guard let activeLayer = variant.activeLayer, (activeLayer.type == .heal || activeLayer.type == .clone) else {
+        guard let activeLayer = variant.activeLayer, (activeLayer.type == .heal || activeLayer.type == .clone),
+              activeLayer.nativeMaskAsset?.coverMetadata == nil else {
             print("[AdjustmentToolController] Cannot add repair arrow to non-retouch layer")
             return
         }
@@ -1760,7 +1761,8 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     }
     
     public func resetRetouching() {
-        guard let variant = currentVariant, let activeLayer = variant.activeLayer else { return }
+        guard let variant = currentVariant, let activeLayer = variant.activeLayer,
+              activeLayer.nativeMaskAsset?.coverMetadata == nil else { return }
         COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Reset Retouching") {
             activeLayer.repairArrows.removeAll()
             activeLayer.objectWillChange.send()
@@ -1773,6 +1775,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     public func autoPickSource(for arrow: RepairArrow) {
         guard let variant = currentVariant,
               let image = variant.image,
+              variant.activeLayer?.nativeMaskAsset?.coverMetadata == nil,
               variant.activeLayer?.repairArrows.contains(where: { $0.id == arrow.id }) == true else { return }
         COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Auto-Pick Repair Source") {
             arrow.sourcePoint = RetouchEngine.shared.autoPickSource(for: arrow.destinationPoint, in: image)
@@ -1783,14 +1786,15 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     }
 
     public func beginRepairArrowEditing() {
-        guard let variant = currentVariant else { return }
+        guard let variant = currentVariant, variant.activeLayer?.nativeMaskAsset?.coverMetadata == nil else { return }
         endRepairArrowEditing()
         repairEditingVariant = variant
         COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Move Repair Arrow")
     }
 
     public func repairArrowDidChange() {
-        guard let variant = repairEditingVariant, variant.isAlive else { return }
+        guard let variant = repairEditingVariant, variant.isAlive,
+              variant.activeLayer?.nativeMaskAsset?.coverMetadata == nil else { return }
         variant.activeLayer?.objectWillChange.send()
         variant.isModified = true
         NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)

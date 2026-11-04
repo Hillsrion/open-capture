@@ -1,6 +1,6 @@
 import Foundation
 
-/// Immutable runtime/history ownership of a native graph, not just its pixels.
+/// Immutable runtime/history ownership of native semantics, not just pixels.
 /// Persistence and equality exclude unrelated roots and unreferenced blocks.
 public struct NativeMaskAsset: Equatable {
     public enum Kind: Equatable {
@@ -11,6 +11,7 @@ public struct NativeMaskAsset: Equatable {
 
     public let id: UUID
     public let archive: NativeMaskArchive
+    /// Raw drawing coverage for Cover, NOT its repair/GetCover render result.
     public let raster: NativeMaskArchive.Raster
     public let kind: Kind
     public let data: Data

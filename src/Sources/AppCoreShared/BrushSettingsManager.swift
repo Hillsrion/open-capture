@@ -90,6 +90,19 @@ public class BrushSettingsManager: ObservableObject {
             return nil
         }
     }
+
+    /// Preflight before retouch history starts, without selecting/creating a layer.
+    public func supportsLegacyRetouchBrush(in variant: VariantBase, for tool: CursorToolType) -> Bool {
+        guard variant.isAlive, !variant.isReadOnly,
+              variant.activeLayer?.nativeMaskAsset?.coverMetadata == nil else { return false }
+        let type: LayerBase.LayerType
+        switch tool {
+        case .heal: type = .heal
+        case .clone: type = .clone
+        default: return false
+        }
+        return variant.layers.first(where: { $0.type == type })?.nativeMaskAsset?.coverMetadata == nil
+    }
     
     public static func cursorToolType(for toolID: String) -> CursorToolType? {
         switch toolID {
@@ -112,7 +125,11 @@ public class BrushSettingsManager: ObservableObject {
     }
     
     private func ensureRetouchLayer(for variant: VariantBase, type: LayerBase.LayerType, name: String) -> LayerBase? {
+        // TODO(original native Cover arrows): legacy circles must not edit or
+        // redirect a preserved native repair to a different synthetic layer.
+        guard variant.activeLayer?.nativeMaskAsset?.coverMetadata == nil else { return nil }
         if let index = variant.layers.firstIndex(where: { $0.type == type }) {
+            guard variant.layers[index].nativeMaskAsset?.coverMetadata == nil else { return nil }
             variant.objectWillChange.send()
             variant.activeLayerIndex = index
             return variant.layers[index]

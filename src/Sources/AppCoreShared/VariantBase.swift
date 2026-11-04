@@ -204,7 +204,8 @@ public class VariantBase: BaseObject, ColorGradingTarget, Identifiable {
     
     /// Adds a repair arrow to the active layer if it's a heal/clone layer.
     public func addRepairArrow(source: CGPoint, destination: CGPoint, type: RepairArrow.ArrowType) {
-        guard let active = activeLayer, (active.type == .heal || active.type == .clone) else { return }
+        guard let active = activeLayer, (active.type == .heal || active.type == .clone),
+              active.nativeMaskAsset?.coverMetadata == nil else { return }
         let arrow = RepairArrow(source: source, destination: destination, type: type)
         active.repairArrows.append(arrow)
         isModified = true

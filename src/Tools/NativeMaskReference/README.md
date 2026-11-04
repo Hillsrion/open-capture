@@ -33,8 +33,9 @@ Arbitrary detached/dirty primitive masks and missing persisted roots remain refu
 Guide sources now have [explicit Refine-20/Luma-23 destination and cache
 policies](LUMA_GUIDE_DESTINATIONS.md), with ordinary rendering kept separate.
 The isolated [zero-arrow Cover oracle](COVER_NOTES.md) verifies native metadata
-for types0/1/2/101/102; reader/model support and nonempty repair arrows remain
-separate work, not implied by successful raw-mask sampling.
+for types0/1/2/101/102 and indices0..31. Strict [Cover ownership and transfers](COVER_ASSET_NOTES.md)
+now preserve supported zero-arrow descriptors through model/history/session and
+copy/export remapping; repair rendering/nonempty arrows remain separate work.
 Original output-20 early cuts and RAW/ICC pixel parity remain unproven; this
 split does not establish original RAW/ICC pixels. The old thumbnail-based Apply,
 random histogram and inert Cancel have been replaced; see the session notes.

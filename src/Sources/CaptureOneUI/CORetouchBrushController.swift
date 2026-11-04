@@ -18,15 +18,19 @@ public class CORetouchBrushController: ObservableObject {
     public func handleMouseDown(at point: CGPoint, canvasSize: CGSize, mode: RetouchMode) {
         guard let variant = AdjustmentToolController.shared.currentVariant else { return }
         finishInteractionHistoryIfNeeded()
+        let tool: CursorToolType = mode == .heal ? .heal : .clone
+        let manager = BrushSettingsManager.shared
+        manager.activeVariant = variant
+        // Unsupported Cover interactions must not even reconcile an unrelated
+        // pending model snapshot into a fresh history item on mouse down.
+        guard manager.supportsLegacyRetouchBrush(in: variant, for: tool) else { return }
         COUndoRedoManager.shared.beginGrouping(
             for: variant,
             actionName: mode == .heal ? "Heal Retouch" : "Clone Retouch"
         )
         interactionVariant = variant
         interactionCanvasSize = canvasSize
-        let tool: CursorToolType = mode == .heal ? .heal : .clone
-        BrushSettingsManager.shared.activeVariant = variant
-        _ = BrushSettingsManager.shared.appropriateLayerForCursorTool(tool)
+        _ = manager.appropriateLayerForCursorTool(tool)
         
         // 2. Add retouch point (simulated)
         print("[Retouch] Adding \(mode) point at \(point)")

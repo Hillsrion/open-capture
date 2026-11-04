@@ -132,6 +132,101 @@ final class NativeCoverMaskTests: XCTestCase {
         XCTAssertThrowsError(try source.cloningMasks([first]))
     }
 
+    func testOriginalReadsIsolatedImportedClonedAndRetainedCoverMetadataAndPixels() throws {
+        let source = try NativeMaskArchive(data: pair)
+        try verifyNative(source, expected: [(first, 1, "0"), (second, 102, "255")])
+        try verifyNative(source.isolatingMask(second), expected: [(second, 102, "255")])
+        let imported = try source.isolatingMask(first).importingMask(from: source, id: second)
+        try verifyNative(imported.archive, expected: [(first, 1, "0"), (try XCTUnwrap(imported.idMap[second]), 102, "255")])
+        let selected = try source.cloningMasks([second, first, second], preservingMaskIDs: [first])
+        try verifyNative(selected.archive, expected: [
+            (try XCTUnwrap(selected.idMaps[0][second]), 102, "255"),
+            (try XCTUnwrap(selected.idMaps[1][first]), 1, "0"),
+            (try XCTUnwrap(selected.idMaps[2][second]), 102, "255"), (first, 1, "0")
+        ])
+        let whole = try source.cloningMaskIDs()
+        try verifyNative(whole.archive, expected: [
+            (try XCTUnwrap(whole.idMap[first]), 1, "0"), (try XCTUnwrap(whole.idMap[second]), 102, "255")
+        ])
+        // Both additional accepted numeric values have independent original
+        // getter verification, not just agreement between Swift reader/writer.
+        for type: UInt8 in [2, 101] {
+            var tree = try Tree(pair)
+            tree["MaskInfo"]["MaskIndex"]["Cover"]["Hdr"].payload[4] = type
+            let varied = try NativeMaskArchive(data: tree.encoded()).isolatingMask(first)
+            try verifyNative(varied, expected: [(first, UInt32(type), "0")])
+        }
+    }
+
+    func testOriginalReadsCoveredPartialCompressedTilesAfterIsolationAndImport() throws {
+        var tree = try Tree(NativeMaskPatternFixture.edgeData)
+        tree["MaskInfo"]["MaskIndex"].children.append(try Tree(pair)["MaskInfo"]["MaskIndex"]["Cover"])
+        let covered = try NativeMaskArchive(data: tree.encoded())
+        let isolated = try covered.isolatingMask(first)
+        try verifyNative(isolated, width: 65, height: 70, expected: [(first, 1, "pattern")])
+        let targetID = UUID()
+        let target = try NativeMaskArchive.drawingMasks([.init(id: targetID,
+            raster: .init(width: 65, height: 70, pixels: Array(repeating: 0, count: 65 * 70)))])
+        let imported = try target.importingMask(from: covered, id: first)
+        try verifyNative(imported.archive, width: 65, height: 70, expected: [
+            (targetID, 0, "0"), (try XCTUnwrap(imported.idMap[first]), 1, "pattern")
+        ])
+    }
+
+    func testNativeManyRootIndicesAndReversedExportMatchOriginalBeyondZeroAndOne() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("NativeCoverMany-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("native-many.comask")
+        try runNative(["generate-many", file.path, "3", "2", "17"])
+        let source = try NativeMaskArchive(data: Data(contentsOf: file))
+        XCTAssertEqual(source.masks.count, 17)
+        let types: [UInt32] = [0, 1, 2, 101, 102]
+        for (index, mask) in source.masks.enumerated() {
+            let metadata = try source.coverMetadata(for: mask.id)
+            if index.isMultiple(of: 5) { XCTAssertNil(metadata) }
+            else {
+                XCTAssertEqual(metadata?.maskIndex, UInt16(index))
+                XCTAssertEqual(metadata?.type, types[index % 5])
+            }
+        }
+        let reversed = Array(source.masks.reversed())
+        let clones = try source.cloningMasks(reversed.map(\.id))
+        let expected = try reversed.enumerated().map { offset, mask -> (UUID, UInt32, String) in
+            let index = 16 - offset
+            return (try XCTUnwrap(clones.idMaps[offset][mask.id]), types[index % 5], index.isMultiple(of: 2) ? "0" : "255")
+        }
+        try verifyNative(clones.archive, expected: expected)
+    }
+
+    private func verifyNative(_ archive: NativeMaskArchive, width: Int = 3, height: Int = 2,
+                              expected: [(UUID, UInt32, String)]) throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("NativeCoverReadback-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("trusted-generated.comask")
+        try archive.serialized().write(to: file)
+        try runNative(["check-pack", file.path, String(width), String(height)] + expected.flatMap {
+            [$0.0.uuidString, String($0.1), $0.2]
+        })
+    }
+
+    private func runNative(_ arguments: [String]) throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let tool = env["CAPTURE_NATIVE_MASK_COVER_REFERENCE"],
+              let framework = env["CAPTURE_NATIVE_IMAGECORE"] else {
+            throw XCTSkip("Configure the isolated Cover reference to enable original-engine readback")
+        }
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = [framework] + arguments
+        process.standardOutput = output; process.standardError = output
+        try process.run()
+        let bytes = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, String(decoding: bytes, as: UTF8.self))
+    }
+
     private struct Tree {
         var name: String
         var payload: Data
