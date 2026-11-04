@@ -74,6 +74,10 @@ public enum LayerStackPersistence {
         if plan?.file != nil { variant.isModified = true }
         for binding in plan?.bindings ?? [] {
             binding.layer.maskUUID = binding.id
+            if let asset = binding.asset, asset.coverMetadata != nil {
+                binding.layer.setNativeMaskAsset(asset)
+                continue
+            }
             binding.layer.setMask(binding.raster.pixels.map { Float($0) / 255 },
                                   width: binding.raster.width, height: binding.raster.height)
             do {

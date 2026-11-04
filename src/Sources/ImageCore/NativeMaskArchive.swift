@@ -420,6 +420,78 @@ public struct NativeMaskArchive {
         return data
     }
 
+    /// Authoritative native Cover/Hdr metadata, not MaskType or a repair enum.
+    /// Only the measured version-2, zero-arrow drawing form is editable as
+    /// metadata. Generic raster/brush APIs continue to reject repair semantics.
+    public struct CoverMetadata: Equatable {
+        public let maskIndex: UInt16
+        public let type: UInt32
+        public let arrowCount: UInt32
+    }
+
+    public func coverMetadata(for id: UUID) throws -> CoverMetadata? {
+        try Self.coverMetadata(in: maskChunk(for: id))
+    }
+
+    private static func coverMetadata(in mask: Chunk) throws -> CoverMetadata? {
+        let covers = mask.children.filter { $0.isNamed("Cover") }
+        guard !covers.isEmpty else { return nil }
+        guard covers.count == 1 else { throw RasterError.malformedRaster }
+        let cover = covers[0]
+        let kind = try mask.onlyChild("MaskType")
+        guard kind.children.isEmpty, try uint32(kind.payload) == 0,
+              cover.flags == 0, cover.alignment == 0x22, cover.payload.isEmpty,
+              cover.children.count == 1 else { throw RasterError.unsupportedRaster }
+        let header = try cover.onlyChild("Hdr")
+        let bytes = Array(header.payload)
+        guard header.children.isEmpty, header.flags == 0, header.alignment == 0x22,
+              bytes.count == 12 else { throw RasterError.malformedRaster }
+        let version = UInt16(bytes[0]) | UInt16(bytes[1]) << 8
+        let index = UInt16(bytes[2]) | UInt16(bytes[3]) << 8
+        let type = try uint32(Data(bytes[4..<8]))
+        let count = try uint32(Data(bytes[8..<12]))
+        // Explicit type-0 Cover, arrows/Vec and unknown versions have not been
+        // established by this oracle. Preserve opaque archives, never promote
+        // these forms to a supported drawing or guess the meaning of101/102.
+        guard version == 2, [1, 2, 101, 102].contains(type), count == 0 else {
+            throw RasterError.unsupportedRaster
+        }
+        guard UInt32(index) == (try uint32(mask.payload)) else { throw RasterError.malformedRaster }
+        return CoverMetadata(maskIndex: index, type: type, arrowCount: count)
+    }
+
+    /// Raw drawing coverage only, NOT native GetCover/repair/viewer output.
+    public func coveredDrawingRaster(for id: UUID, maximumPixels: Int = 64 * 1024 * 1024) throws -> Raster {
+        guard try coverMetadata(for: id) != nil else { throw RasterError.unsupportedRaster }
+        return try drawingWithoutCover(id).raster(for: id, maximumPixels: maximumPixels)
+    }
+
+    private func drawingWithoutCover(_ id: UUID) throws -> NativeMaskArchive {
+        var mask = try maskChunk(for: id)
+        mask.children.removeAll { $0.isNamed("Cover") }
+        return try projectingPrimitive(mask.rebuilt())
+    }
+
+    private static func remappingCoverIndex(in mask: inout Chunk, to index: Int) throws {
+        // Cover on nested components is a separate contract, not a root-index
+        // remap. Refuse rather than normalizing away inconsistent source data.
+        func containsCover(_ chunk: Chunk) -> Bool {
+            chunk.isNamed("Cover") || chunk.children.contains(where: containsCover)
+        }
+        guard !mask.children.filter({ !$0.isNamed("Cover") }).contains(where: containsCover) else {
+            throw RasterError.unsupportedRaster
+        }
+        guard try coverMetadata(in: mask) != nil else { return }
+        guard let narrowed = UInt16(exactly: index) else { throw RasterError.pixelLimitExceeded }
+        let coverIndex = try mask.onlyChildIndex("Cover")
+        let headerIndex = try mask.children[coverIndex].onlyChildIndex("Hdr")
+        var header = mask.children[coverIndex].children[headerIndex]
+        header.payload.replaceSubrange(2..<4, with: [UInt8(truncatingIfNeeded: narrowed), UInt8(narrowed >> 8)])
+        mask.children[coverIndex].children[headerIndex] = header.rebuilt()
+        mask.children[coverIndex] = mask.children[coverIndex].rebuilt()
+        mask = mask.rebuilt()
+    }
+
     /// An owned, canonical single-root pack. Only supported root semantics and
     /// their referenced compressed blocks travel with it; unknown global data
     /// stays in the source archive. No tile is decompressed or re-encoded.
@@ -438,7 +510,9 @@ public struct NativeMaskArchive {
         }
         if try compositeMask(for: id, maximumPixels: maximumPixels, validatingTiles: false) == nil,
            try lumaRangeParameters(for: id, validatingTiles: false) == nil {
-            _ = try proceduralParameters(for: id, validatingTiles: false)
+            if try coverMetadata(for: id) != nil {
+                _ = try drawingWithoutCover(id).proceduralParameters(for: id, validatingTiles: false)
+            } else { _ = try proceduralParameters(for: id, validatingTiles: false) }
         }
         let sourceBlocks = try rasterBlocks()
         var selected = try maskChunk(for: id)
@@ -452,6 +526,7 @@ public struct NativeMaskArchive {
             indices[bytes] = index
             return index
         }
+        try Self.remappingCoverIndex(in: &selected, to: 0)
         selected.payload = Self.uint32Data(0)
         let header = try root.onlyChild("MaskInfo").onlyChild("Hdr").payload
         let container = Self.chunk("XCon", root.payload, flags: 0xc0, alignment: 0x42, children: [
@@ -505,6 +580,7 @@ public struct NativeMaskArchive {
             indices[bytes] = index
             return index
         }
+        try Self.remappingCoverIndex(in: &added, to: masks.count)
         added.payload = Self.uint32Data(UInt32(masks.count))
         var copy = root
         let infoIndex = try copy.onlyChildIndex("MaskInfo")
@@ -1582,12 +1658,6 @@ public struct NativeMaskArchive {
         _ maskIDs: [UUID], preservingMaskIDs: Set<UUID> = [],
         makeUUID: () -> UUID = { UUID() }
     ) throws -> RequestedCloneResult {
-        // TODO(original Cover index parity): Cover/Hdr has its own UInt16 root
-        // index (native two-root drawing fixtures prove 0/1). Selective cloning
-        // renumbers the outer indices below, but opaque preservation alone does
-        // not validate/remap embedded Cover indices, including retained roots.
-        // Add strict metadata ownership/native readback before claiming Cover
-        // copy/export parity; do not infer this field from UUIDs or repair enums.
         let infoIndex = try root.onlyChildIndex("MaskInfo")
         let sourceRoots = root.children[infoIndex].children.filter { $0.isNamed("MaskIndex") }
         let rootsByID = Dictionary(uniqueKeysWithValues: zip(masks.map(\.id), sourceRoots))
@@ -1609,6 +1679,14 @@ public struct NativeMaskArchive {
         guard let count = UInt32(exactly: maskIDs.count + preservingMaskIDs.count) else {
             throw ArchiveError.invalidMaskTree
         }
+        // Validate embedded indices before invoking the caller's UUID supplier.
+        // Retained roots also move when clones are prepended or reordered.
+        var validationIndex = 0
+        for id in maskIDs + masks.filter({ preservingMaskIDs.contains($0.id) }).map(\.id) {
+            var root = rootsByID[id]!
+            try Self.remappingCoverIndex(in: &root, to: validationIndex)
+            validationIndex += 1
+        }
         var selected: [Chunk] = []
         var idMaps: [[UUID: UUID]] = []
         for id in maskIDs {
@@ -1616,12 +1694,14 @@ public struct NativeMaskArchive {
             var clone = rootsByID[id]!
             var map: [UUID: UUID] = [:]
             try Self.rebind(&clone, makeUUID: makeUUID, used: &used, idMap: &map)
+            try Self.remappingCoverIndex(in: &clone, to: selected.count)
             clone.payload = Self.uint32Data(UInt32(selected.count))
             selected.append(clone)
             idMaps.append(map)
         }
         for (mask, source) in zip(masks, sourceRoots) where preservingMaskIDs.contains(mask.id) {
             var retained = source
+            try Self.remappingCoverIndex(in: &retained, to: selected.count)
             retained.payload = Self.uint32Data(UInt32(selected.count))
             selected.append(retained)
         }

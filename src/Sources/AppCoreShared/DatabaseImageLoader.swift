@@ -60,7 +60,7 @@ public enum DatabaseImageLoader {
                         layer.setNativeMaskAsset(try cached.get())
                         return
                     }
-                    if try archive.compositeMask(for: id) != nil || archive.lumaRangeParameters(for: id) != nil {
+                    if try archive.coverMetadata(for: id) != nil || archive.compositeMask(for: id) != nil || archive.lumaRangeParameters(for: id) != nil {
                         // Variants often share one source graph. Share its owned
                         // immutable bytes/raster rather than normalizing and
                         // retaining another full native snapshot per variant.

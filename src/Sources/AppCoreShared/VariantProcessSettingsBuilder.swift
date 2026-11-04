@@ -16,7 +16,8 @@ public enum VariantProcessSettingsBuilder {
         guard variant.mcVariant != nil,
               layer.type != .background,
               let layerIndex = localLayers.firstIndex(where: { $0 === layer }),
-              layerIndex < 16 else { return nil }
+              layerIndex < 16,
+              !localLayers.prefix(16).contains(where: { $0.nativeMaskAsset?.coverMetadata != nil }) else { return nil }
 
         // Only explicit local values/feature roles may contribute to a guide;
         // the viewer/export legacy fallback can promote unrelated retouching.
@@ -48,7 +49,7 @@ public enum VariantProcessSettingsBuilder {
         let locals = variant.layers.filter { $0.type != .background }
         guard variant.mcVariant != nil, layer.type == .adjustment,
               let index = locals.firstIndex(where: { $0 === layer }), index < 16,
-              locals.prefix(16).allSatisfy({ $0.maskLoadingError == nil }) else { return nil }
+              locals.prefix(16).allSatisfy({ $0.maskLoadingError == nil && $0.nativeMaskAsset?.coverMetadata == nil }) else { return nil }
         var settings = makeSettings(for: variant, includeMaskPreviews: false, useGlobalRetouchingFallback: false)
         for slot in index..<settings.localAdjustments.count {
             if slot < locals.count, locals[slot].type == .clone || locals[slot].type == .heal { continue }
@@ -60,9 +61,9 @@ public enum VariantProcessSettingsBuilder {
         // AC createEmptyMaskOfType table 0x4a326c maps named ordinary/filled
         // adjustment roles to cover0, clone to1 and heal to2. Map SEMANTIC
         // cases: our enum raw values are not the original creation enum.
-        // TODO(original imported covers): preserve authoritative Cover/Hdr type
-        // (including101/102) in the model. Such roots currently fail native load;
-        // refuse their guide above, rather than reinterpret them as ordinary0.
+        // TODO(original imported covers): metadata now has immutable ownership,
+        // including101/102, but complete native repair rendering is outstanding.
+        // Refuse their guide above instead of treating raw coverage as cover0.
         return settings
     }
 

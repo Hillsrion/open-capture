@@ -34,12 +34,20 @@ enum LayerMaskPersistence {
         for layer in locals {
             guard layer.mask != nil || layer.linearGradient != nil || layer.radialGradient != nil || layer.nativeMaskAsset != nil
                     || nativePrimitiveReplacements[layer.id] != nil else { continue }
-            guard layer.type == .adjustment else {
+            let cover = layer.nativeMaskAsset?.coverMetadata
+            guard layer.type == .adjustment || cover != nil else {
                 // TODO(native parity): composite/face/clone/heal and differing
                 // resolutions require separate native semantics, not flattening.
                 throw failure("Only adjustment-layer masks have a proven native save format.")
             }
-            let size = try GradientMaskGeometry.dimensions(layer: layer, image: variant.image)
+            let size: GradientMaskGeometry.Dimensions
+            if let asset = layer.nativeMaskAsset, cover != nil {
+                size = .init(width: asset.raster.width, height: asset.raster.height)
+                let imageSize = variant.image?.size ?? .zero
+                if imageSize != .zero, imageSize != CGSize(width: size.width, height: size.height) {
+                    throw failure("Native Cover transfer requires the same source image grid.")
+                }
+            } else { size = try GradientMaskGeometry.dimensions(layer: layer, image: variant.image) }
             if let replacement = nativePrimitiveReplacements[layer.id] {
                 // An explicit graph command may collapse to a primitive. Import
                 // its exact cache/CompParam/Name instead of quantizing coverage
@@ -75,7 +83,8 @@ enum LayerMaskPersistence {
             if let asset = layer.nativeMaskAsset {
                 guard layer.nativeProceduralParameters == nil, layer.linearGradient == nil, layer.radialGradient == nil,
                       size.width == asset.raster.width, size.height == asset.raster.height,
-                      layer.mask == asset.raster.pixels.map({ Float($0) / 255 }) else {
+                      (cover != nil ? layer.mask == nil && layer.maskWidth == 0 && layer.maskHeight == 0 && layer.repairArrows.isEmpty
+                        : layer.mask == asset.raster.pixels.map({ Float($0) / 255 })) else {
                     throw failure("Native mask coverage and graph must describe the same source grid.")
                 }
                 // TODO(original selected-submask commands): Fill/Invert/Refine/
@@ -83,7 +92,7 @@ enum LayerMaskPersistence {
                 // the editable graph just because Gray8 coverage is available.
                 guard !canonicalizingDrawingLayers.contains(layer.id), !rasterizingDrawingLayers.contains(layer.id),
                       !cleaningAIMetadataLayers.contains(layer.id) else {
-                    throw failure("This operation needs a native compound/Luma component target.")
+                    throw failure("This operation needs a native component or Cover-aware target.")
                 }
                 if let current = archive, layer.maskUUID.flatMap(UUID.init(uuidString:)) == asset.id,
                    current.masks.contains(where: { $0.id == asset.id }),

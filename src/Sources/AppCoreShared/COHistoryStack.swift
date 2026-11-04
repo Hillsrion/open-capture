@@ -210,7 +210,9 @@ private struct LayerSnapshot {
         }
         // Reattach only AFTER pixels and UUIDs; their setters invalidate native
         // descriptors. Detached clipboard copies retain the graph but no binding.
-        layer.nativeMaskAsset = nativeMaskAsset
+        if let nativeMaskAsset, nativeMaskAsset.coverMetadata != nil {
+            layer.setNativeMaskAsset(nativeMaskAsset, bindingIdentity: false)
+        } else { layer.nativeMaskAsset = nativeMaskAsset }
         if let modelProperties {
             layer.mcLayer = MCAdjLayer(dictionary: modelProperties)
             layer.mcLayer?.layerKey = replacementUUID != nil && modelLayerKey != nil

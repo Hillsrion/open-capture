@@ -39,6 +39,130 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    func testNativeCoverHydratesOwnedMetadataWithoutPretendingRawDrawingIsRepairOutput() throws {
+        layer.setNativeMaskAsset(try coverAsset())
+        XCTAssertNil(layer.mask)
+        XCTAssertEqual(layer.type, .heal)
+        XCTAssertNotNil(layer.maskLoadingError)
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let installed = try XCTUnwrap(layer.nativeMaskAsset)
+        XCTAssertEqual(installed.coverMetadata?.type, 2)
+        let reopened = try savedLayer()
+        XCTAssertEqual(reopened.type, .heal)
+        XCTAssertEqual(reopened.nativeMaskAsset, installed)
+        XCTAssertNil(reopened.mask)
+        XCTAssertNotNil(reopened.maskLoadingError)
+        XCTAssertNil(VariantProcessSettingsBuilder.makeSettings(for: variant).localAdjustments[0].maskData)
+        XCTAssertNil(VariantProcessSettingsBuilder.makeSettings(for: variant, includeMaskPreviews: true).localAdjustments[0].maskData)
+        XCTAssertNil(VariantProcessSettingsBuilder.makeMaskRefineSettings(for: variant, layer: layer))
+        // Clearing a diagnostic must not turn retained Cover metadata into0.
+        layer.maskLoadingError = nil
+        let drawing = LayerBase(uuid: "drawing", name: "Drawing", context: nil)
+        variant.layers.append(drawing)
+        XCTAssertNil(VariantProcessSettingsBuilder.makeLumaRangeSettings(for: variant, layer: drawing))
+    }
+
+    func testCoverControlSavesAndDurableUndoRedoNeverRewriteNativePack() throws {
+        layer.setNativeMaskAsset(try coverAsset())
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        let bytes = try Data(contentsOf: maskURL)
+        let modified = try FileManager.default.attributesOfItem(atPath: maskURL.path)[.modificationDate] as? Date
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        history.performGrouped(for: variant, actionName: "Cover Controls") {
+            layer.opacity = 0.375; layer.name = "Preserved Heal"; layer.isVisible = false
+            XCTAssertTrue(try! LayerStackPersistence.synchronize(variant))
+        }
+        XCTAssertEqual(try savedLayer().opacity, 0.375)
+        history.undo(for: variant)
+        XCTAssertEqual(try savedLayer().opacity, 1)
+        history.redo(for: variant)
+        XCTAssertEqual(try savedLayer().opacity, 0.375)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: maskURL.path)[.modificationDate] as? Date, modified)
+    }
+
+    func testUnknownNumericCoverRolesArePreservedWithoutGuessingCloneOrHeal() throws {
+        for type: UInt32 in [101, 102] {
+            layer.setNativeMaskAsset(try coverAsset(type: type))
+            XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+            let loaded = try savedLayer()
+            XCTAssertEqual(loaded.nativeMaskAsset?.coverMetadata?.type, type)
+            XCTAssertEqual(loaded.type, .adjustment)
+            XCTAssertNil(loaded.mask)
+            XCTAssertNotNil(loaded.maskLoadingError)
+        }
+    }
+
+    func testCoverTransferToDifferentKnownSourceGridRefusesBeforeCreatingAnyFileOrBinding() throws {
+        layer.setNativeMaskAsset(try coverAsset())
+        variant.image?.mcImage = MCImage(dictionary: ["ZWIDTH": 6, "ZHEIGHT": 4])
+        XCTAssertThrowsError(try LayerStackPersistence.synchronize(variant))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: maskURL.path))
+        XCTAssertNil(layer.databaseRowID)
+    }
+
+    func testDetachedCoverSnapshotCopyRetainsDescriptorButGetsFreshBindingAndCorrectIndex() throws {
+        layer.setNativeMaskAsset(try coverAsset())
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        let copy = try XCTUnwrap(COVariantHistorySnapshot(variant: variant)
+            .makeLayerCopies(context: nil, regeneratingIdentifiers: true).last)
+        XCTAssertEqual(copy.nativeMaskAsset, original)
+        XCTAssertNil(copy.maskUUID); XCTAssertNil(copy.databaseRowID); XCTAssertNil(copy.mask)
+        XCTAssertNotNil(copy.maskLoadingError)
+        variant.layers.append(copy)
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let installed = try XCTUnwrap(copy.nativeMaskAsset)
+        XCTAssertNotEqual(installed.id, original.id)
+        let pack = try NativeMaskArchive(data: Data(contentsOf: maskURL))
+        XCTAssertEqual(try pack.coverMetadata(for: original.id)?.maskIndex, 0)
+        XCTAssertEqual(try pack.coverMetadata(for: installed.id)?.maskIndex, 1)
+        XCTAssertEqual(installed.coverMetadata?.maskIndex, 0)
+        let reopened = try XCTUnwrap(try images().first?.primaryVariant)
+        XCTAssertEqual(reopened.layers[1].nativeMaskAsset, original)
+        XCTAssertEqual(reopened.layers[2].nativeMaskAsset, installed)
+        XCTAssertEqual(reopened.layers[2].type, .heal)
+        XCTAssertNil(reopened.layers[2].mask)
+    }
+
+    func testCoverSQLFailureAndUnsupportedPixelEditRestoreOriginalDescriptorWithoutFlattening() throws {
+        layer.setNativeMaskAsset(try coverAsset())
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset), bytes = try Data(contentsOf: maskURL)
+        let snapshot = COVariantHistorySnapshot(variant: variant)
+        layer.setMask(Array(repeating: 0.5, count: 6), width: 3, height: 2)
+        XCTAssertFalse(MaskEditPersistence.commit(variant, restoring: snapshot))
+        XCTAssertEqual(variant.layers.last?.nativeMaskAsset, original)
+        XCTAssertNil(variant.layers.last?.mask)
+        try DataCoreManager.shared.execute(query: "CREATE TRIGGER rejectCover BEFORE UPDATE ON ZVARIANTLAYER BEGIN SELECT RAISE(ABORT,'reject cover'); END;")
+        variant.layers.last?.opacity = 0.25
+        XCTAssertFalse(MaskEditPersistence.commit(variant, restoring: snapshot))
+        XCTAssertEqual(variant.layers.last?.nativeMaskAsset, original)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+    }
+
+    // Native Save64, filled3x2 drawing with zero-arrow Cover type2.
+    private func coverAsset(type: UInt32 = 2) throws -> NativeMaskAsset {
+        var data = Data(base64Encoded:
+            "BFhDb27AQga+uv7KAAIEVFlQRcAAD0NhcHR1cmVPbmUgTWFza/4YA1ZFUgAAAgMA/gr//whNYXNrSW5mbwAiAANIZHIAIv8Y" +
+            "AQAAAAMAAAACAAAADAAAAAAAAAAAAAAA/iH//wlNYXNrSW5kZXgAIv///wQAAAAACFVzZXJJbmZvACIABEluZm8AIiQxMTEx" +
+            "MTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTH+Lf//BE5hbWUAIgD+Cf5BR////whNYXNrVHlwZQAiBAAAAAD+Ef//" +
+            "CUNvbXBQYXJhbQAi////EAEAAAAAAIA/AAAAAAAAAAD+IQNNYXAAAAIA//4K////BUNvdmVyACIA////A0hkcgAi/wwCAAAA" +
+            "AgAAAAAAAAD+Ff4j/kNJ/kN8//8DQmxrACIA/wNIZHIAIv8QAAAAAAAAAAAAAAAAAAAAAP4Z//8DSWR4ACIA/ggDZGF0AAAA" +
+            "/gj+N/5FbQ=="
+        )!
+        // Parameterize only the proven fixed-width Cover type word; native
+        // readback tests independently exercise the accepted numeric values.
+        let header = try XCTUnwrap(data.range(of: Data([2, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0])))
+        data.replaceSubrange((header.lowerBound + 4)..<(header.lowerBound + 8),
+                             with: (0..<4).map { UInt8(truncatingIfNeeded: type >> ($0 * 8)) })
+        return try NativeMaskAsset(archive: NativeMaskArchive(data: data), id: a)
+    }
+
     func testCompoundAndCachedLumaPublishFreshBindingsAndReopenEditableDescriptors() throws {
         for compound in [false, true] {
             layer.setNativeMaskAsset(try asset(compound: compound))

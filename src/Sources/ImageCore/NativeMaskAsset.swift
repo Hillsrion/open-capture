@@ -6,6 +6,7 @@ public struct NativeMaskAsset: Equatable {
     public enum Kind: Equatable {
         case composite
         case luma
+        case cover(NativeMaskArchive.CoverMetadata)
     }
 
     public let id: UUID
@@ -13,10 +14,17 @@ public struct NativeMaskAsset: Equatable {
     public let raster: NativeMaskArchive.Raster
     public let kind: Kind
     public let data: Data
+    public var coverMetadata: NativeMaskArchive.CoverMetadata? {
+        if case let .cover(metadata) = kind { return metadata }
+        return nil
+    }
 
     public init(archive: NativeMaskArchive, id: UUID, maximumPixels: Int = 64 * 1024 * 1024) throws {
         let isolated = try archive.isolatingMask(id, maximumPixels: maximumPixels)
-        if let composite = try isolated.compositeMask(for: id, maximumPixels: maximumPixels) {
+        if let cover = try isolated.coverMetadata(for: id) {
+            kind = .cover(cover)
+            raster = try isolated.coveredDrawingRaster(for: id, maximumPixels: maximumPixels)
+        } else if let composite = try isolated.compositeMask(for: id, maximumPixels: maximumPixels) {
             kind = .composite
             raster = try composite.rawRaster(maximumPixels: maximumPixels)
         } else if let luma = try isolated.cachedLumaMask(for: id, maximumPixels: maximumPixels) {

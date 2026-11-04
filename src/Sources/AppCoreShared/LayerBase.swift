@@ -184,10 +184,25 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
     }
 
     public func setNativeMaskAsset(_ asset: NativeMaskAsset, bindingIdentity: Bool = true) {
-        setMask(asset.raster.pixels.map { Float($0) / 255 }, width: asset.raster.width, height: asset.raster.height)
+        if asset.coverMetadata != nil {
+            // The owned raw drawing is not a repair result. Keep it out of
+            // viewer/export mask coverage until native Cover rendering exists.
+            mask = nil
+        } else {
+            setMask(asset.raster.pixels.map { Float($0) / 255 }, width: asset.raster.width, height: asset.raster.height)
+        }
         nativeMaskAsset = asset
         if bindingIdentity { maskUUID = asset.id.uuidString }
-        maskLoadingError = nil
+        if let cover = asset.coverMetadata {
+            switch cover.type {
+            case 1: type = .clone
+            case 2: type = .heal
+            default: type = .adjustment // Unsupported role, not a renderable adjustment.
+            }
+            // TODO(original repair rendering/interaction): native arrows,
+            // analysis caches and101/102 roles are not ordinary adjustments.
+            maskLoadingError = "Native Cover type \(cover.type) preserved; repair rendering and editing are not implemented."
+        } else { maskLoadingError = nil }
     }
     
     public var isMagicBrush: Bool {
