@@ -42,10 +42,10 @@ rendering and viewer arrow gestures remain separate work.
 Original output-20 early cuts and RAW/ICC pixel parity remain unproven; this
 split does not establish original RAW/ICC pixels. The old thumbnail-based Apply,
 random histogram and inert Cancel have been replaced; see the session notes.
-Full vector/transaction regression (2026-11-05):1,203 tests in each unfiltered
+Full vector/source-session regression (2026-11-05):1,214 tests in each unfiltered
 Debug and optimized Release suite pass with all thirteen reference tools
 enabled; only the opt-in genuine RAW fixture is skipped. Details/logs and the
-remaining viewer/render boundaries are in `NATIVE_COVER_ARROW_EDIT_NOTES.md`.
+remaining viewer/render boundaries are in `NATIVE_REPAIR_VIEWER_NOTES.md`.
 The separate [native arrow oracle](COVER_ARROWS_NOTES.md) proves bounded Hdr/Vec
 metadata, Cover2-to0 arrow retention and copy-returning mutation effects. It is
 the thirteenth optional reference (`CAPTURE_NATIVE_MASK_COVER_ARROWS_REFERENCE`);
@@ -55,6 +55,11 @@ establish raw-pixel coordinates, source-handle selection and mode1-drag/mode0-
 release. A transient source session now prepares those operations without
 writing during preview; native geometry verification and real viewer wiring
 remain separate from this metadata lifecycle.
+The [independent native geometry oracle](GEOMETRY_NOTES.md) now establishes
+guarded public-settings initialization and original raw/canvas sample coordinates.
+Frozen original outputs and a network/user-directory restricted reproduction
+profile are included; this is not yet a fourteenth Swift-reference test or
+proof of display-crop/viewport or current-renderer equivalence.
 
 Optional macOS arm64 test tool. Loads the original ImageCore in an isolated
 process; never launches Capture One or opens a session/catalog database. The

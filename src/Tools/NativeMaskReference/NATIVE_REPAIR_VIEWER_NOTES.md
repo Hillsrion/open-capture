@@ -129,3 +129,27 @@ orientation and flips), freeze/invalidate viewport/cursor context, flush pending
 adjustments before capture and wire explicit source-hit selection. Native
 repair rendering/analysis remains separate from metadata preview. The legacy
 circle renderer cannot be reused as proof or as output for owned Cover assets.
+
+## Verification Checkpoint
+
+Source-only placement: commit `32fc639b`. Prepared source session and original
+viewer contract: `6230f7b2`. Independent native geometry and frozen coordinates:
+`7b6be58c`. No production framework dependency or native repair rendering is
+introduced by any of these commits.
+
+Final focused Debug:134 tests, zero failures/skips,13 native references;
+16.050 seconds. `/private/tmp/capture-native-source-session-final-focused-debug.log`.
+The independent review caught synchronous @Published preview reentrancy; the
+session now completes storage transitions before guarded, nonrecursive observer
+notification. First-preview release and unconditional observer cancellation
+have dedicated regression tests, along with stale-file rejection after preview.
+
+Full unfiltered Debug:1,214 tests, zero failures, one opt-in genuine RAW skip;
+416.805 seconds. `/private/tmp/capture-native-source-session-full-debug.log`.
+Full optimized Release:1,214 tests, zero failures, the same RAW skip;
+210.451 seconds. `/private/tmp/capture-native-source-session-full-release.log`.
+All thirteen configured native references execute in both suites, including
+every new vector/mutation/session test. Release compiles/links CaptureOneApp.
+The geometry oracle is separately compiled/analyzed/reproduced, not a
+fourteenth Swift-reference test. After these full runs, only comments/docs and
+separately verified standalone reference tooling change, not Swift behavior.

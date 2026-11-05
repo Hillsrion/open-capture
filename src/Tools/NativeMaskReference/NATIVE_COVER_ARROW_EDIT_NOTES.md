@@ -116,7 +116,7 @@ disassemblies are under `RawDumps/Source/Frameworks/`. Thus stored0.5 means
 0.5%, not50%. The bundled SessionDocument.mom has no VariantLayer/opacity
 property and is not used as schema/default evidence for this conclusion.
 
-## Verification
+## Ownership Verification Checkpoint
 
 Focused Debug:142 tests, zero failures/skips, all thirteen original reference
 tools configured;13.564 seconds.
@@ -131,9 +131,9 @@ Complete unfiltered regression with all thirteen original reference tools:
 
 All new native vector/readback/mutation/session tests execute in both suites;
 none is skipped. Release also compiles/links the actual `CaptureOneApp`
-executable. These full runs use committed Swift code at `9614bf87`; only
-documentation changed afterward. Existing compiler deprecation/Sendable warnings
-remain; passing tests do not mean the build is warning-free.
+executable. These runs verified committed Swift code at `9614bf87`, before the
+subsequent source-only/session work below. Existing compiler deprecation/Sendable
+warnings remain; passing tests do not mean the build is warning-free.
 
 New codec tests cover frozen native fixtures, malformed/unproven refusal,
 unknown raw words, native readback after every supported transfer, partial
@@ -146,6 +146,18 @@ private user photographs or documents substitute for missing fixtures.
 Implementation commits: `e6d79976` (ordered vector ownership), `9f19a6f6`
 (independent native operation oracle), `9614bf87` (atomic application edits,
 whole-stack conflict protection and low-percent opacity).
+
+## Current Source Session Verification
+
+`32fc639b` adds native source-only edits and independent original mutation
+comparisons. `6230f7b2` adds the prepared source session with preview/cancel,
+mode0 final release and synchronous observer reentrancy guards. The final
+focused Debug run passes134 tests with no failures/skips; both complete
+unfiltered Debug and optimized Release runs pass1,214 tests with no failures
+and only the opt-in genuine RAW skip. All thirteen native references execute.
+Logs, durations, original caller evidence and remaining viewer work are in
+`NATIVE_REPAIR_VIEWER_NOTES.md`. The independently measured geometry oracle and
+its frozen raw/canvas coordinates are in `GEOMETRY_NOTES.md`.
 
 ## Still Outstanding
 

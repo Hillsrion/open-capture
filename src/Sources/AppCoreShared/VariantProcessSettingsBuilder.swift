@@ -115,6 +115,9 @@ public enum VariantProcessSettingsBuilder {
         settings.lensCorrection.lccDustRemovalEnabled = source.bool("ZLCC_DUSTREMOVAL_ENABLED", default: true)
         settings.lensCorrection.lccUniformityEnabled = source.bool("ZLCC_UNIFORMITY_ENABLED", default: true)
 
+        // TODO(original document geometry): native rows use ZROTATION/ZFLIP/
+        // ZCROP, not these UI-only aliases. Decode their original conventions
+        // and align raw/canvas projection before enabling native repair gestures.
         settings.geometry.cropRect = source.rect("ZCROP_RECT") ?? .zero
         settings.geometry.rotation = source.double("ZROTATION_ANGLE")
         settings.geometry.keystoneTiltX = source.float("ZKEYSTONE_TILTX")

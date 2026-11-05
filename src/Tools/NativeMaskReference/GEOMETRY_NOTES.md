@@ -369,3 +369,23 @@ lens distortion models, keystone adjustments, non-unit raw pixel aspect, crop
 to displayed-viewport composition, multiframe/raw-file orientation, renderer
 pixel centers/resampling, repair hit dispatch/modes, and actual repair pixels.
 Do not promote this result into any of those parity claims.
+
+## Application Translation Follow-Up
+
+Additional original AppCoreShared evidence: `MoveRotateAndFlip` at0x4069a0
+gets the rotation value at0x406a08 and stores it directly into
+IC_ImageProcessSettings+0x10 at0x406a14, with no sign inversion. Its flip
+translation at0x406a70..0x406a80 (also exported separately at0x40698c) retains
+numeric1/2 and maps other values to0. The original database reader reads
+zrotation at0xc81ec..0xc8214. This is static translation evidence, not a new
+dynamic call into ModelCore.
+
+The reconstructed builder currently reads UI-only ZROTATION_ANGLE,
+ZFLIP_HORIZONTAL/ZFLIP_VERTICAL and ZCROP_RECT instead of the native SQL
+ZROTATION/ZFLIP/ZCROP. Its ICGeometryMapping uses negative rotation radians
+and raw-axis flips BEFORE rotation, unlike the measured native POD mapping.
+The model classes perform direct dictionary lookup, not automatic alias
+translation. These are explicit TODOs in those source files. A correct native
+viewer adapter must address saved-document decoding, UI/native translation,
+rendering geometry and display-crop composition together; the current
+renderer must not be cited as independent native geometry proof.

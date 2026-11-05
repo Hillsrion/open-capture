@@ -34,8 +34,10 @@ public struct ICGeometryMapping {
         let height = max(1, sourceSize.height)
         self.sourceSize = CGSize(width: width, height: height)
 
-        // Capture One stores positive rotation values for clockwise turns. Core Image
-        // uses the mathematical, counter-clockwise direction in its bottom-left space.
+        // Legacy renderer/UI angle convention, NOT the native cropRotation POD.
+        // TODO(original geometry): native Raw2Canvas +90 maps (x,y) to (H-y,x)
+        // and combines flips in rotated canvas axes. Port/verify that contract
+        // before using this mapping for Cover points; see GEOMETRY_NOTES.md.
         let radians = CGFloat(-rotationDegrees * .pi / 180)
         let cosine = cos(radians)
         let sine = sin(radians)

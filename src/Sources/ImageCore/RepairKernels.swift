@@ -1,7 +1,9 @@
 import Foundation
 import Accelerate
 
-/// Reconstructed mathematical kernels for Heal/Clone retouching (UI-006).
+/// Unused legacy prototype helpers, NOT original Cover/Clone/Heal rendering.
+/// TODO(original parity): replace with independently proven repair evaluation;
+/// the clone expression below also lacks the destination's unmasked term.
 public struct RepairKernels {
     
     /// Reconstructed Clone kernel: Exact copy from source to destination.
@@ -39,7 +41,8 @@ public struct RepairKernels {
         // with destination low-frequency (color/light).
         print("[ImageCore] Applying Heal blending kernel")
         
-        // In original, this uses a Poisson-based solver or Laplacian blending.
+        // TODO(original Heal): its algorithm has not been established here.
+        // A Clone alias is not original Heal; do not use this for owned Cover.
         clone(source: source, destination: destination, mask: mask, count: count)
     }
 }

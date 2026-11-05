@@ -1,5 +1,11 @@
 # Specification: Heal & Clone Tools Restoration (UI-006)
 
+> Historical prototype specification. The original caller audit in
+> [Native Repair Viewer Evidence](../../../src/Tools/NativeMaskReference/NATIVE_REPAIR_VIEWER_NOTES.md)
+> supersedes unsupported assumptions about normalized points, native enum names
+> and draggable destination handles. The archived checklist is not evidence
+> of completed original rendering, source analysis or viewer interactions.
+
 ## Overview
 This track focuses on the reconstruction of Capture One's advanced retouching tools: the Heal and Clone brushes. Unlike standard brushes, these tools require two points: a source (where the texture is sampled from) and a destination (where the texture is applied). The reconstruction will include the interactive source point selection, the visual "Repair Arrow" linking them, and the underlying data structures.
 
