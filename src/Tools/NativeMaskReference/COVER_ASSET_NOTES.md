@@ -1,17 +1,20 @@
 # Native Cover Ownership And Transfers
 
-This implements metadata/storage ownership for measured version-2 zero-arrow
-drawing Cover roots. It does not implement native Clone/Heal rendering or
-arrow placement/analysis. The independent original-engine tool, exact layout,
-UUID gate and evidence are in `COVER_NOTES.md`.
+The initial checkpoint implemented metadata/storage ownership for measured
+version-2 zero-arrow drawing Cover roots. The current
+[vector ownership and committed edits](NATIVE_COVER_ARROW_EDIT_NOTES.md) extend
+this contract to ordered Vec records, including type0 with nonempty vectors,
+and native-verified Delete/Clear/SetPlacement metadata effects. Native Clone/Heal
+rendering, viewer arrow gestures and populated analysis remain outstanding.
+The original zero-arrow tool/layout/UUID evidence is in `COVER_NOTES.md`.
 
 ## Archive And Asset Contract
 
 `NativeMaskArchive.coverMetadata` validates one root Cover, its empty payload,
-flags/alignment, unique12-byte Hdr leaf, version2, accepted nonzero numeric type,
-zero arrow count and agreement with the ORIGINAL outer MaskIndex. Types1/2/
+flags/alignment, unique12-byte Hdr leaf, version2, accepted numeric type,
+matching ordered Vec count and agreement with the ORIGINAL outer MaskIndex. Types1/2/
 101/102 are metadata values, not MaskType or reconstructed repair enum values.
-Explicit type0 Cover, unknown versions/types, Vec/Data, duplicate/malformed
+Explicit type0/count0 Cover, unknown versions/types, Data, duplicate/malformed
 headers, nested Cover and unproven procedural/compound/Luma forms are refused.
 An unchanged structural archive can still retain opaque unsupported chunks.
 
@@ -39,7 +42,7 @@ diagnostic; they are not guessed to be Clone/Heal or ordinary adjustments.
 `LayerBase.setNativeMaskAsset` retains the descriptor but leaves `mask` nil for
 Cover. Its raw drawing pixels are NOT displayed/exported as repaired pixels.
 The explicit diagnostic remains visible in the layer UI. Complete native repair
-rendering, arrows and analysis caches remain TODOs in code. History and detached
+rendering, viewer arrows and analysis caches remain TODOs in code. History and detached
 snapshot copies retain the asset/diagnostic; a detached copy has no SQL/file
 binding until atomic publication assigns a fresh root UUID.
 
@@ -85,14 +88,15 @@ legacy retouch entry path enabled by role hydration; it is fixed at selection,
 both arrow APIs and settings export. Its regression also exposed history opening
 before preflight; that is fixed without weakening the original no-history gate.
 
-This does not certify GetCover/GPU/viewer equivalence, native repair arrows or
+This does not certify GetCover/GPU/viewer equivalence, native viewer arrows or
 analysis Data,101/102 rendering semantics, nested graphs or cross-resolution
 transformations. Those remain part of the full reconstruction goal.
 
-The separate `COVER_ARROWS_NOTES.md` / `cover-arrows.c` oracle now establishes
-bounded native Hdr/Vec metadata, ephemeral IDs and Cover2-to0 arrow retention.
-It prepares the next integration step; this zero-arrow ownership implementation
-continues to refuse nonempty vectors rather than invent their rendering.
+The separate `COVER_ARROWS_NOTES.md` / `cover-arrows.c` oracle establishes
+bounded native Hdr/Vec metadata, ephemeral IDs, Cover2-to0 arrow retention and
+copy-returning native mutations. Current application integration and its newer
+regression results are in `NATIVE_COVER_ARROW_EDIT_NOTES.md`; the verification
+counts below record the earlier zero-arrow checkpoint, not the current total.
 
 ## Complete Regression
 

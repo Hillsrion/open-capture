@@ -5,6 +5,12 @@ Source: `src/Tools/NativeMaskReference/cover-arrows.c`. Existing `cover.c` and
 `src/Tools/NativeMaskReference/COVER_NOTES.md` are unchanged by this work.
 No Swift/package/test/git writes or Swift builds were performed.
 
+That statement describes this independent sidecar's scope. Current Swift
+ownership, atomic backend edits and application regression results are in
+[Native Cover Vector Ownership And Committed Edits](NATIVE_COVER_ARROW_EDIT_NOTES.md).
+Metadata editing is now integrated; native repair rendering and viewer arrow
+interaction remain unimplemented.
+
 ## Binary And ABI Proof Before Calls
 
 Original bundled ImageCore arm64 LC_UUID:
@@ -248,8 +254,9 @@ three documented fixture cases under
 `/private/tmp/capture-cover-arrows-parent.Oc35Ym/`; all hashes match the table,
 including Cover2-to0 with three retained arrows. The parent's original Swift
 ownership implementation handled zero-arrow roots only. Parent subsequently
-reports ordered raw Vec ownership in commit `e6d79976`; Swift work/tests remain
-outside this sidecar's write/build scope. See `COVER_ASSET_NOTES.md`; metadata
+reports ordered raw Vec ownership in commit `e6d79976` and atomic application
+edits in `9614bf87`; Swift work/tests remain outside this sidecar's write/build
+scope. See `NATIVE_COVER_ARROW_EDIT_NOTES.md`; metadata
 ownership does not enable Vec rendering or legacy UI arrows.
 
 - Swift can model the proven raw numeric fields and ordered24-byte Vec records

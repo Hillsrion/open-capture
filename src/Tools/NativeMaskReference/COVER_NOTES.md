@@ -2,7 +2,9 @@
 
 For the separate bounded nonempty-arrow experiment, see
 `COVER_ARROWS_NOTES.md`. Application zero-arrow ownership and verified Swift
-transfers are documented in `COVER_ASSET_NOTES.md`; neither is repair rendering.
+transfers are documented in `COVER_ASSET_NOTES.md`. Current ordered vector
+ownership and atomic metadata edits are in `NATIVE_COVER_ARROW_EDIT_NOTES.md`;
+none of these establishes native repair rendering or viewer gesture parity.
 
 Bounded synthetic oracle for the original 16.7.4 arm64 ImageCore. This is evidence
 for subsequent reader/model work, not a Swift implementation or completed cover

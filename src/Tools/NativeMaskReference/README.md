@@ -34,17 +34,22 @@ Guide sources now have [explicit Refine-20/Luma-23 destination and cache
 policies](LUMA_GUIDE_DESTINATIONS.md), with ordinary rendering kept separate.
 The isolated [zero-arrow Cover oracle](COVER_NOTES.md) verifies native metadata
 for types0/1/2/101/102 and indices0..31. Strict [Cover ownership and transfers](COVER_ASSET_NOTES.md)
-now preserve supported zero-arrow descriptors through model/history/session and
-copy/export remapping; repair rendering/nonempty arrows remain separate work.
+now preserve supported descriptors through model/history/session and copy/export
+remapping. [Ordered native vectors and committed metadata edits](NATIVE_COVER_ARROW_EDIT_NOTES.md)
+add exact Vec ownership and native-verified Delete/Clear/SetPlacement operations,
+including atomic history and whole-stack conflict protection. Native repair
+rendering and viewer arrow gestures remain separate work.
 Original output-20 early cuts and RAW/ICC pixel parity remain unproven; this
 split does not establish original RAW/ICC pixels. The old thumbnail-based Apply,
 random histogram and inert Cancel have been replaced; see the session notes.
-Full Cover regression (2026-11-04): 1,172 tests in each unfiltered Debug and
-optimized Release suite pass with all twelve reference tools enabled; only the
-opt-in genuine RAW fixture is skipped. Details/logs are in `COVER_ASSET_NOTES.md`.
+Full vector/transaction regression (2026-11-05):1,203 tests in each unfiltered
+Debug and optimized Release suite pass with all thirteen reference tools
+enabled; only the opt-in genuine RAW fixture is skipped. Details/logs and the
+remaining viewer/render boundaries are in `NATIVE_COVER_ARROW_EDIT_NOTES.md`.
 The separate [native arrow oracle](COVER_ARROWS_NOTES.md) proves bounded Hdr/Vec
-metadata and Cover2-to0 arrow retention; application arrow integration/rendering
-remain explicitly outstanding.
+metadata, Cover2-to0 arrow retention and copy-returning mutation effects. It is
+the thirteenth optional reference (`CAPTURE_NATIVE_MASK_COVER_ARROWS_REFERENCE`);
+application integration uses independent Swift code, not native runtime calls.
 
 Optional macOS arm64 test tool. Loads the original ImageCore in an isolated
 process; never launches Capture One or opens a session/catalog database. The

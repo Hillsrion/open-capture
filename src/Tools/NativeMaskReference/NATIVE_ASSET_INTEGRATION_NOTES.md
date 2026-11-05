@@ -211,8 +211,12 @@ see `LUMA_SESSION_NOTES.md` for the2026-11-04 logs and exact verification scope.
 The separate Cover oracle proves native zero-arrow drawing metadata, including
 indices0..31. `COVER_ASSET_NOTES.md` now documents strict metadata ownership,
 copy/export remapping and original-engine readback of the Swift transforms.
-Complete Clone/Heal rendering and native arrows remain outstanding; preserving
-a Cover asset does not authorize displaying raw drawing pixels as repairs.
+Ordered raw native vectors and atomic backend Delete/Clear/SetPlacement edits
+now have [application integration](NATIVE_COVER_ARROW_EDIT_NOTES.md), including
+whole-stack conflict checks and native output byte comparisons. Complete
+Clone/Heal rendering and viewer arrow interaction remain outstanding;
+preserving a Cover asset does not authorize displaying raw drawing pixels as
+repairs.
 
 - Destination-specific original development stages/pixel parity beyond the
   implemented guide-23 policy, and complete native modal/custom-control/focus
