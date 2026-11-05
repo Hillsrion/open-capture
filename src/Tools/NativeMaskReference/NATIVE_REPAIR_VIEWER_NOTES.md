@@ -35,6 +35,14 @@ not a displayed-image fraction. The reconstructed ICGeometryMapping has a
 different public convention (top-left normalized points) and is not itself
 independent evidence of original IC_Canvas2Raw/Raw2Canvas parity.
 
+The subsequent [isolated geometry oracle](GEOMETRY_NOTES.md) now measures the
+public POD/defaults and both native coordinate exports independently. Identity,
+quarter/arbitrary rotation and flip samples are frozen in
+`geometry-golden.ndjson`. Stored crop fields alone do NOT change the measured
+native canvas mapping. Display-crop/viewport composition and model-to-native
+rotation/flip translation still need proof; do not infer them from the current
+renderer or blindly apply a second affine crop/flip.
+
 ## Selection And Gestures
 
 Main `VariantMaskSelectionLayer mouseDown:` at0x100f11384 iterates real28-byte

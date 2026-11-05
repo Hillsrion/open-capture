@@ -1,0 +1,11 @@
+(version 1)
+(allow default)
+(deny network*)
+(deny file-read*
+  (require-all
+    (subpath "/Users")
+    (require-not (subpath (param "FRAMEWORKS")))))
+(deny file-write*
+  (require-all
+    (require-not (subpath "/private/tmp"))
+    (require-not (literal "/dev/null"))))
