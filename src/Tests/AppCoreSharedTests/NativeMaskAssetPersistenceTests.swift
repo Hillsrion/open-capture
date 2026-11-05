@@ -1,4 +1,5 @@
 import DataCore
+import Combine
 import Foundation
 import ImageCore
 import XCTest
@@ -112,6 +113,184 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         history.redo(for: variant)
         XCTAssertEqual(try savedLayer().nativeMaskAsset, installed)
         XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+    }
+
+    func testNativeSourceSessionPreviewAndCancelNeverPublishOrCreateHistory() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset), bytes = try Data(contentsOf: maskURL)
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        let baseline = history.stack(for: variant).currentItem?.id
+        let modified = variant.isModified
+        let session = try NativeCoverArrowSourceSession(variant: variant, layer: layer, index: 1)
+        for x: Float in [0.125, 0.375, 0.625] {
+            try session.updateSource(.init(x: x, y: 0.9375))
+            XCTAssertEqual(session.previewArrows.map(\.options), [4, 16, 4])
+            XCTAssertEqual(session.previewArrows[1].sourceX, x)
+            XCTAssertEqual(session.previewArrows.map(\.destinationYBits), original.coverMetadata?.arrows.map(\.destinationYBits))
+            XCTAssertEqual(layer.nativeMaskAsset, original)
+            XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+            XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+            XCTAssertEqual(variant.isModified, modified)
+            XCTAssertEqual(history.stack(for: variant).currentItem?.id, baseline)
+        }
+        session.cancel()
+        XCTAssertEqual(session.state, .cancelled)
+        XCTAssertEqual(session.previewArrows, original.coverMetadata?.arrows)
+        XCTAssertThrowsError(try session.commitSource())
+        XCTAssertThrowsError(try session.updateSource(.init(x: 1, y: 1)))
+        XCTAssertFalse(history.canUndo)
+    }
+
+    func testNativeSourceSessionReleaseUsesFinalPointAndClearsTransientModeBitsWithOneUndo() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        let session = try NativeCoverArrowSourceSession(variant: variant, layer: layer, index: 2)
+        try session.updateSource(.init(x: 0.25, y: 0.5))
+        try session.updateSource(.init(x: 0.5, y: 0.75))
+        XCTAssertEqual(session.previewArrows.map(\.options), [4, 4, 16])
+        XCTAssertTrue(try session.commitSource(.init(x: 0.0625, y: 0.9375)))
+        XCTAssertEqual(session.state, .committed)
+        let installed = try XCTUnwrap(layer.nativeMaskAsset)
+        XCTAssertEqual(installed.coverMetadata?.arrows, session.previewArrows)
+        XCTAssertEqual(session.previewArrows.map(\.options), [0, 0, 16])
+        XCTAssertEqual(session.previewArrows[2].sourceX, 0.0625)
+        XCTAssertEqual(session.previewArrows[2].sourceY, 0.9375)
+        XCTAssertEqual(session.previewArrows.map(\.destinationXBits), original.coverMetadata?.arrows.map(\.destinationXBits))
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, installed)
+        let bytes = try Data(contentsOf: maskURL)
+        XCTAssertThrowsError(try session.commitSource())
+        history.undo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+        XCTAssertFalse(history.canUndo)
+        history.redo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, installed)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+    }
+
+    func testNativeSourceSessionSelectionOnlyDoesNotCreateAnEditAndInvalidSelectionThrows() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset), bytes = try Data(contentsOf: maskURL)
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        for index in [-1, 3, Int.max] {
+            XCTAssertThrowsError(try NativeCoverArrowSourceSession(variant: variant, layer: layer, index: index))
+        }
+        let session = try NativeCoverArrowSourceSession(variant: variant, layer: layer, index: 1)
+        XCTAssertTrue(try session.commitSource())
+        XCTAssertEqual(session.state, .committed)
+        XCTAssertEqual(layer.nativeMaskAsset, original)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+        XCTAssertThrowsError(try session.updateSource(.init(x: 1, y: 1)))
+    }
+
+    func testNativeSourceSessionRejectsChangedContextBeforePreviewWithoutMutatingLayer() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset), bytes = try Data(contentsOf: maskURL)
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        let session = try NativeCoverArrowSourceSession(variant: variant, layer: layer, index: 0)
+        try session.updateSource(.init(x: 0.5, y: 0.75))
+        variant.activeLayerIndex = 0
+        XCTAssertThrowsError(try session.updateSource(.init(x: 0.75, y: 0.5)))
+        XCTAssertEqual(session.state, .failed)
+        XCTAssertEqual(session.previewArrows, original.coverMetadata?.arrows)
+        XCTAssertThrowsError(try session.commitSource())
+        XCTAssertEqual(layer.nativeMaskAsset, original)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+    }
+
+    func testNativeSourceSessionObserverCanReleaseFirstPreviewWithoutLosingItsPoint() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        let session = try NativeCoverArrowSourceSession(variant: variant, layer: layer, index: 1)
+        var released: Result<Bool, Error>?
+        let observation = session.objectWillChange.sink {
+            guard released == nil, session.state == .active else { return }
+            released = Result { try session.commitSource() }
+        }
+        defer { observation.cancel() }
+        try session.updateSource(.init(x: 0.0625, y: 0.9375))
+        XCTAssertTrue(try XCTUnwrap(released).get())
+        XCTAssertEqual(session.state, .committed)
+        XCTAssertEqual(session.previewArrows.map(\.options), [0, 16, 0])
+        XCTAssertEqual(session.previewArrows[1].sourceX, 0.0625)
+        XCTAssertEqual(session.previewArrows[1].sourceY, 0.9375)
+        XCTAssertEqual(layer.nativeMaskAsset?.coverMetadata?.arrows, session.previewArrows)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, layer.nativeMaskAsset)
+        history.undo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+        XCTAssertFalse(history.canUndo)
+    }
+
+    func testNativeSourceSessionObserverCancellationIsTerminalAndDoesNotRevivePreview() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset), bytes = try Data(contentsOf: maskURL)
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        let session = try NativeCoverArrowSourceSession(variant: variant, layer: layer, index: 1)
+        var notifications = 0
+        let observation = session.objectWillChange.sink {
+            notifications += 1
+            session.cancel()
+        }
+        defer { observation.cancel() }
+        try session.updateSource(.init(x: 0.0625, y: 0.9375))
+        XCTAssertEqual(session.state, .cancelled)
+        XCTAssertEqual(session.previewArrows, original.coverMetadata?.arrows)
+        XCTAssertEqual(notifications, 2)
+        XCTAssertEqual(layer.nativeMaskAsset, original)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+        XCTAssertFalse(history.canUndo)
+        XCTAssertThrowsError(try session.commitSource())
+    }
+
+    func testNativeSourceSessionReleaseRejectsFileChangesAfterItsLastPreview() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        let session = try NativeCoverArrowSourceSession(variant: variant, layer: layer, index: 1)
+        try session.updateSource(.init(x: 0.0625, y: 0.9375))
+        let pack = try NativeMaskArchive(data: Data(contentsOf: maskURL))
+        let external = try pack.editingCoverArrows(for: original.id,
+            .sourcePlacement(index: 2, source: .init(x: 0.5, y: 0.75), mode: .mode0)).serialized()
+        try external.write(to: maskURL)
+        XCTAssertThrowsError(try session.commitSource())
+        XCTAssertEqual(session.state, .failed)
+        XCTAssertEqual(session.previewArrows, original.coverMetadata?.arrows)
+        XCTAssertEqual(layer.nativeMaskAsset, original)
+        XCTAssertEqual(try Data(contentsOf: maskURL), external)
+        XCTAssertFalse(history.canUndo)
+        XCTAssertThrowsError(try session.commitSource())
+    }
+
+    func testNativeSourceSessionSQLFailureDiscardsPreviewAndAddsNoUndoItem() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset), bytes = try Data(contentsOf: maskURL)
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        let session = try NativeCoverArrowSourceSession(variant: variant, layer: layer, index: 1)
+        try session.updateSource(.init(x: 0.5, y: 0.75))
+        try DataCoreManager.shared.execute(query: "CREATE TRIGGER rejectSourceRelease BEFORE UPDATE ON ZVARIANTLAYER BEGIN SELECT RAISE(ABORT,'reject release'); END;")
+        XCTAssertFalse(try session.commitSource())
+        XCTAssertEqual(session.state, .failed)
+        XCTAssertEqual(session.previewArrows, original.coverMetadata?.arrows)
+        XCTAssertEqual(variant.layers.last?.nativeMaskAsset, original)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
     }
 
     func testRemovingLastTypeZeroVectorPublishesExactDrawingAndUndoRetainsNativeVectors() throws {

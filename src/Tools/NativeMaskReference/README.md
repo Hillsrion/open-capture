@@ -50,6 +50,11 @@ The separate [native arrow oracle](COVER_ARROWS_NOTES.md) proves bounded Hdr/Vec
 metadata, Cover2-to0 arrow retention and copy-returning mutation effects. It is
 the thirteenth optional reference (`CAPTURE_NATIVE_MASK_COVER_ARROWS_REFERENCE`);
 application integration uses independent Swift code, not native runtime calls.
+The [original repair viewer caller contracts](NATIVE_REPAIR_VIEWER_NOTES.md)
+establish raw-pixel coordinates, source-handle selection and mode1-drag/mode0-
+release. A transient source session now prepares those operations without
+writing during preview; native geometry verification and real viewer wiring
+remain separate from this metadata lifecycle.
 
 Optional macOS arm64 test tool. Loads the original ImageCore in an isolated
 process; never launches Capture One or opens a session/catalog database. The

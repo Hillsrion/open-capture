@@ -1,0 +1,123 @@
+# Native Repair Viewer Interaction Evidence
+
+2026-11-05. Original caller research for connecting the owned vector backend to
+real viewer gestures. This is not a claim that those gestures or native repair
+pixels are already rendered. Metadata/persistence evidence is in
+`NATIVE_COVER_ARROW_EDIT_NOTES.md`; exported mutations in `COVER_ARROWS_NOTES.md`.
+
+## Coordinate Contract
+
+The original viewer implementation is chiefly `VariantMaskSelectionLayer`,
+`VariantBrushBaseLayer`, `VariantLABaseLayer` and `VariantResponderLayer` in the
+main executable, not a class named after the reconstruction's retouch controller.
+Addresses below refer to the bundled arm64 executable/frameworks and their
+disassemblies under `RawDumps/Source/Main/` and `RawDumps/Source/Frameworks/`.
+
+Main `VariantResponderLayer convertToRawPointFromViewPoint:clipToBoundaries:`
+at0x100f85b04 applies viewToCanvasTransform, then invokes
+`rawPointFromCanvasPoint:shouldFlip:false` at0x100f85b68..0x100f85b6c. Ordinary
+conversion at0x100f85afc disables boundary clipping. Reverse conversion at
+0x100f85bc0 uses `canvasPointFromRawPoint:shouldFlip:false`, then canvasToView.
+
+AppCoreShared `VariantGeometryTransformer rawPointFromCanvasPoint:shouldFlip:`
+at0x26d550 supplies raw width/height and calls IC_Canvas2Raw. Before that call,
+`absoluteImageCoreCanvasPointFromCanvasPoint:` at0x26da6c computes
+`(canvasX, canvasHeight - canvasY)` and converts to Float. With shouldFlip false,
+the resulting native raw Float pair is returned as doubles unchanged at0x26d604.
+The optional raw-height flip at0x26dafc is deliberately bypassed by this viewer.
+
+Despite its name, `normalizeRawPoint:` at0x26d610 CLAMPS to
+`[0, rawWidth] x [0, rawHeight]`; it does NOT divide by dimensions.
+Thus Vec points are native RAW PIXELS, not source-normalized fractions.
+Do not multiply a Vec by viewer width/height, normalize it on save, or add a
+second raw-height flip. Crop/rotation/perspective require the geometry transform,
+not a displayed-image fraction. The reconstructed ICGeometryMapping has a
+different public convention (top-left normalized points) and is not itself
+independent evidence of original IC_Canvas2Raw/Raw2Canvas parity.
+
+## Selection And Gestures
+
+Main `VariantMaskSelectionLayer mouseDown:` at0x100f11384 iterates real28-byte
+GetInfo records, reading ID at+8 and SOURCE at+12. A successful source-handle hit
+at0x100f11764 establishes draggedArrowID at0x100f118a4; it does not pick the
+first arrow unconditionally. The inspected path does not test destination
+handles or the connecting line. `VariantLABaseLayer mouseAt:overPoint:ofRadius:`
+at0x1013b2dac compares raw-space distance with a viewToCanvas-transformed radius.
+Original AppCoreShared constants at0x4a35fc/0x4a3600 are12.0 source radius and
+6.0 drag threshold; the inspected subtype1 threshold accumulates
+`abs(deltaX) + abs(deltaY)` and requires exceeding6.0.
+
+`handleArrowSelection` at0x100f11bd4 toggles selection/ownership of event
+handling. Selecting a different source clears old selection/manual source at
+0x100f118d8/0x100f118e8. Drag cleanup at0x100f13084 clears only the transient
+dragged ID, not the selected ID. Keyboard Delete uses the selected ID at
+0x100f1101c and then clears selection. Runtime IDs remain ephemeral; a future
+Swift selection must be tied to the exact live layer/asset/order, not serialized
+as a supposed persistent GetInfo ID.
+
+`dragActionPoint:` at0x100f12830 constrains the pointer to canvas boundaries and
+converts it to raw at0x100f12d0c. Event type6 selects mode1 at0x100f12fb4 before
+the source update; event type2 selects mode0 at0x100f12d60 on release. Both use
+draggedArrowID. Keyboard helper0x100f10cf4 independently supplies
+`placementMode = isFinal XOR 1`; key-up passes isFinal true at0x100f112b8.
+No mode2 viewer caller was established. These numbers have proven caller roles,
+not invented general enum semantics.
+
+Original ImageProcessing source update at0x6c60 resolves the selected runtime
+ID, converts the incoming Double source to Float and forwards the existing
+destination pair unchanged at0x6ca4..0x6cf4. A source drag must not translate
+destination or mutate its Float bits. The new Swift `.sourcePlacement` edit
+implements this through the independently verified placement operation.
+The oracle's source0/source1/source2 use the same existing-destination contract;
+they do not dynamically invoke this Objective-C wrapper.
+
+## Creation And Lifecycle
+
+Original `VariantBrushBaseLayer dragBrushWithCursor:...` at0x100f6ab34 converts
+the event destination to raw at0x100f6ae2c..0x100f6ae54 and takes the manual
+source from the variant at0x100f6aeac. Add at0x100f6aecc returns an ID selected
+at0x100f6af0c. Manual source is consumed/cleared at0x100f6afb8, even on add
+failure. `VariantLABaseLayer click:` converts a manual source pick to raw at
+0x1013b36ec, stores it at0x1013b37d8 and clears selection at0x1013b37e0 when the
+source-pick modifier and heal/clone cursor branch apply. The modifier's exact
+key mapping and complete insertion/analysis behavior are not established here.
+
+AppCoreShared active layer/submask change clears manual source/selection at
+0xeb214/0xeb21c. Mask replacement checks whether the selected ID still exists
+at0xea414..0xea43c. Clear Mask clears selection at0x1866e0. Main variant departure
+clears manual source/selection at0x100f10590/0x100f105b0. Cursor change clears
+selection when incompatible with the current layer, not for every cursor, at
+0x100f10cb0..0x100f10cc8.
+
+## Clear Mask Is Not Clear Arrows
+
+Original inspector `clearMask:` at0x10127ad90 schedules a block0x101282204 that
+calls MOVariant clearMask at0x101282224. MOVariant clearMask at0x1865d8 opens
+temporal changes, calls `maskByClearingMask:`, clears selection and commits.
+ImageProcessing wrapper0x4668 calls IC_MaskClear, then restores the previous
+NONZERO Cover type at0x46d8..0x4708. This original action is not drawing-only.
+
+IC_MaskCoverArrowsClear at0x11da2f0 is independently proven and supported by
+the metadata backend, but no arrow-only clear-all UI caller was found in the
+inspected dumps. Do not equate that operation with original UI Clear Mask or
+silently route the reconstruction's Reset Retouching to it. Native Clear Mask
+needs its own full drawing/vector/metadata/invalidation proof and integration.
+
+## Current Session And Remaining Work
+
+`NativeCoverArrowSourceSession` prepares one explicit frozen ordinal. It exposes
+mode1 preview records without changing the layer asset/SQL/files/history, then
+publishes mode0 at the final release point through NativeCoverArrowTransaction.
+Cancel discards previews. A selection-only interaction produces no edit. Failed
+or changed contexts refuse publication, retain the original descriptor and
+close the session. File/SQL ownership and sibling conflicts are checked again
+by the existing atomic publication path, not merely by preview validation.
+
+The session accepts ALREADY NATIVE points. It does not yet install pointer
+gestures, project/draw handles, manage original selected/manual-source state,
+implement original keyboard/threshold policies, or produce repair pixels.
+Next integration must verify native geometry (including canvas size/crop,
+orientation and flips), freeze/invalidate viewport/cursor context, flush pending
+adjustments before capture and wire explicit source-hit selection. Native
+repair rendering/analysis remains separate from metadata preview. The legacy
+circle renderer cannot be reused as proof or as output for owned Cover assets.

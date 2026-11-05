@@ -5,8 +5,9 @@ import ImageCore
 /// One committed native-vector edit with frozen source and application context.
 /// Point/type policies belong to native commands, not the legacy circle renderer.
 /// TODO(original viewer integration): flush pending tool adjustments BEFORE
-/// capture, resolve an explicit selected native vector, and establish native
-/// coordinate-space projection before wiring this to viewer drag gestures.
+/// capture, resolve an explicit selected native vector, and verify the viewer
+/// projection against IC_Canvas2Raw/Raw2Canvas. Original callers use raw pixels,
+/// not normalized fractions; see NATIVE_REPAIR_VIEWER_NOTES.md for hit/mode proof.
 public final class NativeCoverArrowTransaction {
     public let source: NativeMaskAsset
     private let variant: VariantBase
@@ -99,7 +100,9 @@ public final class NativeCoverArrowTransaction {
         return committed
     }
 
-    private func validate() throws {
+    /// In-memory context check for transient source-handle previews. Publication
+    /// still performs the full SQL/file checks in validate(), not just this gate.
+    func validateContext() throws {
         guard !finished, variant.isAlive, !variant.isReadOnly, variant.activeLayer === layer,
               variant.layers.contains(where: { $0 === layer }), layer.maskPreviewOwner == nil,
               layer.mask == nil, layer.maskWidth == 0, layer.maskHeight == 0, layer.repairArrows.isEmpty,
@@ -110,6 +113,10 @@ public final class NativeCoverArrowTransaction {
               snapshot.isEquivalent(to: COVariantHistorySnapshot(variant: variant)) else {
             throw Self.failure("The native repair source or editing context changed.")
         }
+    }
+
+    private func validate() throws {
+        try validateContext()
         try LayerMaskPersistence.validateOwnedAssetBinding(source, layer: layer, variant: variant)
         try expectedStack?.validateSQL(reader: DataCoreManager.shared.reader())
     }

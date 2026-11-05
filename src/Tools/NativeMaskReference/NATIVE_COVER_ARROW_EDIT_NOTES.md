@@ -57,6 +57,17 @@ upstream coordinate projection, null-point policy and viewer gestures are not
 inferred from the low-level operation. The current raw placement API accepts
 both explicit point pairs rather than pretending that this UI contract is wired.
 
+Subsequent integration adds `.sourcePlacement`, preserving every destination
+bit through the original source-only wrapper's measured underlying operation.
+The independent source0/source1/source2 oracle compares canonical native output
+for all supported fixture types, mixed multi-root edits, chained options and
+genuine partial drawing blocks. `NativeCoverArrowSourceSession` stages mode1
+records without touching the layer, then publishes mode0 on release with one
+Undo step. Cancel/selection-only interactions do not publish. Original caller
+coordinates, hits, modes and selection lifecycle are now documented in
+`NATIVE_REPAIR_VIEWER_NOTES.md`; actual viewer projection/gestures still need
+integration, not a guessed normalized-coordinate fallback.
+
 ## Application Transaction
 
 `NativeCoverArrowTransaction` freezes the owned asset, explicit layer/variant,
