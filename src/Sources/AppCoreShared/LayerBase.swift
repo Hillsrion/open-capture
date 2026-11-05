@@ -202,7 +202,7 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
             }
             // TODO(original repair rendering/interaction): native arrows,
             // analysis caches and101/102 roles are not ordinary adjustments.
-            maskLoadingError = "Native Cover type \(cover.type) preserved; repair rendering and editing are not implemented."
+            maskLoadingError = "Native Cover type \(cover.type) preserved; native repair rendering and viewer tools are not implemented."
         } else { maskLoadingError = nil }
     }
     

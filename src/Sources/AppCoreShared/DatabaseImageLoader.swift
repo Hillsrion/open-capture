@@ -123,8 +123,11 @@ public enum DatabaseImageLoader {
                                           type: .adjustment, context: context)
                     layer.databaseRowID = Int64(rowID)
                     layer.maskUUID = row["ZMASKUUID"] as? String
-                    let storedOpacity = Float(row["ZOPACITY"] as? Double ?? 100)
-                    layer.opacity = min(max(storedOpacity > 1 ? storedOpacity / 100 : storedOpacity, 0), 1)
+                    // Native ZOPACITY is percent, including values below1.
+                    // Divide in Double before Float conversion to preserve a
+                    // saved runtime Float across the SQL percentage round-trip.
+                    let storedOpacity = (row["ZOPACITY"] as? NSNumber)?.doubleValue ?? 100
+                    layer.opacity = Float(min(max(storedOpacity / 100, 0), 1))
                     layer.isVisible = (row["ZENABLED"] as? Int ?? 1) != 0
                     layer.mcLayer = MCAdjLayer(dictionary: row)
                     layer.mcLayer?.layerKey = String(rowID)

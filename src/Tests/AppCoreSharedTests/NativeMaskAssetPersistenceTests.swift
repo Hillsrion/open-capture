@@ -58,6 +58,227 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
     }
 
+    func testNativeVectorTransactionPublishesPlacementWithOneDurableUndoAndRejectsReuse() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        let edit = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+        XCTAssertTrue(try edit.apply(.placement(index: 1, source: .init(x: 0.0625, y: 0.9375),
+            destination: .init(x: 0.8125, y: 0.1875), mode: .mode1)))
+        let installed = try XCTUnwrap(layer.nativeMaskAsset)
+        XCTAssertNotEqual(installed.id, original.id)
+        XCTAssertEqual(installed.coverMetadata?.arrows.map(\.options), [4, 16, 4])
+        XCTAssertEqual(installed.raster, original.raster)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, installed)
+        XCTAssertThrowsError(try edit.apply(.clear))
+        let bytes = try Data(contentsOf: maskURL)
+        history.undo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+        history.redo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, installed)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+    }
+
+    func testRemovingLastTypeZeroVectorPublishesExactDrawingAndUndoRetainsNativeVectors() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3, zeroType: true))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        let edit = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+        XCTAssertTrue(try edit.apply(.clear))
+        XCTAssertNil(layer.nativeMaskAsset)
+        XCTAssertEqual(layer.mask, Array(repeating: Float(0), count: 6))
+        let drawingID = try XCTUnwrap(layer.maskUUID.flatMap(UUID.init(uuidString:)))
+        XCTAssertNotEqual(drawingID, original.id)
+        let pack = try NativeMaskArchive(data: Data(contentsOf: maskURL))
+        XCTAssertNil(try pack.coverMetadata(for: drawingID))
+        XCTAssertEqual(try pack.coverMetadata(for: original.id)?.arrowCount, 3)
+        XCTAssertNil(try savedLayer().nativeMaskAsset)
+        let bytes = try Data(contentsOf: maskURL)
+        COUndoRedoManager.shared.undo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+        COUndoRedoManager.shared.redo(for: variant)
+        XCTAssertEqual(try savedLayer().maskUUID, drawingID.uuidString)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+    }
+
+    func testNativeVectorNoopDoesNotCreateUUIDFileOrHistoryVersion() throws {
+        layer.setNativeMaskAsset(try coverAsset())
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset), bytes = try Data(contentsOf: maskURL)
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        XCTAssertTrue(try NativeCoverArrowTransaction(variant: variant, layer: layer).apply(.clear))
+        XCTAssertEqual(layer.nativeMaskAsset, original)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+    }
+
+    func testNativeVectorTransactionRejectsChangedSQLBindingWithoutPublishingAnyRoot() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset), bytes = try Data(contentsOf: maskURL)
+        let edit = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+        let rowID = try XCTUnwrap(layer.databaseRowID)
+        try DataCoreManager.shared.execute(query: "UPDATE ZVARIANTLAYER SET ZMASKUUID='\(UUID())' WHERE Z_PK=\(rowID);")
+        XCTAssertThrowsError(try edit.apply(.delete(index: 0)))
+        XCTAssertEqual(layer.nativeMaskAsset, original)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+    }
+
+    func testNativeVectorTransactionRejectsChangedSameUUIDFileAndVariantContext() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        let edit = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+        let pack = try NativeMaskArchive(data: Data(contentsOf: maskURL))
+        let changed = try pack.editingCoverArrows(for: original.id, .delete(index: 0)).serialized()
+        try changed.write(to: maskURL)
+        XCTAssertThrowsError(try edit.apply(.clear))
+        XCTAssertEqual(layer.nativeMaskAsset, original)
+        XCTAssertEqual(try Data(contentsOf: maskURL), changed)
+        try pack.serialized().write(to: maskURL)
+        variant.mcVariant?.setObject(2.0, forKey: "ZEXPOSURE")
+        XCTAssertThrowsError(try edit.apply(.clear))
+        XCTAssertEqual(layer.nativeMaskAsset, original)
+    }
+
+    func testNativeVectorTransactionDoesNotDeleteSiblingAddedThroughAnotherLoadedInstance() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let edit = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+        let other = try XCTUnwrap(try images().first?.primaryVariant)
+        other.layers.append(LayerBase(uuid: "external", name: "External Sibling", context: nil))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(other))
+        let bytes = try Data(contentsOf: maskURL)
+        XCTAssertThrowsError(try edit.apply(.delete(index: 0)))
+        let loaded = try XCTUnwrap(try images().first?.primaryVariant)
+        XCTAssertEqual(loaded.layers.count, 3)
+        XCTAssertEqual(loaded.layers[2].name, "External Sibling")
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+    }
+
+    func testExpectedStackRechecksSiblingControlsInsideSQLBeforeMaskPublication() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        let sibling = LayerBase(uuid: "sibling", name: "Sibling", context: nil)
+        variant.layers.append(sibling)
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let expected = try XCTUnwrap(LayerStackPersistenceExpectation.capture(for: variant))
+        let rowID = try XCTUnwrap(sibling.databaseRowID)
+        try DataCoreManager.shared.execute(query: "UPDATE ZVARIANTLAYER SET ZOPACITY=37 WHERE Z_PK=\(rowID);")
+        let bytes = try Data(contentsOf: maskURL)
+        // Bypass the editor's preflight to test the check inside synchronize's
+        // actual SQL transaction, before prepare can publish a changed mask.
+        XCTAssertThrowsError(try LayerStackPersistence.synchronize(variant, expectedStack: expected))
+        let loaded = try XCTUnwrap(try images().first?.primaryVariant)
+        XCTAssertEqual(loaded.layers[2].opacity, 0.37)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+    }
+
+    func testNativeVectorTransactionDoesNotOverwriteSameUUIDSiblingFileChanges() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        let sibling = LayerBase(uuid: "sibling", name: "Sibling", context: nil)
+        sibling.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        variant.layers.append(sibling)
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        let edit = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+        let siblingID = try XCTUnwrap(sibling.nativeMaskAsset?.id)
+        let pack = try NativeMaskArchive(data: Data(contentsOf: maskURL))
+        let external = try pack.editingCoverArrows(for: siblingID, .delete(index: 0)).serialized()
+        try external.write(to: maskURL)
+        XCTAssertFalse(try edit.apply(.delete(index: 1)))
+        XCTAssertEqual(try Data(contentsOf: maskURL), external)
+        let loaded = try XCTUnwrap(try images().first?.primaryVariant)
+        XCTAssertEqual(loaded.layers[2].nativeMaskAsset?.coverMetadata?.arrowCount, 2)
+        XCTAssertEqual(loaded.layers[1].nativeMaskAsset?.coverMetadata?.arrowCount, 3)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+    }
+
+    func testNativeVectorTransactionAllowsUnrelatedRootAppendInAnotherVariant() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let edit = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+        let imageID = try XCTUnwrap(try DataCoreManager.shared.reader().fetchImageRows().first?["Z_PK"] as? Int)
+        try DataCoreManager.shared.writer().createVariant(uuid: "other", imagePK: imageID)
+        let other = try XCTUnwrap(try images().first?.variants.first { $0.variantUUID == "other" })
+        let unrelated = LayerBase(uuid: "unrelated", name: "Unrelated", context: nil)
+        unrelated.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        other.layers.append(unrelated)
+        XCTAssertTrue(try LayerStackPersistence.synchronize(other))
+        let retained = try XCTUnwrap(unrelated.nativeMaskAsset)
+        XCTAssertTrue(try edit.apply(.delete(index: 1)))
+        let loaded = try XCTUnwrap(try images().first?.variants.first { $0.variantUUID == "other" })
+        XCTAssertEqual(loaded.layers.last?.nativeMaskAsset, retained)
+    }
+
+    func testScopedLayerStackQueriesBindUUIDAndDoNotMaterializeOtherVariants() throws {
+        let reader = DataCoreManager.shared.reader()
+        let rows = try reader.fetchVariantLayerRows(variantUUID: variant.variantUUID)
+        XCTAssertFalse(rows.isEmpty)
+        XCTAssertEqual(try reader.fetchVariantRow(uuid: variant.variantUUID)["ZVARIANTUUID"] as? String, variant.variantUUID)
+        XCTAssertTrue(try reader.fetchVariantLayerRows(variantUUID: "missing' OR 1=1 --").isEmpty)
+        XCTAssertTrue(try reader.fetchVariantRow(uuid: "missing' OR 1=1 --").isEmpty)
+    }
+
+    func testNativePercentOpacityIncludingSubOnePercentRoundTripsAndAllowsVectorEdits() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        for opacity: Float in [0.005, 0.33333334, 0.0039215689] {
+            layer.opacity = opacity
+            XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+            XCTAssertEqual(try savedLayer().opacity, opacity)
+            let rowID = try XCTUnwrap(layer.databaseRowID)
+            let row = try XCTUnwrap(try DataCoreManager.shared.reader().fetchVariantLayerRows(variantUUID: variant.variantUUID)
+                .first { ($0["Z_PK"] as? Int).map(Int64.init) == rowID })
+            XCTAssertEqual(try XCTUnwrap((row["ZOPACITY"] as? NSNumber)?.doubleValue), Double(opacity) * 100, accuracy: 0.00000001)
+            let edit = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+            XCTAssertTrue(try edit.apply(.placement(index: 0, source: .init(x: 0.0625, y: 0.9375),
+                destination: .init(x: 0.8125, y: 0.1875), mode: .mode2)))
+            XCTAssertEqual(try savedLayer().opacity, opacity)
+        }
+    }
+
+    func testNativeVectorCaptureDoesNotTreatDifferentInvalidSiblingBindingsAsBothNil() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        let sibling = LayerBase(uuid: "opaque", name: "Opaque", context: nil)
+        sibling.maskUUID = "invalid-old-binding"
+        variant.layers.append(sibling)
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let rowID = try XCTUnwrap(sibling.databaseRowID)
+        try DataCoreManager.shared.execute(query: "UPDATE ZVARIANTLAYER SET ZMASKUUID='invalid-new-binding' WHERE Z_PK=\(rowID);")
+        XCTAssertThrowsError(try NativeCoverArrowTransaction(variant: variant, layer: layer))
+        let loaded = try XCTUnwrap(try images().first?.primaryVariant)
+        XCTAssertEqual(loaded.layers[2].maskUUID, "invalid-new-binding")
+    }
+
+    func testNativeVectorTransactionSQLFailureRestoresOriginalAssetAndNoUndoEntry() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset), bytes = try Data(contentsOf: maskURL)
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        let edit = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+        try DataCoreManager.shared.execute(query: "CREATE TRIGGER rejectNativeEdit BEFORE UPDATE ON ZVARIANTLAYER BEGIN SELECT RAISE(ABORT,'reject vector'); END;")
+        XCTAssertFalse(try edit.apply(.delete(index: 1)))
+        XCTAssertEqual(variant.layers.last?.nativeMaskAsset, original)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+    }
+
+    func testDetachedNativeVectorEditorDoesNotInventPrimitiveHistoryOnLastTypeZeroClear() throws {
+        let detached = VariantBase(variantUUID: "detached", image: nil, context: ObjectContext())
+        let native = LayerBase(uuid: "native", name: "Native", context: nil)
+        native.setNativeMaskAsset(try nativeArrowAsset(count: 3, zeroType: true), bindingIdentity: false)
+        detached.layers = [native]
+        let original = native.nativeMaskAsset
+        let edit = try NativeCoverArrowTransaction(variant: detached, layer: native)
+        XCTAssertThrowsError(try edit.apply(.clear))
+        XCTAssertEqual(native.nativeMaskAsset, original)
+        XCTAssertNil(native.maskUUID); XCTAssertNil(native.mask)
+        COUndoRedoManager.shared.clearHistory(for: detached)
+    }
+
     func testTypeZeroWithNativeVectorsCannotBecomeAnUnboundEmptyOrOrdinaryDrawingLayer() throws {
         layer.setNativeMaskAsset(try nativeArrowAsset(count: 3, zeroType: true))
         XCTAssertFalse(layer.hasUnboundEmptyMask)

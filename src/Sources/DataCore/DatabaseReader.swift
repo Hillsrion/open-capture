@@ -142,6 +142,22 @@ public class DatabaseReader {
         try fetchRows(query: "SELECT * FROM ZVARIANT ORDER BY ZIMAGE, ZINDEX, Z_PK;")
     }
 
+    public func fetchVariantRow(uuid: String) throws -> [String: Any] {
+        try fetchDictionary(query: "SELECT * FROM ZVARIANT WHERE ZVARIANTUUID = ? LIMIT 1;", textParameter: uuid)
+    }
+
+    /// Exact local/technical stack without materializing every layer of every
+    /// image merely to validate one native mask operation.
+    public func fetchVariantLayerRows(variantUUID: String) throws -> [[String: Any]] {
+        try fetchRows(query: """
+            SELECT L.* FROM ZVARIANTLAYER L JOIN ZVARIANT V ON
+              L.ZVARIANT = V.Z_PK OR L.Z_PK = V.ZDEFAULTLAYER OR
+              L.Z_PK = V.ZADJUSTMENTLAYER OR L.Z_PK = V.ZCOMBINEDSETTINGS
+            WHERE V.ZVARIANTUUID = ?
+            ORDER BY L.ZVARIANT, L.ZINDEX, L.Z_PK;
+            """, textParameter: variantUUID)
+    }
+
     public func containsVariant(uuid: String) throws -> Bool {
         !((try fetchDictionary(query: "SELECT Z_PK FROM ZVARIANT WHERE ZVARIANTUUID = ? LIMIT 1;",
                                textParameter: uuid)).isEmpty)
@@ -197,7 +213,7 @@ public class DatabaseReader {
         return try fetchRows(query: "SELECT * FROM \(table) ORDER BY Z_PK;")
     }
 
-    private func fetchRows(query: String) throws -> [[String: Any]] {
+    private func fetchRows(query: String, textParameter: String? = nil) throws -> [[String: Any]] {
         guard let db else {
             throw NSError(domain: "DataCore", code: 3, userInfo: [NSLocalizedDescriptionKey: "No database is open."])
         }
@@ -207,6 +223,10 @@ public class DatabaseReader {
                           userInfo: [NSLocalizedDescriptionKey: String(cString: sqlite3_errmsg(db))])
         }
         defer { sqlite3_finalize(statement) }
+        if let textParameter {
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            sqlite3_bind_text(statement, 1, (textParameter as NSString).utf8String, -1, transient)
+        }
 
         var rows: [[String: Any]] = []
         while true {

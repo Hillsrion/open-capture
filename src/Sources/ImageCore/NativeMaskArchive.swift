@@ -434,6 +434,73 @@ public struct NativeMaskArchive {
         try Self.coverMetadata(in: maskChunk(for: id))
     }
 
+    /// Copy-on-write replacement of raw persisted Vec records. This is not a
+    /// rendered repair or a normalized UI point API. Callers implement proven
+    /// native operation policies separately; runtime IDs never enter the writer.
+    public func settingCoverArrows(_ arrows: [NativeCoverArrow], for id: UUID) throws -> NativeMaskArchive {
+        guard let metadata = try coverMetadata(for: id), let count = UInt32(exactly: arrows.count) else {
+            throw RasterError.unsupportedRaster
+        }
+        if metadata.arrows == arrows { return self }
+        // Validate storage references without decompressing/re-encoding tiles
+        // merely to move metadata. Publication validates the resulting asset.
+        _ = try drawingWithoutCover(id).proceduralParameters(for: id, validatingTiles: false)
+        let infoIndex = try root.onlyChildIndex("MaskInfo")
+        var info = root.children[infoIndex]
+        guard let maskIndex = try info.children.firstIndex(where: { chunk in
+            guard chunk.isNamed("MaskIndex") else { return false }
+            return try Self.uint32(chunk.payload) == UInt32(metadata.maskIndex)
+        }) else { throw ArchiveError.maskNotFound(id) }
+        var mask = info.children[maskIndex]
+        let coverIndex = try mask.onlyChildIndex("Cover")
+        if metadata.type == 0, arrows.isEmpty {
+            // Native Save64 omits Cover only when BOTH type and vector count0.
+            mask.children.remove(at: coverIndex)
+        } else {
+            var cover = mask.children[coverIndex], header = try cover.onlyChild("Hdr")
+            header.payload.replaceSubrange(8..<12, with: Self.uint32Data(count))
+            cover.children = [header.rebuilt()] + arrows.map { Self.chunk("Vec", $0.data) }
+            mask.children[coverIndex] = cover.rebuilt()
+        }
+        info.children[maskIndex] = mask.rebuilt()
+        var copy = root
+        copy.children[infoIndex] = info.rebuilt()
+        return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
+    }
+
+    /// Independently measured Delete/Clear/SetPlacement metadata effects. Native
+    /// GetInfo IDs are not serialized: callers freeze vector order/ownership.
+    /// Populated analysis/zone data remains refused by the supported root reader.
+    public func editingCoverArrows(for id: UUID, _ edit: NativeCoverArrowEdit) throws -> NativeMaskArchive {
+        guard let metadata = try coverMetadata(for: id) else {
+            // Proven native Clear on an already-empty ordinary drawing does
+            // not create an explicit type0/count0 Cover header.
+            if case .clear = edit, try proceduralParameters(for: id) == nil { return self }
+            throw RasterError.unsupportedRaster
+        }
+        var arrows = metadata.arrows
+        switch edit {
+        case .delete(let index):
+            guard arrows.indices.contains(index) else { throw RasterError.malformedRaster }
+            arrows.remove(at: index)
+        case .clear:
+            arrows.removeAll()
+        case let .placement(index, source, destination, mode):
+            guard arrows.indices.contains(index) else { throw RasterError.malformedRaster }
+            arrows = arrows.enumerated().map { offset, arrow in
+                let selected = offset == index
+                let options = selected ? (arrow.options | 0x10) & ~UInt32(0x04)
+                    : (mode == .mode1 ? arrow.options | 0x04 : arrow.options & ~UInt32(0x04))
+                return NativeCoverArrow(rawType: arrow.rawType,
+                    sourceXBits: selected ? source.xBits : arrow.sourceXBits,
+                    sourceYBits: selected ? source.yBits : arrow.sourceYBits,
+                    destinationXBits: selected ? destination.xBits : arrow.destinationXBits,
+                    destinationYBits: selected ? destination.yBits : arrow.destinationYBits, options: options)
+            }
+        }
+        return try settingCoverArrows(arrows, for: id)
+    }
+
     private static func coverMetadata(in mask: Chunk) throws -> CoverMetadata? {
         let covers = mask.children.filter { $0.isNamed("Cover") }
         guard !covers.isEmpty else { return nil }

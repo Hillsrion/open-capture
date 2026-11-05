@@ -20,7 +20,8 @@ enum LayerMaskPersistence {
     static func prepare(variant: VariantBase, locals: [LayerBase], reader: DatabaseReader,
                         databaseURL: URL, documentType: Int?, canonicalizingDrawingLayers: Set<String> = [],
                         rasterizingDrawingLayers: Set<String> = [], cleaningAIMetadataLayers: Set<String> = [],
-                        nativePrimitiveReplacements: [String: NativeMaskArchive] = [:]) throws -> Plan {
+                        nativePrimitiveReplacements: [String: NativeMaskArchive] = [:],
+                        expectedStack: LayerStackPersistenceExpectation? = nil) throws -> Plan {
         guard !nativePrimitiveReplacements.isEmpty || locals.contains(where: {
             $0.mask != nil || $0.linearGradient != nil || $0.radialGradient != nil || $0.nativeMaskAsset != nil
         }) else {
@@ -29,6 +30,7 @@ enum LayerMaskPersistence {
         let location = try location(variant: variant, reader: reader, databaseURL: databaseURL, documentType: documentType)
         let file = try NativeMaskFileUpdate(location: location)
         var archive = try file.originalBytes.map(NativeMaskArchive.init(data:))
+        try expectedStack?.validateNativeRoots(in: archive)
         var bindings: [Binding] = []
         var changed = false
         for layer in locals {
@@ -284,6 +286,42 @@ enum LayerMaskPersistence {
               local["ZMASKUUID"] == nil || local["ZMASKUUID"] is NSNull else {
             throw failure("The empty layer acquired a different native binding; reload it before editing.")
         }
+    }
+
+    /// Native arrow commands must not overwrite an externally rebound SQL row
+    /// or a changed same-UUID root using a stale in-memory descriptor.
+    static func validateOwnedAssetBinding(_ asset: NativeMaskAsset, layer: LayerBase, variant: VariantBase) throws {
+        guard variant.hasLoadedPersistedLayers else { return }
+        guard let rowID = layer.databaseRowID,
+              layer.maskUUID.flatMap(UUID.init(uuidString:)) == asset.id,
+              let databaseURL = DataCoreManager.shared.documentURL else {
+            throw failure("Publish this native layer before editing its repair vectors.")
+        }
+        let reader = DataCoreManager.shared.reader()
+        guard let row = try reader.fetchVariantRows().first(where: { $0["ZVARIANTUUID"] as? String == variant.variantUUID }),
+              let variantID = row["Z_PK"] as? Int,
+              let imageID = row["ZIMAGE"] as? Int, imageID > 0, UInt64(imageID) == variant.image_rowid,
+              let local = try reader.fetchVariantLayerRows().first(where: { ($0["Z_PK"] as? Int).map(Int64.init) == rowID }),
+              local["ZVARIANT"] as? Int == variantID,
+              (local["ZMASKUUID"] as? String).flatMap(UUID.init(uuidString:)) == asset.id,
+              !["ZDEFAULTLAYER", "ZADJUSTMENTLAYER", "ZCOMBINEDSETTINGS"].contains(where: {
+                  (row[$0] as? Int).map(Int64.init) == rowID
+              }) else { throw failure("The native repair layer binding changed; reload it before editing.") }
+        let location = try location(variant: variant, reader: reader, databaseURL: databaseURL,
+                                    documentType: DataCoreManager.shared.documentType.map(Int.init))
+        let current = try NativeMaskArchive(data: PersistedMaskLoader.read(location.fileURL))
+        guard try current.isolatingMask(asset.id).serialized() == asset.data else {
+            throw failure("The native repair source changed on disk; reload it before editing.")
+        }
+    }
+
+    static func committedArchive(for variant: VariantBase) throws -> NativeMaskArchive {
+        guard let databaseURL = DataCoreManager.shared.documentURL else {
+            throw failure("The native mask document is no longer open.")
+        }
+        let location = try location(variant: variant, reader: DataCoreManager.shared.reader(), databaseURL: databaseURL,
+                                    documentType: DataCoreManager.shared.documentType.map(Int.init))
+        return try NativeMaskArchive(data: PersistedMaskLoader.read(location.fileURL))
     }
 
     private static func location(variant: VariantBase, reader: DatabaseReader, databaseURL: URL, documentType: Int?) throws

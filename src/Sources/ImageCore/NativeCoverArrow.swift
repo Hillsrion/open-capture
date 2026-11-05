@@ -4,6 +4,12 @@ import Foundation
 /// Heal/Clone enum, and coordinates are native parameters, not viewer geometry.
 /// Runtime GetInfo IDs are regenerated on load and are deliberately absent.
 public struct NativeCoverArrow: Equatable {
+    public struct Point: Equatable {
+        public let xBits: UInt32
+        public let yBits: UInt32
+        public init(xBits: UInt32, yBits: UInt32) { self.xBits = xBits; self.yBits = yBits }
+        public init(x: Float, y: Float) { xBits = x.bitPattern; yBits = y.bitPattern }
+    }
     public let data: Data
 
     public init(data: Data) throws {
@@ -35,4 +41,21 @@ public struct NativeCoverArrow: Equatable {
     private func word(_ offset: Int) -> UInt32 {
         (0..<4).reduce(0) { $0 | UInt32(data[offset + $1]) << ($1 * 8) }
     }
+}
+
+/// Numeric native placement modes. Do not invent UI meaning for these values:
+/// mode1 sets other records' bit2; mode0/2 clear it. All modes mark the selected
+/// record's bit4 and clear its bit2. Cover/Data analysis is a separate contract.
+public enum NativeCoverArrowPlacementMode: UInt32 {
+    case mode0 = 0
+    case mode1 = 1
+    case mode2 = 2
+}
+
+public enum NativeCoverArrowEdit {
+    /// Selection is an ordinal in the FROZEN persisted vector order, not an ID.
+    case delete(index: Int)
+    case clear
+    case placement(index: Int, source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point,
+                   mode: NativeCoverArrowPlacementMode)
 }

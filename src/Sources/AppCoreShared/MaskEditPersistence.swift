@@ -9,7 +9,8 @@ public enum MaskEditPersistence {
     public static func commit(_ variant: VariantBase, restoring previous: COVariantHistorySnapshot,
                               expectedDatabaseGeneration: UUID? = nil, canonicalizingDrawingLayers: Set<String> = [],
                               rasterizingDrawingLayers: Set<String> = [], cleaningAIMetadataLayers: Set<String> = [],
-                              nativePrimitiveReplacements: [String: NativeMaskArchive] = [:]) -> Bool {
+                              nativePrimitiveReplacements: [String: NativeMaskArchive] = [:],
+                              expectedStack: LayerStackPersistenceExpectation? = nil) -> Bool {
         do {
             if variant.hasLoadedPersistedLayers, let expectedDatabaseGeneration,
                expectedDatabaseGeneration != DataCoreManager.shared.databaseGeneration {
@@ -18,7 +19,8 @@ public enum MaskEditPersistence {
             let saved = try LayerStackPersistence.synchronize(variant, canonicalizingDrawingLayers: canonicalizingDrawingLayers,
                                                               rasterizingDrawingLayers: rasterizingDrawingLayers,
                                                               cleaningAIMetadataLayers: cleaningAIMetadataLayers,
-                                                              nativePrimitiveReplacements: nativePrimitiveReplacements)
+                                                              nativePrimitiveReplacements: nativePrimitiveReplacements,
+                                                              expectedStack: expectedStack)
             guard saved || !variant.hasLoadedPersistedLayers else {
                 throw failure("The edited variant is no longer in the active document.")
             }

@@ -8,7 +8,8 @@ public enum LayerStackPersistence {
     @discardableResult
     public static func synchronize(_ variant: VariantBase, canonicalizingDrawingLayers: Set<String> = [],
                                    rasterizingDrawingLayers: Set<String> = [], cleaningAIMetadataLayers: Set<String> = [],
-                                   nativePrimitiveReplacements: [String: NativeMaskArchive] = [:]) throws -> Bool {
+                                   nativePrimitiveReplacements: [String: NativeMaskArchive] = [:],
+                                   expectedStack: LayerStackPersistenceExpectation? = nil) throws -> Bool {
         guard variant.hasLoadedPersistedLayers,
               DataCoreManager.shared.db != nil,
               try DataCoreManager.shared.reader().containsVariant(uuid: variant.variantUUID) else {
@@ -32,6 +33,7 @@ public enum LayerStackPersistence {
         let rowIDs: [Int64]
         do {
             rowIDs = try writer.performTransaction {
+                try expectedStack?.validateSQL(reader: DataCoreManager.shared.reader())
                 if hasMasks {
                     guard let databaseURL = DataCoreManager.shared.documentURL else {
                         throw NSError(domain: "NativeMaskPersistence", code: 1,
@@ -43,7 +45,8 @@ public enum LayerStackPersistence {
                                                            canonicalizingDrawingLayers: canonicalizingDrawingLayers,
                                                            rasterizingDrawingLayers: rasterizingDrawingLayers,
                                                            cleaningAIMetadataLayers: cleaningAIMetadataLayers,
-                                                           nativePrimitiveReplacements: nativePrimitiveReplacements)
+                                                           nativePrimitiveReplacements: nativePrimitiveReplacements,
+                                                           expectedStack: expectedStack)
                     try plan?.file?.publish()
                 }
                 let bindings = Dictionary(uniqueKeysWithValues: (plan?.bindings ?? []).map { ($0.layer.id, $0.id) })

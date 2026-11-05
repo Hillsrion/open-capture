@@ -102,6 +102,193 @@ final class NativeCoverArrowTests: XCTestCase {
         XCTAssertEqual(asset.coverMetadata?.arrows.count, 257)
         XCTAssertEqual(try asset.archive.isolatingMask(id).serialized(), asset.data)
     }
+
+    func testOriginalReadsNativeVectorsAfterIsolationImportsClonesAndRetainedRootRemap() throws {
+        for (data, type, arrowType, count, width, height, pixel) in NativeCoverArrowFixture.cases {
+            let source = try NativeMaskArchive(data: data)
+            let records = expectedRecords(type: arrowType, count: count)
+            try verifyNative(source, width: width, height: height, expected: [(id, type, String(pixel), records)])
+            let cloned = try source.cloningMaskIDs()
+            try verifyNative(cloned.archive, width: width, height: height,
+                expected: [(try XCTUnwrap(cloned.idMap[id]), type, String(pixel), records)])
+        }
+        let source = try NativeMaskArchive(data: NativeCoverArrowFixture.zero)
+        let target = try NativeMaskArchive(data: NativeCoverArrowFixture.one)
+        let imported = try target.importingMask(from: source, id: id)
+        let incoming = try XCTUnwrap(imported.idMap[id])
+        let zeroRecords = expectedRecords(type: 1, count: 3), oneRecord = expectedRecords(type: 0, count: 1)
+        try verifyNative(imported.archive, expected: [(id, 1, "0", oneRecord), (incoming, 0, "0", zeroRecords)])
+        try verifyNative(imported.archive.isolatingMask(incoming), expected: [(incoming, 0, "0", zeroRecords)])
+        let clones = try imported.archive.cloningMasks([incoming, id, incoming], preservingMaskIDs: [incoming])
+        try verifyNative(clones.archive, expected: [
+            (try XCTUnwrap(clones.idMaps[0][incoming]), 0, "0", zeroRecords),
+            (try XCTUnwrap(clones.idMaps[1][id]), 1, "0", oneRecord),
+            (try XCTUnwrap(clones.idMaps[2][incoming]), 0, "0", zeroRecords), (incoming, 0, "0", zeroRecords)
+        ])
+    }
+
+    func testOriginalReadsMixedVectorTypesSignedZeroAndThirtyTwoOrderedRecords() throws {
+        var tree = try Tree(NativeCoverArrowFixture.one)
+        var records = (0..<32).map { expectedRecords(type: UInt32($0 % 3), count: 3)[$0 % 3] }
+        records[0] = NativeCoverArrow(rawType: 0, sourceXBits: 0x80000000, sourceYBits: 0,
+            destinationXBits: Float(0.75).bitPattern, destinationYBits: Float(0.875).bitPattern)
+        var cover = tree["MaskInfo"]["MaskIndex"]["Cover"]
+        cover.children = [cover.children[0]] + records.map { Tree(name: "Vec", payload: $0.data) }
+        cover["Hdr"].payload.replaceSubrange(8..<12, with: [32, 0, 0, 0])
+        tree["MaskInfo"]["MaskIndex"]["Cover"] = cover
+        let source = try tree.archive()
+        XCTAssertEqual(try source.coverMetadata(for: id)?.arrows, records)
+        try verifyNative(source.isolatingMask(id), expected: [(id, 1, "0", records)])
+    }
+
+    func testOriginalReadsPartialNativeDrawingBlocksAndArrowVectorsAfterImport() throws {
+        var tree = try Tree(NativeMaskPatternFixture.edgeData)
+        let cover = try Tree(NativeCoverArrowFixture.filled)["MaskInfo"]["MaskIndex"]["Cover"]
+        tree["MaskInfo"]["MaskIndex"].children.append(cover)
+        let source = try tree.archive(), sourceID = try XCTUnwrap(source.masks.first?.id)
+        let records = expectedRecords(type: 2, count: 3)
+        try verifyNative(source.isolatingMask(sourceID), width: 65, height: 70,
+            expected: [(sourceID, 102, "pattern", records)])
+        let target = try NativeMaskArchive(data: NativeCoverArrowFixture.filled)
+        let imported = try target.importingMask(from: source, id: sourceID)
+        try verifyNative(imported.archive, width: 65, height: 70, expected: [
+            (id, 102, "255", records), (try XCTUnwrap(imported.idMap[sourceID]), 102, "pattern", records)
+        ])
+    }
+
+    func testOriginalDeleteClearAndPlacementMatchSwiftMetadataAndRawStorage() throws {
+        for (data, _, _, count, width, height, _) in NativeCoverArrowFixture.cases {
+            let source = try NativeMaskArchive(data: data)
+            try compareMutation(source, rootID: id, index: 0, operation: "clear", edit: .clear, width: width, height: height)
+            for index in 0..<count {
+                try compareMutation(source, rootID: id, index: index, operation: "delete", edit: .delete(index: index), width: width, height: height)
+                for mode in [NativeCoverArrowPlacementMode.mode0, .mode1, .mode2] {
+                    try compareMutation(source, rootID: id, index: index, operation: "place\(mode.rawValue)",
+                        edit: placement(index: index, mode: mode), width: width, height: height)
+                }
+            }
+        }
+    }
+
+    func testOriginalChainedPlacementPreservesOtherOptionBitsAndSurvivorOrder() throws {
+        var source = try NativeMaskArchive(data: NativeCoverArrowFixture.three)
+        for (index, operation, edit) in [
+            (0, "place1", placement(index: 0, mode: .mode1)),
+            (2, "place2", placement(index: 2, mode: .mode2)),
+            (1, "delete", NativeCoverArrowEdit.delete(index: 1)),
+            (0, "place0", placement(index: 0, mode: .mode0)),
+            (0, "clear", NativeCoverArrowEdit.clear)
+        ] {
+            try compareMutation(source, rootID: id, index: index, operation: operation, edit: edit)
+            source = try source.editingCoverArrows(for: id, edit)
+        }
+        XCTAssertEqual(try source.coverMetadata(for: id)?.arrows, [])
+        let zero = try NativeMaskArchive(data: NativeCoverArrowFixture.zero).editingCoverArrows(for: id, .clear)
+        XCTAssertNil(try zero.coverMetadata(for: id))
+        try compareMutation(zero, rootID: id, index: 0, operation: "clear", edit: .clear)
+    }
+
+    func testOriginalMutatesSelectedRootOnlyAfterMultiRootImportAndNormalizesOutputIndex() throws {
+        let target = try NativeMaskArchive(data: NativeCoverArrowFixture.one)
+        let source = try NativeMaskArchive(data: NativeCoverArrowFixture.zero)
+        let imported = try target.importingMask(from: source, id: id)
+        let selected = try XCTUnwrap(imported.idMap[id])
+        try compareMutation(imported.archive, rootID: selected, index: 1, operation: "delete", edit: .delete(index: 1))
+        try compareMutation(imported.archive, rootID: selected, index: 0, operation: "clear", edit: .clear)
+        XCTAssertEqual(try imported.archive.coverMetadata(for: id)?.arrows.count, 1)
+    }
+
+    func testInvalidVectorOrdinalsAndMalformedSourceNeverBecomeAnUnchangedSuccessfulEdit() throws {
+        let source = try NativeMaskArchive(data: NativeCoverArrowFixture.three)
+        for index in [-1, 3, Int.max] {
+            XCTAssertThrowsError(try source.editingCoverArrows(for: id, .delete(index: index)))
+            XCTAssertThrowsError(try source.editingCoverArrows(for: id, placement(index: index, mode: .mode1)))
+        }
+        XCTAssertEqual(try source.settingCoverArrows(XCTUnwrap(source.coverMetadata(for: id)).arrows, for: id).serialized(), source.serialized())
+        var tree = try Tree(NativeCoverArrowFixture.three)
+        tree["MaskInfo"]["MaskIndex"]["Cover"].children[1].children.append(Tree(name: "Data", payload: Data([1])))
+        let unsupported = try tree.archive()
+        XCTAssertThrowsError(try unsupported.editingCoverArrows(for: id, .clear))
+    }
+
+    private func placement(index: Int, mode: NativeCoverArrowPlacementMode) -> NativeCoverArrowEdit {
+        .placement(index: index, source: .init(x: 0.0625, y: 0.9375),
+                   destination: .init(x: 0.8125, y: 0.1875), mode: mode)
+    }
+
+    private func compareMutation(_ source: NativeMaskArchive, rootID: UUID, index: Int, operation: String,
+                                 edit: NativeCoverArrowEdit, width: Int = 3, height: Int = 2) throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let executable = env["CAPTURE_NATIVE_MASK_COVER_ARROWS_REFERENCE"],
+              let framework = env["CAPTURE_NATIVE_IMAGECORE"] else {
+            throw XCTSkip("Configure the original Cover arrow mutation oracle")
+        }
+        let directory = URL(fileURLWithPath: "/private/tmp").appendingPathComponent("NativeVectorEdit-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let input = directory.appendingPathComponent("trusted-source.comask"), output = directory.appendingPathComponent("native-result.comask")
+        let before = source.serialized()
+        try before.write(to: input)
+        let ordinal = try XCTUnwrap(source.masks.firstIndex { $0.id == rootID })
+        var args = [framework, "mutate-pack", input.path, output.path, String(width), String(height), String(ordinal), String(index), operation]
+        for mask in source.masks {
+            let metadata = try source.coverMetadata(for: mask.id)
+            let raster = metadata == nil ? try source.raster(for: mask.id) : try source.coveredDrawingRaster(for: mask.id)
+            let pixel = raster.pixels.allSatisfy({ $0 == raster.pixels.first }) ? String(raster.pixels[0]) : "pattern"
+            let vectors = (metadata?.arrows ?? []).map { $0.data.map { String(format: "%02x", $0) }.joined() }.joined(separator: ",")
+            args += [mask.id.uuidString, String(metadata?.type ?? 0), pixel, vectors.isEmpty ? "-" : vectors]
+        }
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable); process.arguments = args
+        process.standardOutput = pipe; process.standardError = pipe
+        try process.run()
+        let log = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, String(decoding: log, as: UTF8.self))
+        guard process.terminationStatus == 0 else { return }
+        let native = try NativeMaskArchive(data: Data(contentsOf: output)).isolatingMask(rootID)
+        let swift = try source.editingCoverArrows(for: rootID, edit).isolatingMask(rootID)
+        XCTAssertEqual(swift.serialized(), native.serialized(), "\(operation), index\(index)")
+        XCTAssertEqual(try Data(contentsOf: input), before)
+        XCTAssertEqual(source.serialized(), before)
+    }
+
+    private func expectedRecords(type: UInt32, count: Int) -> [NativeCoverArrow] {
+        let points: [[UInt32]] = [
+            [0x3e000000, 0x3e800000, 0x3f400000, 0x3f600000],
+            [0x3e400000, 0x3ea00000, 0x3f300000, 0x3f500000],
+            [0x3ec00000, 0x3ee00000, 0x3f100000, 0x3f200000]
+        ]
+        return points.prefix(count).map {
+            NativeCoverArrow(rawType: type, sourceXBits: $0[0], sourceYBits: $0[1],
+                destinationXBits: $0[2], destinationYBits: $0[3])
+        }
+    }
+
+    private func verifyNative(_ archive: NativeMaskArchive, width: Int = 3, height: Int = 2,
+                              expected: [(UUID, UInt32, String, [NativeCoverArrow])]) throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let executable = env["CAPTURE_NATIVE_MASK_COVER_ARROWS_REFERENCE"],
+              let framework = env["CAPTURE_NATIVE_IMAGECORE"] else {
+            throw XCTSkip("Configure the isolated native Cover arrow oracle for independent readback")
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("NativeVectors-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("trusted-generated.comask")
+        try archive.serialized().write(to: file)
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = [framework, "check-pack", file.path, String(width), String(height)] + expected.flatMap {
+            let vectors = $0.3.map { $0.data.map { String(format: "%02x", $0) }.joined() }.joined(separator: ",")
+            return [$0.0.uuidString, String($0.1), $0.2, vectors.isEmpty ? "-" : vectors]
+        }
+        process.standardOutput = pipe; process.standardError = pipe
+        try process.run()
+        let output = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, String(decoding: output, as: UTF8.self))
+    }
 }
 
 enum NativeCoverArrowFixture {
