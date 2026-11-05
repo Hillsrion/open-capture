@@ -161,8 +161,9 @@ truncated-prefix records, untouched bytes beyond capacity, guard preservation,
 and native type-only clearing of unused capacity. Capacity0 uses a nonnull
 guarded pointer. No unbounded allocation is derived from a native count.
 
-Only the in-memory bytes just returned by a successful Save64 are ever passed
-to Load64. There is no input-file/readback mode. No hostile, malformed,
+In the original generate/transition-zero modes, only the in-memory bytes just
+returned by a successful Save64 are passed to Load64. The new trusted readback
+mode below is an explicit exception. No hostile, malformed,
 transformed, user-document or unknown-origin archive is loaded. Save size is
 capped at64MiB; geometry is1..1024 per axis. Constant grids establish raw mask
 preservation, not populated partial tiles or repair/cache/viewer/GPU parity.
@@ -245,23 +246,244 @@ fabricated global state: native runs used approved escalation, not GUI startup.
 Parent verification rebuilt/analyzed the final source independently and ran all
 three documented fixture cases under
 `/private/tmp/capture-cover-arrows-parent.Oc35Ym/`; all hashes match the table,
-including Cover2-to0 with three retained arrows. The parent's Swift ownership
-implementation still handles zero-arrow roots only. See `COVER_ASSET_NOTES.md`;
-this new evidence does not silently enable Vec rendering or legacy UI arrows.
+including Cover2-to0 with three retained arrows. The parent's original Swift
+ownership implementation handled zero-arrow roots only. Parent subsequently
+reports ordered raw Vec ownership in commit `e6d79976`; Swift work/tests remain
+outside this sidecar's write/build scope. See `COVER_ASSET_NOTES.md`; metadata
+ownership does not enable Vec rendering or legacy UI arrows.
 
 - Swift can model the proven raw numeric fields and ordered24-byte Vec records
   independently of runtime ID. It must retain explicit Cover when arrows exist,
   including type0, and validate original owning indices before any remapping.
-  This oracle establishes single-root index0; previous Cover notes separately
-  establish bounded root index behavior, not new many-root arrow evidence.
+  Original generation establishes single-root index0; the readback and mutation
+  extension below additionally verifies multiple arrow-bearing roots.
 - No arrow enum names/roles are reconstructed here. CoverType and arrow type
   are different fields; reconstruction `RepairArrow.ArrowType` values must NOT
   be reused as native semantic evidence. Parent bridge/role research is separate.
-- The extra/options word is observed zero only; no nonzero option contract or
-  setter ABI is claimed. IDs are ephemeral, not Vec fields or stable identities.
-- TODO delete/reorder/placement/type mutations: omitted because a separate
-  exported ABI and its ownership/identity semantics were not fully established
-  for this bounded task. No private vector edits or internal C++ calls substitute.
-- No actual repair/render parity, analysis Data, mixed raster tiles, arbitrary
-  enum values, larger arrow vectors, multiple arrow-bearing roots, hostile load
-  safety, GUI, preferences, private documents or network were exercised.
+- Original insertion observed options0; the placement evidence below establishes
+  raw bit0x10/0x04 writes without assigning semantic names. IDs are ephemeral,
+  not Vec fields or stable serialized identities.
+- Delete/Clear/SetPlacement now have separate exported ABI proof below. Reorder
+  and type mutation are still not implemented by this sidecar. No private vector
+  edits or internal C++ calls substitute for exported ABI evidence.
+- No actual repair/render parity, populated analysis Data, arbitrary enum
+  semantics, hostile load safety, GUI, preferences, private documents or explicit
+  network operations were exercised. Raw partial Map/Blk and bounded many-root
+  arrow evidence are now covered below.
+
+## Trusted Synthetic Readback CLI
+
+Stable command (the four root arguments repeat in exact expected root order):
+
+```sh
+tool=/private/tmp/capture-native-mask-cover-arrows-readback
+"$tool" "$imagecore" check-pack PACK WIDTH HEIGHT \
+  UUID coverType pixel VecHexCSV [UUID coverType pixel VecHexCSV ...]
+```
+
+`WIDTH`/`HEIGHT` are unsigned decimal 1..1024. Supply 1..32 root groups.
+`UUID` is an exact 36-byte hex/hyphen string, compared case-sensitively with
+native data-block0 (no normalization). `coverType` is unsigned decimal
+0/1/2/101/102; these are the already-established numeric candidates, not semantic
+enum names. `pixel` is unsigned decimal 0..255, or literal `pattern` ONLY at65x70:
+`UInt8(truncatingIfNeeded: x*17 + y*29 + (x/16)*23 + (y/16)*37)`.
+
+`VecHexCSV` is `-` for zero arrows, otherwise 1..32 comma-separated records,
+each EXACTLY48 hex digits representing the24 serialized bytes in order:
+type UInt32 LE, first.x bits UInt32 LE, first.y bits UInt32 LE, second.x bits
+UInt32 LE, second.y bits UInt32 LE, options UInt32 LE. Upper/lower hex is
+accepted; whitespace, empty records, trailing commas and more than32 records
+are rejected. No runtimeID belongs in this argument. Numeric arrow types,
+options and ALL Float bit patterns are compared as raw bits without enum or
+finite-value restrictions; comparison itself performs no float arithmetic.
+
+This mode loads ONLY caller-known valid synthetic Swift/native-generated packs.
+The caller must establish provenance, framing/indices/geometry validity and
+bounded root/arrow counts BEFORE invocation. File guards require a nonempty
+regular file <=64MiB, reject a symlink final component with O_NOFOLLOW, and use
+O_NONBLOCK so FIFOs cannot hang. They reject short reads/growth but do not
+protect against concurrent same-length content changes. Parent-directory
+symlinks are not prohibited for INPUT. No hostile/malformed/unknown-origin
+nativeLoad experiment is permitted: these guards and CLI limits are NOT a
+nativeLoad validation/security claim. The library UUID/export gate is unchanged.
+
+Readback enumerates the full bounded list before comparing expectations,
+requires exact root count/order/UUID/CoverType/arrow count, and samples EVERY
+coordinate. Dimensions are caller expectations, not independently queried from
+native geometry. Each root exercises exported GetInfo capacities0..33 with
+fixed33-record buffers and16-byte pre/post guards, exact Vec-bit comparisons,
+positive distinct per-root runtime IDs, untouched out-of-capacity records and
+type-only clearing of spare entries. Runtime IDs need not be distinct ACROSS
+roots, and are not compared with IDs from before serialization. All known
+root links are detached before unique owned handles are freed. No output file
+is written by check-pack. Only exit0 plus final `verified ... cleanup=ok`
+indicates complete success; CLI/library gate failures exit2 and other failures
+exit1. Wrong expectations are safe negative checks on VALID synthetic packs;
+they are not malformed archive tests.
+
+Build and static analysis (standalone C only):
+
+```sh
+clang -std=c11 -Wall -Wextra -Werror "$source" \
+  -Wl,-rpath,"$frameworks" -o /private/tmp/capture-native-mask-cover-arrows-readback
+clang --analyze -std=c11 -Wall -Wextra -Werror "$source" \
+  -o /private/tmp/cover-arrows-readback-analysis.plist
+```
+
+## Exported Mutation ABI Proof
+
+The following ORIGINAL arm64 unslid addresses were inspected before invocation,
+in `RawDumps/Source/Frameworks/ImageCore/ImageCore_Disassembly.S`. The UUID and
+same-image export gate also cover these new exports. These are public exported
+functions and the public Point POD, not private C++ object fabrication.
+
+```c
+int IC_MaskCoverArrowsDelete(uint32_t input, uint32_t *output, int32_t runtimeID);
+int IC_MaskCoverArrowsClear(uint32_t input, uint32_t *output);
+int IC_MaskCoverArrowsSetPlacement(uint32_t input, uint32_t *output,
+    int32_t runtimeID, Point first, Point second, uint32_t numericMode);
+```
+
+- Delete export `0x11da560`: `0x11da578..0x11da580` retains x2/x1/x0 as
+  runtimeID/output/input. It calls copyDrawBufToItem at`0x11da5d4`, publishes
+  the new handle through output at`0x11da624`, and passes the retained ID to
+  CDrawBuf::CoverArrowsDelete at`0x11da70c..0x11da714`. Return status is w0.
+- Clear export `0x11da2f0`: x1/x0 are output/input at`0x11da308..0x11da30c`.
+  It calls copyDrawBufToItem at`0x11da360`, writes the output at`0x11da3b0`,
+  then calls CoverSetArrows(receiver, 0, NULL) at`0x11da494..0x11da4a0`.
+  On success it additionally clears/releases the zone-map pointer at
+  `0x11da4e0..0x11da50c`. No ID or geometry argument is accepted.
+- Placement export `0x11da9e8`: `0x11daa0c..0x11daa28` retains x3 as mode,
+  s0..s3 as first.x/first.y/second.x/second.y, x2 as ID, x1 as output and x0 as
+  input. It creates a copied item at`0x11daa7c`, publishes its handle
+  at`0x11daacc`, and forwards ID/points/mode into CDrawBuf at
+  `0x11dabc0..0x11dabdc`. The exact point-pair HFA ABI matches Insert.
+
+All three are copy-returning operations. A nonzero returned handle may already
+exist before a later native error; cleanup retains unique owned outputs even
+on failure. Native operations receive a positive real runtimeID obtained via
+GetInfo at the requested ordinal, NEVER the ordinal itself or a persisted ID.
+
+### Exact Raw Effects
+
+Delete implementation `0x1260104`: matching searches record+8 runtimeID at
+`0x1260160..0x12601e0`. In the no-zone-map synthetic case, it memmoves remaining
+28-byte PODs down one slot and shortens the vector at`0x12601ec..0x1260214`.
+Survivor order, numeric types, point bits, options and runtime IDs are preserved.
+The populated-zone-map branch at`0x1260174..0x12601b0` calls RemoveZone; it is
+NOT exercised and establishes no rendered/raw-pixel claim for real repair data.
+
+Clear's CoverSetArrows implementation `0x125ea74` handles count0 at`0x125eb98`;
+`0x125ec24..0x125ec28` sets vector end to begin. Nonempty-to-empty changes
+invalidate cover-analysis data at`0x125eba4..0x125ebc4`. Already-empty clear
+short-circuits this invalidation path, but the export still clears its zone map.
+
+Placement implementation `0x12604ec` searches runtimeID at
+`0x1260534..0x12605a0`. It stores both point pairs UNCHANGED at
+`0x126054c..0x1260550`, then ORs selected options with0x10 at
+`0x1260554..0x126055c`. There is no point normalization or source/destination
+swap. `0x1260560` compares numeric mode with1:
+
+| Mode | Selected Record Options | Every Other Record Options |
+| --- | --- | --- |
+| 0 | `(old | 0x10) & ~0x04` | `old & ~0x04` |
+| 1 | `(old | 0x10) & ~0x04` | `old | 0x04` |
+| 2 | `(old | 0x10) & ~0x04` | `old & ~0x04` |
+
+Mode1's scalar bit insertion is at`0x1260694..0x12606b0`; its >=4-record
+unrolled path is at`0x1260608..0x1260674`. Non1 clears bit2 at
+`0x1260744..0x1260754` and in the corresponding unrolled loop. Thus0 and2
+have equal observed raw effects; no UI meaning or semantic enum labels are
+deduced. ONLY bounded numeric0/1/2 are exposed. All other option bits and
+all other records' point/type/ID fields remain unchanged.
+
+Delete `0x1260258..0x1260278` and placement `0x1260758..0x1260778` advance the
+cache revision and clear/release the shared cover-analysis data pointer. The
+associated native log string is "CDrawBuf::MaskChanged: dropped cover data".
+This is STATIC cacheData invalidation evidence, not a populated Data runtime
+test. All fixtures deliberately lack Cover/Data and analysis setters are not
+called. Source/destination application semantics and actual repair pixels
+remain outside this proof. No detached primitive ownership is invented here.
+
+### Mutation CLI
+
+```sh
+"$tool" "$imagecore" mutate-pack PACK /private/tmp/OUT WIDTH HEIGHT \
+  ROOT ARROW OP \
+  UUID coverType pixel VecHexCSV [UUID coverType pixel VecHexCSV ...]
+```
+
+OP is exactly one of `delete`, `clear`, `place0`, `place1`, `place2`. The repeated
+groups describe the complete INPUT pack exactly as check-pack does. ROOT and
+ARROW are zero-based ordinals. Clear requires ARROW0, including empty roots;
+other operations require an existing arrow. Placement uses deliberately
+asymmetric fixed points `(0.0625,0.9375)` then `(0.8125,0.1875)`; arbitrary
+coordinate parsing and coordinate-space interpretation are intentionally absent.
+Caller provenance requirements are identical to check-pack and additionally
+require synthetic roots with no populated Cover/Data/zone analysis.
+
+Output is ONLY the selected root's new owned native copy, NOT a replacement
+for the entire input pack. Native Save64 remaps its owning Hdr index to0. The
+original source pack is native-saved before/after and required byte-identical;
+selected source and destination are separately checked by getters/every-pixel
+sampling. Survivor/source runtime IDs must remain equal within that live
+process, but freshly reloaded IDs are checked only for positivity/distinctness.
+The destination's own native save is structurally inspected for exact Hdr/Vec
+order/bytes (including option bits), reloaded and required save/load/save
+byte-identical. When CoverType0 loses its final arrow, native save omits Cover;
+nonzero CoverType with zero arrows retains an explicit Hdr/count0.
+
+Only exclusive fresh files under literal `/private/tmp/` with nonsymlink
+parents may be created. The empty exclusive file is reserved before mutation;
+bytes are written only after comparisons. Cleanup failures force nonzero
+status; as with generate, publication is non-atomic and
+assumes no concurrent replacement of the fresh output basename. The final
+`verified mode=mutate-pack ... cleanup=ok` reports complete source-pack readback
+and successful mutation output cleanup. Root lines describe the INPUT pack.
+
+## Extension Verification
+
+Artifacts are under `/private/tmp/capture-cover-arrows-readback-work/`.
+The stable binary remains `/private/tmp/capture-native-mask-cover-arrows-readback`.
+Standalone clang17 compilation and static analysis use
+`-std=c11 -Wall -Wextra -Werror`; the analysis plist has zero diagnostics.
+
+Readback `checks.json` records268 passing process checks: all183 original
+arrow fixtures; every native root count1..32; five known valid synthetic
+Cover wrappers of the genuine65x70 partial-tile pattern; a new32-root pack
+created ONLY through proven native exports; expectation and CLI/file-guard
+negatives. No intentionally malformed archive reaches nativeLoad. The native
+fixture has arrow counts0..30 and32, mixed numeric types0/1/2 and float storage
+including signed zero, both infinities, quiet/signaling NaN payloads and
+subnormals. GetInfo preserves their exact serialized bits. Deleting from its
+32-arrow root additionally verifies31 arrows. Parent independently reports
+13 Swift/native oracle cases including raw mixed words and partial Map/Blk.
+
+`mutations-verified/mutation-checks.json` records1262 passing process checks
+for631 mutation outputs plus separate readback. The matrix covers all five
+operations, CoverTypes0/1/2/101/102, counts1/3, numeric arrow types0/1/2,
+both3x2/65x70 grids and both empty/filled native raw masks. Additional cases
+select roots0/1/3/15/31 from the32-root special-float pack, including full32
+arrows and scalar/unrolled option-bit paths; clear already-empty roots,
+including genuine65x70 pattern Map/Blk; and chain placement1 -> placement2 ->
+delete-middle -> placement0 -> clear on native-produced nonzero option words.
+Each source archive remains byte-identical. An independent structural
+inspector compares exact raw Map subtrees and all non-Cover/non-UserInfo root
+metadata before/after every output; all are unchanged. This is raw mask and
+metadata preservation, NOT original repair pixel parity or appRender support.
+
+The initial mutation harness completed627 valid outputs before rejecting its
+own erroneous inherited constant-pixel expectation in a chained case; the
+corrected complete rerun above passed. This was an expectation failure on a
+valid native save, not a native loader or implementation failure.
+
+Final source-path build at the stable binary path replays all268 readback
+checks successfully (`final-readback/checks.json`). An additional33 final
+regression checks pass (`final-smokes/checks.json`), covering all original
+documented generator hashes, all mutation operation tokens, strict selector/
+mode/output-path negatives, exclusive-file and output-symlink refusal, and
+direct native readback of mutation outputs. The final static-analysis plist
+`/private/tmp/cover-arrows-readback-analysis.plist` contains no diagnostics;
+`git diff --check` reports no whitespace issues for the two scoped files.
+No Swift/package/test/git writes/builds or commits were performed by this
+sidecar. Every generated artifact is under `/private/tmp`.
