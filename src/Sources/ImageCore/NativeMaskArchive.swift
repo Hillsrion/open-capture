@@ -485,6 +485,13 @@ public struct NativeMaskArchive {
             arrows.remove(at: index)
         case .clear:
             arrows.removeAll()
+        case let .sourcePlacement(index, source, mode):
+            guard arrows.indices.contains(index) else { throw RasterError.malformedRaster }
+            let selected = arrows[index]
+            // ImageProcessing sourcePoint wrapper0x6c9c..0x6cf4 forwards the
+            // EXISTING destination, not a delta-translated or clamped point.
+            return try editingCoverArrows(for: id, .placement(index: index, source: source,
+                destination: .init(xBits: selected.destinationXBits, yBits: selected.destinationYBits), mode: mode))
         case let .placement(index, source, destination, mode):
             guard arrows.indices.contains(index) else { throw RasterError.malformedRaster }
             arrows = arrows.enumerated().map { offset, arrow in

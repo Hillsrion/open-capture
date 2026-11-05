@@ -420,12 +420,16 @@ remain outside this proof. No detached primitive ownership is invented here.
   UUID coverType pixel VecHexCSV [UUID coverType pixel VecHexCSV ...]
 ```
 
-OP is exactly one of `delete`, `clear`, `place0`, `place1`, `place2`. The repeated
-groups describe the complete INPUT pack exactly as check-pack does. ROOT and
+OP is exactly one of `delete`, `clear`, `place0`, `place1`, `place2`, `source0`,
+`source1`, `source2`. The repeated groups describe the complete INPUT pack
+exactly as check-pack does. ROOT and
 ARROW are zero-based ordinals. Clear requires ARROW0, including empty roots;
-other operations require an existing arrow. Placement uses deliberately
-asymmetric fixed points `(0.0625,0.9375)` then `(0.8125,0.1875)`; arbitrary
+other operations require an existing arrow. The `placeN` operations use
+deliberately asymmetric fixed points `(0.0625,0.9375)` then `(0.8125,0.1875)`; arbitrary
 coordinate parsing and coordinate-space interpretation are intentionally absent.
+The `sourceN` operations use the same fixed source `(0.0625,0.9375)` but forward
+the selected existing destination's EXACT Float32 storage, with numeric mode N.
+Their option-bit effects are identical to `placeN`, not option preservation.
 Caller provenance requirements are identical to check-pack and additionally
 require synthetic roots with no populated Cover/Data/zone analysis.
 
@@ -494,3 +498,108 @@ direct native readback of mutation outputs. The final static-analysis plist
 `git diff --check` reports no whitespace issues for the two scoped files.
 No Swift/package/test/git writes/builds or commits were performed by this
 sidecar. Every generated artifact is under `/private/tmp`.
+
+## Bounded Source-Only Extension
+
+### Original Wrapper Evidence
+
+Inspected BEFORE editing/invocation in
+`RawDumps/Source/Frameworks/ImageProcessing/ImageProcessing_Disassembly.S`:
+`-[LocalAdjustmentMask maskByUpdatingArrowWithID:sourcePoint:placementMode:error:]`
+starts at original unslid `0x6c60`. It preserves the supplied ID at `0x6c8c`,
+resolves it via `repairArrowWithID:` at `0x6c94`, and branches to the nil result
+path if absent at `0x6c98`. `0x6c9c/0x6ca0` convert the supplied Double source
+components to Float. `0x6ca4` loads the EXISTING selected destination components
+from returned POD+0x14 into s10/s11; there is no destination conversion or point
+arithmetic. `0x6cd8..0x6ce4` forward the new source in s0/s1 and that destination
+in s2/s3, with the retained ID/mode, to
+`setRepairArrowPlacement:source:destination:placementMode:handle:error:` at
+`0x6cf4`. The helper starts at `0xa6f4` and forwards ID, both Float pairs and
+numeric mode at `0xa744..0xa760` to exported `IC_MaskCoverArrowsSetPlacement`.
+Its exported ABI and exact option writes are independently proven above in
+the ORIGINAL ImageCore disassembly (`0x11da9e8`, `0x126054c..0x1260560`).
+
+This bounded oracle calls ONLY that proven native export. It does NOT
+dynamically invoke the Objective-C wrapper, create Objective-C mask/helper
+objects, or establish wrapper lifetime/error behavior. The fixed source
+components are exactly representable as both Double and Float; this does not
+test arbitrary Double-to-Float conversion. No coordinate convention, endpoint
+transformation, renderer behavior or semantic placement-mode name is guessed.
+
+### Byte Contract
+
+`source0/source1/source2` require an existing selected ordinal and resolve its
+positive live runtimeID through GetInfo, exactly as `place0/place1/place2` do.
+They copy the selected existing second Point with `memcpy` into the native HFA
+argument and into the expected POD; no arithmetic/classification/cast evaluates
+its components. Only the selected first Point changes to the fixed source.
+Every destination pair, all other first Points, record types/order and live
+runtimeIDs remain unchanged. Selected options become `(old | 0x10) & ~0x04`;
+mode1 sets bit0x04 on other records, while modes0/2 clear it. All unrelated
+option bits remain unchanged. Existing byte comparisons cover GetInfo, every
+serialized Vec, source-pack before/after equality and output save/load/save.
+No additional export, archive format, numeric input, loader entry point or
+relaxation of CLI/file/count/UUID gates is introduced. Existing operation
+tokens and generator outputs remain unchanged.
+
+### Source Extension Verification
+
+Final standalone binary:
+`/private/tmp/capture-native-mask-cover-arrows-source-reference`.
+Fresh artifacts, native fixture generator, independent structural inspection
+driver, process stdout/stderr, exact mutation hashes and summary:
+`/private/tmp/capture-cover-arrows-source-verified.HC4URe/` (`verify.py`,
+`native-fixtures.c`, `checks.json`, `mutations.json`, `summary.json`,
+`verification.log`). The temporary driver reuses only the prior read-only XCon
+inspector at `/private/tmp/capture-cover-sidecar/inspect.py`. It never rewrites
+archive bytes: all input fixtures are freshly generated by proven native
+exports and successful native Save64. No malformed input reaches nativeLoad.
+
+All166 process checks pass, including72 mutation outputs and separate readback
+of every output:54 `sourceN` outputs and18 old delete/clear/place outputs.
+The matrix includes every existing arrow in the three freshly regenerated
+documented one/three/zero fixtures, both3x2 and65x70 geometries, empty/filled
+raw masks, CoverType0 retaining arrows, all three source modes, and a fresh
+native32-root fixture with ordered mixed numeric arrow types and32 arrows in
+the last root. Source-only selection in roots3/15/31 and first/middle/last
+ordinals exercises scalar/unrolled option paths. A chain of place1, delete,
+source0, source1, source2 also exercises nonzero options and a gap in live IDs.
+The three original generator SHA-256 hashes above are unchanged.
+
+Selected existing destination storage was verified EXACTLY across native HFA
+forwarding, GetInfo and save/load/save for positive/negative zero, both
+infinities, subnormals, quiet NaN payload `0x7fc12345` and signaling NaN payload
+`0x7f812345`, including a selected destination containing BOTH NaNs. Signaling
+NaNs did not become quiet NaNs; negative zero did not become positive zero.
+These are storage-preservation results on valid metadata-only native fixtures,
+not usable render coordinates or arbitrary floating-point arithmetic claims.
+All source-pack saves remain byte-identical. Independent inspection confirms
+all Map subtrees and non-Cover/non-UserInfo root metadata remain unchanged;
+UUID, raw pixels, exact Vecs, single-root ownership remapping and runtimeID
+rules are additionally checked by the oracle/readback. Invalid source tokens,
+empty/out-of-range selectors, dimensions and output-path guards remain rejected;
+exclusive existing-output refusal preserves its bytes.
+
+Build and static analysis both pass `-std=c11 -Wall -Wextra -Werror`:
+
+```sh
+repo=/Users/ismaelsebbane/dev/lab/apps/capture-uncompile
+frameworks="$repo/Capture One.app/Contents/Frameworks"
+source="$repo/src/Tools/NativeMaskReference/cover-arrows.c"
+tool=/private/tmp/capture-native-mask-cover-arrows-source-reference
+clang -std=c11 -Wall -Wextra -Werror "$source" \
+  -Wl,-rpath,"$frameworks" -o "$tool"
+clang --analyze -std=c11 -Wall -Wextra -Werror "$source" \
+  -o /private/tmp/cover-arrows-source-analysis.plist
+```
+
+`/private/tmp/cover-arrows-source-analysis.plist` has zero diagnostics. Native
+initialization again aborts inside the sandbox's restricted system-configuration
+access; successful native runs used approved escalation, not fabricated globals
+or GUI startup. An initial temporary-driver run completed all72 outputs but
+failed its own incorrectly indexed exclusive-output negative check; corrected
+argument indices and a fresh-directory full rerun produced the166 passing
+checks above. Neither issue required an oracle change. No Swift/package/test
+or git writes/builds/commits, network operations or private-document access
+were performed by this extension. Repository edits remain ONLY this notes
+file and `cover-arrows.c`; all standalone artifacts are under `/private/tmp`.

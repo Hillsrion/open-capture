@@ -188,6 +188,63 @@ final class NativeCoverArrowTests: XCTestCase {
         try compareMutation(zero, rootID: id, index: 0, operation: "clear", edit: .clear)
     }
 
+    func testSourcePlacementPreservesDestinationBitsTypesAndUnselectedPoints() throws {
+        let original = try NativeMaskArchive(data: NativeCoverArrowFixture.three)
+        let special = NativeCoverArrow(rawType: .max, sourceXBits: 0x80000000, sourceYBits: 0x7fc01234,
+            destinationXBits: 0x80000000, destinationYBits: 0x7fa01234, options: 0xdeadbeef)
+        var records = try XCTUnwrap(original.coverMetadata(for: id)).arrows
+        records[1] = special
+        let source = try original.settingCoverArrows(records, for: id)
+        for mode in [NativeCoverArrowPlacementMode.mode0, .mode1, .mode2] {
+            let edited = try source.editingCoverArrows(for: id,
+                .sourcePlacement(index: 1, source: .init(xBits: 0x80000000, yBits: 0x3f700000), mode: mode))
+            let result = try XCTUnwrap(edited.coverMetadata(for: id)).arrows
+            for index in records.indices {
+                XCTAssertEqual(result[index].rawType, records[index].rawType)
+                XCTAssertEqual(result[index].destinationXBits, records[index].destinationXBits)
+                XCTAssertEqual(result[index].destinationYBits, records[index].destinationYBits)
+                XCTAssertEqual(result[index].sourceXBits, index == 1 ? 0x80000000 : records[index].sourceXBits)
+                XCTAssertEqual(result[index].sourceYBits, index == 1 ? 0x3f700000 : records[index].sourceYBits)
+                let expectedOptions = index == 1 ? (records[index].options | 0x10) & ~UInt32(4)
+                    : (mode == .mode1 ? records[index].options | 4 : records[index].options & ~UInt32(4))
+                XCTAssertEqual(result[index].options, expectedOptions)
+            }
+            XCTAssertEqual(try edited.coveredDrawingRaster(for: id), try source.coveredDrawingRaster(for: id))
+        }
+        XCTAssertEqual(try source.coverMetadata(for: id)?.arrows, records)
+    }
+
+    func testOriginalSourcePlacementKeepsDestinationAcrossModesRootsAndPartialStorage() throws {
+        for (data, _, _, count, width, height, _) in NativeCoverArrowFixture.cases {
+            let source = try NativeMaskArchive(data: data)
+            for index in 0..<count {
+                for mode in [NativeCoverArrowPlacementMode.mode0, .mode1, .mode2] {
+                    try compareMutation(source, rootID: id, index: index, operation: "source\(mode.rawValue)",
+                        edit: .sourcePlacement(index: index, source: .init(x: 0.0625, y: 0.9375), mode: mode),
+                        width: width, height: height)
+                }
+            }
+        }
+        let target = try NativeMaskArchive(data: NativeCoverArrowFixture.one)
+        let imported = try target.importingMask(from: NativeMaskArchive(data: NativeCoverArrowFixture.zero), id: id)
+        let selected = try XCTUnwrap(imported.idMap[id])
+        var chained = imported.archive
+        for (index, mode) in [(2, NativeCoverArrowPlacementMode.mode1), (0, .mode2), (1, .mode0)] {
+            let edit = NativeCoverArrowEdit.sourcePlacement(index: index, source: .init(x: 0.0625, y: 0.9375), mode: mode)
+            try compareMutation(chained, rootID: selected, index: index, operation: "source\(mode.rawValue)", edit: edit)
+            chained = try chained.editingCoverArrows(for: selected, edit)
+        }
+        XCTAssertEqual(try chained.coverMetadata(for: id), try imported.archive.coverMetadata(for: id))
+        var edge = try Tree(NativeMaskPatternFixture.edgeData)
+        edge["MaskInfo"]["MaskIndex"].children.append(
+            try Tree(NativeCoverArrowFixture.filled)["MaskInfo"]["MaskIndex"]["Cover"])
+        let partial = try edge.archive(), edgeID = try XCTUnwrap(partial.masks.first?.id)
+        for mode in [NativeCoverArrowPlacementMode.mode0, .mode1, .mode2] {
+            try compareMutation(partial, rootID: edgeID, index: 1, operation: "source\(mode.rawValue)",
+                edit: .sourcePlacement(index: 1, source: .init(x: 0.0625, y: 0.9375), mode: mode), width: 65, height: 70)
+        }
+    }
+
     func testOriginalMutatesSelectedRootOnlyAfterMultiRootImportAndNormalizesOutputIndex() throws {
         let target = try NativeMaskArchive(data: NativeCoverArrowFixture.one)
         let source = try NativeMaskArchive(data: NativeCoverArrowFixture.zero)
@@ -203,12 +260,16 @@ final class NativeCoverArrowTests: XCTestCase {
         for index in [-1, 3, Int.max] {
             XCTAssertThrowsError(try source.editingCoverArrows(for: id, .delete(index: index)))
             XCTAssertThrowsError(try source.editingCoverArrows(for: id, placement(index: index, mode: .mode1)))
+            XCTAssertThrowsError(try source.editingCoverArrows(for: id,
+                .sourcePlacement(index: index, source: .init(x: 0, y: 0), mode: .mode1)))
         }
         XCTAssertEqual(try source.settingCoverArrows(XCTUnwrap(source.coverMetadata(for: id)).arrows, for: id).serialized(), source.serialized())
         var tree = try Tree(NativeCoverArrowFixture.three)
         tree["MaskInfo"]["MaskIndex"]["Cover"].children[1].children.append(Tree(name: "Data", payload: Data([1])))
         let unsupported = try tree.archive()
         XCTAssertThrowsError(try unsupported.editingCoverArrows(for: id, .clear))
+        XCTAssertThrowsError(try unsupported.editingCoverArrows(for: id,
+            .sourcePlacement(index: 0, source: .init(x: 0, y: 0), mode: .mode0)))
     }
 
     private func placement(index: Int, mode: NativeCoverArrowPlacementMode) -> NativeCoverArrowEdit {

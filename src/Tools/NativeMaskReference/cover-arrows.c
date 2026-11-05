@@ -541,9 +541,14 @@ static int mutateRoot(const API *api, uint32_t head, uint32_t source,
         status = api->IC_MaskCoverArrowsClear(source, &destination);
         expected.count = 0;
     } else {
-        uint32_t mode = (uint32_t)(operation[5] - '0');
+        int sourceOnly = operation[0] == 's';
+        uint32_t mode = (uint32_t)(operation[sourceOnly ? 6 : 5] - '0');
         // Deliberately asymmetric finite pairs; no coordinate-space semantics.
-        const Point first = {0.0625f, 0.9375f}, second = {0.8125f, 0.1875f};
+        const Point first = {0.0625f, 0.9375f};
+        Point second = {0.8125f, 0.1875f};
+        // ImageProcessing 0x6ca4 forwards the selected POD's existing second
+        // pair. Copy storage without evaluating NaNs or changing signed zero.
+        if (sourceOnly) memcpy(&second, &before[ordinal].second, sizeof(second));
         status = api->IC_MaskCoverArrowsSetPlacement(source, &destination, id, first, second, mode);
         memcpy(&wanted[ordinal].first, &first, sizeof(first));
         memcpy(&wanted[ordinal].second, &second, sizeof(second));
@@ -627,9 +632,11 @@ static int usage(const char *tool) {
         "VecHexCSV: '-' or comma-separated 48-hex serialized Vec records "
         "(type, four Float32 bit patterns, options; LE). No runtimeID.\n"
         "       %s ImageCore mutate-pack PACK /private/tmp/OUT width height ROOT ARROW "
-        "delete|clear|place0|place1|place2 UUID coverType pixel VecHexCSV [...]\n"
+        "delete|clear|place0|place1|place2|source0|source1|source2 "
+        "UUID coverType pixel VecHexCSV [...]\n"
         "ROOT/ARROW: zero-based ordinals; clear requires ARROW=0 (also on empty root).\n"
         "Placement uses fixed pairs (0.0625,0.9375),(0.8125,0.1875). "
+        "Source-only uses the same fixed source and exact existing destination bits. "
         "Output is the selected mutated root ONLY; input pack unchanged.\n", tool, tool, tool);
     return 2;
 }
@@ -661,7 +668,8 @@ static int checkPack(int argc, char **argv) {
         if (!parseUInt32(argv[7], &selected) || selected >= count ||
             !parseUInt32(argv[8], &ordinal) ||
             (strcmp(op, "delete") && strcmp(op, "clear") && strcmp(op, "place0") &&
-             strcmp(op, "place1") && strcmp(op, "place2")) ||
+             strcmp(op, "place1") && strcmp(op, "place2") && strcmp(op, "source0") &&
+             strcmp(op, "source1") && strcmp(op, "source2")) ||
             (!strcmp(op, "clear") ? ordinal != 0 : ordinal >= roots[selected].count)) return usage(argv[0]);
         char basename[NAME_MAX + 1];
         int parent = outputParent(argv[4], basename);

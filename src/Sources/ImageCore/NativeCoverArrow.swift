@@ -58,4 +58,7 @@ public enum NativeCoverArrowEdit {
     case clear
     case placement(index: Int, source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point,
                    mode: NativeCoverArrowPlacementMode)
+    /// Original source-point update keeps the selected destination bits intact.
+    /// The point is already in native coordinates, NOT normalized viewer space.
+    case sourcePlacement(index: Int, source: NativeCoverArrow.Point, mode: NativeCoverArrowPlacementMode)
 }

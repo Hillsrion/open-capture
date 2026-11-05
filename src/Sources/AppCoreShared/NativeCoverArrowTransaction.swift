@@ -56,7 +56,7 @@ public final class NativeCoverArrowTransaction {
         switch edit {
         case .delete: name = "Delete Repair Arrow"
         case .clear: name = "Clear Repair Arrows"
-        case .placement: name = "Move Repair Arrow"
+        case .placement, .sourcePlacement: name = "Move Repair Arrow"
         }
         return try commit(source.archive.editingCoverArrows(for: source.id, edit), actionName: name)
     }
