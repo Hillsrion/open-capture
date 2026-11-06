@@ -1,0 +1,85 @@
+import CoreGraphics
+import Foundation
+
+/// Original Raw2Canvas/Canvas2Raw for unit raw pixel aspect, default lens
+/// geometry and no keystone. Raw and engine canvas points are unflipped pixels
+/// over full extents, NOT normalized fractions or pixel indices.
+public struct NativeRawCanvasGeometry: Equatable {
+    public enum Flip: Int, Equatable { case none = 0, horizontal = 1, vertical = 2 }
+
+    public let rawSize: CGSize
+    public let canvasSize: CGSize
+    public let rotation: Float
+    public let flip: Flip
+    private let cosine: Double
+    private let sine: Double
+    private let minX: Double
+    private let minY: Double
+    private let width: Double
+    private let height: Double
+
+    public init?(rawWidth: Int, rawHeight: Int, rotation: Float = 0, flip: Flip = .none) {
+        guard rawWidth > 0, rawHeight > 0, rawWidth <= Int(Int32.max), rawHeight <= Int(Int32.max),
+              rotation.isFinite else { return nil }
+        // ImageCore 0x159be6c..0x159be88 widens the POD Float, then multiplies
+        // by this exact Double. pi/180 incorrectly snaps native near-zero corners.
+        let angle = Double(rotation) * Double(bitPattern: 0x3f91df46a1fae711)
+        let c = cos(angle), s = sin(angle)
+        let w = Double(rawWidth), h = Double(rawHeight)
+        let xs = [0, c * w, -s * h, c * w - s * h]
+        let ys = [0, s * w, c * h, s * w + c * h]
+        let x0 = xs.min()!, y0 = ys.min()!
+        let canvasWidth = xs.max()! - x0, canvasHeight = ys.max()! - y0
+        rawSize = CGSize(width: rawWidth, height: rawHeight)
+        canvasSize = CGSize(width: CGFloat(Float(canvasWidth)), height: CGFloat(Float(canvasHeight)))
+        self.rotation = rotation; self.flip = flip
+        cosine = c; sine = s; minX = x0; minY = y0
+        width = canvasWidth; height = canvasHeight
+    }
+
+    /// Same geometry as the point bridge, without its exported Float32 I/O
+    /// quantization. Renderers apply this to a bottom-left, zero-origin image.
+    public var rawToCanvasTransform: CGAffineTransform {
+        let sx = flip == .horizontal ? -1.0 : 1.0
+        let sy = flip == .vertical ? -1.0 : 1.0
+        return CGAffineTransform(a: sx * cosine, b: sy * sine, c: -sx * sine, d: sy * cosine,
+                                 tx: flip == .horizontal ? width + minX : -minX,
+                                 ty: flip == .vertical ? height + minY : -minY)
+    }
+
+    public func canvasPoint(fromRawPoint point: CGPoint) -> CGPoint? {
+        guard let (x, y) = Self.nativePair(point) else { return nil }
+        let u = cosine * x - sine * y - minX, v = sine * x + cosine * y - minY
+        return Self.output(flip == .horizontal ? width - u : u, flip == .vertical ? height - v : v)
+    }
+
+    public func rawPoint(fromCanvasPoint point: CGPoint) -> CGPoint? {
+        guard let (x, y) = Self.nativePair(point) else { return nil }
+        let u = (flip == .horizontal ? width - x : x) + minX
+        let v = (flip == .vertical ? height - y : y) + minY
+        // The equivalent inverse differs from a few original near-zero Float
+        // results by <1e-12 pixels; exact native inverse matrix evaluation order
+        // is still TODO (GEOMETRY_NOTES.md). Do not clamp or normalize it here.
+        return Self.output(cosine * u + sine * v, -sine * u + cosine * v)
+    }
+
+    /// VariantGeometryTransformer uses canvasHeight - y, with no raw Y flip.
+    public func rawPoint(fromTopLeftCanvasPoint point: CGPoint) -> CGPoint? {
+        rawPoint(fromCanvasPoint: CGPoint(x: point.x, y: canvasSize.height - point.y))
+    }
+
+    public func topLeftCanvasPoint(fromRawPoint point: CGPoint) -> CGPoint? {
+        guard let canvas = canvasPoint(fromRawPoint: point) else { return nil }
+        return CGPoint(x: canvas.x, y: canvasSize.height - canvas.y)
+    }
+
+    private static func nativePair(_ point: CGPoint) -> (Double, Double)? {
+        let x = Float(point.x), y = Float(point.y)
+        return x.isFinite && y.isFinite ? (Double(x), Double(y)) : nil
+    }
+
+    private static func output(_ x: Double, _ y: Double) -> CGPoint? {
+        let a = Float(x), b = Float(y)
+        return a.isFinite && b.isFinite ? CGPoint(x: CGFloat(a), y: CGFloat(b)) : nil
+    }
+}
