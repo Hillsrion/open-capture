@@ -129,6 +129,15 @@ zero in Float32 before the raw projection (0x1013b36c8..0x1013b36ec). This
 does not establish insertion/analysis behavior or authorize a metadata write
 on Option-click in the reconstruction.
 
+The Add call is not itself a render. AppCoreShared
+`POLocalAdjLayer addRepairArrow:sourcePoint:destinationPoint:arrowType:error:`
+at0x1f8484 forwards to the copy-returning mask wrapper, takes the new runtime
+ID at0x1f850c..0x1f8514, and marks/installs the result at0x1f8518..0x1f852c.
+ImageProcessing `ImageCoreHelper addRepairArrow:source:destination:arrowType:handle:error:`
+forwards to the verified `IC_MaskCoverArrowsInsert` export at0xa588. That
+proves where Vec insertion fits; it does not prove the surrounding brush
+stroke, role/type choice, auto-source policy, or native analysis update.
+
 AppCoreShared active layer/submask change clears manual source/selection at
 0xeb214/0xeb21c. Mask replacement checks whether the selected ID still exists
 at0xea414..0xea43c. Clear Mask clears selection at0x1866e0. Main variant departure
@@ -194,6 +203,8 @@ analysis, manual picks/insertion, keyboard nudging and original overlay
 appearance remain to be reconstructed. The source handle changes only
 native metadata; it does not produce Clone/Heal pixels and never routes an
 owned Cover root to the legacy normalized circle renderer.
+The separately traced [repair pixel route](NATIVE_REPAIR_RENDER_NOTES.md)
+locates the original single-arrow CPU path and its unproven bitmap prerequisites.
 
 ## Verification Checkpoint
 
