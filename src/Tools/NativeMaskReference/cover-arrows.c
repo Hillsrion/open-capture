@@ -1,4 +1,4 @@
-// Bounded synthetic metadata oracle; see COVER_ARROWS_NOTES.md for disassembly.
+// Bounded synthetic oracle; see COVER_ARROWS_NOTES.md and COVER_CLEAR_NOTES.md.
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -51,7 +51,7 @@ typedef struct {
     InitFn IC_StaticInit;
     CreateFn IC_MaskCreate;
     OneFn IC_MaskFree;
-    TwoFn IC_MaskFill, IC_MaskCoverGetType, IC_MaskCoverArrowsGetCount, IC_GetNextMask;
+    TwoFn IC_MaskFill, IC_MaskClear, IC_MaskCoverGetType, IC_MaskCoverArrowsGetCount, IC_GetNextMask;
     LinkFn IC_SetNextMask;
     SetTypeFn IC_MaskCoverSetType;
     InsertFn IC_MaskCoverArrowsInsert;
@@ -131,6 +131,8 @@ static int loadAPI(const char *path, API *api) {
     LOAD(IC_MaskCreate, CreateFn);
     LOAD(IC_MaskFree, OneFn);
     LOAD(IC_MaskFill, TwoFn);
+    // ImageCore 0x11d60ec/f0, 0x11d6130..61a8: input w0, output UInt32* x1.
+    LOAD(IC_MaskClear, TwoFn);
     LOAD(IC_GetNextMask, TwoFn);
     LOAD(IC_SetNextMask, LinkFn);
     LOAD(IC_MaskCoverGetType, TwoFn);
@@ -511,6 +513,191 @@ static int sameIDs(const Arrow *a, const Arrow *b, uint32_t count) {
     return 1;
 }
 
+typedef struct {
+    const uint8_t *name;
+    size_t nameSize;
+    uint8_t comp[16];
+    unsigned names, infos, comps, masks, maps, users, covers;
+} ClearRoot;
+
+// Policy inspection of caller-known valid synthetic input and native Save64,
+// NOT a native loader validation/security boundary.
+// Reject unknown/zone/CoverData semantics rather than silently discarding them.
+static int clearChunk(Inspector *r, unsigned depth, const char *parent,
+                      ClearRoot roots[MAX_ROOTS], uint32_t *count, ClearRoot *root) {
+    if (depth > 12 || ++r->nodes > 8192) return 0;
+    size_t start = r->pos, length = 0;
+    if (!number(r, &length) || !length || length >= 32 || length > r->size - r->pos) return 0;
+    char name[32] = {0};
+    memcpy(name, r->bytes + r->pos, length);
+    if (memchr(name, 0, length)) return 0;
+    r->pos += length;
+    if (r->size - r->pos < 2) return 0;
+    uint8_t flags = r->bytes[r->pos++];
+    ++r->pos; // Alignment is framing, never an object layout.
+    padding(r);
+    if (flags != ((!depth || (!strcmp(parent, "XCon") && !strcmp(name, "TYPE"))) ? 192 : 0) ||
+        !number(r, &length) || length > r->size - r->pos) return 0;
+    const uint8_t *payload = r->bytes + r->pos;
+    r->pos += length;
+    int container = 0, allowed = 0;
+    if (!depth) {
+        allowed = !strcmp(name, "XCon") && length == 6 &&
+            !memcmp(payload, "\xbe\xba\xfe\xca\x00\x02", 6);
+        container = 1;
+    } else if (!strcmp(parent, "XCon")) {
+        allowed = !strcmp(name, "TYPE") || !strcmp(name, "VER") ||
+            !strcmp(name, "MaskInfo") || !strcmp(name, "Blk");
+        container = !strcmp(name, "MaskInfo") || !strcmp(name, "Blk");
+    } else if (!strcmp(parent, "MaskInfo")) {
+        allowed = !strcmp(name, "Hdr") || !strcmp(name, "MaskIndex");
+        if (!strcmp(name, "MaskIndex")) {
+            uint8_t index[4];
+            put32(index, *count);
+            if (*count >= MAX_ROOTS || length != 4 || memcmp(payload, index, 4)) return 0;
+            root = &roots[(*count)++];
+            container = 1;
+        }
+    } else if (root && !strcmp(parent, "MaskIndex")) {
+        allowed = !strcmp(name, "UserInfo") || !strcmp(name, "MaskType") ||
+            !strcmp(name, "CompParam") || !strcmp(name, "Map") || !strcmp(name, "Cover");
+        container = !strcmp(name, "UserInfo") || !strcmp(name, "Cover");
+        if (container && length) return 0;
+        if (!strcmp(name, "UserInfo") && ++root->users != 1) return 0;
+        if (!strcmp(name, "Cover") && ++root->covers != 1) return 0;
+        if (!strcmp(name, "Map") && ++root->maps != 1) return 0;
+        if (!strcmp(name, "MaskType") &&
+            (++root->masks != 1 || length != 4 || memcmp(payload, "\0\0\0\0", 4))) return 0;
+        if (!strcmp(name, "CompParam")) {
+            if (++root->comps != 1 || length != sizeof(root->comp)) return 0;
+            memcpy(root->comp, payload, sizeof(root->comp));
+        }
+    } else if (root && !strcmp(parent, "UserInfo")) {
+        allowed = !strcmp(name, "Info") || !strcmp(name, "Name");
+        if (!strcmp(name, "Info") && (++root->infos != 1 || length != 36)) return 0;
+        if (!strcmp(name, "Name")) {
+            if (++root->names != 1 || length > 1024 * 1024) return 0;
+            root->name = payload;
+            root->nameSize = length;
+        }
+    } else if (root && !strcmp(parent, "Cover")) {
+        allowed = (!strcmp(name, "Hdr") && length == 12) ||
+            (!strcmp(name, "Vec") && length == 24);
+    } else if (!strcmp(parent, "Blk")) {
+        allowed = !strcmp(name, "Hdr") || !strcmp(name, "Idx") || !strcmp(name, "dat");
+    }
+    if (!allowed) return 0;
+    for (;;) {
+        padding(r);
+        if (r->pos >= r->size) return 0;
+        if (r->bytes[r->pos] == 254) {
+            ++r->pos;
+            size_t span = r->pos - start, stored = 0;
+            return number(r, &stored) && span == stored;
+        }
+        if (!container || !clearChunk(r, depth + 1, name, roots, count, root)) return 0;
+    }
+}
+
+static int clearSnapshot(const void *bytes, uint64_t size, uint32_t count,
+                         ClearRoot roots[MAX_ROOTS]) {
+    Inspector r = {.bytes = bytes, .size = (size_t)size};
+    uint32_t found = 0;
+    if (!clearChunk(&r, 0, "", roots, &found, NULL)) goto failed;
+    padding(&r);
+    if (r.pos != r.size || found != count) goto failed;
+    for (uint32_t i = 0; i < found; ++i)
+        if (roots[i].names != 1 || roots[i].infos != 1 || roots[i].comps != 1 ||
+            roots[i].masks != 1 || roots[i].users != 1) goto failed;
+    return 1;
+failed:
+    fprintf(stderr, "clear-mask requires proven drawing/Hdr/Vec-only roots; "
+        "unknown, CoverData, zone or oversized Name semantics refused\n");
+    return 0;
+}
+
+// Foundation's original parser/writer policy, using public object methods from C.
+// No ImageProcessing/private objects, invented C++ layouts or native handles here.
+typedef void (*MessageFn)(void);
+typedef struct {
+    MessageFn send;
+    void *(*selector)(const char *);
+    void *(*classNamed)(const char *);
+} JSONRuntime;
+
+static void *jsonObject(const JSONRuntime *rt, void *json, void *data) {
+    return ((void *(*)(void *, void *, void *, unsigned long, void **))rt->send)(
+        json, rt->selector("JSONObjectWithData:options:error:"), data, 0, NULL);
+}
+
+static int cleanName(const ClearRoot *source, uint8_t **owned, size_t *size) {
+    *size = source->nameSize;
+    if (!*size) return 1;
+    void *library = dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", RTLD_NOW | RTLD_LOCAL);
+    JSONRuntime rt = {0};
+    if (!library) return 0;
+    rt.send = (MessageFn)dlsym(library, "objc_msgSend");
+    rt.selector = (void *(*)(const char *))dlsym(library, "sel_registerName");
+    rt.classNamed = (void *(*)(const char *))dlsym(library, "objc_getClass");
+    if (!rt.send || !rt.selector || !rt.classNamed) return 0;
+#define SEND0(object, method) ((void *(*)(void *, void *))rt.send)(object, rt.selector(method))
+#define SEND1(object, method, value) ((void *(*)(void *, void *, void *))rt.send)(object, rt.selector(method), value)
+    void *pool = SEND0(SEND0(rt.classNamed("NSAutoreleasePool"), "alloc"), "init");
+    int result = 0;
+    if (!pool) return 0;
+    void *json = rt.classNamed("NSJSONSerialization"), *dictClass = rt.classNamed("NSDictionary");
+    void *dataClass = rt.classNamed("NSData"), *stringClass = rt.classNamed("NSString");
+    if (!json || !dictClass || !dataClass || !stringClass) goto done;
+    void *data = ((void *(*)(void *, void *, const void *, unsigned long))rt.send)(
+        dataClass, rt.selector("dataWithBytes:length:"), source->name, (unsigned long)*size);
+    if (!data) goto done;
+    void *dict = jsonObject(&rt, json, data);
+    if (!dict || !((_Bool (*)(void *, void *, void *))rt.send)(dict, rt.selector("isKindOfClass:"), dictClass)) {
+        result = 1; goto done; // Original ignores generator lookup errors.
+    }
+    void *generatorKey = SEND1(stringClass, "stringWithUTF8String:", (void *)"MaskGenerator");
+    void *generator = SEND1(dict, "objectForKey:", generatorKey);
+    const char *values[] = {"AISubject", "AIBackground", "AISkin"};
+    int matches = 0;
+    for (size_t i = 0; i < 3; ++i) {
+        void *value = SEND1(stringClass, "stringWithUTF8String:", (void *)values[i]);
+        if (((_Bool (*)(void *, void *, void *))rt.send)(generator, rt.selector("isEqual:"), value)) matches = 1;
+    }
+    if (!matches) { result = 1; goto done; }
+    const char *keys[] = {"MaskGenerator", "SkinOptions"};
+    for (size_t i = 0; i < 2; ++i) {
+        // Reparse and pretty-print EACH setter, as at ImageProcessing 0x99b0.
+        dict = jsonObject(&rt, json, data);
+        if (!dict || !((_Bool (*)(void *, void *, void *))rt.send)(dict, rt.selector("isKindOfClass:"), dictClass)) goto done;
+        void *mutable = SEND0(dict, "mutableCopy");
+        if (!mutable) goto done;
+        void *key = SEND1(stringClass, "stringWithUTF8String:", (void *)keys[i]);
+        ((void (*)(void *, void *, void *))rt.send)(mutable, rt.selector("removeObjectForKey:"), key);
+        int valid = ((_Bool (*)(void *, void *, void *))rt.send)(json, rt.selector("isValidJSONObject:"), mutable);
+        data = valid ? ((void *(*)(void *, void *, void *, unsigned long, void **))rt.send)(
+            json, rt.selector("dataWithJSONObject:options:error:"), mutable, 1, NULL) : NULL;
+        ((void (*)(void *, void *))rt.send)(mutable, rt.selector("release"));
+        if (!data) {
+            fprintf(stderr, "AI metadata intermediate JSON cannot be serialized; refusing publication\n");
+            goto done;
+        }
+    }
+    unsigned long length = ((unsigned long (*)(void *, void *))rt.send)(data, rt.selector("length"));
+    const void *bytes = SEND0(data, "bytes");
+    if (!length || length > 1024 * 1024 || !bytes) goto done;
+    *owned = malloc(length);
+    if (!*owned) goto done;
+    memcpy(*owned, bytes, length);
+    *size = length;
+    result = 1;
+done:
+    ((void (*)(void *, void *))rt.send)(pool, rt.selector("drain"));
+#undef SEND0
+#undef SEND1
+    // As with ImageCore, do not unload a framework containing runtime classes.
+    return result;
+}
+
 // Output is ONLY the selected root's new owned copy, with owning index remapped
 // to zero by native Save64. The original loaded pack/list remains unchanged.
 static int mutateRoot(const API *api, uint32_t head, uint32_t source,
@@ -526,14 +713,45 @@ static int mutateRoot(const API *api, uint32_t head, uint32_t source,
     ExpectedRoot expected = *root;
     Arrow wanted[PACK_ARROWS] = {0}, actual[PACK_ARROWS] = {0};
     memcpy(wanted, before, root->count * sizeof(*before));
-    uint32_t destination = 0, reloaded = 0;
+    uint32_t destination = 0, reloaded = 0, cleared = 0;
     void *sourceSave = NULL, *sourceAfter = NULL, *saved = NULL, *resaved = NULL;
     uint64_t sourceSize = 0, afterSize = 0, size = 0, resavedSize = 0;
-    int result = 1, ownsDestination = 0, ownsReloaded = 0;
+    int result = 1, ownsDestination = 0, ownsReloaded = 0, ownsCleared = 0;
+    int clearMask = !strcmp(operation, "clear-mask");
+    ClearRoot snapshots[MAX_ROOTS] = {0}, outputSnapshot[MAX_ROOTS] = {0};
+    uint8_t *cleanedName = NULL;
+    size_t nameSize = 0;
+    uint32_t selected = 0;
+    int32_t id = 0;
     if (!saveBounded(api, head, &sourceSize, &sourceSave)) goto cleanup;
-    int32_t id = root->count ? before[ordinal].runtimeID : 0;
+    if (clearMask) {
+        while (selected < loadedCount && loaded[selected] != source) ++selected;
+        if (selected == loadedCount ||
+            !clearSnapshot(sourceSave, sourceSize, loadedCount, snapshots) ||
+            !cleanName(&snapshots[selected], &cleanedName, &nameSize)) goto cleanup;
+    } else id = root->count ? before[ordinal].runtimeID : 0;
     int status;
-    if (!strcmp(operation, "delete")) {
+    if (clearMask) {
+        status = api->IC_MaskClear(source, &cleared);
+        // Retain a fresh returned handle BEFORE testing status, including error.
+        ownsCleared = fresh(cleared, loaded, loadedCount);
+        if (status || !ownsCleared) {
+            fprintf(stderr, "IC_MaskClear failed status=%d or output aliases loaded handles\n", status);
+            goto cleanup;
+        }
+        expected.type = 0;
+        expected.count = 0;
+        expected.pixel = 0;
+        if (!verifyPackRoot(api, cleared, width, height, &expected, actual)) goto cleanup;
+        // Original LocalAdjustmentMask 0x46d8..4708 restores ONLY nonzero type.
+        if (root->type) {
+            status = api->IC_MaskCoverSetType(cleared, &destination, root->type);
+        } else {
+            destination = cleared;
+            ownsCleared = 0; // Transfer, never free this handle twice.
+        }
+        expected.type = root->type;
+    } else if (!strcmp(operation, "delete")) {
         status = api->IC_MaskCoverArrowsDelete(source, &destination, id);
         --expected.count;
         memmove(wanted + ordinal, wanted + ordinal + 1, (expected.count - ordinal) * sizeof(*wanted));
@@ -558,7 +776,7 @@ static int mutateRoot(const API *api, uint32_t head, uint32_t source,
             if (mode == 1 && i != ordinal) wanted[i].options |= 4;
         }
     }
-    ownsDestination = fresh(destination, loaded, loadedCount);
+    ownsDestination = fresh(destination, loaded, loadedCount) && (!ownsCleared || destination != cleared);
     if (status || !ownsDestination) {
         fprintf(stderr, "Mutation failed status=%d or output aliases loaded handles\n", status);
         goto cleanup;
@@ -566,6 +784,7 @@ static int mutateRoot(const API *api, uint32_t head, uint32_t source,
     // The copied handle is published as a single-root pack, never a rewritten
     // version of the caller's pack. Source list equality is checked below.
     if (api->IC_SetNextMask(destination, 0)) goto cleanup;
+    if (clearMask && cleanedName && api->IC_MaskSetDataBlock64(destination, 1, nameSize, cleanedName)) goto cleanup;
     for (uint32_t i = 0; i < expected.count; ++i) vectorBytes(&wanted[i], expected.vectors[i]);
     if (!verifyPackRoot(api, destination, width, height, &expected, actual) ||
         !sameIDs(wanted, actual, expected.count) ||
@@ -577,9 +796,22 @@ static int mutateRoot(const API *api, uint32_t head, uint32_t source,
     }
     if (!saveBounded(api, destination, &size, &saved) ||
         !inspect(saved, size, expected.type, expected.count, wanted)) goto cleanup;
+    if (clearMask) {
+        const uint8_t *name = cleanedName ? cleanedName : snapshots[selected].name;
+        // Clear-copy skips CompParam copying (0x1249890..98); init defaults at
+        // 0x12490bc..cc survive. Nondefault native-wrapper probes confirm reset.
+        static const uint8_t clearComp[16] = {1, 0, 0, 0, 0, 0, 0x80, 0x3f};
+        if (!clearSnapshot(saved, size, 1, outputSnapshot) || outputSnapshot[0].maps ||
+            memcmp(clearComp, outputSnapshot[0].comp, sizeof(clearComp)) ||
+            outputSnapshot[0].nameSize != nameSize || memcmp(name, outputSnapshot[0].name, nameSize)) {
+            fprintf(stderr, "Clear Name/default CompParam/canonical empty drawing verification failed\n");
+            goto cleanup;
+        }
+    }
     // This roundtrip loads ONLY our just-produced native Save64, not arbitrary bytes.
     status = api->IC_MaskLoad64(size, saved, &reloaded, 0);
-    ownsReloaded = reloaded != destination && fresh(reloaded, loaded, loadedCount);
+    ownsReloaded = reloaded != destination && (!ownsCleared || reloaded != cleared) &&
+        fresh(reloaded, loaded, loadedCount);
     if (status || !ownsReloaded) { fprintf(stderr, "Mutation roundtrip load failed\n"); goto cleanup; }
     uint32_t next = UINT32_MAX;
     if (api->IC_GetNextMask(reloaded, &next) || next ||
@@ -597,6 +829,7 @@ static int mutateRoot(const API *api, uint32_t head, uint32_t source,
     }
     result = 0;
 cleanup:
+    free(cleanedName);
     if (sourceSave && api->IC_MaskSaveFree(sourceSave)) result = 1;
     if (sourceAfter && api->IC_MaskSaveFree(sourceAfter)) result = 1;
     if (saved && api->IC_MaskSaveFree(saved)) result = 1;
@@ -608,6 +841,10 @@ cleanup:
     if (ownsDestination) {
         if (api->IC_SetNextMask(destination, 0)) result = 1;
         if (api->IC_MaskFree(destination)) result = 1;
+    }
+    if (ownsCleared) {
+        if (api->IC_SetNextMask(cleared, 0)) result = 1;
+        if (api->IC_MaskFree(cleared)) result = 1;
     }
     if (close(fd)) result = 1;
     if (result && unlinkat(parent, basename, 0)) fprintf(stderr, "Mutation failed-output removal failed\n");
@@ -632,9 +869,12 @@ static int usage(const char *tool) {
         "VecHexCSV: '-' or comma-separated 48-hex serialized Vec records "
         "(type, four Float32 bit patterns, options; LE). No runtimeID.\n"
         "       %s ImageCore mutate-pack PACK /private/tmp/OUT width height ROOT ARROW "
-        "delete|clear|place0|place1|place2|source0|source1|source2 "
+        "delete|clear|clear-mask|place0|place1|place2|source0|source1|source2 "
         "UUID coverType pixel VecHexCSV [...]\n"
-        "ROOT/ARROW: zero-based ordinals; clear requires ARROW=0 (also on empty root).\n"
+        "ROOT/ARROW: zero-based ordinals; clear/clear-mask require ARROW=0 (also on empty root).\n"
+        "clear clears arrows ONLY; clear-mask clears drawing+arrows, restores nonzero CoverType, "
+        "and removes AI metadata using the original two-pass JSON policy.\n"
+        "clear-mask refuses unknown/CoverData/zone/non-drawing roots and Name >1MiB.\n"
         "Placement uses fixed pairs (0.0625,0.9375),(0.8125,0.1875). "
         "Source-only uses the same fixed source and exact existing destination bits. "
         "Output is the selected mutated root ONLY; input pack unchanged.\n", tool, tool, tool);
@@ -667,10 +907,11 @@ static int checkPack(int argc, char **argv) {
         const char *op = argv[9];
         if (!parseUInt32(argv[7], &selected) || selected >= count ||
             !parseUInt32(argv[8], &ordinal) ||
-            (strcmp(op, "delete") && strcmp(op, "clear") && strcmp(op, "place0") &&
+            (strcmp(op, "delete") && strcmp(op, "clear") && strcmp(op, "clear-mask") && strcmp(op, "place0") &&
              strcmp(op, "place1") && strcmp(op, "place2") && strcmp(op, "source0") &&
              strcmp(op, "source1") && strcmp(op, "source2")) ||
-            (!strcmp(op, "clear") ? ordinal != 0 : ordinal >= roots[selected].count)) return usage(argv[0]);
+            ((!strcmp(op, "clear") || !strcmp(op, "clear-mask")) ?
+                ordinal != 0 : ordinal >= roots[selected].count)) return usage(argv[0]);
         char basename[NAME_MAX + 1];
         int parent = outputParent(argv[4], basename);
         if (parent < 0) return usage(argv[0]);
@@ -679,6 +920,11 @@ static int checkPack(int argc, char **argv) {
     uint64_t size = 0;
     void *input = readTrustedPack(argv[3], &size);
     if (!input) return 1;
+    if (mutation && !strcmp(argv[9], "clear-mask")) {
+        ClearRoot inputSnapshot[MAX_ROOTS] = {0};
+        // Refuse unproven semantics before nativeLoad can discard any chunks.
+        if (!clearSnapshot(input, size, count, inputSnapshot)) { free(input); return 1; }
+    }
     API api = {0};
     if (!loadAPI(argv[1], &api)) { free(input); return 2; }
     uint32_t loaded[MAX_ROOTS] = {0}, head = 0, loadedCount = 0;
