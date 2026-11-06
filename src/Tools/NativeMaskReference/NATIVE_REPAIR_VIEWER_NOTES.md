@@ -39,9 +39,9 @@ The subsequent [isolated geometry oracle](GEOMETRY_NOTES.md) now measures the
 public POD/defaults and both native coordinate exports independently. Identity,
 quarter/arbitrary rotation and flip samples are frozen in
 `geometry-golden.ndjson`. Stored crop fields alone do NOT change the measured
-native canvas mapping. Display-crop/viewport composition and model-to-native
-rotation/flip translation still need proof; do not infer them from the current
-renderer or blindly apply a second affine crop/flip.
+native canvas mapping. Saved rotation/flip and center-only crop projection
+are now wired for this subset. Display-crop/viewport composition still needs
+proof; do not infer it from the current renderer or apply a second crop/flip.
 
 ## Selection And Gestures
 
@@ -138,6 +138,18 @@ not to the displayed crop. Native repair rendering/analysis remains separate
 from metadata preview. The legacy circle renderer cannot be reused as proof
 or as output for owned Cover assets.
 
+In the current viewer, `requestCoalescedRender` guards publication against
+out-of-order completions, but `geometryMapping(for:)` independently rebuilds
+from live controls and database dimensions. Neither that generation guard
+nor equal output extents establish grid provenance. Render quality also uses
+the proxy cache: ImageIO limits the input to 4096 pixels and may try a
+secondary index; interactive display may scale it further. Before/After and
+failure placeholders can display an entirely different image. A future
+frame capture needs the actual input grid, orientation, applied crop and
+image extent, plus the measured content area (not its enclosing viewer bar).
+Until then, don't enable writes to native Vec from the legacy normalized
+handle overlay.
+
 ## Verification Checkpoint
 
 Source-only placement: commit `32fc639b`. Prepared source session and original
@@ -161,3 +173,12 @@ every new vector/mutation/session test. Release compiles/links CaptureOneApp.
 The geometry oracle is separately compiled/analyzed/reproduced, not a
 fourteenth Swift-reference test. After these full runs, only comments/docs and
 separately verified standalone reference tooling change, not Swift behavior.
+
+The subsequent saved-geometry, EXIF proxy, rotation drag and clipboard
+integration through `5d168487` passes 1,230 tests in each unfiltered Debug
+and Release suite with the same one opt-in genuine RAW skip, zero failures
+and the thirteen optional native references configured. Logs:
+`/private/tmp/capture-native-geometry-final-full-debug.log` and
+`/private/tmp/capture-native-geometry-final-full-release.log`. The later
+center-relative inverse change is separately verified by the two frozen
+geometry XCTest cases in both unoptimized and optimized standalone builds.

@@ -403,12 +403,33 @@ Undoing those operations directly matches139/144 independent inverse pairs;
 the remaining differences are at or near zero (below1e-12 pixels), so native
 inverse evaluation order is not yet proven bit-exact.
 
+Follow-up: the original inverse is center-relative, not an inverse of a
+corner-origin affine expression. `UpdateGeo` stores center minus half extent
+at 0x159c8f0..0x159c908; `canvas2warp` adds that offset, reflects around the
+center, and evaluates the inverse rotation at 0x159e4b4..0x159e570.
+`warp2raw` adds back the raw optic center at 0x159e61c..0x159e624.
+For the frozen default cases that is:
+
+```text
+x = flipX ? -(canvasX - canvasWidth / 2) : canvasX - canvasWidth / 2
+y = flipY ? -(canvasY - canvasHeight / 2) : canvasY - canvasHeight / 2
+rawX = cos * x + sin * y + rawWidth / 2
+rawY = cos * y - sin * x + rawHeight / 2
+```
+
+Use unrounded Double canvas dimensions in this computation, not the public
+Float32 CanvasSize result. The Swift inverse now uses this center-relative
+order. Standalone XCTest runs built with `-Onone` and `-O` both match all 288
+inverse samples and all 288 forward-then-inverse samples in the frozen
+fixture bit-for-bit. Larger dimensions, additional rotation values, and
+non-default lens/optic centers are not validated by these samples.
+
 ### Reconstructed Document And Renderer
 
 `NativeRawCanvasGeometry` ports the measured default-lens, unit-aspect affine
 path without calling the original framework at runtime. Its frozen tests
-verify 32 canvas sizes, all 288 forward pairs bit for bit, and 288 independently
-sampled inverse pairs within 1e-12 raw pixels. It exposes the original Float32
+verify 32 canvas sizes and all 288 forward pairs, 288 independently sampled
+inverse pairs, and 288 round trips bit for bit. It exposes the original Float32
 point bridge separately from the continuous affine used by Core Image.
 
 The database loader seeds only ZROTATION/ZFLIP/ZCROP from the original

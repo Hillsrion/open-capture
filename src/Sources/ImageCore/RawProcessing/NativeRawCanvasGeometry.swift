@@ -65,12 +65,14 @@ public struct NativeRawCanvasGeometry: Equatable {
 
     public func rawPoint(fromCanvasPoint point: CGPoint) -> CGPoint? {
         guard let (x, y) = Self.nativePair(point) else { return nil }
-        let u = (flip == .horizontal ? width - x : x) + minX
-        let v = (flip == .vertical ? height - y : y) + minY
-        // The equivalent inverse differs from a few original near-zero Float
-        // results by <1e-12 pixels; exact native inverse matrix evaluation order
-        // is still TODO (GEOMETRY_NOTES.md). Do not clamp or normalize it here.
-        return Self.output(cosine * u + sine * v, -sine * u + cosine * v)
+        // Original canvas2warp uses the Double offset from the canvas
+        // center, then warp2raw adds back the raw optic center (0x159e61c).
+        // A corner-origin inverse loses the original near-zero Float bits.
+        let u = x - width / 2, v = y - height / 2
+        let centeredX = flip == .horizontal ? -u : u
+        let centeredY = flip == .vertical ? -v : v
+        return Self.output(cosine * centeredX + sine * centeredY + Double(rawSize.width) / 2,
+                           cosine * centeredY - sine * centeredX + Double(rawSize.height) / 2)
     }
 
     /// VariantGeometryTransformer uses canvasHeight - y, with no raw Y flip.

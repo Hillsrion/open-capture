@@ -13,6 +13,7 @@ final class NativeRawCanvasGeometryTests: XCTestCase {
         let flip: Int?
         let raw: [Float]?
         let canvas: [Float]?
+        let roundTrip: [Float]?
         let canvasInput: [Float]?
         let rawOutput: [Float]?
         let viewerInput: [Float]?
@@ -37,14 +38,15 @@ final class NativeRawCanvasGeometryTests: XCTestCase {
                                                                rotation: XCTUnwrap(record.rotation), flip: flip))
                 XCTAssertEqual([Float(map.canvasSize.width), Float(map.canvasSize.height)], record.canvasSize, key)
                 maps[key] = map; sizes += 1
-            } else if let raw = record.raw, let expected = record.canvas,
+            } else if let raw = record.raw, let expected = record.canvas, let roundTrip = record.roundTrip,
                       let inverseInput = record.canvasInput, let inverseExpected = record.rawOutput {
                 let map = try XCTUnwrap(maps[key])
                 let output = try XCTUnwrap(map.canvasPoint(fromRawPoint: point(raw)))
                 XCTAssertEqual([Float(output.x).bitPattern, Float(output.y).bitPattern], expected.map(\.bitPattern), key)
                 let inverse = try XCTUnwrap(map.rawPoint(fromCanvasPoint: point(inverseInput)))
-                XCTAssertEqual(inverse.x, CGFloat(inverseExpected[0]), accuracy: 1e-12, key)
-                XCTAssertEqual(inverse.y, CGFloat(inverseExpected[1]), accuracy: 1e-12, key)
+                XCTAssertEqual([Float(inverse.x).bitPattern, Float(inverse.y).bitPattern], inverseExpected.map(\.bitPattern), key)
+                let back = try XCTUnwrap(map.rawPoint(fromCanvasPoint: output))
+                XCTAssertEqual([Float(back.x).bitPattern, Float(back.y).bitPattern], roundTrip.map(\.bitPattern), key)
                 let rendered = point(raw).applying(map.rawToCanvasTransform)
                 XCTAssertEqual(rendered.x, output.x, accuracy: 0.00005, key)
                 XCTAssertEqual(rendered.y, output.y, accuracy: 0.00005, key)
