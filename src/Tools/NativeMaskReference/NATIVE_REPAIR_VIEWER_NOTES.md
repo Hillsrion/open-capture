@@ -40,8 +40,28 @@ public POD/defaults and both native coordinate exports independently. Identity,
 quarter/arbitrary rotation and flip samples are frozen in
 `geometry-golden.ndjson`. Stored crop fields alone do NOT change the measured
 native canvas mapping. Saved rotation/flip and center-only crop projection
-are now wired for this subset. Display-crop/viewport composition still needs
-proof; do not infer it from the current renderer or apply a second crop/flip.
+are now wired for this subset. The original view transform below is separate
+from the rendered-frame adapter; do not apply a second crop/flip.
+
+### Original View Transform
+
+`ViewerGeometryTransformer` chooses a constrained zoom and relative center at
+0x9301c/0x93028. At 0x92e74..0x92e90 it maps that relative center to raw
+pixels with `pointForRelativePoint:` (componentwise multiply by raw dimensions,
+0x26d2c4), then calls the **default** `canvasPointFromRawPoint:`. That overload
+passes shouldFlip true (0x26d2f0). The pan center is therefore top-left raw
+relative state, unlike the unflipped bottom-left repair vectors.
+
+From 0x92ed8..0x92fac the original canvas-to-view affine is
+`viewBounds.mid + (canvasPoint - canvasPanCenter) * (zoom / backingScale)`.
+`viewToCanvasTransform` inverts it at 0x93194 when the determinant is valid.
+Fit chooses canvas crop size only in cropped mode (0x93264..0x93284),
+measures the view in backing pixels, takes the minimum axis fit ratio
+(0x931c4), divides by recipe proofing scale, and caps at 1 (0x932bc..0x932d0).
+Crop participates in fit/center constraints, not as an extra subtraction
+from the already full-canvas point passed to Raw2Canvas or Canvas2Raw.
+These are original static call contracts; exact pan constraint and
+equivalence with reconstructed frame publication still need verification.
 
 ## Selection And Gestures
 
@@ -180,5 +200,8 @@ and Release suite with the same one opt-in genuine RAW skip, zero failures
 and the thirteen optional native references configured. Logs:
 `/private/tmp/capture-native-geometry-final-full-debug.log` and
 `/private/tmp/capture-native-geometry-final-full-release.log`. The later
-center-relative inverse change is separately verified by the two frozen
-geometry XCTest cases in both unoptimized and optimized standalone builds.
+center-relative inverse change (`68721240`) is verified by the two frozen
+geometry XCTest cases in unoptimized and optimized standalone builds and
+24 focused package tests each in Debug and Release. Focused logs:
+`/private/tmp/capture-centered-inverse-package-debug.log` and
+`/private/tmp/capture-centered-inverse-package-release.log`.
