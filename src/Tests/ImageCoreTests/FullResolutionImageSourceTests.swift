@@ -67,6 +67,22 @@ final class FullResolutionImageSourceTests: XCTestCase {
         }
     }
 
+    func testViewerProxyKeepsSeparateRawAndEXIFOrientedAxesForSameURL() throws {
+        let image = try rgbaImage(bytes: Array(repeating: [UInt8(255), 0, 0, 255], count: 6).flatMap { $0 },
+                                  width: 3, height: 2)
+        let url = temporaryRoot.appendingPathComponent("viewer-orientation.tiff")
+        try write(image, to: url, type: .tiff, properties: [kCGImagePropertyOrientation: 6])
+        let engine = RawImageEngine.shared
+        var settings = IC_ProcessSettings()
+        XCTAssertEqual(engine.developImage(at: url, with: settings)?.extent.size, CGSize(width: 2, height: 3))
+        settings.geometry.nativeCanvasOrientation = .init(rotation: 0, flip: .none)
+        XCTAssertEqual(engine.developImage(at: url, with: settings)?.extent.size, CGSize(width: 3, height: 2))
+        settings.geometry.nativeCanvasOrientation = .init(rotation: 90, flip: .horizontal)
+        XCTAssertEqual(engine.developImage(at: url, with: settings)?.extent.size, CGSize(width: 2, height: 3))
+        settings.geometry.nativeCanvasOrientation = nil
+        XCTAssertEqual(engine.developImage(at: url, with: settings)?.extent.size, CGSize(width: 2, height: 3))
+    }
+
     func test16BitPNGDoesNotPassThroughAn8BitDisplayBitmap() throws {
         // Two red levels separated by one 16-bit step, well below an 8-bit step.
         let components: [UInt16] = [32768, 0, 0, 65535, 32769, 0, 0, 65535]

@@ -6,6 +6,11 @@ import Metal
 /// Managed proxy cache that mirrors C1's memory+disk proxy behavior.
 /// Uses LRU eviction by total cost (bytes) and persists proxies to disk.
 internal final class ProxyCache: MemoryEvictable {
+    struct Key: Hashable {
+        let url: URL
+        let usesRawAxes: Bool
+    }
+
     private struct MemoryItem {
         let pipeline: RawImageEngine.RenderPipeline
         let cost: Int
@@ -13,8 +18,8 @@ internal final class ProxyCache: MemoryEvictable {
     }
     
     private let queue = DispatchQueue(label: "ImageCore.ProxyCache")
-    private var memory: [URL: MemoryItem] = [:]
-    private var lru: [URL] = []
+    private var memory: [Key: MemoryItem] = [:]
+    private var lru: [Key] = []
     private var currentBytes: Int = 0
     
     private let maxMemoryBytes: Int
@@ -31,59 +36,59 @@ internal final class ProxyCache: MemoryEvictable {
         VRAMMonitor.shared.register(cache: self, priority: 10)
     }
     
-    func pipeline(for url: URL, context: CIContext, loader: () -> CIImage?) -> RawImageEngine.RenderPipeline? {
-        if let existing = memoryPipeline(for: url) {
+    func pipeline(for key: Key, context: CIContext, loader: () -> CIImage?) -> RawImageEngine.RenderPipeline? {
+        if let existing = memoryPipeline(for: key) {
             return existing
         }
         
-        let diskImage = diskStore.loadImage(for: url)
+        let diskImage = diskStore.loadImage(for: key)
         let sourceImage = diskImage ?? loader()
         guard let image = sourceImage else { return nil }
         
         let pipeline = queue.sync { () -> RawImageEngine.RenderPipeline in
-            if let existing = memory[url] {
-                touch(url)
+            if let existing = memory[key] {
+                touch(key)
                 return existing.pipeline
             }
             let pipeline = RawImageEngine.RenderPipeline(sourceImage: image, context: context)
             let cost = estimateCost(for: image)
-            insert(url: url, pipeline: pipeline, cost: cost)
+            insert(key: key, pipeline: pipeline, cost: cost)
             return pipeline
         }
         
         if diskImage == nil {
-            diskStore.storeImage(image, for: url)
+            diskStore.storeImage(image, for: key)
         }
         
         return pipeline
     }
     
-    private func memoryPipeline(for url: URL) -> RawImageEngine.RenderPipeline? {
+    private func memoryPipeline(for key: Key) -> RawImageEngine.RenderPipeline? {
         queue.sync {
-            guard let item = memory[url] else { return nil }
-            touch(url)
+            guard let item = memory[key] else { return nil }
+            touch(key)
             return item.pipeline
         }
     }
     
-    private func insert(url: URL, pipeline: RawImageEngine.RenderPipeline, cost: Int) {
-        if let existing = memory[url] {
+    private func insert(key: Key, pipeline: RawImageEngine.RenderPipeline, cost: Int) {
+        if let existing = memory[key] {
             currentBytes -= existing.cost
         }
-        memory[url] = MemoryItem(pipeline: pipeline, cost: max(1, cost), lastAccess: Date())
+        memory[key] = MemoryItem(pipeline: pipeline, cost: max(1, cost), lastAccess: Date())
         currentBytes += max(1, cost)
-        touch(url)
+        touch(key)
         enforceLimits()
     }
     
-    private func touch(_ url: URL) {
-        if let index = lru.firstIndex(of: url) {
+    private func touch(_ key: Key) {
+        if let index = lru.firstIndex(of: key) {
             lru.remove(at: index)
         }
-        lru.append(url)
-        if var item = memory[url] {
+        lru.append(key)
+        if var item = memory[key] {
             item.lastAccess = Date()
-            memory[url] = item
+            memory[key] = item
         }
     }
     
@@ -168,8 +173,8 @@ internal final class DiskStore {
         }
     }
     
-    func loadImage(for url: URL) -> CIImage? {
-        let key = keyForURL(url)
+    func loadImage(for source: ProxyCache.Key) -> CIImage? {
+        let key = diskKey(for: source)
         let fileURL = fileURLForKey(key)
         return queue.sync {
             guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
@@ -178,8 +183,8 @@ internal final class DiskStore {
         }
     }
     
-    func storeImage(_ image: CIImage, for url: URL) {
-        let key = keyForURL(url)
+    func storeImage(_ image: CIImage, for source: ProxyCache.Key) {
+        let key = diskKey(for: source)
         let fileURL = fileURLForKey(key)
         
         queue.async {
@@ -247,8 +252,10 @@ internal final class DiskStore {
         currentBytes = bytes
     }
     
-    private func keyForURL(_ url: URL) -> String {
-        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+    private func diskKey(for source: ProxyCache.Key) -> String {
+        // Never reuse a persisted EXIF-oriented proxy in raw coordinates.
+        let identity = (source.usesRawAxes ? "raw-axes\n" : "") + source.url.absoluteString
+        let digest = SHA256.hash(data: Data(identity.utf8))
         return digest.map { String(format: "%02x", $0) }.joined() + ".tiff"
     }
     

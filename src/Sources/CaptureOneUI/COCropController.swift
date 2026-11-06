@@ -6,21 +6,26 @@ public class COCropController: ObservableObject {
     public static let shared = COCropController()
     
     public func handleDrag(_ gesture: DragGesture.Value, size: CGSize, controller: AdjustmentToolController, activeZone: inout CropRectHitboxCalculator.InteractionZone, startRect: inout CGRect) {
+        handleDrag(start: gesture.startLocation, translation: gesture.translation, size: size,
+                   controller: controller, activeZone: &activeZone, startRect: &startRect)
+    }
+
+    func handleDrag(start: CGPoint, translation: CGSize, size: CGSize, controller: AdjustmentToolController, activeZone: inout CropRectHitboxCalculator.InteractionZone, startRect: inout CGRect) {
         if activeZone == .none {
             let denormalized = CGRect(x: controller.cropRect.minX * size.width,
                                       y: controller.cropRect.minY * size.height,
                                       width: controller.cropRect.width * size.width,
                                       height: controller.cropRect.height * size.height)
-            activeZone = CropRectHitboxCalculator.sharedInstance.interactionZone(at: gesture.startLocation, for: denormalized)
+            activeZone = CropRectHitboxCalculator.sharedInstance.interactionZone(at: start, for: denormalized)
             startRect = controller.cropRect
             if controller.cropRect == .zero {
                 activeZone = .resizeBottomRight
-                startRect = CGRect(x: gesture.startLocation.x / size.width, y: gesture.startLocation.y / size.height, width: 0, height: 0)
+                startRect = CGRect(x: start.x / size.width, y: start.y / size.height, width: 0, height: 0)
             }
         }
         
-        let dx = gesture.translation.width / size.width
-        let dy = gesture.translation.height / size.height
+        let dx = translation.width / size.width
+        let dy = translation.height / size.height
         var newRect = startRect
         
         switch activeZone {
@@ -53,6 +58,10 @@ public class COCropController: ObservableObject {
         case .resizeBottomRight:
             newRect.size.width += dx
             newRect.size.height += dy
+        case .rotateTopLeft, .rotateTopRight, .rotateBottomLeft, .rotateBottomRight:
+            // The viewer handles rotation. A previous rotation event may
+            // already have reprojected the crop from its stored raw center.
+            return
         default:
             if controller.cropRect == .zero { 
                 newRect.size.width = dx

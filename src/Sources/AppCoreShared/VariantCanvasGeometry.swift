@@ -25,8 +25,8 @@ public struct VariantCanvasGeometry {
         let horizontal = flip == .horizontal, vertical = flip == .vertical
         let legacyAngle = Self.number(model?.objectForKey("ZROTATION_ANGLE")).flatMap { Float($0).isFinite ? $0 : nil }
         rotationAngle = legacyAngle ?? displayedAngle
-        flipHorizontal = (model?.objectForKey("ZFLIP_HORIZONTAL") as? NSNumber)?.boolValue ?? horizontal
-        flipVertical = (model?.objectForKey("ZFLIP_VERTICAL") as? NSNumber)?.boolValue ?? vertical
+        flipHorizontal = Self.legacyBool(model?.objectForKey("ZFLIP_HORIZONTAL")) ?? horizontal
+        flipVertical = Self.legacyBool(model?.objectForKey("ZFLIP_VERTICAL")) ?? vertical
         if storedRotation != nil || storedFlip != nil || crop != nil {
             if rotationAngle == displayedAngle, flipHorizontal == horizontal, flipVertical == vertical {
                 nativeOrientation = .init(rotation: angle, flip: flip)
@@ -53,6 +53,12 @@ public struct VariantCanvasGeometry {
     static func number(_ value: Any?) -> Double? {
         let parsed = (value as? NSNumber)?.doubleValue ?? (value as? String).flatMap(Double.init)
         return parsed.flatMap { $0.isFinite ? $0 : nil }
+    }
+
+    private static func legacyBool(_ value: Any?) -> Bool? {
+        if let number = value as? NSNumber { return number.boolValue }
+        if let string = value as? String { return ["1", "true", "yes"].contains(string.lowercased()) }
+        return nil
     }
 
     private struct StoredCrop {

@@ -35,9 +35,10 @@ public class RawImageEngine {
                              isLiveDrag: Bool = false,
                              viewport: CGRect? = nil,
                              quality requestedQuality: IC_ProcessQuality? = nil) -> CIImage? {
-        guard let resolvedPipeline = proxyCache.pipeline(for: url, context: context, loader: { [weak self] in
+        let sourceKey = ProxyCache.Key(url: url, usesRawAxes: settings.geometry.nativeCanvasOrientation != nil)
+        guard let resolvedPipeline = proxyCache.pipeline(for: sourceKey, context: context, loader: { [weak self] in
             guard let self = self else { return nil }
-            return self.loadSourceImage(from: url)
+            return self.loadSourceImage(from: sourceKey)
         }) else {
             return createPlaceholderImage()
         }
@@ -519,10 +520,14 @@ public class RawImageEngine {
     
     // MARK: - Internal Helpers
     
-    private func extractSourceImage(from source: CGImageSource) -> CIImage? {
+    private func extractSourceImage(from source: CGImageSource, usesRawAxes: Bool) -> CIImage? {
+        // Saved rotation/crop use un-oriented raw axes. ImageIO's EXIF
+        // transform belongs only to the compatibility path. TODO(original
+        // proxy parity): prove source index, full-grid alignment and any
+        // separate camera orientation composition before enabling raw edits.
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceCreateThumbnailWithTransform: !usesRawAxes,
             kCGImageSourceThumbnailMaxPixelSize: 4096,
             kCGImageSourceShouldCache: true
         ]
@@ -535,13 +540,14 @@ public class RawImageEngine {
         return nil
     }
     
-    private func loadSourceImage(from url: URL) -> CIImage? {
+    private func loadSourceImage(from key: ProxyCache.Key) -> CIImage? {
+        let url = key.url
         print("[Engine] Loading RAW into Proxy Cache: \(url.lastPathComponent)")
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
             print("[Engine] Failed to create ImageSource for \(url.path)")
             return nil
         }
-        guard let extracted = extractSourceImage(from: source) else {
+        guard let extracted = extractSourceImage(from: source, usesRawAxes: key.usesRawAxes) else {
             print("[Engine] Failed to extract source image from \(url.lastPathComponent)")
             return nil
         }

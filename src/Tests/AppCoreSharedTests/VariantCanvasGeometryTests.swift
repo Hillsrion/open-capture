@@ -81,6 +81,15 @@ final class VariantCanvasGeometryTests: XCTestCase {
         }
     }
 
+    func testLegacyStringFlipOverridesTakePrecedenceOverNativeFlip() {
+        let (_, variant) = makeVariant(["ZROTATION": 17.5, "ZFLIP": 1,
+                                       "ZFLIP_HORIZONTAL": "false", "ZFLIP_VERTICAL": "YES"])
+        let geometry = VariantCanvasGeometry(for: variant)
+        XCTAssertFalse(geometry.flipHorizontal)
+        XCTAssertTrue(geometry.flipVertical)
+        XCTAssertEqual(geometry.nativeOrientation, .init(rotation: 17.5, flip: .vertical))
+    }
+
     private func makeVariant(_ properties: [String: Any]) -> (ImageBase, VariantBase) {
         let image = ImageBase(imageUUID: UUID().uuidString, path: "/tmp/synthetic-geometry.nef", context: nil)
         image.mcImage = MCImage(dictionary: ["ZWIDTH": 640, "ZHEIGHT": 480])
