@@ -4,10 +4,9 @@ import ImageCore
 
 /// One committed Cover edit with frozen source and application context.
 /// Point/type policies belong to native commands, not the legacy circle renderer.
-/// TODO(original viewer integration): flush pending tool adjustments BEFORE
-/// capture, resolve an explicit selected native vector, and verify the viewer
-/// projection against IC_Canvas2Raw/Raw2Canvas. Original callers use raw pixels,
-/// not normalized fractions; see NATIVE_REPAIR_VIEWER_NOTES.md for hit/mode proof.
+/// Viewer callers flush pending tool adjustments before capture and resolve an
+/// explicit ordinal. Source edits use raw pixels, not normalized fractions;
+/// see NATIVE_REPAIR_VIEWER_NOTES.md for the verified projection and modes.
 public final class NativeCoverArrowTransaction {
     public let source: NativeMaskAsset
     private let variant: VariantBase

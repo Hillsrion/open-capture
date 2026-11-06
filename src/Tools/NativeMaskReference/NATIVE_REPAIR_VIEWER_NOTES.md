@@ -1,8 +1,7 @@
 # Native Repair Viewer Interaction Evidence
 
-2026-11-05. Original caller research for connecting the owned vector backend to
-real viewer gestures. This is not a claim that those gestures or native repair
-pixels are already rendered. Metadata/persistence evidence is in
+Original caller research and the viewer's owned vector interactions. This
+does not establish native repair pixel synthesis. Metadata/persistence evidence is in
 `NATIVE_COVER_ARROW_EDIT_NOTES.md`; exported mutations in `COVER_ARROWS_NOTES.md`.
 
 ## Coordinate Contract
@@ -78,10 +77,12 @@ Original AppCoreShared constants at0x4a35fc/0x4a3600 are12.0 source radius and
 `handleArrowSelection` at0x100f11bd4 toggles selection/ownership of event
 handling. Selecting a different source clears old selection/manual source at
 0x100f118d8/0x100f118e8. Drag cleanup at0x100f13084 clears only the transient
-dragged ID, not the selected ID. Keyboard Delete uses the selected ID at
-0x100f1101c and then clears selection. Runtime IDs remain ephemeral; a future
-Swift selection must be tied to the exact live layer/asset/order, not serialized
-as a supposed persistent GetInfo ID.
+dragged ID, not the selected ID. The keyboard handler at0x100f10f40 checks
+character0x7f at0x100f10fa8, validates the target, deletes the selected ID at
+0x100f11008..0x100f1101c and clears selection on success at0x100f11038.
+The reconstructed viewer uses its focused Delete command on a valid selection;
+the selection is tied to the exact live layer/asset/order, not serialized as a
+supposed persistent GetInfo ID.
 
 `dragActionPoint:` at0x100f12830 constrains the pointer to canvas boundaries and
 converts it to raw at0x100f12d0c. Event type6 selects mode1 at0x100f12fb4 before
@@ -107,8 +108,14 @@ source from the variant at0x100f6aeac. Add at0x100f6aecc returns an ID selected
 at0x100f6af0c. Manual source is consumed/cleared at0x100f6afb8, even on add
 failure. `VariantLABaseLayer click:` converts a manual source pick to raw at
 0x1013b36ec, stores it at0x1013b37d8 and clears selection at0x1013b37e0 when the
-source-pick modifier and heal/clone cursor branch apply. The modifier's exact
-key mapping and complete insertion/analysis behavior are not established here.
+source-pick modifier and heal/clone cursor branch apply. The modifier is
+AppCoreShared `COBrushSettingsSrcPointPickModifier` at0x4a35e8, whose arm64
+constant bytes decode to0x80000 (Option). The click compares it for equality
+after masking with0xfffe0000 and admits cursor IDs45/46 at0x1013b3720..0x1013b3740.
+It rounds the converted local view coordinates to nearest, ties away from
+zero in Float32 before the raw projection (0x1013b36c8..0x1013b36ec). This
+does not establish insertion/analysis behavior or authorize a metadata write
+on Option-click in the reconstruction.
 
 AppCoreShared active layer/submask change clears manual source/selection at
 0xeb214/0xeb21c. Mask replacement checks whether the selected ID still exists
@@ -131,7 +138,7 @@ inspected dumps. Do not equate that operation with original UI Clear Mask or
 silently route the reconstruction's Reset Retouching to it. Native Clear Mask
 has its own [original wrapper proof and inspector integration](COVER_CLEAR_NOTES.md)
 for the supported drawing/Hdr/Vec roots. Populated analysis and unknown forms
-remain refused. This command is independent of unfinished viewer gestures.
+remain refused. This command is independent of viewer arrow editing.
 
 ## Current Session And Remaining Work
 
@@ -171,7 +178,7 @@ read-only variants, and changed source paths or file identities refuse or
 cancel publication.
 The supported path is limited to the default-lens, unit-aspect geometry
 subset. Exact camera active-area, proxy mapping, lens/keystone, source
-analysis, manual picks/insertion, keyboard commands and original overlay
+analysis, manual picks/insertion, keyboard nudging and original overlay
 appearance remain to be reconstructed. The source handle changes only
 native metadata; it does not produce Clone/Heal pixels and never routes an
 owned Cover root to the legacy normalized circle renderer.
@@ -211,3 +218,10 @@ geometry XCTest cases in unoptimized and optimized standalone builds and
 24 focused package tests each in Debug and Release. Focused logs:
 `/private/tmp/capture-centered-inverse-package-debug.log` and
 `/private/tmp/capture-centered-inverse-package-release.log`.
+
+The verified-frame, source gesture and legacy ownership changes through
+`4e1040b3` pass 1,244 tests in each unfiltered Debug and Release suite,
+zero failures and the same one optional genuine RAW skip. All thirteen
+reference tools were rebuilt and enabled. Logs:
+`/private/tmp/capture-native-repair-viewer-full-debug.log` and
+`/private/tmp/capture-native-repair-viewer-full-release.log`.

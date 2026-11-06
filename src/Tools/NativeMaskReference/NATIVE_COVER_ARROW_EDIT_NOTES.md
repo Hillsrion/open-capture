@@ -161,10 +161,9 @@ its frozen raw/canvas coordinates are in `GEOMETRY_NOTES.md`.
 
 ## Still Outstanding
 
-- Viewer integration: flush pending adjustments before transaction capture,
-  native vector selection/hit testing, proven coordinate projection, gesture
-  preview/commit/cancel, handles, keyboard commands and original visual checks.
-  The backend transaction is not yet wired to those gestures.
+- Viewer integration: verified-frame source selection, drag and focused Delete
+  now invoke the native transaction. Keyboard nudging, manual source and
+  insertion, broader layer/cursor dispatch, and original visual checks remain.
 - Native GetCover/Clone/Heal rendering, populated Cover/Data analysis/cache
   invalidation and ZoneMap/ZoneBlk evaluation. Raw drawing samples must NEVER
   be displayed/exported as repaired pixels. Existing legacy arrow tools and

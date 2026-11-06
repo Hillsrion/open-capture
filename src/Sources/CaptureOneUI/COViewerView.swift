@@ -39,18 +39,7 @@ public struct COViewerView: View {
         let pose: GradientMaskViewportState
     }
     @State private var publishedNativeFrame: PublishedNativeFrame?
-    private struct NativeRepairSelection {
-        let variant: ObjectIdentifier
-        let layer: ObjectIdentifier
-        let asset: NativeMaskAsset
-        let index: Int
-
-        func matches(variant: VariantBase, layer: LayerBase) -> Bool {
-            self.variant == ObjectIdentifier(variant) && self.layer == ObjectIdentifier(layer)
-                && layer.nativeMaskAsset == asset
-        }
-    }
-    @State private var nativeRepairSelection: NativeRepairSelection?
+    @State private var nativeRepairSelection: NativeRepairArrowSelection?
     @State private var nativeRepairDrag: NativeRepairSourceDrag?
     private enum PointerOwner { case nativeRepair, legacyRetouch, other }
     @State private var pointerOwner: PointerOwner?
@@ -99,7 +88,10 @@ public struct COViewerView: View {
         VStack(spacing: 0) {
             GeometryReader { geo in
                 mainRenderingArea(size: geo.size)
+                    .focusable(nativeRepairLayer != nil)
                     .focused($isFocused)
+                    .onDeleteCommand(perform: canDeleteNativeRepairArrow(size: geo.size)
+                        ? { deleteNativeRepairArrow(size: geo.size) } : nil)
             }
             COViewerBarView(zoomLevel: Binding(
                 get: { adjustmentController.zoomLevel },
@@ -814,6 +806,7 @@ public struct COViewerView: View {
                 return true
             }
             selectNativeRepairArrow(index, variant: context.variant, layer: context.layer, asset: context.asset)
+            isFocused = true
             nativeRepairDrag = NativeRepairSourceDrag(session: session, projection: context.projection,
                 generation: context.frame.generation, viewport: context.viewport, start: gesture.startLocation)
         }
@@ -842,8 +835,21 @@ public struct COViewerView: View {
     }
 
     private func selectNativeRepairArrow(_ index: Int, variant: VariantBase, layer: LayerBase, asset: NativeMaskAsset) {
-        nativeRepairSelection = NativeRepairSelection(variant: ObjectIdentifier(variant),
-            layer: ObjectIdentifier(layer), asset: asset, index: index)
+        nativeRepairSelection = NativeRepairArrowSelection(variant: variant, layer: layer, asset: asset, index: index)
+    }
+
+    private func canDeleteNativeRepairArrow(size: CGSize) -> Bool {
+        guard pointerOwner == nil, let selection = nativeRepairSelection,
+              let context = nativeRepairContext(size: size), !context.variant.isReadOnly else { return false }
+        return selection.matches(variant: context.variant, layer: context.layer)
+    }
+
+    private func deleteNativeRepairArrow(size: CGSize) {
+        guard pointerOwner == nil, let selection = nativeRepairSelection else { return }
+        adjustmentController.flushPendingAdjustments()
+        guard let context = nativeRepairContext(size: size),
+              (try? selection.delete(from: context.variant, layer: context.layer)) == true else { return }
+        nativeRepairSelection = nil
     }
 
     private func cancelNativeRepairDrag() {

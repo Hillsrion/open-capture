@@ -53,6 +53,38 @@ final class NativeRepairSourceDragTests: XCTestCase {
         XCTAssertFalse(COUndoRedoManager.shared.canUndo)
     }
 
+    func testDeleteRemovesOnlyTheSelectedOrdinalAndUndoDoesNotReviveSelection() throws {
+        let (variant, layer, original, _, _) = try fixture()
+        let history = COUndoRedoManager.shared
+        defer { history.clearHistory(for: variant) }
+        let selection = try XCTUnwrap(NativeRepairArrowSelection(variant: variant, layer: layer, asset: original, index: 1))
+        XCTAssertTrue(try selection.delete(from: variant, layer: layer))
+        XCTAssertEqual(layer.nativeMaskAsset?.coverMetadata?.arrows, Array(try XCTUnwrap(original.coverMetadata).arrows.prefix(1)))
+        XCTAssertFalse(try selection.delete(from: variant, layer: layer), "Do not reinterpret an old ordinal")
+        XCTAssertTrue(history.canUndo)
+        history.undo(for: variant)
+        let restored = try XCTUnwrap(variant.activeLayer)
+        XCTAssertEqual(restored.nativeMaskAsset, original)
+        XCTAssertFalse(selection.matches(variant: variant, layer: restored))
+        XCTAssertFalse(history.canUndo)
+    }
+
+    func testDeleteRejectsReadOnlyAndDifferentLayerWithSameAsset() throws {
+        let (variant, layer, original, _, _) = try fixture()
+        defer { COUndoRedoManager.shared.clearHistory(for: variant) }
+        let selection = try XCTUnwrap(NativeRepairArrowSelection(variant: variant, layer: layer, asset: original, index: 0))
+        variant.isReadOnly = true
+        XCTAssertFalse(try selection.delete(from: variant, layer: layer))
+        variant.isReadOnly = false
+        let other = LayerBase(uuid: layer.uuid, name: "Replacement", type: .heal, context: nil)
+        other.setNativeMaskAsset(original)
+        variant.layers[1] = other
+        XCTAssertFalse(try selection.delete(from: variant, layer: other))
+        XCTAssertEqual(layer.nativeMaskAsset, original)
+        XCTAssertEqual(other.nativeMaskAsset, original)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+    }
+
     private func fixture() throws -> (VariantBase, LayerBase, NativeMaskAsset, GradientMaskViewportState, NativeRepairSourceDrag) {
         // Native Save64 filled 3x2 drawing with an empty type-two Cover.
         let bytes = try XCTUnwrap(Data(base64Encoded:

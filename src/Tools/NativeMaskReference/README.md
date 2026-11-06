@@ -37,8 +37,9 @@ for types0/1/2/101/102 and indices0..31. Strict [Cover ownership and transfers](
 now preserve supported descriptors through model/history/session and copy/export
 remapping. [Ordered native vectors and committed metadata edits](NATIVE_COVER_ARROW_EDIT_NOTES.md)
 add exact Vec ownership and native-verified Delete/Clear/SetPlacement operations,
-including atomic history and whole-stack conflict protection. Native repair
-rendering and viewer arrow gestures remain separate work.
+including atomic history and whole-stack conflict protection. Moving or
+deleting a selected source handle is now wired in the supported viewer path;
+native repair pixel synthesis remains separate work.
 Original output-20 early cuts and RAW/ICC pixel parity remain unproven; this
 split does not establish original RAW/ICC pixels. The old thumbnail-based Apply,
 random histogram and inert Cancel have been replaced; see the session notes.
@@ -52,8 +53,8 @@ the thirteenth optional reference (`CAPTURE_NATIVE_MASK_COVER_ARROWS_REFERENCE`)
 application integration uses independent Swift code, not native runtime calls.
 The [original repair viewer caller contracts](NATIVE_REPAIR_VIEWER_NOTES.md)
 establish raw-pixel coordinates, source-handle selection and mode1-drag/mode0-
-release. A transient source session prepares those operations without
-writing during preview; viewer hit/gesture wiring remains separate.
+release. The viewer uses a verified full-source frame and a transient source
+session, without writing during preview or reusing proxy coordinates.
 The [independent native geometry oracle](GEOMETRY_NOTES.md) now establishes
 guarded public-settings initialization and original raw/canvas sample coordinates.
 Frozen original outputs verify the Swift default-lens, unit-aspect geometry
