@@ -83,6 +83,48 @@ final class FullResolutionImageSourceTests: XCTestCase {
         XCTAssertEqual(engine.developImage(at: url, with: settings)?.extent.size, CGSize(width: 2, height: 3))
     }
 
+    func testNativeViewerFrameUsesTheDecodedRawGridAndActualRenderCrop() throws {
+        let image = try rgbaImage(bytes: Array(repeating: [UInt8(255), 0, 0, 255], count: 6).flatMap { $0 },
+                                  width: 3, height: 2)
+        let url = temporaryRoot.appendingPathComponent("native-viewer.tiff")
+        try write(image, to: url, type: .tiff, properties: [kCGImagePropertyOrientation: 6])
+        let engine = RawImageEngine.shared
+        let rawSize = CGSize(width: 3, height: 2)
+        var settings = IC_ProcessSettings()
+        XCTAssertEqual(engine.developImage(at: url, with: settings)?.extent.size, CGSize(width: 2, height: 3))
+        XCTAssertNil(engine.developNativeViewerFrame(at: url, expectedRawSize: rawSize, with: settings),
+                     "No implicit EXIF composition is allowed on a native frame")
+        settings.geometry.nativeCanvasOrientation = .init(rotation: 90, flip: .horizontal)
+        settings.geometry.cropRect = CGRect(x: 0.5, y: 0, width: 0.5, height: 2.0 / 3)
+        let frame = try XCTUnwrap(engine.developNativeViewerFrame(at: url, expectedRawSize: rawSize, with: settings))
+        XCTAssertEqual(frame.rawCanvas.rawSize, rawSize)
+        XCTAssertEqual(frame.rawCanvas.canvasSize, CGSize(width: 2, height: 3))
+        XCTAssertEqual(frame.cropPixelRect, CGRect(x: 1, y: 1, width: 1, height: 2))
+        XCTAssertEqual(frame.image.extent, CGRect(x: 0, y: 0, width: 1, height: 2))
+        XCTAssertTrue(frame.isCurrentSource())
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000)], ofItemAtPath: url.path)
+        XCTAssertFalse(frame.isCurrentSource())
+        XCTAssertNil(engine.developNativeViewerFrame(at: url, expectedRawSize: CGSize(width: 2, height: 3), with: settings))
+    }
+
+    func testNativeViewerFrameDoesNotPromoteAPlaceholderOrUnprovenPerspective() throws {
+        let engine = RawImageEngine.shared
+        let url = temporaryRoot.appendingPathComponent("missing.png")
+        let size = CGSize(width: 3, height: 2)
+        var settings = IC_ProcessSettings()
+        XCTAssertNotNil(engine.developImage(at: url, with: settings))
+        XCTAssertNil(engine.developNativeViewerFrame(at: url, expectedRawSize: size, with: settings))
+        let image = try rgbaImage(bytes: Array(repeating: 255, count: 24), width: 3, height: 2)
+        try write(image, to: url, type: .png)
+        XCTAssertNotNil(engine.developNativeViewerFrame(at: url, expectedRawSize: size, with: settings))
+        settings.geometry.keystoneAmount = 100
+        settings.geometry.keystoneTiltX = 20
+        XCTAssertNil(engine.developNativeViewerFrame(at: url, expectedRawSize: size, with: settings))
+        settings.geometry.keystoneAmount = 0
+        settings.lensCorrection.distortion = 1
+        XCTAssertNil(engine.developNativeViewerFrame(at: url, expectedRawSize: size, with: settings))
+    }
+
     func test16BitPNGDoesNotPassThroughAn8BitDisplayBitmap() throws {
         // Two red levels separated by one 16-bit step, well below an 8-bit step.
         let components: [UInt16] = [32768, 0, 0, 65535, 32769, 0, 0, 65535]

@@ -9,6 +9,8 @@ internal final class ProxyCache: MemoryEvictable {
     struct Key: Hashable {
         let url: URL
         let usesRawAxes: Bool
+        var fullSourceVersion: RawImageEngine.SourceVersion? = nil
+        var requiresUprightEXIF = false
     }
 
     private struct MemoryItem {
@@ -41,7 +43,9 @@ internal final class ProxyCache: MemoryEvictable {
             return existing
         }
         
-        let diskImage = diskStore.loadImage(for: key)
+        // A full source proves the pixel grid only if it was decoded as such,
+        // not loaded from a thumbnail or a disk proxy representation.
+        let diskImage = key.fullSourceVersion == nil ? diskStore.loadImage(for: key) : nil
         let sourceImage = diskImage ?? loader()
         guard let image = sourceImage else { return nil }
         
@@ -56,7 +60,7 @@ internal final class ProxyCache: MemoryEvictable {
             return pipeline
         }
         
-        if diskImage == nil {
+        if diskImage == nil, key.fullSourceVersion == nil {
             diskStore.storeImage(image, for: key)
         }
         

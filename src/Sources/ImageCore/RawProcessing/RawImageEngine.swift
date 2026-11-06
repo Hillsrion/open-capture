@@ -54,6 +54,72 @@ public class RawImageEngine {
         return output
     }
 
+    public struct NativeViewerFrame {
+        public let image: CIImage
+        public let rawCanvas: NativeRawCanvasGeometry
+        /// Actual renderer crop in full, bottom-left canvas coordinates.
+        public let cropPixelRect: CGRect
+        fileprivate let url: URL
+        fileprivate let sourceVersion: SourceVersion
+
+        public func isCurrentSource() -> Bool {
+            SourceVersion(at: url) == sourceVersion
+        }
+    }
+
+    struct SourceVersion: Hashable {
+        let byteCount: UInt64
+        let modified: Date
+        let fileNumber: UInt64
+        let volume: UInt64
+
+        init?(at url: URL) {
+            guard url.isFileURL,
+                  let values = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  values[.type] as? FileAttributeType == .typeRegular,
+                  let size = values[.size] as? NSNumber, let date = values[.modificationDate] as? Date,
+                  let number = values[.systemFileNumber] as? NSNumber,
+                  let system = values[.systemNumber] as? NSNumber else { return nil }
+            byteCount = size.uint64Value; modified = date
+            fileNumber = number.uint64Value; volume = system.uint64Value
+        }
+    }
+
+    /// An editable frame has provenance from the same full, un-oriented input
+    /// grid and operation chain that generated its pixels. It never promotes
+    /// a display thumbnail, placeholder or secondary image to a native grid.
+    public func developNativeViewerFrame(at url: URL, expectedRawSize: CGSize,
+                                         with settings: IC_ProcessSettings) -> NativeViewerFrame? {
+        let geometry = settings.geometry
+        let orientation = geometry.nativeCanvasOrientation
+        let values = [geometry.keystoneTiltX, geometry.keystoneTiltY, geometry.keystoneAmount,
+                      geometry.keystoneAspect, geometry.keystoneSkew]
+        guard let w = Int(exactly: expectedRawSize.width), let h = Int(exactly: expectedRawSize.height),
+              values.allSatisfy(\.isFinite), settings.lensCorrection.distortion == 0,
+              !ICGeometryMapping.hasEffectiveKeystone(
+                tiltX: Double(geometry.keystoneTiltX), tiltY: Double(geometry.keystoneTiltY),
+                amount: Double(geometry.keystoneAmount), aspect: Double(geometry.keystoneAspect),
+                skew: Double(geometry.keystoneSkew)),
+              orientation != nil || (geometry.rotation == 0 && !settings.flipHorizontal && !settings.flipVertical),
+              let rawCanvas = NativeRawCanvasGeometry(rawWidth: w, rawHeight: h,
+                                                      rotation: orientation?.rotation ?? 0,
+                                                      flip: orientation?.flip ?? .none),
+              let version = SourceVersion(at: url) else { return nil }
+        let key = ProxyCache.Key(url: url, usesRawAxes: true, fullSourceVersion: version,
+                                 requiresUprightEXIF: orientation == nil)
+        guard let pipeline = proxyCache.pipeline(for: key, context: context, loader: {
+            guard let source = try? FullResolutionImageSource.loadWithMetadata(from: url),
+                  !key.requiresUprightEXIF || source.exifOrientation == .up else { return nil }
+            return source.image
+        }), pipeline.sourceImage.extent == CGRect(origin: .zero, size: expectedRawSize),
+            let frame = pipeline.processNativeViewerFrame(settings: settings),
+            SourceVersion(at: url) == version else { return nil }
+        // TODO(original source grid): validate camera-specific active area and
+        // non-unit pixel aspect rather than relying on the common unit grid.
+        return NativeViewerFrame(image: frame.image, rawCanvas: rawCanvas,
+                                 cropPixelRect: frame.crop, url: url, sourceVersion: version)
+    }
+
     /// Materializes a developed image for consumers such as Match Look inference.
     public func makeCGImage(from image: CIImage) -> CGImage? {
         guard !image.extent.isEmpty, !image.extent.isInfinite, !image.extent.isNull else { return nil }
@@ -78,6 +144,31 @@ public class RawImageEngine {
             self.context = context
             self.displayExecutor = TileGPUExecutor(context: context)
             self.renderExecutor = TileGPUExecutor(context: context)
+        }
+
+        func processNativeViewerFrame(settings: IC_ProcessSettings) -> (image: CIImage, crop: CGRect)? {
+            processQueue.sync {
+                let extent = sourceImage.extent
+                let parameters = SImageOperationAllParameters(settings: settings, quality: .render,
+                    isInteractive: false, viewport: nil, fullSize: extent.size, destination: .normal)
+                let chain = renderChainBuilder.buildChain(parameters)
+                var current = sourceImage
+                var crop = extent
+                for operation in chain {
+                    if operation is GeometryOperation {
+                        // Capture the crop actually used by the renderer, once.
+                        let mapping = ICGeometryMapping(sourceSize: current.extent.size, settings: settings)
+                        current = mapping.apply(to: current)
+                        crop = mapping.cropPixelRect
+                    } else {
+                        let before = current.extent
+                        current = operation.execute(input: current, settings: settings, parameters: parameters)
+                        guard before == current.extent else { return nil }
+                    }
+                }
+                guard !crop.isEmpty, current.extent == CGRect(origin: .zero, size: crop.size) else { return nil }
+                return (current, crop)
+            }
         }
         
         func process(
