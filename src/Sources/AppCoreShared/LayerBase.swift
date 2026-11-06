@@ -200,9 +200,10 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
             case 2: type = .heal
             default: type = .adjustment // Unsupported role, not a renderable adjustment.
             }
-            // TODO(original repair rendering/interaction): native arrows,
-            // analysis caches and101/102 roles are not ordinary adjustments.
-            maskLoadingError = "Native Cover type \(cover.type) preserved; native repair rendering and viewer tools are not implemented."
+            // TODO(original repair rendering): native analysis caches and
+            // 101/102 roles are not ordinary adjustments. Source-handle edits
+            // can preserve Vec metadata without rendering the repair itself.
+            maskLoadingError = "Native Cover type \(cover.type) preserved; native repair pixels are not rendered."
         } else { maskLoadingError = nil }
     }
     

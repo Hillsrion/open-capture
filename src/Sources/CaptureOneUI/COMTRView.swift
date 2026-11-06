@@ -6,13 +6,20 @@ public struct COMTRView: NSViewRepresentable {
     private static let sharedDevice = MTLCreateSystemDefaultDevice()
     public static var supportsMetal: Bool { sharedDevice != nil }
     public var image: CIImage?
+    var didPresent: ((CIImage) -> Void)?
     
     public init(image: CIImage?) {
         self.image = image
     }
+
+    init(image: CIImage?, didPresent: ((CIImage) -> Void)?) {
+        self.image = image
+        self.didPresent = didPresent
+    }
     
     public class Coordinator: NSObject, MTKViewDelegate {
         var image: CIImage?
+        var didPresent: ((CIImage) -> Void)?
         let commandQueue: MTLCommandQueue?
         let context: CIContext
         
@@ -80,6 +87,11 @@ public struct COMTRView: NSViewRepresentable {
                            bounds: CGRect(origin: .zero, size: viewSize),
                            colorSpace: CGColorSpaceCreateDeviceRGB())
 
+            if let didPresent {
+                drawable.addPresentedHandler { _ in
+                    DispatchQueue.main.async { didPresent(image) }
+                }
+            }
             commandBuffer.present(drawable)
             commandBuffer.commit()
         }
@@ -102,6 +114,7 @@ public struct COMTRView: NSViewRepresentable {
     
     public func updateNSView(_ nsView: MTKView, context: Context) {
         context.coordinator.image = image
+        context.coordinator.didPresent = didPresent
         nsView.setNeedsDisplay(nsView.bounds)
     }
 }

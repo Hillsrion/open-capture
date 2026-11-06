@@ -143,32 +143,38 @@ or changed contexts refuse publication, retain the original descriptor and
 close the session. File/SQL ownership and sibling conflicts are checked again
 by the existing atomic publication path, not merely by preview validation.
 
-The session accepts ALREADY NATIVE points. It does not yet install pointer
-gestures, project/draw handles, manage original selected/manual-source state,
-implement original keyboard/threshold policies, or produce repair pixels.
-The [native raw projection and saved crop integration](GEOMETRY_NOTES.md)
-now provide the default-lens, unit-aspect canvas basis. Before enabling
-source hits, freeze the geometry and viewport of the frame actually on
-screen, verify alignment between its processing grid and the original raw
-grid, and reject stale/proxy frames without a proven mapping. Flush pending
-adjustments before capture and invalidate the interaction when the frame,
-viewport, tool or variant changes. Constrain source drags to the full canvas
-as in original `constrainedCanvasPointForCanvasPoint:` (0x26cc44..0x26ccf8),
-not to the displayed crop. Native repair rendering/analysis remains separate
-from metadata preview. The legacy circle renderer cannot be reused as proof
-or as output for owned Cover assets.
+The Clone/Heal viewer now projects owned Cover type 1/2 vectors through the
+[native raw projection and saved crop integration](GEOMETRY_NOTES.md). The
+displayed native frame comes from the full, un-oriented source decoder,
+matched to the variant's expected raw dimensions. The actual applied crop
+and output are captured together in the render chain; the content view's
+measured size excludes its bottom bar. Metal makes that generation eligible
+only after the matching drawable presents, not when the lazy CIImage is
+queued. The normal proxy cache (including
+secondary-index fallback, resized display passes and placeholders) cannot
+produce an editable frame. The full-source cache has its own file version
+key and does not read/write disk proxies.
 
-In the current viewer, `requestCoalescedRender` guards publication against
-out-of-order completions, but `geometryMapping(for:)` independently rebuilds
-from live controls and database dimensions. Neither that generation guard
-nor equal output extents establish grid provenance. Render quality also uses
-the proxy cache: ImageIO limits the input to 4096 pixels and may try a
-secondary index; interactive display may scale it further. Before/After and
-failure placeholders can display an entirely different image. A future
-frame capture needs the actual input grid, orientation, applied crop and
-image extent, plus the measured content area (not its enclosing viewer bar).
-Until then, don't enable writes to native Vec from the legacy normalized
-handle overlay.
+Source hits use the first source in Vec order, not the nearest arrow,
+destination or line. The measured source radius is 12 view points; the
+reconstructed drag accumulates L1 view travel and crosses a strict
+greater-than-6 threshold. Selection only does not create an edit. Drag
+samples project through the frozen frame and clamp to the **full canvas**
+as in `constrainedCanvasPointForCanvasPoint:` (0x26cc44..0x26ccf8), not the
+displayed crop. Mode 1 changes only the overlay; release uses mode 0
+and the exact final sample. Selection is transient and bound to the
+specific variant/layer/asset order; native IDs are not serialized.
+
+Before capture, pending adjustments are flushed. Frame replacement,
+changed document/tool/variant/layer/viewport, cancellation, Before/After,
+read-only variants, and changed source paths or file identities refuse or
+cancel publication.
+The supported path is limited to the default-lens, unit-aspect geometry
+subset. Exact camera active-area, proxy mapping, lens/keystone, source
+analysis, manual picks/insertion, keyboard commands and original overlay
+appearance remain to be reconstructed. The source handle changes only
+native metadata; it does not produce Clone/Heal pixels and never routes an
+owned Cover root to the legacy normalized circle renderer.
 
 ## Verification Checkpoint
 

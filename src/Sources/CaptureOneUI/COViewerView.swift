@@ -1,6 +1,7 @@
 import SwiftUI
 import AppCoreShared
 import ImageCore
+import DataCore
 import Combine
 
 /// Reconstructed high-fidelity Viewer for Capture One.
@@ -25,7 +26,34 @@ public struct COViewerView: View {
     @State private var sourceImage: NSImage?
     @State private var maskImage: NSImage?
     @State private var lastLoadedURL: URL? = nil
-    @State private var renderGeneration: UInt64 = 0
+    @State private var renderPublication = ViewerRenderPublication()
+    private var renderGeneration: UInt64 { renderPublication.generation }
+    private struct PublishedNativeFrame {
+        let frame: RawImageEngine.NativeViewerFrame
+        let generation: UInt64
+        let image: ObjectIdentifier
+        let variant: ObjectIdentifier
+        let layer: ObjectIdentifier
+        let documentGeneration: UUID
+        let pose: GradientMaskViewportState
+    }
+    @State private var publishedNativeFrame: PublishedNativeFrame?
+    private struct NativeRepairSelection {
+        let variant: ObjectIdentifier
+        let layer: ObjectIdentifier
+        let asset: NativeMaskAsset
+        let index: Int
+
+        func matches(variant: VariantBase, layer: LayerBase) -> Bool {
+            self.variant == ObjectIdentifier(variant) && self.layer == ObjectIdentifier(layer)
+                && layer.nativeMaskAsset == asset
+        }
+    }
+    @State private var nativeRepairSelection: NativeRepairSelection?
+    @State private var nativeRepairDrag: NativeRepairSourceDrag?
+    private enum PointerOwner { case nativeRepair, other }
+    @State private var pointerOwner: PointerOwner?
+    @GestureState private var viewerDragActive = false
     
     @State private var dragStartOrigin: CGPoint? = nil
     @State private var activeCropZone: CropRectHitboxCalculator.InteractionZone = .none
@@ -67,18 +95,15 @@ public struct COViewerView: View {
     }
     
     public var body: some View {
-        GeometryReader { geo in
-            VStack(spacing: 0) {
-                // MARK: - Main Rendering Area
+        VStack(spacing: 0) {
+            GeometryReader { geo in
                 mainRenderingArea(size: geo.size)
                     .focused($isFocused)
-                
-                // MARK: - COViewerBarView
-                COViewerBarView(zoomLevel: Binding(
-                    get: { adjustmentController.zoomLevel },
-                    set: { adjustmentController.zoomLevel = $0 }
-                ))
             }
+            COViewerBarView(zoomLevel: Binding(
+                get: { adjustmentController.zoomLevel },
+                set: { adjustmentController.zoomLevel = $0 }
+            ))
         }
         .onAppear { 
             isFocused = true
@@ -87,20 +112,51 @@ public struct COViewerView: View {
         }
         .onChange(of: image?.id) { _ in
             cancelGradientInteraction()
+            clearNativeRepairSelection()
             requestCoalescedRender(forceQuality: .render)
         }
-        .onChange(of: adjustmentController.currentVariant?.variantUUID) { _ in cancelGradientInteraction() }
-        .onChange(of: adjustmentController.currentVariant?.activeLayer?.id) { _ in cancelGradientInteraction() }
-        .onChange(of: commands.selectedCursorToolID) { _ in cancelGradientInteraction() }
-        .onChange(of: adjustmentController.zoomLevel) { _ in cancelGradientInteraction() }
-        .onChange(of: adjustmentController.viewportRect) { _ in cancelGradientInteraction() }
-        .onChange(of: gradientViewportState(size: .zero)) { _ in cancelGradientInteraction() }
+        .onChange(of: image?.path) { _ in
+            clearNativeRepairSelection()
+            requestCoalescedRender(forceQuality: .render)
+        }
+        .onChange(of: adjustmentController.currentVariant.map(ObjectIdentifier.init)) { _ in
+            cancelGradientInteraction()
+            clearNativeRepairSelection()
+            requestCoalescedRender(forceQuality: .render)
+        }
+        .onChange(of: adjustmentController.currentVariant?.activeLayer.map(ObjectIdentifier.init)) { _ in
+            cancelGradientInteraction()
+            clearNativeRepairSelection()
+            if nativeRepairLayer != nil || publishedNativeFrame != nil { requestCoalescedRender(forceQuality: .render) }
+        }
+        .onChange(of: commands.selectedCursorToolID) { _ in
+            cancelGradientInteraction()
+            clearNativeRepairSelection()
+            if nativeRepairLayer != nil || publishedNativeFrame != nil { requestCoalescedRender(forceQuality: .render) }
+        }
+        .onChange(of: gradientViewportState(size: .zero)) { _ in
+            cancelGradientInteraction()
+            cancelNativeRepairDrag()
+        }
+        .onChange(of: beforeAfter.isEnabled) { _ in invalidateNativePresentation() }
+        .onChange(of: beforeAfter.isLongPressingBefore) { _ in invalidateNativePresentation() }
+        .onChange(of: viewerDragActive) { active in
+            if !active {
+                cancelNativeRepairDrag()
+                pointerOwner = nil
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .COUndoRedoDidUpdate)) { notification in
             guard let variant = notification.object as? VariantBase,
                   variant === adjustmentController.currentVariant else { return }
             cancelGradientInteraction()
+            clearNativeRepairSelection()
         }
-        .onDisappear { cancelGradientInteraction() }
+        .onDisappear {
+            cancelGradientInteraction()
+            clearNativeRepairSelection()
+            pointerOwner = nil
+        }
         .onReceive(adjustmentController.$showMaskOverlay) { _ in updateMaskPreview() }
         .onReceive(adjustmentController.$currentVariant) { _ in updateMaskPreview() }
         .onReceive(adjustmentController.$maskOverlayVersion) { _ in updateMaskPreview() }
@@ -133,8 +189,11 @@ public struct COViewerView: View {
         ZStack {
             CaptureOneTheme.Colors.applicationBackground.ignoresSafeArea()
             
-            if sourceImage != nil {
-                imageContent(sourceNS: sourceImage!, renderedNS: renderedImage, renderedCI: renderedCIImage, size: size)
+            if let sourceImage {
+                imageContent(sourceNS: sourceImage, renderedNS: renderedImage, renderedCI: renderedCIImage, size: size)
+                overlays(size: size)
+            } else if publishedNativeFrame != nil && !beforeAfter.isLongPressingBefore && !beforeAfter.isEnabled {
+                viewerImageView(nsImage: renderedImage, ciImage: renderedCIImage, size: size)
                 overlays(size: size)
             } else {
                 COViewerEmptyStateView()
@@ -142,7 +201,11 @@ public struct COViewerView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
-        .onChange(of: size) { _ in cancelGradientInteraction() }
+        .onChange(of: size) { _ in
+            cancelGradientInteraction()
+            cancelNativeRepairDrag()
+        }
+        .onExitCommand(perform: nativeRepairDrag == nil ? nil : cancelNativeRepairDrag)
         .onTapGesture { isFocused = true } // Ensure focus on click
         .simultaneousGesture(longPressGesture)
         .onHover(perform: handleHover)
@@ -216,7 +279,10 @@ public struct COViewerView: View {
                 )
             }
             
-            if let active = adjustmentController.currentVariant?.activeLayer,
+            if let context = nativeRepairContext(size: size) {
+                nativeRepairOverlay(context: context)
+            } else if let active = adjustmentController.currentVariant?.activeLayer,
+               active.nativeMaskAsset?.coverMetadata == nil,
                let image,
                let mapping = geometryMapping(for: image) {
                 ForEach(active.repairArrows) { arrow in
@@ -282,7 +348,11 @@ public struct COViewerView: View {
     
     private var longPressGesture: some Gesture {
         LongPressGesture(minimumDuration: 0.1)
-            .onChanged { value in beforeAfter.isLongPressingBefore = value }
+            .onChanged { value in
+                if nativeRepairLayer == nil && pointerOwner != .nativeRepair {
+                    beforeAfter.isLongPressingBefore = value
+                }
+            }
             .onEnded { _ in beforeAfter.isLongPressingBefore = false }
     }
     
@@ -323,7 +393,9 @@ public struct COViewerView: View {
     
     private func dragGesture(size: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 0)
+            .updating($viewerDragActive) { _, active, _ in active = true }
             .onChanged { gesture in
+                if handleNativeRepairGesture(gesture, size: size, ending: false) { return }
                 let tool = commands.selectedCursorToolID
                 let isAltPressed = NSEvent.modifierFlags.contains(.option)
                 
@@ -375,6 +447,7 @@ public struct COViewerView: View {
                 }
             }
             .onEnded { gesture in
+                if handleNativeRepairGesture(gesture, size: size, ending: true) { return }
                 if gradientDrag != nil {
                     if !adjustmentController.directColorEditorEnabled {
                         handleGradientDrag(gesture: gesture, size: size)
@@ -666,16 +739,152 @@ public struct COViewerView: View {
     
     @State private var renderedCIImage: CIImage? = nil
 
+    private var nativeRepairLayer: LayerBase? {
+        guard let image, let variant = adjustmentController.currentVariant,
+              variant.image === image, variant.isAlive,
+              let layer = variant.activeLayer,
+              let cover = layer.nativeMaskAsset?.coverMetadata else { return nil }
+        switch (commands.selectedCursorToolID, layer.type, cover.type) {
+        case ("Clone", .clone, 1), ("Heal", .heal, 2): return layer
+        default: return nil
+        }
+    }
+
+    private struct NativeRepairContext {
+        let frame: PublishedNativeFrame
+        let variant: VariantBase
+        let layer: LayerBase
+        let asset: NativeMaskAsset
+        let projection: NativeRepairViewportProjection
+        let viewport: GradientMaskViewportState
+    }
+
+    private func nativeRepairContext(size: CGSize) -> NativeRepairContext? {
+        guard !beforeAfter.isEnabled, !beforeAfter.isLongPressingBefore,
+              !adjustmentController.directColorEditorEnabled,
+              let image, let variant = adjustmentController.currentVariant,
+              let layer = nativeRepairLayer, layer.isVisible,
+              let asset = layer.nativeMaskAsset, asset.coverMetadata?.arrows.isEmpty == false,
+              let display = publishedNativeFrame, display.generation == renderGeneration,
+              display.image == ObjectIdentifier(image), display.variant == ObjectIdentifier(variant),
+              display.layer == ObjectIdentifier(layer),
+              display.documentGeneration == DataCoreManager.shared.databaseGeneration,
+              renderedCIImage == nil || renderPublication.isPresented,
+              display.frame.sourceURL.path == image.path, display.frame.isCurrentSource() else { return nil }
+        let settings = adjustmentController.toProcessSettings()
+        let sourceSize = image.size
+        guard display.pose == nativeRenderPose(settings: settings, sourceSize: sourceSize),
+              let projection = NativeRepairViewportProjection(geometry: display.frame.rawCanvas,
+                    cropPixelRect: display.frame.cropPixelRect, viewerSize: size,
+                    zoomLevel: adjustmentController.zoomLevel, viewportRect: adjustmentController.viewportRect) else { return nil }
+        return NativeRepairContext(frame: display, variant: variant, layer: layer, asset: asset, projection: projection,
+            viewport: GradientMaskViewportState(settings: settings, sourceSize: sourceSize, viewerSize: size,
+                zoom: adjustmentController.zoomLevel, viewport: adjustmentController.viewportRect))
+    }
+
+    private func handleNativeRepairGesture(_ gesture: DragGesture.Value, size: CGSize, ending: Bool) -> Bool {
+        // Even a miss on an owned native root must not start the legacy brush.
+        defer { if ending { pointerOwner = nil } }
+        if pointerOwner == nil {
+            guard nativeRepairLayer != nil else { pointerOwner = .other; return false }
+            pointerOwner = .nativeRepair
+            guard !ending else { return true }
+            adjustmentController.flushPendingAdjustments()
+            guard let context = nativeRepairContext(size: size), !context.variant.isReadOnly,
+                  let arrows = context.asset.coverMetadata?.arrows,
+                  let index = context.projection.firstSourceHit(at: gesture.startLocation, arrows: arrows),
+                  let session = try? NativeCoverArrowSourceSession(variant: context.variant, layer: context.layer,
+                                                                  index: index) else {
+                nativeRepairSelection = nil
+                return true
+            }
+            selectNativeRepairArrow(index, variant: context.variant, layer: context.layer, asset: context.asset)
+            nativeRepairDrag = NativeRepairSourceDrag(session: session, projection: context.projection,
+                generation: context.frame.generation, viewport: context.viewport, start: gesture.startLocation)
+        }
+        guard pointerOwner == .nativeRepair else { return false }
+        guard var drag = nativeRepairDrag else { return true }
+        guard let context = nativeRepairContext(size: size), !context.variant.isReadOnly,
+              drag.retainContext(generation: context.frame.generation, viewport: context.viewport, asset: context.asset) else {
+            cancelNativeRepairDrag()
+            return true
+        }
+        do {
+            if ending {
+                nativeRepairDrag = nil
+                if try drag.finish(at: gesture.location), let asset = context.layer.nativeMaskAsset {
+                    selectNativeRepairArrow(drag.session.index, variant: context.variant, layer: context.layer, asset: asset)
+                }
+            } else {
+                try drag.advance(to: gesture.location)
+                nativeRepairDrag = drag.session.state == .active ? drag : nil
+            }
+        } catch {
+            drag.session.cancel()
+            nativeRepairDrag = nil
+        }
+        return true
+    }
+
+    private func selectNativeRepairArrow(_ index: Int, variant: VariantBase, layer: LayerBase, asset: NativeMaskAsset) {
+        nativeRepairSelection = NativeRepairSelection(variant: ObjectIdentifier(variant),
+            layer: ObjectIdentifier(layer), asset: asset, index: index)
+    }
+
+    private func cancelNativeRepairDrag() {
+        nativeRepairDrag?.session.cancel()
+        if nativeRepairDrag != nil { nativeRepairDrag = nil }
+    }
+
+    private func clearNativeRepairSelection() {
+        cancelNativeRepairDrag()
+        if nativeRepairSelection != nil { nativeRepairSelection = nil }
+    }
+
+    private func invalidateNativePresentation() {
+        cancelNativeRepairDrag()
+        renderPublication.invalidatePresentation()
+    }
+
+    private func nativeRepairOverlay(context: NativeRepairContext) -> some View {
+        let drag = nativeRepairDrag
+        let arrows = drag?.session.source == context.asset
+            ? (drag?.session.previewArrows ?? []) : (context.asset.coverMetadata?.arrows ?? [])
+        let selection = nativeRepairSelection?.matches(variant: context.variant, layer: context.layer) == true
+            ? nativeRepairSelection?.index : nil
+        return Canvas { graphics, _ in
+            // TODO(original appearance): verify icon shape, color and line
+            // styling. This overlay projects metadata, not Clone/Heal pixels.
+            for (index, arrow) in arrows.enumerated() {
+                guard let source = context.projection.viewerPoint(fromRawPoint: CGPoint(x: Double(arrow.sourceX), y: Double(arrow.sourceY))) else { continue }
+                let selected = index == selection
+                let color: Color = selected ? .white : .white.opacity(0.7)
+                if let destination = context.projection.viewerPoint(fromRawPoint: CGPoint(x: Double(arrow.destinationX), y: Double(arrow.destinationY))) {
+                    var line = Path()
+                    line.move(to: source); line.addLine(to: destination)
+                    graphics.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    graphics.stroke(Path(ellipseIn: CGRect(x: destination.x - 5, y: destination.y - 5, width: 10, height: 10)),
+                                    with: .color(color), lineWidth: 1)
+                }
+                graphics.stroke(Path(ellipseIn: CGRect(x: source.x - 5, y: source.y - 5, width: 10, height: 10)),
+                                with: .color(color), lineWidth: selected ? 2 : 1)
+            }
+        }.allowsHitTesting(false)
+    }
+
     private func requestCoalescedRender(forceQuality: IC_ProcessQuality?) {
+        cancelNativeRepairDrag()
+        let generation = renderPublication.beginRequest()
         guard let image = image else {
-            renderGeneration &+= 1
+            publishedNativeFrame = nil
             renderedImage = nil; renderedCIImage = nil; sourceImage = nil; lastLoadedURL = nil; return
         }
-        renderGeneration &+= 1
-        let generation = renderGeneration
+        let documentGeneration = DataCoreManager.shared.databaseGeneration
         let url = URL(fileURLWithPath: image.path)
-        let imagePath = image.path
         let viewport = adjustmentController.viewportRect
+        let variant = adjustmentController.currentVariant
+        let nativeLayer = nativeRepairLayer
+        let nativeSize = nativeLayer?.nativeMaskAsset?.coverMetadata?.arrows.isEmpty == false ? image.size : nil
         var settings = adjustmentController.toProcessSettings()
         if commands.selectedCursorToolID == "Crop" {
             // Capture One keeps the rotated source visible behind the crop mask while
@@ -689,10 +898,14 @@ public struct COViewerView: View {
         
         let renderBlock: (IC_ProcessSettings, IC_ProcessQuality) -> Void = { settings, quality in
             self.performRender(url: url,
-                               imagePath: imagePath,
+                               image: image,
+                               variant: variant,
+                               nativeLayer: nativeLayer.map(ObjectIdentifier.init),
+                               nativeSize: nativeSize,
                                settings: settings,
                                quality: quality,
                                viewport: viewport,
+                               documentGeneration: documentGeneration,
                                generation: generation)
         }
         
@@ -707,69 +920,68 @@ public struct COViewerView: View {
     }
     
     private func performRender(url: URL,
-                               imagePath: String,
+                               image: ImageBase,
+                               variant: VariantBase?,
+                               nativeLayer: ObjectIdentifier?,
+                               nativeSize: CGSize?,
                                settings: IC_ProcessSettings,
                                quality: IC_ProcessQuality,
                                viewport: CGRect,
+                               documentGeneration: UUID,
                                generation: UInt64) {
-        guard generation == renderGeneration else { return }
-        let isLiveDrag = quality == .display
-        let supportsMetal = COMTRView.supportsMetal
-        
-        if sourceImage == nil || lastLoadedURL != url {
-            ThumbnailManager.shared.requestThumbnail(for: imagePath, size: CGSize(width: 2000, height: 2000)) { thumb in
-                guard generation == self.renderGeneration else { return }
-                guard let thumb = thumb else {
-                    self.sourceImage = nil; self.renderedImage = nil; self.renderedCIImage = nil; return
-                }
-                self.sourceImage = thumb
-                self.lastLoadedURL = url
-                
-                if let developedCIImage = RawImageEngine.shared.developImage(at: url,
-                                                                             with: settings,
-                                                                             isLiveDrag: isLiveDrag,
-                                                                             viewport: viewport) {
-                    if supportsMetal {
-                        DispatchQueue.main.async {
-                            guard generation == self.renderGeneration else { return }
-                            self.renderedCIImage = developedCIImage
-                            self.renderedImage = nil
-                        }
-                    } else {
-                        // Use static context for consistent rendering
-                        let fallback = COViewerView.sharedContext.createCGImage(developedCIImage, from: developedCIImage.extent).map { NSImage(cgImage: $0, size: developedCIImage.extent.size) }
-                        DispatchQueue.main.async {
-                            guard generation == self.renderGeneration else { return }
-                            self.renderedImage = fallback ?? thumb
-                            self.renderedCIImage = nil
-                        }
-                    }
-                } else {
-                    DispatchQueue.main.async {
-                        guard generation == self.renderGeneration else { return }
-                        self.renderedImage = thumb
-                        self.renderedCIImage = nil
-                    }
-                }
+        func isCurrent() -> Bool {
+            renderPublication.canPublish(generation, final: quality != .display)
+                && variant === adjustmentController.currentVariant
+                && url.path == image.path && documentGeneration == DataCoreManager.shared.databaseGeneration
+        }
+        func publish(using thumb: NSImage?) {
+            guard isCurrent(), renderPublication.publish(generation, final: quality != .display) else { return }
+            publishedNativeFrame = nil
+            sourceImage = thumb
+            lastLoadedURL = thumb == nil ? nil : url
+            let engine = RawImageEngine.shared
+            let native = (quality == .render && variant?.image === image)
+                ? nativeSize.flatMap { engine.developNativeViewerFrame(at: url, expectedRawSize: $0, with: settings) } : nil
+            guard thumb != nil || native != nil else {
+                renderedCIImage = nil; renderedImage = nil
+                return
             }
-        } else {
-            DispatchQueue.main.async {
-                guard generation == self.renderGeneration else { return }
-                if let developedCIImage = RawImageEngine.shared.developImage(at: url,
-                                                                             with: settings,
-                                                                             isLiveDrag: isLiveDrag,
-                                                                             viewport: viewport) {
-                    if supportsMetal {
-                        self.renderedCIImage = developedCIImage
-                        self.renderedImage = nil
-                    } else {
-                        let nsImg = COViewerView.sharedContext.createCGImage(developedCIImage, from: developedCIImage.extent).map { NSImage(cgImage: $0, size: developedCIImage.extent.size) }
-                        self.renderedImage = nsImg ?? self.sourceImage
-                        self.renderedCIImage = nil
-                    }
+            let developed = native?.image ?? engine.developImage(at: url, with: settings,
+                                                                 isLiveDrag: quality == .display, viewport: viewport)
+            guard isCurrent() else { return }
+            let published: Bool
+            if let developed, COMTRView.supportsMetal {
+                renderedCIImage = developed
+                renderedImage = nil
+                published = true
+            } else {
+                let nsImage = developed.flatMap { result in
+                    Self.sharedContext.createCGImage(result, from: result.extent)
+                        .map { NSImage(cgImage: $0, size: result.extent.size) }
                 }
+                renderedImage = nsImage ?? thumb
+                renderedCIImage = nil
+                published = nsImage != nil
+            }
+            if published, let native, let variant, let nativeLayer {
+                publishedNativeFrame = PublishedNativeFrame(frame: native, generation: generation,
+                    image: ObjectIdentifier(image), variant: ObjectIdentifier(variant), layer: nativeLayer,
+                    documentGeneration: documentGeneration,
+                    pose: nativeRenderPose(settings: settings, sourceSize: native.rawCanvas.rawSize))
             }
         }
+        guard isCurrent() else { return }
+        if sourceImage == nil || lastLoadedURL != url {
+            ThumbnailManager.shared.requestThumbnail(for: image.path, size: CGSize(width: 2000, height: 2000),
+                                                     completion: publish(using:))
+        } else {
+            DispatchQueue.main.async { publish(using: sourceImage) }
+        }
+    }
+
+    private func nativeRenderPose(settings: IC_ProcessSettings, sourceSize: CGSize) -> GradientMaskViewportState {
+        GradientMaskViewportState(settings: settings, sourceSize: sourceSize, viewerSize: .zero,
+                                  zoom: 1, viewport: .zero)
     }
 
     private func performRotation(gesture: DragGesture.Value, in size: CGSize) {
@@ -791,7 +1003,7 @@ public struct COViewerView: View {
         
         Group {
             if let ciImage = ciImage, COMTRView.supportsMetal {
-                COMTRView(image: ciImage)
+                COMTRView(image: ciImage, didPresent: publishedNativeFrame == nil ? nil : noteMetalPresentation)
             } else if let nsImage = nsImage {
                 Image(nsImage: nsImage).resizable().aspectRatio(contentMode: .fit)
             } else if let ciImage = ciImage, let fallback = ciImage.toNSImage() {
@@ -800,7 +1012,16 @@ public struct COViewerView: View {
                 Color.clear
             }
         }
-        .scaleEffect(zoom).offset(x: offsetX, y: offsetY).clipped()
+        .scaleEffect(zoom).offset(x: offsetX, y: offsetY)
+        .frame(width: size.width, height: size.height)
+        .clipped()
+    }
+
+    private func noteMetalPresentation(_ image: CIImage) {
+        guard let display = publishedNativeFrame, display.generation == renderGeneration,
+              display.frame.image === image, renderedCIImage === image,
+              !renderPublication.isPresented else { return }
+        renderPublication.didPresentFinal(display.generation)
     }
 
     @ViewBuilder

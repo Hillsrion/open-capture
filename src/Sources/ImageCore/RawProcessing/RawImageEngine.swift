@@ -59,11 +59,11 @@ public class RawImageEngine {
         public let rawCanvas: NativeRawCanvasGeometry
         /// Actual renderer crop in full, bottom-left canvas coordinates.
         public let cropPixelRect: CGRect
-        fileprivate let url: URL
+        public let sourceURL: URL
         fileprivate let sourceVersion: SourceVersion
 
         public func isCurrentSource() -> Bool {
-            SourceVersion(at: url) == sourceVersion
+            SourceVersion(at: sourceURL) == sourceVersion
         }
     }
 
@@ -117,7 +117,7 @@ public class RawImageEngine {
         // TODO(original source grid): validate camera-specific active area and
         // non-unit pixel aspect rather than relying on the common unit grid.
         return NativeViewerFrame(image: frame.image, rawCanvas: rawCanvas,
-                                 cropPixelRect: frame.crop, url: url, sourceVersion: version)
+                                 cropPixelRect: frame.crop, sourceURL: url, sourceVersion: version)
     }
 
     /// Materializes a developed image for consumers such as Match Look inference.

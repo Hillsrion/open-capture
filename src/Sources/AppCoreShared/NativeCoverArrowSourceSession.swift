@@ -24,8 +24,8 @@ public final class NativeCoverArrowSourceSession: ObservableObject {
     /// The caller flushes pending adjustments, resolves a source-handle hit and
     /// captures viewer geometry BEFORE opening this interaction. Coordinates
     /// passed below are native raw pixels, never normalized image fractions.
-    /// TODO(original viewer): verify IC_Canvas2Raw/Raw2Canvas projection and
-    /// viewport/cursor cancellation before connecting live pointer gestures.
+    /// Viewer callers supply the frame's proven raw projection and cancel
+    /// when the frame, tool, viewport, or current layer changes.
     public init(variant: VariantBase, layer: LayerBase, index: Int) throws {
         let transaction = try NativeCoverArrowTransaction(variant: variant, layer: layer)
         let arrows = transaction.source.coverMetadata?.arrows ?? []

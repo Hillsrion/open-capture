@@ -37,6 +37,7 @@ struct GradientMaskViewportState: Equatable {
     let zoom: Double
     let viewport: CGRect
     let geometry: [Double]
+    let nativeOrientation: NativeRawCanvasGeometry.Orientation?
 
     init(settings: IC_ProcessSettings, sourceSize: CGSize, viewerSize: CGSize,
          zoom: Double, viewport: CGRect) {
@@ -45,10 +46,12 @@ struct GradientMaskViewportState: Equatable {
         self.zoom = zoom
         self.viewport = viewport
         let g = settings.geometry
+        nativeOrientation = g.nativeCanvasOrientation
         geometry = [g.rotation, Double(g.cropRect.minX), Double(g.cropRect.minY),
                     Double(g.cropRect.width), Double(g.cropRect.height),
                     settings.flipHorizontal ? 1 : 0, settings.flipVertical ? 1 : 0,
                     Double(g.keystoneTiltX), Double(g.keystoneTiltY), Double(g.keystoneAmount),
-                    Double(g.keystoneAspect), Double(g.keystoneSkew), Double(g.keystoneFocalLength)]
+                    Double(g.keystoneAspect), Double(g.keystoneSkew), Double(g.keystoneFocalLength),
+                    Double(settings.lensCorrection.distortion)]
     }
 }
