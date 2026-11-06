@@ -1,0 +1,64 @@
+/// CPU working-buffer port of ImageCore's CloneBlend::ApplySimple (0x1396408).
+/// Only the single numeric type-1 arrow, null zone map, no-gain path. This is
+/// not a renderer for a Cover archive or for display/encoded RGB pixels.
+enum NativeSimpleClone {
+    // TODO(native parity): bind only after verifying the render stage's RGB32F
+    // space, grid/scale, prepared Gray8 mask and opacity against the original.
+    // Heal/gain, multiple arrows, zone maps and GPU execution are separate.
+    static func apply(
+        base: [Float], coverage: [UInt8], width: Int, height: Int,
+        rgbRowStride: Int, maskRowStride: Int,
+        source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point,
+        scale: Double, opacity: Float
+    ) -> [Float]? {
+        // Strides are measured in elements, not bytes. A dimension's reflected
+        // upper limit, 2*(dimension-1), must fit the original signed int.
+        let maxDimension = Int(Int32.max) / 2 + 1
+        guard (1...maxDimension).contains(width), (1...maxDimension).contains(height),
+              rgbRowStride >= width * 3, maskRowStride >= width,
+              opacity.isFinite, (0...1).contains(opacity),
+              scale.isFinite, scale > 0 else { return nil }
+        let (rgbCount, rgbOverflow) = rgbRowStride.multipliedReportingOverflow(by: height)
+        let (maskCount, maskOverflow) = maskRowStride.multipliedReportingOverflow(by: height)
+        guard !rgbOverflow, !maskOverflow, rgbCount == base.count, maskCount == coverage.count,
+              let dx = shift(from: Float(bitPattern: source.xBits), to: Float(bitPattern: destination.xBits), scale: scale),
+              let dy = shift(from: Float(bitPattern: source.yBits), to: Float(bitPattern: destination.yBits), scale: scale)
+        else { return nil }
+
+        let opacityPerByte = opacity / Float(255)
+        var output = base
+        for y in 0..<height {
+            let dstRow = y * rgbRowStride
+            let srcRow = reflected(Int32(y) &+ dy, limit: height - 1) * rgbRowStride
+            let maskRow = y * maskRowStride
+            for x in 0..<width {
+                let byte = coverage[maskRow + x]
+                guard byte != 0 else { continue }
+                let alpha = opacityPerByte * Float(byte)
+                let remainder = Float(1) - alpha
+                let dst = dstRow + x * 3
+                let src = srcRow + reflected(Int32(x) &+ dx, limit: width - 1) * 3
+                // Read the immutable base even where source overlaps coverage.
+                // Separate Float32 products/add, not addingProduct (FMA).
+                for channel in 0..<3 {
+                    output[dst + channel] = base[dst + channel] * remainder + base[src + channel] * alpha
+                }
+            }
+        }
+        return output
+    }
+
+    private static func shift(from source: Float, to destination: Float, scale: Double) -> Int32? {
+        // 0x1393c80: subtract at Float32 precision, scale as Double, narrow,
+        // then round ties away from zero. Reject non-representable results.
+        let scaled = Float(Double(source - destination) * scale)
+        return Int32(exactly: scaled.rounded(.toNearestOrAwayFromZero))
+    }
+
+    private static func reflected(_ coordinate: Int32, limit: Int) -> Int {
+        // Clamp before a single reflection; not a periodic mirror.
+        let doubled = 2 * limit
+        let magnitude = abs(min(max(Int(coordinate), -limit), doubled))
+        return min(magnitude, doubled - magnitude)
+    }
+}

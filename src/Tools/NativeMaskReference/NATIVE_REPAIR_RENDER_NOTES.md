@@ -1,8 +1,9 @@
 # Original Repair Pixel Route
 
-This is static arm64 evidence, not an original image render or a Swift pixel
-implementation. It supersedes the assumption that a Cover getter or output 21
-is an independently usable repaired image.
+The CPU arithmetic below is ported independently in `NativeSimpleClone`.
+Its tests check working-buffer predictions from the arm64 instructions,
+not original output bitmaps. A Cover getter or output 21 is not an independently
+usable repaired image.
 
 ## Analysis Versus Rendering
 
@@ -18,9 +19,35 @@ is an independently usable repaired image.
   64-bit arrow count at+0x08. With no zone map and exactly one arrow, it
   calls `ApplySimple` at0x1398430. The call receives the operation, base and
   output image buffers, prepared Gray8 mask, layer parameters, two point
-  references and layer index in x0..x7. The CPU branch starts at0x1396408;
-  0x1393c80..0x1393c98 forms the integer sampling shift from scaled source
-  minus destination. Do not construct or call those private objects.
+  references and layer index in x0..x7. A null GPU context branches to CPU
+  at0x1396278. Do not construct or call those private objects.
+
+## CPU Working Buffer
+
+- `Run` initializes the output from the unshifted base at0x13982dc. The
+  operation uses packed RGB32F (format 4, 12 bytes per pixel); coverage is
+  destination-aligned Gray8 (format 12). The shifted source is read from the
+  immutable base, not from the modified output (0x1396a88..0x1396a8c).
+- 0x1393c80..0x1393c98 subtracts source minus destination at Float32 precision,
+  widens the difference to Float64 for the scale multiply, narrows back to
+  Float32 and rounds to nearest, ties away from zero. Round the difference, not
+  the endpoints. For each axis, at0x13968c4..0x1396928, let `L = dimension - 1`:
+  `t = abs(clamp(position + shift, -L, 2*L))`, `sample = min(t, 2*L - t)`.
+  This is one bounded reflection without repeating the edge, not a periodic
+  mirror or clamp to edge.
+- 0x1393ffc..0x139400c reads opacity from the operation's private settings
+  at0x1d4c + layer*0xca0 into the per-layer Clone record at+0x10. The CPU skips
+  writes for mask byte zero (0x1396898..0x139689c); otherwise it computes
+  `k = f32(opacity / 255)`, `a = f32(k * byte)`, `b = f32(1 - a)`, then
+  `out = f32(f32(baseDestination * b) + f32(baseSource * a))` per channel
+  (0x1396244..0x1396260, 0x1396854..0x1396878). There is no fused multiply-add,
+  color conversion or clamp in that blend. The gain grid is populated for
+  numeric arrow type 2, not type 1 (0x1393cf0, 0x1393d64..0x1393da4).
+
+The independent port intentionally stays off viewer and export paths. Those
+paths do not yet supply the verified original working RGB, prepared mask,
+grid/scale and layer order. Do not substitute display pixels or the legacy
+circle renderer.
 
 ## Minimal Oracle Follow-Up
 
@@ -28,19 +55,25 @@ First prove an **unmasked** in-memory render through the public bitmap path.
 `ICIF_CreateFromBitmap` (0x11c6f54) takes bytes, signed 64-bit row stride,
 width, height and format, and retains the byte pointer. The backing allocation
 must outlive all native owners. `ICP_ProcessToBitmap` (0x11c87e8) takes a real
-processor ID, settings, quality and destination, and uses output 0 rather
-than 21. Confirm supported source/destination pixel formats, the exact
-caller setup and ownership for both processor and `ICB_CreateAlloc` output,
-and the public settings lifecycle before calling. The default geometry POD
-proof alone is not proof of initialized rendering resources.
+processor ID, settings, quality and destination. Its private path selects
+output 0 with its final Boolean false or 11 when true (0x113ac54..0x113ac60),
+not 21. With a bitmap-backed RGB8 source, the default settings and the bundled
+camera config, the function returned status zero but logged
+`CTileExecuter::transferDst: missing destination buffers`. This is not a
+pixel oracle. Neither a zero return status nor a correctly sized allocation
+establishes a rendered frame.
 
 Then use a synthetic RGB fixture with distinct interior source/destination
 patches, Gray8 coverage confined to the destination, and one type-1 Cover
 arrow explicitly placed in mode 0. The drawing, handle and Vec ABIs are in
-`COVER_NOTES.md` and `COVER_ARROWS_NOTES.md`. Confirm caller-side layer binding
-in the public POD: the converter's handle/Float32 opacity reads are at
-+0x1a18/+0x1a1c with stride0xca0 (0x115752c, 0x11576c0), not permission to
-fabricate extended settings. Compare the output with the unmasked control;
+`COVER_NOTES.md` and `COVER_ARROWS_NOTES.md`. In the public 0x12af0-byte POD,
+slot `i` has its UInt32 handle at0x264+i*0xca0 and Float32 opacity at0x268+i*0xca0
+(AppCoreShared 0x3f9e94 and 0x402208..0x402214). Defaults zero both fields; use
+opacity 1 for a full-strength test. The ImageCore converter writes those
+fields into its own private settings at+0x1a18/+0x1a1c (0x1157310..0x1157320).
+No layer enable bit or Cover type is required in the public slot. Keep the
+native handle alive through rendering; the public settings borrow it.
+Compare the output with the unmasked control;
 verify the destination samples toward the selected source and pixels outside
 coverage are unaffected before expanding to soft edges, multiple arrows,
 Heal, zone maps and GPU/tile execution. Do not supply Cover/Data, synthetic
