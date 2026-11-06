@@ -13,20 +13,23 @@ public struct VariantCanvasGeometry {
     public let nativeOrientation: NativeRawCanvasGeometry.Orientation?
 
     public init(for variant: VariantBase) {
-        let model = variant.mcVariant
-        let storedRotation = Self.number(model?.objectForKey("ZROTATION")).map(Float.init).flatMap { $0.isFinite ? $0 : nil }
-        let storedFlip = Self.number(model?.objectForKey("ZFLIP")).flatMap(Int.init(exactly:))
-        let crop = Self.nativeCrop(model?.objectForKey("ZCROP") as? String)
+        self.init(properties: variant.mcVariant?.properties ?? [:], rawSize: variant.image?.size)
+    }
+
+    public init(properties: [String: Any], rawSize: @autoclosure () -> CGSize?) {
+        let storedRotation = Self.number(properties["ZROTATION"]).map(Float.init).flatMap { $0.isFinite ? $0 : nil }
+        let storedFlip = Self.number(properties["ZFLIP"]).flatMap(Int.init(exactly:))
+        let crop = Self.nativeCrop(properties["ZCROP"] as? String)
         let flip = storedFlip.flatMap(NativeRawCanvasGeometry.Flip.init(rawValue:)) ?? .none
         let angle = storedRotation ?? 0
         // A single post-canvas reflection is equivalent to a raw-axis
         // reflection with the opposite rotation. The UI uses the latter.
         let displayedAngle = flip == .none ? -Double(angle) : Double(angle)
         let horizontal = flip == .horizontal, vertical = flip == .vertical
-        let legacyAngle = Self.number(model?.objectForKey("ZROTATION_ANGLE")).flatMap { Float($0).isFinite ? $0 : nil }
+        let legacyAngle = Self.number(properties["ZROTATION_ANGLE"]).flatMap { Float($0).isFinite ? $0 : nil }
         rotationAngle = legacyAngle ?? displayedAngle
-        flipHorizontal = Self.legacyBool(model?.objectForKey("ZFLIP_HORIZONTAL")) ?? horizontal
-        flipVertical = Self.legacyBool(model?.objectForKey("ZFLIP_VERTICAL")) ?? vertical
+        flipHorizontal = Self.legacyBool(properties["ZFLIP_HORIZONTAL"]) ?? horizontal
+        flipVertical = Self.legacyBool(properties["ZFLIP_VERTICAL"]) ?? vertical
         if storedRotation != nil || storedFlip != nil || crop != nil {
             if rotationAngle == displayedAngle, flipHorizontal == horizontal, flipVertical == vertical {
                 nativeOrientation = .init(rotation: angle, flip: flip)
@@ -42,10 +45,10 @@ public struct VariantCanvasGeometry {
             nativeOrientation = nil
         }
 
-        let legacyCrop = model?.objectForKey("ZCROP_RECT")
+        let legacyCrop = properties["ZCROP_RECT"]
         if let rect = legacyCrop as? CGRect { cropRect = rect }
         else if let string = legacyCrop as? String { cropRect = NSRectFromString(string) }
-        else if let crop, let size = variant.image?.size, let orientation = nativeOrientation {
+        else if let crop, let size = rawSize(), let orientation = nativeOrientation {
             cropRect = Self.projectedCrop(crop, rawSize: size, orientation: orientation) ?? .zero
         } else { cropRect = .zero }
     }
@@ -83,9 +86,10 @@ public struct VariantCanvasGeometry {
               let map = NativeRawCanvasGeometry(rawWidth: w, rawHeight: h, rotation: orientation.rotation, flip: orientation.flip),
               let center = map.topLeftCanvasPoint(fromRawPoint: crop.center) else { return nil }
         // Original canvasCropRect 0x26cdbc transforms the center only. Width
-        // and height are already in canvas axes. TODO(native crop constraints):
-        // IC_LimitCropSize, allow-outside and perspective crop parity. Current
-        // rendering still clips/rounds this window in ICGeometryMapping.
+        // and height are already in canvas axes. The normal native settings
+        // path keeps valid saved sizes; don't run IC_LimitCropSize here.
+        // TODO(native crop constraints): interactive allow-outside and
+        // perspective parity. ICGeometryMapping still clips/rounds this window.
         return CGRect(x: (center.x - crop.size.width / 2) / map.canvasSize.width,
                       y: (center.y - crop.size.height / 2) / map.canvasSize.height,
                       width: crop.size.width / map.canvasSize.width, height: crop.size.height / map.canvasSize.height)

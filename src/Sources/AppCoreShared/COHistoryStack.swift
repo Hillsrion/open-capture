@@ -3,6 +3,7 @@ import ImageCore
 
 public struct COVariantHistorySnapshot {
     public let properties: [String: Any]
+    public let sourceSizeForNativeCrop: CGSize?
     fileprivate let modelLayers: [ModelLayerSnapshot]
     fileprivate let layers: [LayerSnapshot]
     fileprivate let activeLayerIndex: Int
@@ -51,6 +52,7 @@ public struct COVariantHistorySnapshot {
 
     public init(variant: VariantBase) {
         properties = variant.mcVariant?.properties ?? [:]
+        sourceSizeForNativeCrop = properties["ZCROP"] is String ? variant.image?.size : nil
         modelLayers = variant.mcVariant?.layers.map(ModelLayerSnapshot.init) ?? []
         layers = variant.layers.map(LayerSnapshot.init)
         activeLayerIndex = variant.activeLayerIndex
@@ -60,6 +62,7 @@ public struct COVariantHistorySnapshot {
 
     fileprivate init(properties: [String: Any]) {
         self.properties = properties
+        sourceSizeForNativeCrop = nil
         modelLayers = []
         layers = []
         activeLayerIndex = 0

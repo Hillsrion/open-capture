@@ -33,9 +33,25 @@ public final class COAdjustmentApplicationService {
                 }
                 guard let targetModel = target.mcVariant else { return }
 
+                var properties = snapshot.properties
+                if state.crop, let sourceSize = snapshot.sourceSizeForNativeCrop,
+                   let targetSize = target.image?.size,
+                   sourceSize.width > 0, sourceSize.height > 0,
+                   targetSize.width > 0, targetSize.height > 0, sourceSize != targetSize {
+                    // Raw crop fields are measured in the source grid. Retain
+                    // our existing normalized clipboard behavior across sizes.
+                    // TODO(original clipboard): verify cross-grid crop scaling
+                    // and crop constraints in the original before native writeback.
+                    let geometry = VariantCanvasGeometry(properties: properties, rawSize: sourceSize)
+                    properties["ZCROP"] = nil
+                    properties["ZCROP_RECT"] = geometry.cropRect == .zero ? nil : geometry.cropRect
+                    if geometry.nativeOrientation != nil, properties["ZROTATION"] == nil {
+                        properties["ZROTATION"] = 0
+                    }
+                }
                 apply(
                     keys: selectedGlobalKeys,
-                    source: snapshot.properties,
+                    source: properties,
                     destination: targetModel
                 )
 

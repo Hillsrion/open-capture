@@ -50,6 +50,52 @@ final class AdjustmentsClipboardTests: XCTestCase {
         XCTAssertEqual(target.mcVariant?.objectForKey("ZSATURATION") as? Double, 9)
     }
 
+    func testCropGroupCopiesNativeFieldsAndCanClearThemInOneUndoableEdit() {
+        let (sourceImage, source) = makeNativeCropVariant(width: 640, height: 480)
+        let (targetImage, target) = makeNativeCropVariant(width: 640, height: 480)
+        let crop = "128;144;120;80"
+        source.mcVariant?.properties = ["ZROTATION": 90, "ZFLIP": 1, "ZCROP": crop]
+        target.mcVariant?.setObject(CGRect(x: 0, y: 0, width: 0.5, height: 0.5), forKey: "ZCROP_RECT")
+        let clipboard = COAdjustmentsClipboardController()
+        clipboard.copy(from: source)
+        source.mcVariant?.setObject(nil, forKey: "ZCROP")
+        var selection = COToolCheckboxState()
+        selection.crop = true
+        let service = COAdjustmentApplicationService()
+        let history = COUndoRedoManager.shared
+        defer { history.clearHistory(for: target) }
+        withExtendedLifetime((sourceImage, targetImage)) {
+            service.apply(snapshot: clipboard.copiedSnapshot!, to: [target], state: selection)
+            XCTAssertEqual(target.mcVariant?.objectForKey("ZCROP") as? String, crop)
+            XCTAssertNil(target.mcVariant?.objectForKey("ZCROP_RECT"))
+            XCTAssertEqual(VariantCanvasGeometry(for: target).nativeOrientation, .init(rotation: 90, flip: .horizontal))
+
+            service.apply(from: makeVariant(properties: [:]), to: [target], state: selection)
+            XCTAssertNil(target.mcVariant?.objectForKey("ZCROP"))
+            XCTAssertNil(target.mcVariant?.objectForKey("ZROTATION"))
+            XCTAssertNil(target.mcVariant?.objectForKey("ZFLIP"))
+            XCTAssertEqual(VariantCanvasGeometry(for: target).cropRect, .zero)
+            history.undo(for: target)
+            XCTAssertEqual(target.mcVariant?.objectForKey("ZCROP") as? String, crop)
+        }
+    }
+
+    func testCropAcrossDifferentGridsTransfersProjectionNotSourcePixelCoordinates() {
+        let (sourceImage, source) = makeNativeCropVariant(width: 640, height: 480)
+        let (targetImage, target) = makeNativeCropVariant(width: 1200, height: 800)
+        source.mcVariant?.setObject("128;144;120;80", forKey: "ZCROP")
+        defer { COUndoRedoManager.shared.clearHistory(for: target) }
+        withExtendedLifetime((sourceImage, targetImage)) {
+            let expected = VariantCanvasGeometry(for: source)
+            var selection = COToolCheckboxState()
+            selection.crop = true
+            COAdjustmentApplicationService().apply(from: source, to: [target], state: selection)
+            XCTAssertNil(target.mcVariant?.objectForKey("ZCROP"))
+            XCTAssertEqual(VariantCanvasGeometry(for: target).cropRect, expected.cropRect)
+            XCTAssertEqual(VariantCanvasGeometry(for: target).nativeOrientation, expected.nativeOrientation)
+        }
+    }
+
     func testLayersMasksAndRetouchingAreDeepCopiedWithFreshIdentity() throws {
         let source = makeVariant(properties: [:])
         let sourceLayer = VariantMagicBrushLayer(
@@ -155,6 +201,14 @@ final class AdjustmentsClipboardTests: XCTestCase {
         XCTAssertTrue(clipboard.state.metadata)
         XCTAssertTrue(clipboard.state.annotations)
         XCTAssertFalse(clipboard.state.crop)
+    }
+
+    private func makeNativeCropVariant(width: Int, height: Int) -> (ImageBase, VariantBase) {
+        let image = ImageBase(imageUUID: UUID().uuidString, path: "/tmp/clipboard-crop.nef", context: nil)
+        image.mcImage = MCImage(dictionary: ["ZWIDTH": width, "ZHEIGHT": height])
+        let variant = VariantBase(variantUUID: UUID().uuidString, image: image, context: nil)
+        variant.mcVariant = MCVariant(dictionary: [:])
+        return (image, variant)
     }
 
     private func makeVariant(properties: [String: Any]) -> VariantBase {
