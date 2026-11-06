@@ -60,6 +60,9 @@ Frozen original outputs verify the Swift default-lens, unit-aspect geometry
 port offline. Saved rotation, flip and raw crop center now feed the shared
 renderer and controls. This does not prove native crop constraints, viewport
 composition or pixel resampling equivalence.
+The optional `geometry ... crop-limit` oracle separately measures the
+original centered crop limiter against the rotated image footprint; the
+original does not run it for every valid saved crop.
 The [original Cover Clear Mask wrapper](COVER_CLEAR_NOTES.md) is verified
 separately from Clear Repair Arrows and is connected to the layer inspector
 for supported Cover roots. `cover-arrows.c` must be rebuilt to run its newer

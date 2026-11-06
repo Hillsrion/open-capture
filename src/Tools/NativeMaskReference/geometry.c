@@ -28,13 +28,16 @@ enum {
 // Incomplete public C POD, NOT IC_ProcessSettingsEx or a private C++ object.
 typedef struct IC_ProcessSettings ICSettings;
 typedef struct { float x, y; } Point;
+typedef struct { float x, y, w, h; } Box;
 typedef int (*InitFn)(void);
 typedef int (*DefaultsFn)(ICSettings *);
 typedef int (*MapFn)(ICSettings *, int32_t, int32_t, Point, Point *);
 typedef int (*SizeFn)(ICSettings *, int32_t, int32_t, Point *);
-typedef struct { InitFn init; DefaultsFn defaults; MapFn raw, canvas; SizeFn size; } API;
+typedef int (*LimitFn)(const ICSettings *, const Box *, int32_t, int32_t, Box *);
+typedef struct { InitFn init; DefaultsFn defaults; MapFn raw, canvas; SizeFn size; LimitFn limit; } API;
 
 _Static_assert(sizeof(Point) == 8 && _Alignof(Point) == 4, "two-float HFA");
+_Static_assert(sizeof(Box) == 16 && _Alignof(Box) == 4, "crop box POD");
 _Static_assert(sizeof(int32_t) == 4 && sizeof(void *) == 8, "arm64 POD ABI");
 
 static void require(int ok, const char *message) {
@@ -74,7 +77,7 @@ static void *symbol(void *lib, const void *base, const char *name, uintptr_t off
     return p;
 }
 
-static API load(const char *path) {
+static API load(const char *path, int limitCrop) {
     void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!lib) { fprintf(stderr, "%s\n", dlerror()); exit(1); }
     void *init = dlsym(lib, "IC_StaticInit");
@@ -87,7 +90,8 @@ static API load(const char *path) {
         (DefaultsFn)symbol(lib, base, "IC_GetDefaultProcessSettings", 0x11bcb94),
         (MapFn)symbol(lib, base, "IC_Raw2Canvas", 0x11d08a0),
         (MapFn)symbol(lib, base, "IC_Canvas2Raw", 0x11d09e4),
-        (SizeFn)symbol(lib, base, "IC_CanvasSize", 0x11d0308)
+        (SizeFn)symbol(lib, base, "IC_CanvasSize", 0x11d0308),
+        limitCrop ? (LimitFn)symbol(lib, base, "IC_LimitCropSize", 0x11d0b28) : NULL
     };
     // Match existing StaticInit tools: no patching, no dlclose of live globals.
     return api;
@@ -295,6 +299,67 @@ static void mutation(API api, const unsigned char *seed, int edge) {
     release(&s); release(&out);
 }
 
+// AppCoreShared CalculateConstrainCrop passes an already projected center,
+// center anchor 0 and resize type 0. No call to the mutating IC_SetCrop.
+static void runCropLimits(API api, const unsigned char *seed, int edge) {
+    static const struct {
+        const char *name;
+        Point rawCenter, dimensions;
+        float rotation;
+        int32_t flip;
+    } crops[] = {
+        {"identity-fits", {50, 40}, {60, 40}, 0, 0},
+        {"identity-exact-bounds", {50, 40}, {100, 80}, 0, 0},
+        {"identity-limits-left", {20, 40}, {80, 40}, 0, 0},
+        {"identity-limits-top", {50, 65}, {80, 60}, 0, 0},
+        {"identity-center-on-boundary", {0, 40}, {80, 40}, 0, 0},
+        {"identity-center-outside", {50, 81}, {80, 40}, 0, 0},
+        {"identity-near-boundary", {0.0625f, 40}, {80, 40}, 0, 0},
+        {"rotate-90-limits-left", {20, 40}, {40, 80}, 90, 0},
+        {"rotate-90-flip-1-limits-left", {20, 40}, {40, 80}, 90, 1},
+        {"rotate-17.5-fits", {50, 40}, {20, 15}, 17.5f, 0},
+        {"rotate-17.5-center-footprint", {50, 40}, {100, 80}, 17.5f, 0},
+        {"rotate-17.5-offset-footprint", {20, 62}, {80, 52}, 17.5f, 0},
+        {"rotate-17.5-flip-2-footprint", {20, 62}, {80, 52}, 17.5f, 2},
+        {"rotate-17.5-center-outside-footprint", {-5, 40}, {30, 20}, 17.5f, 0}
+    };
+    Guard s = guarded(SETTINGS_SIZE, edge), point = guarded(sizeof(Point), edge);
+    Guard input = guarded(sizeof(Box), edge), output = guarded(sizeof(Box), edge);
+    unsigned char *before = malloc(SETTINGS_SIZE);
+    require(before != NULL, "crop settings snapshot");
+    for (size_t i = 0; i < sizeof(crops) / sizeof(crops[0]); ++i) {
+        const Case c = {crops[i].name, 100, 80, crops[i].flip, 0, 0, crops[i].rotation, 1};
+        protect(&s, 1);
+        memcpy(s.data, seed, SETTINGS_SIZE);
+        configure(s.data, &c);
+        memcpy(before, s.data, SETTINGS_SIZE);
+        protect(&s, 0);
+        const Point center = mapping(api.raw, &s, &point, crops[i].rawCenter);
+        const Box box = {center.x, center.y, crops[i].dimensions.x, crops[i].dimensions.y};
+        protect(&input, 1);
+        memcpy(input.data, &box, sizeof(box));
+        protect(&input, 0);
+        memset(output.data, 0xcc, sizeof(Box));
+        require(!api.limit((const ICSettings *)s.data, (const Box *)input.data,
+                           0, 0, (Box *)output.data), "centered crop limit status");
+        check(&s); check(&input); check(&output);
+        require(!memcmp(before, s.data, SETTINGS_SIZE), "crop limiter wrote settings");
+        require(!memcmp(&box, input.data, sizeof(box)), "crop limiter wrote input");
+        Box result;
+        memcpy(&result, output.data, sizeof(result));
+        require(isfinite(result.x) && isfinite(result.y) && isfinite(result.w) &&
+                isfinite(result.h) && result.w >= 0 && result.h >= 0, "invalid crop limit output");
+        const Point raw = mapping(api.canvas, &s, &point, (Point){result.x, result.y});
+        printf("{\"case\":\"%s\",\"edge\":%d,\"rawSize\":[%d,%d],\"rotation\":%.9g,\"flip\":%d,"
+               "\"rawCenter\":[%.9g,%.9g],\"input\":[%.9g,%.9g,%.9g,%.9g],"
+               "\"limited\":[%.9g,%.9g,%.9g,%.9g],\"limitedRawCenter\":[%.9g,%.9g]}\n",
+               c.name, edge, c.w, c.h, c.rotation, c.flip, crops[i].rawCenter.x, crops[i].rawCenter.y,
+               box.x, box.y, box.w, box.h, result.x, result.y, result.w, result.h, raw.x, raw.y);
+    }
+    free(before);
+    release(&s); release(&point); release(&input); release(&output);
+}
+
 static void isolate(void) {
     struct rlimit core = {0, 0}, cpu = {30, 30};
     require(!setrlimit(RLIMIT_CORE, &core) && !setrlimit(RLIMIT_CPU, &cpu), "resource limits");
@@ -307,12 +372,13 @@ static void isolate(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2 || argv[1][0] != '/') {
-        fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore\n");
+    const int limitCrop = argc == 3 && !strcmp(argv[2], "crop-limit");
+    if ((argc != 2 && !limitCrop) || argv[1][0] != '/') {
+        fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore [crop-limit]\n");
         return 2;
     }
     isolate();
-    API api = load(argv[1]);
+    API api = load(argv[1], limitCrop);
     require(!api.init(), "IC_StaticInit failed; do not bypass or fabricate state");
     unsigned char *seed = malloc(SETTINGS_SIZE), *second = malloc(SETTINGS_SIZE);
     require(seed && second, "default snapshots");
@@ -321,9 +387,12 @@ int main(int argc, char **argv) {
     printf("{\"uuid\":\"DFACE8CC-189A-3559-BF5B-A7A652FFCBBB\","
            "\"settingsSize\":%d,\"settingsAlignment\":8,\"defaultPoisonComparison\":true}\n", SETTINGS_SIZE);
     for (int edge = 0; edge < 2; ++edge) {
-        mutation(api, seed, edge);
-        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
-            runCase(api, seed, &cases[i], edge);
+        if (limitCrop) runCropLimits(api, seed, edge);
+        else {
+            mutation(api, seed, edge);
+            for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+                runCase(api, seed, &cases[i], edge);
+        }
     }
     free(second); free(seed);
     require(!fflush(stdout) && !ferror(stdout), "coordinate output");

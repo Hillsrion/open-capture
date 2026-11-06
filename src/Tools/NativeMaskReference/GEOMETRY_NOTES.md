@@ -7,7 +7,7 @@ bounded, caller-owned `IC_ProcessSettings` POD. No private C++ object is created
 by this tool. The settings size, field offsets, initializer, and null-resource
 ownership state were established before the first ImageCore call.
 
-`geometry.c` measures only fixed synthetic geometry. It does not use the
+`geometry.c` measures only fixed synthetic geometry and centered crop limits. It does not use the
 reconstructed renderer, `ICGeometryMapping`, a photograph, a raw-file processor,
 session/database state, application GUI, or user documents. It does not modify
 Swift, package configuration, tests, existing oracle sources, or git state.
@@ -28,8 +28,8 @@ fat-file SHA-256
 6a07fa6d596384d37dd3e0c9251181bbbfd6629f4132cb18fc33c68ce0d01051
 ```
 
-The loaded image must have that UUID and arm64 CPU type. All five resolved
-exports must have the same `dladdr` image base AND the exact inspected offsets:
+The loaded image must have that UUID and arm64 CPU type. All resolved exports
+must have the same `dladdr` image base AND the exact inspected offsets:
 
 | Export | Offset |
 | --- | --- |
@@ -38,6 +38,7 @@ exports must have the same `dladdr` image base AND the exact inspected offsets:
 | `IC_CanvasSize` | `0x11d0308` |
 | `IC_Raw2Canvas` | `0x11d08a0` |
 | `IC_Canvas2Raw` | `0x11d09e4` |
+| `IC_LimitCropSize` (crop-limit mode only) | `0x11d0b28` |
 
 No private function is resolved or called. As in the existing reference tools,
 UUID checks happen after `dlopen`, but before any explicit `IC_*` call. This is
@@ -427,8 +428,61 @@ Image pixel test verifies orientation order. Unrelated control edits do not
 replace the original fields, and changing orientation reprojects an inherited
 crop rather than writing its old projection over the raw center.
 
-Original crop limiting/allow-outside, lens correction, perspective,
+Native geometry uses un-oriented preview axes; the legacy ImageIO EXIF
+transform and cached proxies remain separate. The preview is still not a
+proof of full-raw-grid alignment. Crop clipboard application transfers or
+clears the native fields and aliases together. For known different image
+sizes it uses the source's normalized projection rather than blindly
+copying raw pixels; original cross-grid crop transfer still needs evidence.
+
+Original interactive crop limiting/allow-outside, lens correction, perspective,
 non-unit pixel aspect, precise crop/resampler pixel behavior and mapping
 resized previews onto the original raw grid are still unverified. Core
 Image currently clips/rounds the projected crop window. These tests are not
 original rendered-pixel or repair-gesture parity.
+
+### Centered Crop Limit Oracle
+
+The original public wrapper at 0x11d0b28 forwards five arguments unchanged
+to 0x10fbee4 after checking initialization. Caller registers x0..x4 contain
+the existing settings POD pointer, a pointer to a 16-byte Float32 box,
+anchor, resize type, and a pointer to a separate 16-byte output box. Return
+w0 is status. Input/output are (canvasCenterX, canvasCenterY, width, height)
+in bottom-left canvas pixels. No box-pointer null check is assumed. The
+callee validates settings/dimensions, constructs its own resampler on the
+stack, uses the existing settings reader at 0x159bd38, and writes the output
+at 0x10fc07c..0x10fc090. There is no new settings/resource ownership.
+
+The optional `crop-limit` argument to the same executable uses the pinned
+sixth export. It runs 14 synthetic cases twice with opposite guard-page
+placements, read-only settings and input, and guarded writable output.
+Every case uses the anchor/type pair 0,0 from AppCoreShared 0x42d5a8.
+Raw2Canvas projects the input center and Canvas2Raw maps the result's
+center back, as in original `CalculateConstrainCrop` (0x42d518). The
+result never changes the input canvas center; an inverse round trip may
+change raw center Float32 bits. No mutating `IC_SetCrop` call is made.
+
+Under default clipping, unit aspect, and no lens/keystone, the limiter
+shrinks both dimensions together against the transformed **image footprint**,
+not the canvas bounding box. Fitting and exact-bounds inputs are unchanged.
+A center on or outside the raw footprint gives zero size. On the identity
+100x80 grid, center (20,40), size (80,40) becomes (40.0048828,20.0024414).
+At +17.5 degrees, centered (100,80) becomes (75.2136612,60.170929).
+The finite search at 0x15a10d0 leaves measurable subpixel differences from
+an exact affine intersection and small differences after flips. Do not use
+those ideal analytic sizes as exact goldens.
+
+The normal AppCoreShared settings path calls `ConstrainCrop` (0x42d5e8)
+with false at 0x41bf1c. It **does not limit a supplied saved crop** whose two
+dimensions exceed 1; fallback `GetConstrainedCrop` (0x42d6a4) uses the
+limiter for the dictionary crop and selects default/full if either limited
+dimension is at most 1. The upgrade caller's true argument is not the
+`zcropoutsideimage` preference (reader 0xc81bc, accessor 0xee5d8). The exact
+interactive preference routing is still unknown, so this oracle is not
+wired into normal saved-crop loading or the current crop controls.
+
+The warning-clean build and Clang analyzer pass. Two restricted native
+processes agree byte-for-byte, and the old command still emits the original
+355-line geometry fixture unchanged. The new 29-line
+`crop-limit-golden.ndjson` SHA-256 is
+`95995b7615a8c4d92de056a6682d6d8f6888457540975ee6581ad5f424556fca`.
