@@ -109,7 +109,9 @@ IC_MaskCoverArrowsClear at0x11da2f0 is independently proven and supported by
 the metadata backend, but no arrow-only clear-all UI caller was found in the
 inspected dumps. Do not equate that operation with original UI Clear Mask or
 silently route the reconstruction's Reset Retouching to it. Native Clear Mask
-needs its own full drawing/vector/metadata/invalidation proof and integration.
+has its own [original wrapper proof and inspector integration](COVER_CLEAR_NOTES.md)
+for the supported drawing/Hdr/Vec roots. Populated analysis and unknown forms
+remain refused. This command is independent of unfinished viewer gestures.
 
 ## Current Session And Remaining Work
 

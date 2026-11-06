@@ -255,6 +255,46 @@ final class NativeCoverArrowTests: XCTestCase {
         XCTAssertEqual(try imported.archive.coverMetadata(for: id)?.arrows.count, 1)
     }
 
+    func testOriginalFullClearMaskResetsDrawingCompositionAndKnownAIWithoutChangingCoverType() throws {
+        for (data, _, _, _, width, height, _) in NativeCoverArrowFixture.cases {
+            try compareMutation(NativeMaskArchive(data: data), rootID: id, index: 0,
+                                operation: "clear-mask", width: width, height: height)
+        }
+        var edge = try Tree(NativeMaskPatternFixture.edgeData)
+        var cover = try Tree(NativeCoverArrowFixture.filled)["MaskInfo"]["MaskIndex"]["Cover"]
+        cover["Hdr"].payload[4] = 101
+        edge["MaskInfo"]["MaskIndex"].children.append(cover)
+        let original = try edge.archive(), edgeID = try XCTUnwrap(original.masks.first?.id)
+        let target = try NativeMaskArchive(data: NativeCoverArrowFixture.filled)
+        for name in [Data("{\"MaskGenerator\":\"AISkin\",\"SkinOptions\":3,\"keep\":5}".utf8),
+                     Data("{\"MaskGenerator\":\"AISelect\",\"SkinOptions\":3}".utf8), Data([0x61, 0, 0xff])] {
+            edge["MaskInfo"]["MaskIndex"]["UserInfo"]["Name"].payload = name
+            edge["MaskInfo"]["MaskIndex"]["CompParam"].payload[6] = 0 // 0.5, not the cleared default 1.0.
+            let imported = try target.importingMask(from: edge.archive(), id: edgeID)
+            let selected = try XCTUnwrap(imported.idMap[edgeID])
+            try compareMutation(imported.archive, rootID: selected, index: 0, operation: "clear-mask", width: 65, height: 70)
+            XCTAssertEqual(try imported.archive.coverMetadata(for: id)?.arrows.count, 3)
+        }
+    }
+
+    func testFullClearIsNotArrowOnlyClearAndDoesNotOverwriteOtherRoots() throws {
+        let source = try NativeMaskArchive(data: NativeCoverArrowFixture.filled)
+        XCTAssertEqual(try source.clearingCoverDrawing(for: id).serialized(), NativeCoverArrowFixture.clearedFilled)
+        let imported = try source.importingMask(from: source, id: id)
+        let selected = try XCTUnwrap(imported.idMap[id])
+        let before = imported.archive.serialized()
+        let cleared = try imported.archive.clearingCoverDrawing(for: selected)
+        XCTAssertEqual(cleared.masks.map(\.id), [selected])
+        XCTAssertEqual(try cleared.coverMetadata(for: selected)?.type, 102)
+        XCTAssertEqual(try cleared.coverMetadata(for: selected)?.arrows, [])
+        XCTAssertEqual(try cleared.coverMetadata(for: selected)?.maskIndex, 0)
+        XCTAssertEqual(try cleared.coveredDrawingRaster(for: selected).pixels, Array(repeating: 0, count: 65 * 70))
+        let arrowsOnly = try imported.archive.editingCoverArrows(for: selected, .clear)
+        XCTAssertEqual(try arrowsOnly.coveredDrawingRaster(for: selected).pixels, Array(repeating: 255, count: 65 * 70))
+        XCTAssertEqual(imported.archive.serialized(), before)
+        XCTAssertEqual(try cleared.clearingCoverDrawing(for: selected).serialized(), cleared.serialized())
+    }
+
     func testInvalidVectorOrdinalsAndMalformedSourceNeverBecomeAnUnchangedSuccessfulEdit() throws {
         let source = try NativeMaskArchive(data: NativeCoverArrowFixture.three)
         for index in [-1, 3, Int.max] {
@@ -267,6 +307,7 @@ final class NativeCoverArrowTests: XCTestCase {
         var tree = try Tree(NativeCoverArrowFixture.three)
         tree["MaskInfo"]["MaskIndex"]["Cover"].children[1].children.append(Tree(name: "Data", payload: Data([1])))
         let unsupported = try tree.archive()
+        XCTAssertThrowsError(try unsupported.clearingCoverDrawing(for: id))
         XCTAssertThrowsError(try unsupported.editingCoverArrows(for: id, .clear))
         XCTAssertThrowsError(try unsupported.editingCoverArrows(for: id,
             .sourcePlacement(index: 0, source: .init(x: 0, y: 0), mode: .mode0)))
@@ -278,7 +319,7 @@ final class NativeCoverArrowTests: XCTestCase {
     }
 
     private func compareMutation(_ source: NativeMaskArchive, rootID: UUID, index: Int, operation: String,
-                                 edit: NativeCoverArrowEdit, width: Int = 3, height: Int = 2) throws {
+                                 edit: NativeCoverArrowEdit? = nil, width: Int = 3, height: Int = 2) throws {
         let env = ProcessInfo.processInfo.environment
         guard let executable = env["CAPTURE_NATIVE_MASK_COVER_ARROWS_REFERENCE"],
               let framework = env["CAPTURE_NATIVE_IMAGECORE"] else {
@@ -308,7 +349,12 @@ final class NativeCoverArrowTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0, String(decoding: log, as: UTF8.self))
         guard process.terminationStatus == 0 else { return }
         let native = try NativeMaskArchive(data: Data(contentsOf: output)).isolatingMask(rootID)
-        let swift = try source.editingCoverArrows(for: rootID, edit).isolatingMask(rootID)
+        let swift: NativeMaskArchive
+        if let edit { swift = try source.editingCoverArrows(for: rootID, edit).isolatingMask(rootID) }
+        else {
+            XCTAssertEqual(operation, "clear-mask")
+            swift = try source.clearingCoverDrawing(for: rootID)
+        }
         XCTAssertEqual(swift.serialized(), native.serialized(), "\(operation), index\(index)")
         XCTAssertEqual(try Data(contentsOf: input), before)
         XCTAssertEqual(source.serialized(), before)
@@ -392,6 +438,14 @@ enum NativeCoverArrowFixture {
         "ZgAAAAMAAAD+Ff//A1ZlYwAi/xgCAAAAAAAAPgAAgD4AAEA/AABgPwAAAAD+If//A1ZlYwAi/xgCAAAAAABAPgAAoD4AADA/" +
         "AABQPwAAAAD+If//A1ZlYwAi/xgCAAAAAADAPgAA4D4AABA/AAAgPwAAAAD+If5CT/5Edv5Faf8DQmxrACIA/wNIZHIAIv8Q" +
         "AAAAAAAAAAAAAAAAAAAAAP4Z//8DSWR4ACIA/ggDZGF0AAAA/gj+N/5HWQ=="
+    )!
+    // Actual ImageProcessing wrapper output for filled; SHA-256 c9de4a4a9d8d114af84978dda2b0435eefe3d223af6e8236ef5f460c796d370d
+    static let clearedFilled = Data(base64Encoded:
+        "BFhDb27AQga+uv7KAAIEVFlQRcAAD0NhcHR1cmVPbmUgTWFza/4YA1ZFUgAAAgMA/gr//whNYXNrSW5mbwAiAANIZHIAIv8Y" +
+        "AQAAAEEAAABGAAAADAAAAAAAAAAAAAAA/iH//wlNYXNrSW5kZXgAIv///wQAAAAACFVzZXJJbmZvACIABEluZm8AIiQ0NDQ0" +
+        "NDQ0NC00NDQ0LTQ0NDQtODQ0NC00NDQ0NDQ0NDQ0NDT+Lf//BE5hbWUAIgD+Cf5BR////whNYXNrVHlwZQAiBAAAAAD+Ef//" +
+        "CUNvbXBQYXJhbQAi////EAEAAAAAAIA/AAAAAAAAAAD+If//BUNvdmVyACIA////A0hkcgAi/wwCAAAAZgAAAAAAAAD+Ff4j" +
+        "/kJ9/kNw//8DQmxrACIA/wNIZHIAIv8QAAAAAAAAAAAAAAAAAAAAAP4Z//8DSWR4ACIA/ggDZGF0AAAA/gj+N/5FYQ=="
     )!
     static var cases: [(Data, UInt32, UInt32, Int, Int, Int, UInt8)] {
         [(one, 1, 0, 1, 3, 2, 0), (three, 2, 1, 3, 3, 2, 0),

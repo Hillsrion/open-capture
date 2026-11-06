@@ -93,7 +93,7 @@ public struct LayerInspectorView: View {
                             controller.notifyMaskUpdated()
                         }
                         .contextMenu {
-                            if layer.type == .heal || layer.type == .clone {
+                            if (layer.type == .heal || layer.type == .clone), layer.nativeMaskAsset?.coverMetadata == nil {
                                 Button("Reset Retouching") { controller.resetRetouching() }
                                 Divider()
                             }
@@ -267,6 +267,9 @@ public struct LayerInspectorView: View {
     }
     
     private func editMask(_ operation: LayerMaskEditor.Operation, layer: LayerBase) {
+        if operation == .clear, layer.nativeMaskAsset?.coverMetadata != nil {
+            controller.flushPendingAdjustments()
+        }
         do {
             guard try LayerMaskEditor.apply(operation, to: layer, in: variant) else {
                 throw NSError(domain: "CaptureOneUI", code: 25,

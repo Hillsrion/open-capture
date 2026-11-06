@@ -293,6 +293,110 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         XCTAssertFalse(COUndoRedoManager.shared.canUndo)
     }
 
+    func testLayerMenuClearNativeCoverTargetsItsExplicitRowAndKeepsRoleHistoryAndSibling() throws {
+        let filled = try coverAsset()
+        let arrows = try XCTUnwrap(nativeArrowAsset(count: 3).coverMetadata?.arrows)
+        layer.setNativeMaskAsset(try NativeMaskAsset(archive: filled.archive.settingCoverArrows(arrows, for: filled.id), id: filled.id))
+        layer.opacity = 0.35
+        let sibling = LayerBase(uuid: "drawing", name: "Other layer", context: nil)
+        sibling.setMask(Array(repeating: 1, count: 6), width: 3, height: 2)
+        variant.layers.append(sibling)
+        variant.activeLayerIndex = 2
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        let siblingBinding = try XCTUnwrap(sibling.maskUUID.flatMap(UUID.init(uuidString:)))
+        let sourceBytes = try Data(contentsOf: maskURL)
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        let previewOwner = UUID()
+        XCTAssertTrue(sibling.setMaskPreview(Array(repeating: 0, count: 6), width: 3, height: 2, owner: previewOwner))
+        XCTAssertFalse(LayerMaskEditor.supports(.clear, layer: layer, variant: variant))
+        XCTAssertThrowsError(try LayerMaskEditor.apply(.clear, to: layer, in: variant))
+        XCTAssertEqual(sibling.maskPreviewOwner, previewOwner)
+        XCTAssertEqual(try Data(contentsOf: maskURL), sourceBytes)
+        XCTAssertFalse(history.canUndo)
+        sibling.clearMaskPreview(owner: previewOwner)
+        XCTAssertTrue(LayerMaskEditor.supports(.clear, layer: layer, variant: variant))
+        for operation in [LayerMaskEditor.Operation.fill, .invert, .rasterize] {
+            XCTAssertFalse(LayerMaskEditor.supports(operation, layer: layer, variant: variant))
+        }
+        XCTAssertThrowsError(try NativeCoverArrowTransaction(variant: variant, layer: layer))
+        XCTAssertTrue(try LayerMaskEditor.apply(.clear, to: layer, in: variant))
+        XCTAssertTrue(variant.activeLayer === sibling)
+        let cleared = try XCTUnwrap(layer.nativeMaskAsset)
+        XCTAssertNotEqual(cleared.id, original.id)
+        XCTAssertTrue(original.raster.pixels.contains { $0 != 0 })
+        XCTAssertEqual(cleared.raster.pixels, Array(repeating: 0, count: 6))
+        XCTAssertEqual(cleared.coverMetadata?.arrows, [])
+        XCTAssertEqual(layer.type, .heal)
+        XCTAssertNil(layer.mask)
+        XCTAssertEqual(layer.opacity, 0.35)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, cleared)
+        let bytes = try Data(contentsOf: maskURL), pack = try NativeMaskArchive(data: bytes)
+        XCTAssertEqual(try pack.isolatingMask(original.id).serialized(), original.data)
+        XCTAssertEqual(try pack.isolatingMask(siblingBinding).serialized(),
+                       try NativeMaskArchive(data: sourceBytes).isolatingMask(siblingBinding).serialized())
+        let current = history.stack(for: variant).currentItem?.id
+        XCTAssertTrue(try LayerMaskEditor.apply(.clear, to: layer, in: variant))
+        XCTAssertEqual(history.stack(for: variant).currentItem?.id, current)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+        history.undo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+        XCTAssertFalse(history.canUndo)
+        history.redo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, cleared)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+    }
+
+    func testLayerMenuClearTypeZeroCoverPublishesCanonicalDrawingAndRestoresOnUndo() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3, zeroType: true))
+        let sibling = LayerBase(uuid: "drawing", name: "Other layer", context: nil)
+        sibling.setMask(Array(repeating: 1, count: 6), width: 3, height: 2)
+        variant.layers.append(sibling)
+        variant.activeLayerIndex = 2
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        XCTAssertTrue(try LayerMaskEditor.apply(.clear, to: layer, in: variant))
+        let binding = try XCTUnwrap(layer.maskUUID.flatMap(UUID.init(uuidString:)))
+        XCTAssertNil(layer.nativeMaskAsset)
+        XCTAssertNil(layer.maskLoadingError)
+        XCTAssertEqual(layer.mask, Array(repeating: 0, count: 6))
+        XCTAssertEqual(try savedLayer().maskUUID, binding.uuidString)
+        let pack = try NativeMaskArchive(data: Data(contentsOf: maskURL))
+        XCTAssertNil(try pack.coverMetadata(for: binding))
+        XCTAssertEqual(try pack.raster(for: binding).pixels, Array(repeating: 0, count: 6))
+        let previewOwner = UUID(), bytes = try Data(contentsOf: maskURL)
+        let historyItem = COUndoRedoManager.shared.stack(for: variant).currentItem?.id
+        XCTAssertTrue(sibling.setMaskPreview(Array(repeating: 0, count: 6), width: 3, height: 2, owner: previewOwner))
+        XCTAssertFalse(LayerMaskEditor.supports(.clear, layer: layer, variant: variant))
+        XCTAssertThrowsError(try LayerMaskEditor.apply(.clear, to: layer, in: variant))
+        XCTAssertEqual(sibling.maskPreviewOwner, previewOwner)
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+        XCTAssertEqual(COUndoRedoManager.shared.stack(for: variant).currentItem?.id, historyItem)
+        sibling.clearMaskPreview(owner: previewOwner)
+        COUndoRedoManager.shared.undo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+    }
+
+    func testLayerMenuClearNativeCoverRejectsPreviewAndRollsBackSQLFailure() throws {
+        layer.setNativeMaskAsset(try coverAsset())
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset), before = try Data(contentsOf: maskURL)
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        let owner = UUID()
+        XCTAssertTrue(layer.setMaskPreview(Array(repeating: 1, count: 6), width: 3, height: 2, owner: owner))
+        XCTAssertFalse(LayerMaskEditor.supports(.clear, layer: layer, variant: variant))
+        XCTAssertThrowsError(try LayerMaskEditor.apply(.clear, to: layer, in: variant))
+        layer.clearMaskPreview(owner: owner)
+        try DataCoreManager.shared.execute(query: "CREATE TRIGGER rejectClearCover BEFORE UPDATE ON ZVARIANTLAYER BEGIN SELECT RAISE(ABORT,'reject clear'); END;")
+        XCTAssertFalse(try LayerMaskEditor.apply(.clear, to: layer, in: variant))
+        XCTAssertEqual(variant.layers.last?.nativeMaskAsset, original)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+        XCTAssertEqual(try Data(contentsOf: maskURL), before)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+    }
+
     func testRemovingLastTypeZeroVectorPublishesExactDrawingAndUndoRetainsNativeVectors() throws {
         layer.setNativeMaskAsset(try nativeArrowAsset(count: 3, zeroType: true))
         XCTAssertTrue(try LayerStackPersistence.synchronize(variant))

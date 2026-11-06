@@ -60,6 +60,10 @@ guarded public-settings initialization and original raw/canvas sample coordinate
 Frozen original outputs and a network/user-directory restricted reproduction
 profile are included; this is not yet a fourteenth Swift-reference test or
 proof of display-crop/viewport or current-renderer equivalence.
+The [original Cover Clear Mask wrapper](COVER_CLEAR_NOTES.md) is verified
+separately from Clear Repair Arrows and is connected to the layer inspector
+for supported Cover roots. `cover-arrows.c` must be rebuilt to run its newer
+`clear-mask` comparison token as well as source placement.
 
 Optional macOS arm64 test tool. Loads the original ImageCore in an isolated
 process; never launches Capture One or opens a session/catalog database. The

@@ -508,6 +508,38 @@ public struct NativeMaskArchive {
         return try settingCoverArrows(arrows, for: id)
     }
 
+    /// Original ImageProcessing Clear Mask (0x4668), NOT Clear Repair Arrows.
+    /// Returns the cleared, isolated root. Callers publish it with a fresh UUID;
+    /// shared drawing blocks and unrelated roots in the source remain untouched.
+    public func clearingCoverDrawing(for id: UUID) throws -> NativeMaskArchive {
+        guard let cover = try coverMetadata(for: id) else { throw RasterError.unsupportedRaster }
+        let owned = try isolatingMask(id)
+        let original = try owned.maskChunk(for: id)
+        // The measured Clear wrapper accepts drawing/Hdr/Vec, not unknown
+        // procedural, zone or populated repair analysis state.
+        let allowed = ["UserInfo", "MaskType", "CompParam", "Map", "Cover"]
+        guard original.children.allSatisfy({ child in allowed.contains(where: child.isNamed) }) else {
+            throw RasterError.unsupportedRaster
+        }
+        let name = try NativeMaskMetadata.removingAI(from: owned.nameData(for: id))
+        let user = try Self.replacingName(original.onlyChild("UserInfo"), with: name)
+        // Native clear-copy does not copy CompParam. The new drawing starts
+        // with default combination/opacity and no allocated coverage blocks.
+        let parameters = [UInt32(1), 0x3f800000, 0, 0].reduce(into: Data()) { $0.append(Self.uint32Data($1)) }
+        var children = [user, Self.chunk("MaskType", Self.uint32Data(0)), Self.chunk("CompParam", parameters)]
+        if cover.type != 0 {
+            let header = Self.uint32Data(2) + Self.uint32Data(cover.type) + Self.uint32Data(0)
+            children.append(Self.chunk("Cover", children: [Self.chunk("Hdr", header)]))
+        }
+        var copy = owned.root
+        let infoIndex = try copy.onlyChildIndex("MaskInfo")
+        let maskIndex = try copy.children[infoIndex].onlyChildIndex("MaskIndex")
+        copy.children[infoIndex].children[maskIndex] = Self.chunk("MaskIndex", Self.uint32Data(0), children: children)
+        copy.children[infoIndex] = copy.children[infoIndex].rebuilt()
+        copy.children[try copy.onlyChildIndex("Blk")] = try Self.blockPack([])
+        return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
+    }
+
     private static func coverMetadata(in mask: Chunk) throws -> CoverMetadata? {
         let covers = mask.children.filter { $0.isNamed("Cover") }
         guard !covers.isEmpty else { return nil }

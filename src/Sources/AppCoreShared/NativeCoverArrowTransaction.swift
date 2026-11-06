@@ -2,7 +2,7 @@ import DataCore
 import Foundation
 import ImageCore
 
-/// One committed native-vector edit with frozen source and application context.
+/// One committed Cover edit with frozen source and application context.
 /// Point/type policies belong to native commands, not the legacy circle renderer.
 /// TODO(original viewer integration): flush pending tool adjustments BEFORE
 /// capture, resolve an explicit selected native vector, and verify the viewer
@@ -12,6 +12,7 @@ public final class NativeCoverArrowTransaction {
     public let source: NativeMaskAsset
     private let variant: VariantBase
     private let layer: LayerBase
+    private let selectedLayer: LayerBase?
     private let image: ImageBase?
     private let imagePath: String?
     private let generation: UUID
@@ -20,16 +21,15 @@ public final class NativeCoverArrowTransaction {
     private let expectedStack: LayerStackPersistenceExpectation?
     private var finished = false
 
-    public init(variant: VariantBase, layer: LayerBase) throws {
-        guard variant.isAlive, !variant.isReadOnly, variant.activeLayer === layer,
-              variant.layers.contains(where: { $0 === layer }), layer.maskPreviewOwner == nil,
-              layer.mask == nil, layer.maskWidth == 0, layer.maskHeight == 0, layer.repairArrows.isEmpty,
-              layer.nativeProceduralParameters == nil, layer.linearGradient == nil, layer.radialGradient == nil,
-              let asset = layer.nativeMaskAsset, let cover = asset.coverMetadata else {
-            throw Self.failure("Select a preserved native Cover layer before editing vectors.")
+    public convenience init(variant: VariantBase, layer: LayerBase) throws {
+        try self.init(variant: variant, layer: layer, requiresActiveLayer: true)
+    }
+
+    private init(variant: VariantBase, layer: LayerBase, requiresActiveLayer: Bool) throws {
+        guard !requiresActiveLayer || variant.activeLayer === layer,
+              let asset = Self.editableAsset(on: layer, in: variant) else {
+            throw Self.failure("The target is not an editable, preserved native Cover layer.")
         }
-        let role: LayerBase.LayerType = cover.type == 1 ? .clone : (cover.type == 2 ? .heal : .adjustment)
-        guard layer.type == role else { throw Self.failure("The runtime layer role does not match native Cover metadata.") }
         try LayerMaskPersistence.validateOwnedAssetBinding(asset, layer: layer, variant: variant)
         if variant.hasLoadedPersistedLayers {
             expectedStack = try DataCoreManager.shared.writer().performTransaction {
@@ -37,10 +37,37 @@ public final class NativeCoverArrowTransaction {
             }
         } else { expectedStack = nil }
         self.variant = variant; self.layer = layer; source = asset
+        selectedLayer = variant.activeLayer
         image = variant.image; imagePath = variant.image?.path
         generation = DataCoreManager.shared.databaseGeneration
         binding = layer.maskUUID
         snapshot = COVariantHistorySnapshot(variant: variant)
+    }
+
+    static func supportsClearMask(on layer: LayerBase, in variant: VariantBase) -> Bool {
+        guard let cover = editableAsset(on: layer, in: variant)?.coverMetadata else { return false }
+        return cover.type != 0 || variant.hasLoadedPersistedLayers
+    }
+
+    static func clearMask(on layer: LayerBase, in variant: VariantBase) throws -> Bool {
+        // The layer-menu command explicitly targets its row, even when another
+        // layer is selected. Do not redirect or mutate selection to force a hit.
+        let transaction = try self.init(variant: variant, layer: layer, requiresActiveLayer: false)
+        return try transaction.commit(transaction.source.archive.clearingCoverDrawing(for: transaction.source.id),
+                                      actionName: "Clear Mask")
+    }
+
+    private static func editableAsset(on layer: LayerBase, in variant: VariantBase) -> NativeMaskAsset? {
+        // Reconciliation reapplies every binding. An unchanged sibling's
+        // maskUUID assignment would still discard its transient mask preview.
+        guard variant.isAlive, !variant.isReadOnly, variant.layers.contains(where: { $0 === layer }),
+              variant.layers.allSatisfy({ $0.maskPreviewOwner == nil }),
+              layer.mask == nil, layer.maskWidth == 0, layer.maskHeight == 0,
+              layer.repairArrows.isEmpty, layer.nativeProceduralParameters == nil,
+              layer.linearGradient == nil, layer.radialGradient == nil,
+              let asset = layer.nativeMaskAsset, let cover = asset.coverMetadata else { return nil }
+        let role: LayerBase.LayerType = cover.type == 1 ? .clone : (cover.type == 2 ? .heal : .adjustment)
+        return layer.type == role ? asset : nil
     }
 
     /// Installs raw native Vec metadata, without inventing normalized point
@@ -75,7 +102,7 @@ public final class NativeCoverArrowTransaction {
             // Name/CompParam/storage in memory before permitting this collapse
             // without a document. Attached history retains the exact saved root.
             guard variant.hasLoadedPersistedLayers else {
-                throw Self.failure("Removing the last type-zero vector needs an attached document.")
+                throw Self.failure("Converting a type-zero Cover to a drawing needs an attached document.")
             }
             asset = nil; raster = try result.raster(for: source.id)
         }
@@ -103,13 +130,11 @@ public final class NativeCoverArrowTransaction {
     /// In-memory context check for transient source-handle previews. Publication
     /// still performs the full SQL/file checks in validate(), not just this gate.
     func validateContext() throws {
-        guard !finished, variant.isAlive, !variant.isReadOnly, variant.activeLayer === layer,
-              variant.layers.contains(where: { $0 === layer }), layer.maskPreviewOwner == nil,
-              layer.mask == nil, layer.maskWidth == 0, layer.maskHeight == 0, layer.repairArrows.isEmpty,
-              layer.nativeProceduralParameters == nil, layer.linearGradient == nil, layer.radialGradient == nil,
+        guard !finished, variant.activeLayer === selectedLayer,
+              Self.editableAsset(on: layer, in: variant) == source,
               variant.image === image, variant.image?.path == imagePath,
               DataCoreManager.shared.databaseGeneration == generation,
-              layer.maskUUID == binding, layer.nativeMaskAsset == source,
+              layer.maskUUID == binding,
               snapshot.isEquivalent(to: COVariantHistorySnapshot(variant: variant)) else {
             throw Self.failure("The native repair source or editing context changed.")
         }

@@ -9,9 +9,15 @@ public enum LayerMaskEditor {
     }
 
     public static func supports(_ operation: Operation, layer: LayerBase, variant: VariantBase) -> Bool {
+        // Every persisted mask command reconciles the stack, including a
+        // repeated Clear after type-zero Cover has become a plain drawing.
+        guard variant.layers.allSatisfy({ $0.maskPreviewOwner == nil }) else { return false }
+        if operation == .clear, layer.nativeMaskAsset?.coverMetadata != nil {
+            return NativeCoverArrowTransaction.supportsClearMask(on: layer, in: variant)
+        }
         guard variant.isAlive, !variant.isReadOnly, layer.type == .adjustment,
               variant.layers.contains(where: { $0 === layer }), layer.maskLoadingError == nil,
-              layer.maskPreviewOwner == nil, layer.mask != nil || layer.maskUUID == nil else { return false }
+              layer.mask != nil || layer.maskUUID == nil else { return false }
         // TODO(original selected-submask commands): loaded native graph coverage
         // is a render cache, not permission to flatten its editable components.
         guard layer.nativeMaskAsset == nil else { return false }
@@ -31,6 +37,9 @@ public enum LayerMaskEditor {
             // reinterpret a missing/opaque root as an empty drawing or edit the
             // Background, clone/heal layer or a stale pre-Undo layer instance.
             throw failure("This mask does not support \(operation.rawValue).")
+        }
+        if operation == .clear, layer.nativeMaskAsset?.coverMetadata != nil {
+            return try NativeCoverArrowTransaction.clearMask(on: layer, in: variant)
         }
         let size = try GradientMaskGeometry.dimensions(layer: layer, image: variant.image)
         let count = size.width.multipliedReportingOverflow(by: size.height)
