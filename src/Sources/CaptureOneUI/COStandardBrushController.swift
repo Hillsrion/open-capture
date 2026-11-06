@@ -217,19 +217,7 @@ public class COStandardBrushController: ObservableObject {
     ) -> DisplayGeometry {
         let sourceSize = image.size.width > 0 && image.size.height > 0 ? image.size : canvasSize
         let settings = VariantProcessSettingsBuilder.makeSettings(for: variant)
-        let mapping = ICGeometryMapping(
-            sourceSize: sourceSize,
-            rotationDegrees: settings.geometry.rotation,
-            cropRect: settings.geometry.cropRect,
-            flipHorizontal: settings.flipHorizontal,
-            flipVertical: settings.flipVertical,
-            keystoneTiltX: Double(settings.geometry.keystoneTiltX),
-            keystoneTiltY: Double(settings.geometry.keystoneTiltY),
-            keystoneAmount: Double(settings.geometry.keystoneAmount),
-            keystoneAspect: Double(settings.geometry.keystoneAspect),
-            keystoneSkew: Double(settings.geometry.keystoneSkew),
-            keystoneFocalLength: Double(settings.geometry.keystoneFocalLength)
-        )
+        let mapping = ICGeometryMapping(sourceSize: sourceSize, settings: settings)
         let fitScale = min(
             canvasSize.width / mapping.outputSize.width,
             canvasSize.height / mapping.outputSize.height

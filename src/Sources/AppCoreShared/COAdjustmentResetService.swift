@@ -44,8 +44,10 @@ public class COAdjustmentResetService {
     
     private func resetCrop(_ mc: MCVariant) {
         mc.setObject(nil, forKey: "ZCROP_RECT")
+        mc.setObject(nil, forKey: "ZCROP")
         mc.setObject(nil, forKey: "ZCROP_RATIO")
         mc.setObject(nil, forKey: "ZROTATION_ANGLE")
+        mc.setObject(nil, forKey: "ZROTATION")
         mc.setObject(nil, forKey: "ZAI_CROP_TOP")
         mc.setObject(nil, forKey: "ZAI_CROP_BOTTOM")
         mc.setObject(nil, forKey: "ZAI_CROP_LEFT")
@@ -53,21 +55,12 @@ public class COAdjustmentResetService {
     }
     
     private func resetExceptGeometry(_ mc: MCVariant) {
-        let cropRect = mc.objectForKey("ZCROP_RECT")
-        let rotation = mc.objectForKey("ZROTATION_ANGLE")
-        let keystone = [
-            "ZKEYSTONE_TILTX": mc.objectForKey("ZKEYSTONE_TILTX"),
-            "ZKEYSTONE_TILTY": mc.objectForKey("ZKEYSTONE_TILTY"),
-            "ZKEYSTONE_AMOUNT": mc.objectForKey("ZKEYSTONE_AMOUNT")
-        ]
-        
-        mc.properties.removeAll()
-        
-        mc.setObject(cropRect, forKey: "ZCROP_RECT")
-        mc.setObject(rotation, forKey: "ZROTATION_ANGLE")
-        for (k, v) in keystone {
-            mc.setObject(v, forKey: k)
-        }
+        let keys = Set(VariantCanvasGeometry.persistedKeys + [
+            "ZCROP_RECT", "ZROTATION_ANGLE", "ZFLIP_HORIZONTAL", "ZFLIP_VERTICAL",
+            "ZKEYSTONE_TILTX", "ZKEYSTONE_TILTY", "ZKEYSTONE_AMOUNT", "ZKEYSTONE_ASPECT",
+            "ZKEYSTONE_SKEW", "ZKEYSTONE_FOCALLENGTH"
+        ])
+        mc.properties = mc.properties.filter { keys.contains($0.key) }
     }
     
     private func resetTool(_ mc: MCVariant, toolID: String) {
@@ -91,9 +84,9 @@ public class COAdjustmentResetService {
         case "Dehaze":
             keys = ["ZDEHAZE_AMOUNT", "ZDEHAZE_SHADOW_HUE"]
         case "Crop":
-            keys = ["ZCROP_RECT", "ZCROP_RATIO", "ZCROP_GRID"]
+            keys = ["ZCROP_RECT", "ZCROP", "ZCROP_RATIO", "ZCROP_GRID"]
         case "Rotation":
-            keys = ["ZROTATION_ANGLE"]
+            keys = ["ZROTATION_ANGLE", "ZROTATION"]
         case "Keystone":
             keys = ["ZKEYSTONE_TILTX", "ZKEYSTONE_TILTY", "ZKEYSTONE_AMOUNT", "ZKEYSTONE_ASPECT", "ZKEYSTONE_SKEW"]
         default:

@@ -115,19 +115,18 @@ public enum VariantProcessSettingsBuilder {
         settings.lensCorrection.lccDustRemovalEnabled = source.bool("ZLCC_DUSTREMOVAL_ENABLED", default: true)
         settings.lensCorrection.lccUniformityEnabled = source.bool("ZLCC_UNIFORMITY_ENABLED", default: true)
 
-        // TODO(original document geometry): native rows use ZROTATION/ZFLIP/
-        // ZCROP, not these UI-only aliases. Decode their original conventions
-        // and align raw/canvas projection before enabling native repair gestures.
-        settings.geometry.cropRect = source.rect("ZCROP_RECT") ?? .zero
-        settings.geometry.rotation = source.double("ZROTATION_ANGLE")
+        let canvas = VariantCanvasGeometry(for: variant)
+        settings.geometry.cropRect = canvas.cropRect
+        settings.geometry.rotation = canvas.rotationAngle
+        settings.geometry.nativeCanvasOrientation = canvas.nativeOrientation
         settings.geometry.keystoneTiltX = source.float("ZKEYSTONE_TILTX")
         settings.geometry.keystoneTiltY = source.float("ZKEYSTONE_TILTY")
         settings.geometry.keystoneAmount = source.float("ZKEYSTONE_AMOUNT", default: 100)
         settings.geometry.keystoneAspect = source.float("ZKEYSTONE_ASPECT")
         settings.geometry.keystoneSkew = source.float("ZKEYSTONE_SKEW")
         settings.geometry.keystoneFocalLength = source.float("ZKEYSTONE_FOCALLENGTH", default: 35)
-        settings.flipHorizontal = source.bool("ZFLIP_HORIZONTAL")
-        settings.flipVertical = source.bool("ZFLIP_VERTICAL")
+        settings.flipHorizontal = canvas.flipHorizontal
+        settings.flipVertical = canvas.flipVertical
 
         settings.levels.levelsRGB = levels(source, suffix: "RGB")
         settings.levels.levelsR = levels(source, suffix: "R")

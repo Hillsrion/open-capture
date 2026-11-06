@@ -7,6 +7,16 @@ import Foundation
 public struct NativeRawCanvasGeometry: Equatable {
     public enum Flip: Int, Equatable { case none = 0, horizontal = 1, vertical = 2 }
 
+    public struct Orientation: Equatable {
+        public let rotation: Float
+        public let flip: Flip
+
+        public init(rotation: Float, flip: Flip) {
+            self.rotation = rotation
+            self.flip = flip
+        }
+    }
+
     public let rawSize: CGSize
     public let canvasSize: CGSize
     public let rotation: Float

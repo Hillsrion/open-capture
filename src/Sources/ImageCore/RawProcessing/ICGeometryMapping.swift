@@ -28,16 +28,87 @@ public struct ICGeometryMapping {
         keystoneAmount: Double = 100,
         keystoneAspect: Double = 0,
         keystoneSkew: Double = 0,
-        keystoneFocalLength: Double = 35
+        keystoneFocalLength: Double = 35,
+        nativeCanvasOrientation: NativeRawCanvasGeometry.Orientation? = nil
     ) {
         let width = max(1, sourceSize.width)
         let height = max(1, sourceSize.height)
         self.sourceSize = CGSize(width: width, height: height)
 
-        // Legacy renderer/UI angle convention, NOT the native cropRotation POD.
-        // TODO(original geometry): native Raw2Canvas +90 maps (x,y) to (H-y,x)
-        // and combines flips in rotated canvas axes. Port/verify that contract
-        // before using this mapping for Cover points; see GEOMETRY_NOTES.md.
+        let orientation = nativeCanvasOrientation.flatMap { $0.rotation.isFinite ? $0 : nil }
+        if let orientation, let w = Int(exactly: width), let h = Int(exactly: height),
+           let native = NativeRawCanvasGeometry(rawWidth: w, rawHeight: h, rotation: orientation.rotation, flip: orientation.flip) {
+            sourceToRotated = native.rawToCanvasTransform
+            rotatedSize = native.canvasSize
+        } else {
+            // UI-only legacy controls retain their clockwise/raw-axis semantics.
+            let angle = orientation.map { $0.flip == .none ? -Double($0.rotation) : Double($0.rotation) } ?? rotationDegrees
+            let fallback = Self.legacyRotation(width: width, height: height, rotationDegrees: angle,
+                                               flipHorizontal: orientation.map { $0.flip == .horizontal } ?? flipHorizontal,
+                                               flipVertical: orientation.map { $0.flip == .vertical } ?? flipVertical)
+            sourceToRotated = fallback.transform
+            rotatedSize = fallback.size
+        }
+        rotatedToSource = sourceToRotated.inverted()
+
+        let corners = Self.keystoneCorners(
+            size: rotatedSize,
+            tiltX: keystoneTiltX,
+            tiltY: keystoneTiltY,
+            amount: keystoneAmount,
+            aspect: keystoneAspect,
+            skew: keystoneSkew,
+            focalLength: keystoneFocalLength
+        )
+        perspectiveCorners = corners
+        perspective = ProjectiveTransform(
+            bottomLeft: corners.bottomLeft,
+            bottomRight: corners.bottomRight,
+            topRight: corners.topRight,
+            topLeft: corners.topLeft,
+            sourceSize: rotatedSize
+        )
+        inversePerspective = perspective.inverted()
+        unclippedInversePerspective = perspective.invertedIfPossible()
+        appliesPerspective = Self.hasEffectiveKeystone(
+            tiltX: keystoneTiltX,
+            tiltY: keystoneTiltY,
+            amount: keystoneAmount,
+            aspect: keystoneAspect,
+            skew: keystoneSkew
+        )
+
+        let normalizedCrop = Self.normalizedCrop(cropRect)
+        // Native integer crop edges can acquire tiny errors through normalized
+        // UI coordinates. Don't expand the crop by one pixel because of them.
+        func edge(_ value: CGFloat) -> CGFloat { orientation == nil ? value : Self.snap(value) }
+        let cropMinX = floor(edge(normalizedCrop.minX * corners.size.width))
+        let cropMinY = floor(edge((1 - normalizedCrop.maxY) * corners.size.height))
+        let cropMaxX = ceil(edge(normalizedCrop.maxX * corners.size.width))
+        let cropMaxY = ceil(edge((1 - normalizedCrop.minY) * corners.size.height))
+        let pixelCrop = CGRect(
+            x: cropMinX,
+            y: cropMinY,
+            width: max(1, cropMaxX - cropMinX),
+            height: max(1, cropMaxY - cropMinY)
+        )
+        cropPixelRect = pixelCrop
+        outputSize = pixelCrop.size
+    }
+
+    /// Keep the image, mask overlay and tool coordinates on one settings path.
+    public init(sourceSize: CGSize, settings: IC_ProcessSettings) {
+        self.init(sourceSize: sourceSize, rotationDegrees: settings.geometry.rotation,
+                  cropRect: settings.geometry.cropRect, flipHorizontal: settings.flipHorizontal,
+                  flipVertical: settings.flipVertical, keystoneTiltX: Double(settings.geometry.keystoneTiltX),
+                  keystoneTiltY: Double(settings.geometry.keystoneTiltY), keystoneAmount: Double(settings.geometry.keystoneAmount),
+                  keystoneAspect: Double(settings.geometry.keystoneAspect), keystoneSkew: Double(settings.geometry.keystoneSkew),
+                  keystoneFocalLength: Double(settings.geometry.keystoneFocalLength),
+                  nativeCanvasOrientation: settings.geometry.nativeCanvasOrientation)
+    }
+
+    private static func legacyRotation(width: CGFloat, height: CGFloat, rotationDegrees: Double,
+                                       flipHorizontal: Bool, flipVertical: Bool) -> (transform: CGAffineTransform, size: CGSize) {
         let radians = CGFloat(-rotationDegrees * .pi / 180)
         let cosine = cos(radians)
         let sine = sin(radians)
@@ -69,50 +140,7 @@ public struct ICGeometryMapping {
         let maxY = Self.snap(rotatedCorners.map(\.y).max() ?? height)
         transform.tx -= minX
         transform.ty -= minY
-        sourceToRotated = transform
-        rotatedToSource = transform.inverted()
-        rotatedSize = CGSize(width: max(1, maxX - minX), height: max(1, maxY - minY))
-
-        let corners = Self.keystoneCorners(
-            size: rotatedSize,
-            tiltX: keystoneTiltX,
-            tiltY: keystoneTiltY,
-            amount: keystoneAmount,
-            aspect: keystoneAspect,
-            skew: keystoneSkew,
-            focalLength: keystoneFocalLength
-        )
-        perspectiveCorners = corners
-        perspective = ProjectiveTransform(
-            bottomLeft: corners.bottomLeft,
-            bottomRight: corners.bottomRight,
-            topRight: corners.topRight,
-            topLeft: corners.topLeft,
-            sourceSize: rotatedSize
-        )
-        inversePerspective = perspective.inverted()
-        unclippedInversePerspective = perspective.invertedIfPossible()
-        appliesPerspective = Self.hasEffectiveKeystone(
-            tiltX: keystoneTiltX,
-            tiltY: keystoneTiltY,
-            amount: keystoneAmount,
-            aspect: keystoneAspect,
-            skew: keystoneSkew
-        )
-
-        let normalizedCrop = Self.normalizedCrop(cropRect)
-        let cropMinX = floor(normalizedCrop.minX * corners.size.width)
-        let cropMinY = floor((1 - normalizedCrop.maxY) * corners.size.height)
-        let cropMaxX = ceil(normalizedCrop.maxX * corners.size.width)
-        let cropMaxY = ceil((1 - normalizedCrop.minY) * corners.size.height)
-        let pixelCrop = CGRect(
-            x: cropMinX,
-            y: cropMinY,
-            width: max(1, cropMaxX - cropMinX),
-            height: max(1, cropMaxY - cropMinY)
-        )
-        cropPixelRect = pixelCrop
-        outputSize = pixelCrop.size
+        return (transform, CGSize(width: max(1, maxX - minX), height: max(1, maxY - minY)))
     }
 
     public static func hasEffectiveCrop(_ rect: CGRect) -> Bool {
@@ -121,6 +149,13 @@ public struct ICGeometryMapping {
             || abs(crop.minY) > 0.000_001
             || abs(crop.width - 1) > 0.000_001
             || abs(crop.height - 1) > 0.000_001
+    }
+
+    static func hasEffectiveOrientation(_ settings: IC_ProcessSettings) -> Bool {
+        if let orientation = settings.geometry.nativeCanvasOrientation, orientation.rotation.isFinite {
+            return orientation.rotation != 0 || orientation.flip != .none
+        }
+        return settings.flipHorizontal || settings.flipVertical || abs(settings.geometry.rotation) > 0.000_001
     }
 
     public static func hasEffectiveKeystone(
@@ -204,6 +239,14 @@ public struct ICGeometryMapping {
     /// based, including outside the crop/source. Invalid or near-horizon projections
     /// (and a noninvertible perspective transform) return nil.
     public func unclippedSourceNormalizedPoint(fromOutputNormalizedPoint point: CGPoint) -> CGPoint? {
+        guard let source = unclippedRawPoint(fromOutputNormalizedPoint: point) else { return nil }
+        return CGPoint(x: source.x / sourceSize.width, y: 1 - source.y / sourceSize.height)
+    }
+
+    /// The displayed image's projection back to unflipped raw pixels. This
+    /// composes renderer crop/perspective with raw canvas geometry, without a
+    /// second raw Y flip. It is not a claim of native lens/keystone parity.
+    public func unclippedRawPoint(fromOutputNormalizedPoint point: CGPoint) -> CGPoint? {
         guard Self.isFinite(point) else { return nil }
         let outputPixel = CGPoint(
             x: point.x * outputSize.width + cropPixelRect.minX,
@@ -211,11 +254,7 @@ public struct ICGeometryMapping {
         )
         guard let rotatedPixel = unclippedInversePerspective?.projectedPoint(outputPixel) else { return nil }
         let sourcePixel = rotatedPixel.applying(rotatedToSource)
-        let normalized = CGPoint(
-            x: sourcePixel.x / sourceSize.width,
-            y: 1 - sourcePixel.y / sourceSize.height
-        )
-        return Self.isFinite(normalized) ? normalized : nil
+        return Self.isFinite(sourcePixel) ? sourcePixel : nil
     }
 
     /// Projects a source-normalized point into output-normalized space without
@@ -228,7 +267,14 @@ public struct ICGeometryMapping {
             x: point.x * sourceSize.width,
             y: (1 - point.y) * sourceSize.height
         )
-        let rotatedPixel = sourcePixel.applying(sourceToRotated)
+        return unclippedOutputNormalizedPoint(fromRawPoint: sourcePixel)
+    }
+
+    /// Native Cover points already use raw pixels. Do not feed them into the
+    /// normalized source-point path (which would scale and flip them again).
+    public func unclippedOutputNormalizedPoint(fromRawPoint point: CGPoint) -> CGPoint? {
+        guard Self.isFinite(point) else { return nil }
+        let rotatedPixel = point.applying(sourceToRotated)
         guard let outputPixel = perspective.projectedPoint(rotatedPixel) else { return nil }
         let normalized = CGPoint(
             x: (outputPixel.x - cropPixelRect.minX) / outputSize.width,

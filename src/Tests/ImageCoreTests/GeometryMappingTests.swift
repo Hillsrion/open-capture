@@ -25,6 +25,22 @@ final class GeometryMappingTests: XCTestCase {
         XCTAssertEqual(values[3], 0.8, accuracy: 0.01)
     }
 
+    func testNativeOrientationRunsInRenderChainWithIndependentLegacyControls() throws {
+        let input = makeImage(redValues: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6], width: 3, height: 2)
+        var settings = IC_ProcessSettings()
+        settings.geometry.nativeCanvasOrientation = .init(rotation: 90, flip: .horizontal)
+        let parameters = SImageOperationAllParameters(settings: settings, quality: .render, fullSize: input.extent.size)
+        let operation = try XCTUnwrap(OperationChainBuilder().buildChain(parameters).first { $0 is GeometryOperation })
+        let output = operation.execute(input: input, settings: settings, parameters: parameters)
+        XCTAssertEqual(output.extent.size, CGSize(width: 2, height: 3))
+        let rendered = renderRed(output, width: 2, height: 3)
+        // Native +90 plus canvas X flip maps raw (x,y) to (y,x).
+        // Bitmap rows are top-first, whereas both native axes here are bottom-up.
+        for (actual, expected) in zip(rendered, [Float(0.6), 0.3, 0.5, 0.2, 0.4, 0.1]) {
+            XCTAssertEqual(actual, expected, accuracy: 0.01)
+        }
+    }
+
     func testPositiveNinetyDegreeRotationIsClockwiseAndSwapsDimensions() throws {
         let mapping = ICGeometryMapping(
             sourceSize: CGSize(width: 3, height: 2),

@@ -52,14 +52,14 @@ the thirteenth optional reference (`CAPTURE_NATIVE_MASK_COVER_ARROWS_REFERENCE`)
 application integration uses independent Swift code, not native runtime calls.
 The [original repair viewer caller contracts](NATIVE_REPAIR_VIEWER_NOTES.md)
 establish raw-pixel coordinates, source-handle selection and mode1-drag/mode0-
-release. A transient source session now prepares those operations without
-writing during preview; native geometry verification and real viewer wiring
-remain separate from this metadata lifecycle.
+release. A transient source session prepares those operations without
+writing during preview; viewer hit/gesture wiring remains separate.
 The [independent native geometry oracle](GEOMETRY_NOTES.md) now establishes
 guarded public-settings initialization and original raw/canvas sample coordinates.
-Frozen original outputs and a network/user-directory restricted reproduction
-profile are included; this is not yet a fourteenth Swift-reference test or
-proof of display-crop/viewport or current-renderer equivalence.
+Frozen original outputs verify the Swift default-lens, unit-aspect geometry
+port offline. Saved rotation, flip and raw crop center now feed the shared
+renderer and controls. This does not prove native crop constraints, viewport
+composition or pixel resampling equivalence.
 The [original Cover Clear Mask wrapper](COVER_CLEAR_NOTES.md) is verified
 separately from Clear Repair Arrows and is connected to the layer inspector
 for supported Cover roots. `cover-arrows.c` must be rebuilt to run its newer

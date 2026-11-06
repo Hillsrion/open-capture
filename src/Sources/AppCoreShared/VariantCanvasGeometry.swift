@@ -1,0 +1,87 @@
+import AppKit
+import ImageCore
+
+/// Reads original document geometry while keeping the existing clockwise UI
+/// controls. The native angle/flip are passed unchanged to the shared renderer.
+public struct VariantCanvasGeometry {
+    static let persistedKeys = ["ZROTATION", "ZFLIP", "ZCROP"]
+
+    public let rotationAngle: Double
+    public let flipHorizontal: Bool
+    public let flipVertical: Bool
+    public let cropRect: CGRect
+    public let nativeOrientation: NativeRawCanvasGeometry.Orientation?
+
+    public init(for variant: VariantBase) {
+        let model = variant.mcVariant
+        let storedRotation = Self.number(model?.objectForKey("ZROTATION")).map(Float.init).flatMap { $0.isFinite ? $0 : nil }
+        let storedFlip = Self.number(model?.objectForKey("ZFLIP")).flatMap(Int.init(exactly:))
+        let crop = Self.nativeCrop(model?.objectForKey("ZCROP") as? String)
+        let flip = storedFlip.flatMap(NativeRawCanvasGeometry.Flip.init(rawValue:)) ?? .none
+        let angle = storedRotation ?? 0
+        // A single post-canvas reflection is equivalent to a raw-axis
+        // reflection with the opposite rotation. The UI uses the latter.
+        let displayedAngle = flip == .none ? -Double(angle) : Double(angle)
+        let horizontal = flip == .horizontal, vertical = flip == .vertical
+        let legacyAngle = Self.number(model?.objectForKey("ZROTATION_ANGLE")).flatMap { Float($0).isFinite ? $0 : nil }
+        rotationAngle = legacyAngle ?? displayedAngle
+        flipHorizontal = (model?.objectForKey("ZFLIP_HORIZONTAL") as? NSNumber)?.boolValue ?? horizontal
+        flipVertical = (model?.objectForKey("ZFLIP_VERTICAL") as? NSNumber)?.boolValue ?? vertical
+        if storedRotation != nil || storedFlip != nil || crop != nil {
+            if rotationAngle == displayedAngle, flipHorizontal == horizontal, flipVertical == vertical {
+                nativeOrientation = .init(rotation: angle, flip: flip)
+            } else {
+                // Keep the edited UI pose in the same native geometry path.
+                // Two raw-axis flips are equivalent to a half turn.
+                let singleFlip = flipHorizontal != flipVertical
+                nativeOrientation = .init(
+                    rotation: Float(singleFlip ? rotationAngle : (flipHorizontal ? 180 : 0) - rotationAngle),
+                    flip: singleFlip ? (flipHorizontal ? .horizontal : .vertical) : .none)
+            }
+        } else {
+            nativeOrientation = nil
+        }
+
+        let legacyCrop = model?.objectForKey("ZCROP_RECT")
+        if let rect = legacyCrop as? CGRect { cropRect = rect }
+        else if let string = legacyCrop as? String { cropRect = NSRectFromString(string) }
+        else if let crop, let size = variant.image?.size, let orientation = nativeOrientation {
+            cropRect = Self.projectedCrop(crop, rawSize: size, orientation: orientation) ?? .zero
+        } else { cropRect = .zero }
+    }
+
+    static func number(_ value: Any?) -> Double? {
+        let parsed = (value as? NSNumber)?.doubleValue ?? (value as? String).flatMap(Double.init)
+        return parsed.flatMap { $0.isFinite ? $0 : nil }
+    }
+
+    private struct StoredCrop {
+        let center: CGPoint
+        let size: CGSize
+    }
+
+    private static func nativeCrop(_ string: String?) -> StoredCrop? {
+        // AppCoreShared 0x1b82d0 / 0x1b83dc: semicolon-separated Float32
+        // rawCenterX;rawCenterY;canvasWidth;canvasHeight, NOT a corner rect.
+        guard let string else { return nil }
+        let fields = string.split(separator: ";", omittingEmptySubsequences: false)
+        let values = fields.compactMap { Float($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        guard fields.count == 4, values.count == 4, values.allSatisfy(\.isFinite), values[2] > 1, values[3] > 1 else { return nil }
+        return StoredCrop(center: CGPoint(x: CGFloat(values[0]), y: CGFloat(values[1])),
+                          size: CGSize(width: CGFloat(values[2]), height: CGFloat(values[3])))
+    }
+
+    private static func projectedCrop(_ crop: StoredCrop, rawSize: CGSize,
+                                      orientation: NativeRawCanvasGeometry.Orientation) -> CGRect? {
+        guard let w = Int(exactly: rawSize.width), let h = Int(exactly: rawSize.height),
+              let map = NativeRawCanvasGeometry(rawWidth: w, rawHeight: h, rotation: orientation.rotation, flip: orientation.flip),
+              let center = map.topLeftCanvasPoint(fromRawPoint: crop.center) else { return nil }
+        // Original canvasCropRect 0x26cdbc transforms the center only. Width
+        // and height are already in canvas axes. TODO(native crop constraints):
+        // IC_LimitCropSize, allow-outside and perspective crop parity. Current
+        // rendering still clips/rounds this window in ICGeometryMapping.
+        return CGRect(x: (center.x - crop.size.width / 2) / map.canvasSize.width,
+                      y: (center.y - crop.size.height / 2) / map.canvasSize.height,
+                      width: crop.size.width / map.canvasSize.width, height: crop.size.height / map.canvasSize.height)
+    }
+}

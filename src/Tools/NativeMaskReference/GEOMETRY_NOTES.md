@@ -380,15 +380,10 @@ numeric1/2 and maps other values to0. The original database reader reads
 zrotation at0xc81ec..0xc8214. This is static translation evidence, not a new
 dynamic call into ModelCore.
 
-The reconstructed builder currently reads UI-only ZROTATION_ANGLE,
-ZFLIP_HORIZONTAL/ZFLIP_VERTICAL and ZCROP_RECT instead of the native SQL
-ZROTATION/ZFLIP/ZCROP. Its ICGeometryMapping uses negative rotation radians
-and raw-axis flips BEFORE rotation, unlike the measured native POD mapping.
-The model classes perform direct dictionary lookup, not automatic alias
-translation. These are explicit TODOs in those source files. A correct native
-viewer adapter must address saved-document decoding, UI/native translation,
-rendering geometry and display-crop composition together; the current
-renderer must not be cited as independent native geometry proof.
+The old reconstructed path read only UI aliases (ZROTATION_ANGLE,
+ZFLIP_HORIZONTAL/ZFLIP_VERTICAL and ZCROP_RECT). That path used clockwise
+rotation and raw-axis reflection before rotation. It remains the compatibility
+path for variants with no original geometry values.
 
 ### Rotation Arithmetic Recovered
 
@@ -405,5 +400,35 @@ the rotated minimum, then reflection in rotated canvas axes. After Float32
 conversion, all16 canvas sizes and all144 forward point pairs match exactly.
 Undoing those operations directly matches139/144 independent inverse pairs;
 the remaining differences are at or near zero (below1e-12 pixels), so native
-inverse evaluation order is not yet proven bit-exact. This is a next-step
-arithmetic check, not a production adapter or a new lens/crop parity claim.
+inverse evaluation order is not yet proven bit-exact.
+
+### Reconstructed Document And Renderer
+
+`NativeRawCanvasGeometry` ports the measured default-lens, unit-aspect affine
+path without calling the original framework at runtime. Its frozen tests
+verify 32 canvas sizes, all 288 forward pairs bit for bit, and 288 independently
+sampled inverse pairs within 1e-12 raw pixels. It exposes the original Float32
+point bridge separately from the continuous affine used by Core Image.
+
+The database loader seeds only ZROTATION/ZFLIP/ZCROP from the original
+ZCOMBINEDSETTINGS snapshot (AppCoreShared writer 0xced04..0xced54) with
+adjustment/default rows as fallback for missing fields. The original live
+renderer merges style, adjustment and default layers separately
+(0x41beac..0x41bf78); that live recomposition and native SQL writeback for UI
+geometry edits are not implemented here.
+
+The ZCROP codec (0x1b82d0/0x1b83dc) stores four semicolon-separated Float32s:
+raw center X/Y and canvas width/height. `VariantCanvasGeometry` follows
+`canvasCropRect` (0x26cdbc): project the center only and subtract half the
+unchanged canvas size in top-left coordinates. The shared renderer and
+viewer tools consume the same mapping. A fixture with distinct SQLite layer
+rows verifies snapshot selection and crop/rotation/flip together; a Core
+Image pixel test verifies orientation order. Unrelated control edits do not
+replace the original fields, and changing orientation reprojects an inherited
+crop rather than writing its old projection over the raw center.
+
+Original crop limiting/allow-outside, lens correction, perspective,
+non-unit pixel aspect, precise crop/resampler pixel behavior and mapping
+resized previews onto the original raw grid are still unverified. Core
+Image currently clips/rounds the projected crop window. These tests are not
+original rendered-pixel or repair-gesture parity.

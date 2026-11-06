@@ -126,11 +126,17 @@ by the existing atomic publication path, not merely by preview validation.
 The session accepts ALREADY NATIVE points. It does not yet install pointer
 gestures, project/draw handles, manage original selected/manual-source state,
 implement original keyboard/threshold policies, or produce repair pixels.
-Next integration must verify native geometry (including canvas size/crop,
-orientation and flips), freeze/invalidate viewport/cursor context, flush pending
-adjustments before capture and wire explicit source-hit selection. Native
-repair rendering/analysis remains separate from metadata preview. The legacy
-circle renderer cannot be reused as proof or as output for owned Cover assets.
+The [native raw projection and saved crop integration](GEOMETRY_NOTES.md)
+now provide the default-lens, unit-aspect canvas basis. Before enabling
+source hits, freeze the geometry and viewport of the frame actually on
+screen, verify alignment between its processing grid and the original raw
+grid, and reject stale/proxy frames without a proven mapping. Flush pending
+adjustments before capture and invalidate the interaction when the frame,
+viewport, tool or variant changes. Constrain source drags to the full canvas
+as in original `constrainedCanvasPointForCanvasPoint:` (0x26cc44..0x26ccf8),
+not to the displayed crop. Native repair rendering/analysis remains separate
+from metadata preview. The legacy circle renderer cannot be reused as proof
+or as output for owned Cover assets.
 
 ## Verification Checkpoint
 

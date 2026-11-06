@@ -74,6 +74,8 @@ public struct IC_KeystoneRaw {
     public var keystoneFocalLength: Float = 35.0
     public var rotation: Double = 0.0
     public var cropRect: CGRect = .zero
+    // Original POD angle and post-canvas flip, when loaded from native fields.
+    public var nativeCanvasOrientation: NativeRawCanvasGeometry.Orientation?
     
     public init() {
         self.horizontal = 0.0

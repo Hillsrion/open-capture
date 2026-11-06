@@ -225,9 +225,7 @@ public class RawImageEngine {
             // For display/render quality in the viewer, we bypass tiling to avoid coordinate mismatch bugs
             // that cause "colored squares" (IMG-009).
             let hasRepairs = settings.localAdjustments.contains { !$0.repairArrows.isEmpty }
-            let hasGeometry = settings.flipHorizontal
-                || settings.flipVertical
-                || abs(settings.geometry.rotation) > 0.000_001
+            let hasGeometry = ICGeometryMapping.hasEffectiveOrientation(settings)
                 || ICGeometryMapping.hasEffectiveCrop(settings.geometry.cropRect)
                 || ICGeometryMapping.hasEffectiveKeystone(
                     tiltX: Double(settings.geometry.keystoneTiltX),
@@ -297,6 +295,8 @@ public class RawImageEngine {
             hasher.combine(settings.flipHorizontal)
             hasher.combine(settings.flipVertical)
             hasher.combine(settings.geometry.rotation.bitPattern)
+            hasher.combine(settings.geometry.nativeCanvasOrientation?.rotation.bitPattern)
+            hasher.combine(settings.geometry.nativeCanvasOrientation?.flip.rawValue)
             hasher.combine(Double(settings.geometry.cropRect.minX).bitPattern)
             hasher.combine(Double(settings.geometry.cropRect.minY).bitPattern)
             hasher.combine(Double(settings.geometry.cropRect.width).bitPattern)
@@ -585,19 +585,7 @@ internal class WhiteBalanceOperation: ImageOperation {
 
 internal class GeometryOperation: ImageOperation {
     func execute(input: CIImage, settings: IC_ProcessSettings, parameters: SImageOperationAllParameters) -> CIImage {
-        let mapping = ICGeometryMapping(
-            sourceSize: input.extent.size,
-            rotationDegrees: settings.geometry.rotation,
-            cropRect: settings.geometry.cropRect,
-            flipHorizontal: settings.flipHorizontal,
-            flipVertical: settings.flipVertical,
-            keystoneTiltX: Double(settings.geometry.keystoneTiltX),
-            keystoneTiltY: Double(settings.geometry.keystoneTiltY),
-            keystoneAmount: Double(settings.geometry.keystoneAmount),
-            keystoneAspect: Double(settings.geometry.keystoneAspect),
-            keystoneSkew: Double(settings.geometry.keystoneSkew),
-            keystoneFocalLength: Double(settings.geometry.keystoneFocalLength)
-        )
+        let mapping = ICGeometryMapping(sourceSize: input.extent.size, settings: settings)
         // TODO(original parity): replace the reconstructed pinhole projection constants
         // with ImageProcessing's private IC_KeystoneRaw calibration coefficients.
         return mapping.apply(to: input)
@@ -1190,9 +1178,7 @@ internal final class OperationChainBuilder {
     }
     
     private func shouldApplyGeometry(_ settings: IC_ProcessSettings) -> Bool {
-        return settings.flipHorizontal
-            || settings.flipVertical
-            || abs(settings.geometry.rotation) > 0.000_001
+        return ICGeometryMapping.hasEffectiveOrientation(settings)
             || ICGeometryMapping.hasEffectiveCrop(settings.geometry.cropRect)
             || ICGeometryMapping.hasEffectiveKeystone(
                 tiltX: Double(settings.geometry.keystoneTiltX),

@@ -1157,10 +1157,9 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         updateIfChanged(&moireAmount, getDouble("ZMOIRE_AMOUNT", 0.0))
         updateIfChanged(&moirePattern, getDouble("ZMOIRE_PATTERN", 0.0))
         
-        if let rect = mc.objectForKey("ZCROP_RECT") as? CGRect {
-            updateIfChanged(&cropRect, rect)
-        }
-        updateIfChanged(&rotationAngle, getDouble("ZROTATION_ANGLE", 0.0))
+        let canvas = VariantCanvasGeometry(for: variant)
+        updateIfChanged(&cropRect, canvas.cropRect)
+        updateIfChanged(&rotationAngle, canvas.rotationAngle)
         
         // Lens Correction
         updateIfChanged(&lensDistortion, getDouble("ZLENS_DISTORTION", 0.0))
@@ -1200,8 +1199,8 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
 
         updateIfChanged(&iccProfile, (mc.objectForKey("ZICC_PROFILE") as? String) ?? "Generic RGB")
         updateIfChanged(&toneCurve, (mc.objectForKey("ZTONE_CURVE") as? String) ?? "Auto")
-        updateIfChanged(&flipHorizontal, (mc.objectForKey("ZFLIP_HORIZONTAL") as? Bool) ?? false)
-        updateIfChanged(&flipVertical, (mc.objectForKey("ZFLIP_VERTICAL") as? Bool) ?? false)
+        updateIfChanged(&flipHorizontal, canvas.flipHorizontal)
+        updateIfChanged(&flipVertical, canvas.flipVertical)
         updateIfChanged(&negativeFilmEnabled, (mc.objectForKey("ZNEGATIVE_FILM_ENABLED") as? Bool) ?? false)
         updateIfChanged(&negativeFilmType, Int(getDouble("ZNEGATIVE_FILM_TYPE", 0)))
         updateIfChanged(&filmGrainAmount, getDouble("ZFILM_GRAIN_AMOUNT", 0))
@@ -1431,8 +1430,15 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         mc.setObject(moireAmount, forKey: "ZMOIRE_AMOUNT")
         mc.setObject(moirePattern, forKey: "ZMOIRE_PATTERN")
         
-        mc.setObject(cropRect, forKey: "ZCROP_RECT")
-        mc.setObject(rotationAngle, forKey: "ZROTATION_ANGLE")
+        let previousCanvas = VariantCanvasGeometry(for: variant)
+        // Unrelated slider commits must not shadow the saved native fields
+        // with a redundant UI override. TODO(original geometry saving): write
+        // edited controls back to the native adjustment/combined rows.
+        let changedCrop = cropRect != previousCanvas.cropRect
+        let changedOrientation = rotationAngle != previousCanvas.rotationAngle
+            || flipHorizontal != previousCanvas.flipHorizontal || flipVertical != previousCanvas.flipVertical
+        if changedCrop { mc.setObject(cropRect, forKey: "ZCROP_RECT") }
+        if rotationAngle != previousCanvas.rotationAngle { mc.setObject(rotationAngle, forKey: "ZROTATION_ANGLE") }
         
         mc.setObject(lensShiftX, forKey: "ZLENS_SHIFT_X")
         mc.setObject(lensShiftY, forKey: "ZLENS_SHIFT_Y")
@@ -1448,8 +1454,13 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
 
         mc.setObject(iccProfile, forKey: "ZICC_PROFILE")
         mc.setObject(toneCurve, forKey: "ZTONE_CURVE")
-        mc.setObject(flipHorizontal, forKey: "ZFLIP_HORIZONTAL")
-        mc.setObject(flipVertical, forKey: "ZFLIP_VERTICAL")
+        if flipHorizontal != previousCanvas.flipHorizontal { mc.setObject(flipHorizontal, forKey: "ZFLIP_HORIZONTAL") }
+        if flipVertical != previousCanvas.flipVertical { mc.setObject(flipVertical, forKey: "ZFLIP_VERTICAL") }
+        if changedOrientation && !changedCrop {
+            // An inherited raw center projects to a different canvas position.
+            // Refresh the control without turning its stale value into an edit.
+            updateIfChanged(&cropRect, VariantCanvasGeometry(for: variant).cropRect)
+        }
         mc.setObject(negativeFilmEnabled, forKey: "ZNEGATIVE_FILM_ENABLED")
         mc.setObject(negativeFilmType, forKey: "ZNEGATIVE_FILM_TYPE")
         mc.setObject(filmGrainAmount, forKey: "ZFILM_GRAIN_AMOUNT")

@@ -93,6 +93,17 @@ public enum DatabaseImageLoader {
                 let defaultProperties = layersByID[defaultID] ?? [:]
                 variant.hasLoadedPersistedLayers = defaultID > 0 && layersByID[defaultID] != nil
                 var properties = defaultProperties
+                // The original ZCOMBINEDSETTINGS row is the saved effective
+                // snapshot (0xced04..0xced54). Seed geometry once, never replace
+                // live edits with that snapshot during settings construction.
+                // TODO(original live geometry): merge style/adjustment layers.
+                let geometryRows = [layersByID[Int(variant.combinedSettingsRowID)],
+                                    layersByID[Int(variant.adjustmentLayerRowID)], defaultProperties]
+                for key in VariantCanvasGeometry.persistedKeys {
+                    if let value = geometryRows.lazy.compactMap({ $0?[key] }).first(where: { !($0 is NSNull) }) {
+                        properties[key] = value
+                    }
+                }
                 let metadata = try reader.fetchVariantMetadata(uuid: uuid)
                 properties["ZRATING"] = metadata["ZBASIC_RATING"] ?? 0
                 properties["ZCOLOR_TAG"] = metadata["ZCOLOR_TAG_INDEX"] ?? 0
