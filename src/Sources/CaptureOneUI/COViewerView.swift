@@ -21,6 +21,7 @@ public struct COViewerView: View {
     @ObservedObject var commands = AppCommandCenter.shared
     @ObservedObject var beforeAfter = COBeforeAfterToolController.shared
     @StateObject private var renderCoalescer = RenderCoalescer()
+    @StateObject private var legacyRetouch = CORetouchBrushController()
     
     @State private var renderedImage: NSImage?
     @State private var sourceImage: NSImage?
@@ -51,7 +52,7 @@ public struct COViewerView: View {
     }
     @State private var nativeRepairSelection: NativeRepairSelection?
     @State private var nativeRepairDrag: NativeRepairSourceDrag?
-    private enum PointerOwner { case nativeRepair, other }
+    private enum PointerOwner { case nativeRepair, legacyRetouch, other }
     @State private var pointerOwner: PointerOwner?
     @GestureState private var viewerDragActive = false
     
@@ -113,25 +114,30 @@ public struct COViewerView: View {
         .onChange(of: image?.id) { _ in
             cancelGradientInteraction()
             clearNativeRepairSelection()
+            legacyRetouch.cancelInteraction()
             requestCoalescedRender(forceQuality: .render)
         }
         .onChange(of: image?.path) { _ in
             clearNativeRepairSelection()
+            legacyRetouch.cancelInteraction()
             requestCoalescedRender(forceQuality: .render)
         }
         .onChange(of: adjustmentController.currentVariant.map(ObjectIdentifier.init)) { _ in
             cancelGradientInteraction()
             clearNativeRepairSelection()
+            legacyRetouch.cancelIfTargetChanged(using: adjustmentController)
             requestCoalescedRender(forceQuality: .render)
         }
         .onChange(of: adjustmentController.currentVariant?.activeLayer.map(ObjectIdentifier.init)) { _ in
             cancelGradientInteraction()
             clearNativeRepairSelection()
+            legacyRetouch.cancelIfTargetChanged(using: adjustmentController)
             if nativeRepairLayer != nil || publishedNativeFrame != nil { requestCoalescedRender(forceQuality: .render) }
         }
         .onChange(of: commands.selectedCursorToolID) { _ in
             cancelGradientInteraction()
             clearNativeRepairSelection()
+            legacyRetouch.cancelInteraction()
             if nativeRepairLayer != nil || publishedNativeFrame != nil { requestCoalescedRender(forceQuality: .render) }
         }
         .onChange(of: gradientViewportState(size: .zero)) { _ in
@@ -143,6 +149,10 @@ public struct COViewerView: View {
         .onChange(of: viewerDragActive) { active in
             if !active {
                 cancelNativeRepairDrag()
+                if pointerOwner == .legacyRetouch {
+                    legacyRetouch.cancelInteraction()
+                    dragStartOrigin = nil
+                }
                 pointerOwner = nil
             }
         }
@@ -155,6 +165,7 @@ public struct COViewerView: View {
         .onDisappear {
             cancelGradientInteraction()
             clearNativeRepairSelection()
+            legacyRetouch.cancelInteraction()
             pointerOwner = nil
         }
         .onReceive(adjustmentController.$showMaskOverlay) { _ in updateMaskPreview() }
@@ -396,6 +407,14 @@ public struct COViewerView: View {
             .updating($viewerDragActive) { _, active, _ in active = true }
             .onChanged { gesture in
                 if handleNativeRepairGesture(gesture, size: size, ending: false) { return }
+                if pointerOwner == .legacyRetouch {
+                    if dragStartOrigin == nil, let mode = legacyRetouchMode {
+                        dragStartOrigin = gesture.startLocation
+                        legacyRetouch.handleMouseDown(at: gesture.startLocation, canvasSize: size, mode: mode,
+                                                      using: adjustmentController)
+                    }
+                    return
+                }
                 let tool = commands.selectedCursorToolID
                 let isAltPressed = NSEvent.modifierFlags.contains(.option)
                 
@@ -421,15 +440,6 @@ public struct COViewerView: View {
                             COStandardBrushController.shared.handleMouseDrag(at: gesture.location, in: img, canvasSize: size, mode: tool == "DrawMask" ? .draw : .erase, pressure: pressure)
                         }
                     }
-                } else if tool == "Heal" || tool == "Clone" {
-                    if dragStartOrigin == nil {
-                        dragStartOrigin = gesture.startLocation
-                        CORetouchBrushController.shared.handleMouseDown(
-                            at: gesture.startLocation,
-                            canvasSize: size,
-                            mode: tool == "Heal" ? .heal : .clone
-                        )
-                    }
                 } else if tool == "Pan" {
                     handlePanDrag(gesture: gesture, size: size)
                 } else if tool == "MoveOverlay" {
@@ -447,7 +457,16 @@ public struct COViewerView: View {
                 }
             }
             .onEnded { gesture in
+                defer { pointerOwner = nil }
                 if handleNativeRepairGesture(gesture, size: size, ending: true) { return }
+                if pointerOwner == .legacyRetouch {
+                    if let mode = legacyRetouchMode, !adjustmentController.directColorEditorEnabled {
+                        legacyRetouch.handleMouseUp(at: gesture.location, canvasSize: size, mode: mode,
+                                                    using: adjustmentController)
+                    } else { legacyRetouch.cancelInteraction() }
+                    dragStartOrigin = nil
+                    return
+                }
                 if gradientDrag != nil {
                     if !adjustmentController.directColorEditorEnabled {
                         handleGradientDrag(gesture: gesture, size: size)
@@ -482,21 +501,6 @@ public struct COViewerView: View {
                     }
                     if tool == "Crop" { activeCropZone = .none; cropStartRect = .zero }
                     if ["FocusPicker", "DehazePicker"].contains(tool) { commands.selectedCursorToolID = "Select" }
-                    if tool == "Heal" {
-                        CORetouchBrushController.shared.handleMouseUp(
-                            at: gesture.location,
-                            canvasSize: size,
-                            mode: .heal
-                        )
-                        dragStartOrigin = nil
-                    } else if tool == "Clone" {
-                        CORetouchBrushController.shared.handleMouseUp(
-                            at: gesture.location,
-                            canvasSize: size,
-                            mode: .clone
-                        )
-                        dragStartOrigin = nil
-                    }
                 }
             }
     }
@@ -739,6 +743,14 @@ public struct COViewerView: View {
     
     @State private var renderedCIImage: CIImage? = nil
 
+    private var legacyRetouchMode: CORetouchBrushController.RetouchMode? {
+        switch commands.selectedCursorToolID {
+        case "Heal": return .heal
+        case "Clone": return .clone
+        default: return nil
+        }
+    }
+
     private var nativeRepairLayer: LayerBase? {
         guard let image, let variant = adjustmentController.currentVariant,
               variant.image === image, variant.isAlive,
@@ -784,9 +796,12 @@ public struct COViewerView: View {
 
     private func handleNativeRepairGesture(_ gesture: DragGesture.Value, size: CGSize, ending: Bool) -> Bool {
         // Even a miss on an owned native root must not start the legacy brush.
-        defer { if ending { pointerOwner = nil } }
         if pointerOwner == nil {
-            guard nativeRepairLayer != nil else { pointerOwner = .other; return false }
+            guard !adjustmentController.directColorEditorEnabled else { pointerOwner = .other; return false }
+            guard nativeRepairLayer != nil else {
+                pointerOwner = legacyRetouchMode == nil ? .other : .legacyRetouch
+                return false
+            }
             pointerOwner = .nativeRepair
             guard !ending else { return true }
             adjustmentController.flushPendingAdjustments()

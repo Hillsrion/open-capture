@@ -92,4 +92,41 @@ final class RetouchInteractionTests: XCTestCase {
         history.undo(for: variant)
         XCTAssertTrue(variant.layers[0].repairArrows.isEmpty)
     }
+
+    func testLegacyRepairReleaseDoesNotRetargetAnotherLayerOrCursor() throws {
+        let image = ImageBase(imageUUID: UUID().uuidString, path: "/tmp/legacy-repair-target.raw", context: nil)
+        let variant = VariantBase(variantUUID: UUID().uuidString, image: image, context: nil)
+        variant.mcVariant = MCVariant(dictionary: [:])
+        let heal = LayerBase(uuid: UUID().uuidString, name: "Heal A", type: .heal, context: nil)
+        let other = LayerBase(uuid: UUID().uuidString, name: "Heal B", type: .heal, context: nil)
+        variant.layers = [heal, other]
+        let controller = AdjustmentToolController()
+        controller.bind(to: variant)
+        let brush = CORetouchBrushController()
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        defer { controller.bind(to: nil); history.clearHistory(for: variant) }
+        let size = CGSize(width: 100, height: 80)
+        let point = CGPoint(x: 25, y: 35)
+
+        brush.handleMouseDown(at: point, canvasSize: size, mode: .heal, using: controller)
+        variant.activeLayerIndex = 1
+        brush.handleMouseUp(at: point, canvasSize: size, mode: .heal, using: controller)
+        XCTAssertTrue(heal.repairArrows.isEmpty)
+        XCTAssertTrue(other.repairArrows.isEmpty)
+        XCTAssertFalse(history.canUndo)
+
+        variant.activeLayerIndex = 0
+        brush.handleMouseDown(at: point, canvasSize: size, mode: .heal, using: controller)
+        brush.handleMouseUp(at: point, canvasSize: size, mode: .clone, using: controller)
+        XCTAssertTrue(heal.repairArrows.isEmpty)
+        XCTAssertEqual(variant.layers.count, 2)
+        XCTAssertFalse(history.canUndo)
+
+        brush.handleMouseDown(at: point, canvasSize: size, mode: .heal, using: controller)
+        brush.handleMouseUp(at: point, canvasSize: size, mode: .heal, using: controller)
+        XCTAssertEqual(heal.repairArrows.count, 1)
+        XCTAssertTrue(other.repairArrows.isEmpty)
+        XCTAssertTrue(history.canUndo)
+    }
 }
