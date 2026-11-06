@@ -79,7 +79,7 @@ handling. Selecting a different source clears old selection/manual source at
 0x100f118d8/0x100f118e8. Drag cleanup at0x100f13084 clears only the transient
 dragged ID, not the selected ID. The keyboard handler at0x100f10f40 checks
 character0x7f at0x100f10fa8, validates the target, deletes the selected ID at
-0x100f11008..0x100f1101c and clears selection on success at0x100f11038.
+0x100f11008..0x100f1101c and clears selection in the common cleanup at0x100f1114c.
 The reconstructed viewer uses its focused Delete command on a valid selection;
 the selection is tied to the exact live layer/asset/order, not serialized as a
 supposed persistent GetInfo ID.
@@ -91,6 +91,18 @@ draggedArrowID. Keyboard helper0x100f10cf4 independently supplies
 `placementMode = isFinal XOR 1`; key-up passes isFinal true at0x100f112b8.
 No mode2 viewer caller was established. These numbers have proven caller roles,
 not invented general enum semantics.
+
+The nudge handler takes Unicode arrow-key values0xf700..0xf703 and chooses
+1 view point normally or 5 with Shift (mask0x20000, 0x100f110a4..0x100f110b0).
+At0x100f10d78..0x100f10d9c the helper projects the selected source from raw
+to view, adds the directional view delta, and converts back with boundary
+clipping enabled. It does not add a raw-pixel delta. AppKit view Y increases
+upward for these events, unlike the reconstruction's top-left view adapter.
+The key-up call uses **zero** view delta on the current transient source and
+isFinal true at0x100f112a4..0x100f112b8, then commits the temporal group with
+the label `Move Mask Selection Point` (0x100f112e4..0x100f11310). A future
+port must keep repeat samples in one session and project the zero-delta
+release rather than treating every key-down as a separate durable edit.
 
 Original ImageProcessing source update at0x6c60 resolves the selected runtime
 ID, converts the incoming Double source to Float and forwards the existing
@@ -225,3 +237,11 @@ zero failures and the same one optional genuine RAW skip. All thirteen
 reference tools were rebuilt and enabled. Logs:
 `/private/tmp/capture-native-repair-viewer-full-debug.log` and
 `/private/tmp/capture-native-repair-viewer-full-release.log`.
+
+Focused Delete (`a574777d`): 90 tests, no failures or skips, in both
+Debug and Release. The selected ordinal is removed without modifying the
+survivor, Undo restores the complete asset, and neither a replacement
+layer with the same UUID/asset nor a read-only variant permits deletion.
+Logs: `/private/tmp/capture-native-repair-delete-debug.log` and
+`/private/tmp/capture-native-repair-delete-release.log`. These are command
+and transaction checks, not manual AppKit focus or visual parity tests.
