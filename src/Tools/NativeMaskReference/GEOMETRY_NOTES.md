@@ -389,3 +389,21 @@ translation. These are explicit TODOs in those source files. A correct native
 viewer adapter must address saved-document decoding, UI/native translation,
 rendering geometry and display-crop composition together; the current
 renderer must not be cited as independent native geometry proof.
+
+### Rotation Arithmetic Recovered
+
+Original ImageCore `0x159be6c..0x159be88` reads the Float32 cropRotation,
+widens it to Double, assembles `0x3f91df46a1fae711` with mov/movk, and
+multiplies in Double. The alternate settings reader does the same at
+`0x159c0c8..0x159c0e4`. This is exactly the Double literal `0.0174532925`,
+NOT `Double.pi / 180` and not the one-ULP-higher result of computing
+`3.14159265 / 180` at runtime. Native small quarter-turn residuals are real.
+
+An independent arithmetic check against the frozen edge0 records used that
+constant, Double sin/cos, rotation of the four full-extent raw corners, minus
+the rotated minimum, then reflection in rotated canvas axes. After Float32
+conversion, all16 canvas sizes and all144 forward point pairs match exactly.
+Undoing those operations directly matches139/144 independent inverse pairs;
+the remaining differences are at or near zero (below1e-12 pixels), so native
+inverse evaluation order is not yet proven bit-exact. This is a next-step
+arithmetic check, not a production adapter or a new lens/crop parity claim.
