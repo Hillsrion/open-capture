@@ -571,8 +571,9 @@ static void runBitmapControl(BitmapAPI api, const char *path, const unsigned cha
            edge, argb8, bitmapWidth, bitmapHeight, bitmapWidth * bitmapHeight);
     if (!withClone) return;
 
-    // TODO(native parity): the synchronous route currently fails before it
-    // delivers Clone pixels. Compare the original viewer's bitmap job next.
+    // TODO(native parity): the original synchronous and viewer job paths fail
+    // on this TIFF after preclone source substitution. Establish a valid
+    // masked source chain before treating this comparison as a pixel golden.
     unsigned char clone[sizeof(control)];
     const uint32_t handle = createCloneMask(api);
     const int32_t status = renderFixture(api, path, seed, edge, handle, 1, clone);

@@ -89,7 +89,38 @@ control and mask/arrow validation pass, but the masked TIFF hits
 `[RGB32F] not supported by [Copy_RGB]`. It returns status 1 after step 6
 (`RunChain`, 0x113adec), even with all intermediate masks held. The two
 checks for exactly 64 shifted pixels and an unchanged surround remain the
-acceptance criteria, not observations. Follow the actual viewer bitmap job
-and verify its buffer before expanding to soft edges, multiple arrows,
-Heal, zone maps and GPU/tile execution. Do not fabricate native state to
-skip those preconditions.
+acceptance criteria, not observations.
+
+## Viewer Job Cross-Check
+
+The original Viewer submits `ICP_BeginPackage` / `ICP_AddBitmapJob` /
+`ICP_EndPackage` (AppCoreShared 0x24039c, 0x24cd60, 0x24049c), with an empty
+`ICB_Create()` destination (0x19d0b4). The 0x858-byte job POD has the
+callback pointer at+0x00 and 64-bit context at+0x08, then 0x838 bytes of
+inline bitmap settings at+0x10. Quality, target ID and overlay are 32-bit
+fields at+0x848/+0x84c/+0x850; +0x854 is zero in the original caller. The
+callback receives event/value/payload/context in x0..x3. The package copies
+the settings but borrows the destination (ImageCore 0x151ab40..0x151aba0);
+it waits for the executors at0x151ba70/0x151ba7c. Queue acceptance or a zero
+`EndPackage` status is not job success.
+
+An isolated probe using this job and an empty destination returned status 0
+from `EndPackage` in both cases. The unmasked job sent callback (3, 0) and
+matched all 12,288 pixels. The masked job sent (6, 1) and logged the same
+step-6 failure. Explicitly calling `IC_MaskCoverUpdate(handle, imageRef)`
+(0x11db134) with the real synthetic TIFF also returned 0 without changing the
+failure, on both routes. No analysis state was fabricated.
+
+`BitmapJob::Run` calls the same `CImgCore::ProcessToBitmap` at0x151c438.
+The `AcquireMasks` warning is not evidence of an invalid public handle:
+its branch has a draw buffer and valid scaled bounds, but sees a null
+per-layer buffer backing pointer (0x1465d24..0x1465da4). The native preclone
+stage uses output 26 and substitutes format-4 RGB32F as the input
+(0x1560264, 0x156287c, 0x1560c54..0x1560c74). `Copy_RGB` only accepts
+format 3 (0x12df608). The specific chain-selection precondition causing
+that mismatch on this TIFF is still unknown. The TIFF control does not
+establish Clone parity, nor does the result establish a general original
+Viewer bug.
+
+Next obtain a valid masked source chain and actual pixels. Only then
+compare soft edges, multiple arrows, Heal, zone maps and GPU/tile execution.
