@@ -4,6 +4,7 @@
 #include <mach-o/loader.h>
 #include <math.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,7 +23,7 @@ enum {
     CLIPPING = 0xebf4, LENS_GEOMETRY = 0x10140, FILM_REF = 0x11aa8,
     CROP_RELATIVE = 0x12acc, CROP_X = 0x12ad0, CROP_Y = 0x12ad4,
     CROP_W = 0x12ad8, CROP_H = 0x12adc, SCALE = 0x12ae0,
-    SCALE_VIEW = 0x12ae4
+    SCALE_VIEW = 0x12ae4, LAYER0_HANDLE = 0x264, LAYER0_OPACITY = 0x268
 };
 
 // Incomplete public C POD, NOT IC_ProcessSettingsEx or a private C++ object.
@@ -34,11 +35,52 @@ typedef int (*DefaultsFn)(ICSettings *);
 typedef int (*MapFn)(ICSettings *, int32_t, int32_t, Point, Point *);
 typedef int (*SizeFn)(ICSettings *, int32_t, int32_t, Point *);
 typedef int (*LimitFn)(const ICSettings *, const Box *, int32_t, int32_t, Box *);
-typedef struct { InitFn init; DefaultsFn defaults; MapFn raw, canvas; SizeFn size; LimitFn limit; } API;
+typedef struct IC_ImageFile ICImageFile;
+typedef struct IC_Bitmap ICBitmap;
+typedef struct {
+    uint32_t type, options;
+    int32_t id;
+    Point source, destination;
+} Arrow;
+typedef struct {
+    int32_t (*loadConfig)(const char *);
+    ICImageFile *(*createSource)(const char *, const char *);
+    void (*releaseSource)(ICImageFile *);
+    int32_t (*createProcessor)(const char *);
+    int32_t (*setSource)(int32_t, ICImageFile *, const char *, int32_t);
+    int32_t (*releaseProcessor)(int32_t);
+    ICBitmap *(*createBitmap)(int32_t, int32_t, int32_t);
+    void (*releaseBitmap)(ICBitmap *);
+    int32_t (*width)(ICBitmap *);
+    int32_t (*height)(ICBitmap *);
+    int32_t (*stride)(ICBitmap *);
+    int32_t (*format)(ICBitmap *);
+    unsigned char *(*data)(ICBitmap *);
+    // x4 and x5 are unused by this pinned export. Supply zero in both.
+    int32_t (*process)(int32_t, const ICSettings *, int32_t, ICBitmap *, uintptr_t, uintptr_t, int32_t);
+    int32_t (*createMask)(ICBitmap *, uint32_t *);
+    int32_t (*freeMask)(uint32_t);
+    int32_t (*setCover)(uint32_t, uint32_t *, uint32_t);
+    int32_t (*coverType)(uint32_t, uint32_t *);
+    int32_t (*insertArrow)(uint32_t, uint32_t *, uint32_t, Point, Point, int32_t *);
+    int32_t (*placeArrow)(uint32_t, uint32_t *, int32_t, Point, Point, uint32_t);
+    int32_t (*getArrow)(uint32_t, uint32_t, Arrow *, uint32_t *);
+    int32_t (*sampleMask)(uint32_t, int32_t, int32_t, int32_t *);
+} BitmapAPI;
+typedef struct {
+    InitFn init;
+    DefaultsFn defaults;
+    MapFn raw, canvas;
+    SizeFn size;
+    LimitFn limit;
+    BitmapAPI bitmap;
+} API;
 
 _Static_assert(sizeof(Point) == 8 && _Alignof(Point) == 4, "two-float HFA");
 _Static_assert(sizeof(Box) == 16 && _Alignof(Box) == 4, "crop box POD");
 _Static_assert(sizeof(int32_t) == 4 && sizeof(void *) == 8, "arm64 POD ABI");
+_Static_assert(sizeof(Arrow) == 28 && offsetof(Arrow, source) == 12 &&
+               offsetof(Arrow, destination) == 20, "Cover GetInfo POD");
 
 static void require(int ok, const char *message) {
     if (!ok) { fprintf(stderr, "FAIL: %s\n", message); exit(1); }
@@ -77,7 +119,7 @@ static void *symbol(void *lib, const void *base, const char *name, uintptr_t off
     return p;
 }
 
-static API load(const char *path, int limitCrop) {
+static API load(const char *path, int limitCrop, int bitmapControl) {
     void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!lib) { fprintf(stderr, "%s\n", dlerror()); exit(1); }
     void *init = dlsym(lib, "IC_StaticInit");
@@ -91,8 +133,35 @@ static API load(const char *path, int limitCrop) {
         (MapFn)symbol(lib, base, "IC_Raw2Canvas", 0x11d08a0),
         (MapFn)symbol(lib, base, "IC_Canvas2Raw", 0x11d09e4),
         (SizeFn)symbol(lib, base, "IC_CanvasSize", 0x11d0308),
-        limitCrop ? (LimitFn)symbol(lib, base, "IC_LimitCropSize", 0x11d0b28) : NULL
+        limitCrop ? (LimitFn)symbol(lib, base, "IC_LimitCropSize", 0x11d0b28) : NULL,
+        {0}
     };
+    if (bitmapControl) {
+#define BIND(field, name, offset) api.bitmap.field = (__typeof__(api.bitmap.field))symbol(lib, base, name, offset)
+        BIND(loadConfig, "IC_LoadConfigFile", 0x11bc610);
+        BIND(createSource, "ICIF_Create", 0x11c6c30);
+        BIND(releaseSource, "ICIF_Release", 0x11c70d0);
+        BIND(createProcessor, "ICP_Create", 0x11c7a24);
+        BIND(setSource, "ICP_SetSource", 0x11c8050);
+        BIND(releaseProcessor, "ICP_Release", 0x11c7f38);
+        BIND(createBitmap, "ICB_CreateAlloc", 0x11d0ee0);
+        BIND(releaseBitmap, "ICB_Release", 0x11d0fa8);
+        BIND(width, "ICB_GetWidth", 0x11d13d8);
+        BIND(height, "ICB_GetHeight", 0x11d1450);
+        BIND(stride, "ICB_GetStride", 0x11d11d8);
+        BIND(format, "ICB_GetPixelFormat", 0x11d1250);
+        BIND(data, "ICB_GetData", 0x11d12c8);
+        BIND(process, "ICP_ProcessToBitmap", 0x11c87e8);
+        BIND(createMask, "IC_MaskCreateFromBitmap", 0x11d4f68);
+        BIND(freeMask, "IC_MaskFree", 0x11d521c);
+        BIND(setCover, "IC_MaskCoverSetType", 0x11d9c68);
+        BIND(coverType, "IC_MaskCoverGetType", 0x11d9ac0);
+        BIND(insertArrow, "IC_MaskCoverArrowsInsert", 0x11da198);
+        BIND(placeArrow, "IC_MaskCoverArrowsSetPlacement", 0x11da9e8);
+        BIND(getArrow, "IC_MaskCoverArrowsGetInfo", 0x11da068);
+        BIND(sampleMask, "IC_MaskSampleInt", 0x11d7318);
+#undef BIND
+    }
     // Match existing StaticInit tools: no patching, no dlclose of live globals.
     return api;
 }
@@ -360,6 +429,191 @@ static void runCropLimits(API api, const unsigned char *seed, int edge) {
     release(&s); release(&point); release(&input); release(&output);
 }
 
+enum { bitmapWidth = 128, bitmapHeight = 96, argb8 = 5, gray8 = 12, fullResolution = 1 };
+static const Point cloneSource = {32, 48}, cloneDestination = {96, 48};
+
+static void fixtureRGB(int x, int y, unsigned char rgb[3]) {
+    rgb[0] = x < bitmapWidth / 2 ? 192 : 48;
+    rgb[1] = y < bitmapHeight / 2 ? 64 : 176;
+    rgb[2] = (unsigned char)(32 + (x + y) % 96);
+}
+
+static void writeFixtureTIFF(const char *path) {
+    // Baseline little-endian RGB8 TIFF, one uncompressed contiguous strip.
+    // The memory-backed ICIF_CreateFromBitmap path returns success without
+    // pixels on this binary; ICIF_Create on a real TIFF has a source chain.
+    const unsigned char header[] = {'I', 'I', 42, 0, 8, 0, 0, 0};
+    enum { tagCount = 10, bitsOffset = 8 + 2 + tagCount * 12 + 4, stripOffset = bitsOffset + 6 };
+    const uint16_t count = tagCount, bits[] = {8, 8, 8};
+    const uint32_t nextIFD = 0;
+    const struct { uint16_t tag, type; uint32_t count, value; } tags[tagCount] = {
+        {256, 4, 1, bitmapWidth}, {257, 4, 1, bitmapHeight}, {258, 3, 3, bitsOffset},
+        {259, 3, 1, 1}, {262, 3, 1, 2}, {273, 4, 1, stripOffset}, {277, 3, 1, 3},
+        {278, 4, 1, bitmapHeight}, {279, 4, 1, bitmapWidth * bitmapHeight * 3}, {284, 3, 1, 1}
+    };
+    _Static_assert(sizeof(tags) == tagCount * 12 && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "TIFF encoding");
+    FILE *file = fopen(path, "wbx");
+    require(file && fwrite(header, sizeof(header), 1, file) == 1 &&
+            fwrite(&count, sizeof(count), 1, file) == 1 && fwrite(tags, sizeof(tags), 1, file) == 1 &&
+            fwrite(&nextIFD, sizeof(nextIFD), 1, file) == 1 && fwrite(bits, sizeof(bits), 1, file) == 1,
+            "synthetic TIFF header");
+    for (int y = 0; y < bitmapHeight; ++y) {
+        unsigned char row[bitmapWidth * 3];
+        for (int x = 0; x < bitmapWidth; ++x) fixtureRGB(x, y, row + x * 3);
+        require(fwrite(row, sizeof(row), 1, file) == 1, "synthetic TIFF pixels");
+    }
+    require(fclose(file) == 0, "close synthetic TIFF");
+}
+
+static int insideClone(int x, int y) {
+    return x >= 92 && x < 100 && y >= 44 && y < 52;
+}
+
+static unsigned char *bitmapPixels(BitmapAPI api, ICBitmap *bitmap, int format, int pixelSize, int32_t *stride) {
+    require(api.width(bitmap) == bitmapWidth && api.height(bitmap) == bitmapHeight &&
+            api.format(bitmap) == format, "unexpected bitmap layout");
+    *stride = api.stride(bitmap);
+    unsigned char *pixels = api.data(bitmap);
+    require(pixels && *stride >= bitmapWidth * pixelSize && *stride <= bitmapWidth * pixelSize + 128,
+            "unexpected bitmap buffer");
+    return pixels;
+}
+
+static void releaseHandles(BitmapAPI api, const uint32_t handles[4], int count) {
+    int ok = 1;
+    for (int i = 0; i < count; ++i) {
+        int unique = handles[i] != 0;
+        for (int j = 0; j < i; ++j) if (handles[i] == handles[j]) unique = 0;
+        if (unique && api.freeMask(handles[i]) != 0) ok = 0;
+    }
+    require(ok, "IC_MaskFree failed");
+}
+
+static uint32_t createCloneMask(BitmapAPI api) {
+    ICBitmap *mask = api.createBitmap(bitmapWidth, bitmapHeight, gray8);
+    require(mask != NULL, "Gray8 allocation");
+    int32_t stride;
+    unsigned char *pixels = bitmapPixels(api, mask, gray8, 1, &stride);
+    for (int y = 0; y < bitmapHeight; ++y) for (int x = 0; x < bitmapWidth; ++x)
+        pixels[y * stride + x] = insideClone(x, y) ? 255 : 0;
+    uint32_t handles[4] = {0}, type = 0, count = 0;
+    int32_t id = 0;
+    Arrow record = {0};
+    const int32_t status = api.createMask(mask, &handles[0]);
+    api.releaseBitmap(mask); // The native drawing buffer copies the pixels.
+    if (status || !handles[0] ||
+        api.setCover(handles[0], &handles[1], 1) || !handles[1] || handles[1] == handles[0] ||
+        api.insertArrow(handles[1], &handles[2], 1, cloneSource, cloneDestination, &id) ||
+        !handles[2] || handles[2] == handles[1] || handles[2] == handles[0] || id <= 0 ||
+        api.placeArrow(handles[2], &handles[3], id, cloneSource, cloneDestination, 0) ||
+        !handles[3] || handles[3] == handles[2] || handles[3] == handles[1] || handles[3] == handles[0] ||
+        api.coverType(handles[3], &type) || type != 1 ||
+        api.getArrow(handles[3], 1, &record, &count) || count != 1 ||
+        record.type != 1 || record.options != 0x10 || record.id != id ||
+        memcmp(&record.source, &cloneSource, sizeof(Point)) ||
+        memcmp(&record.destination, &cloneDestination, sizeof(Point))) {
+        // Copy-returning exports can publish an owned handle even on error.
+        releaseHandles(api, handles, 4);
+        require(0, "synthetic Cover or arrow not accepted");
+    }
+    for (int y = 0; y < bitmapHeight; ++y) for (int x = 0; x < bitmapWidth; ++x) {
+        int32_t value = -1;
+        if (api.sampleMask(handles[3], x, y, &value) || value != (insideClone(x, y) ? 255 : 0)) {
+            releaseHandles(api, handles, 4);
+            require(0, "placed Cover changed raw Gray8 coverage");
+        }
+    }
+    releaseHandles(api, handles, 3);
+    return handles[3];
+}
+
+static int32_t renderFixture(BitmapAPI api, const char *path, const unsigned char *seed, int edge,
+                             uint32_t handle, float opacity, unsigned char *output) {
+    Guard settings = guarded(SETTINGS_SIZE, edge);
+    memcpy(settings.data, seed, SETTINGS_SIZE);
+    integer(settings.data, RAW_SIZE, bitmapWidth); integer(settings.data, RAW_SIZE + 4, bitmapHeight);
+    real(settings.data, PIXEL_SIZE, 1); real(settings.data, PIXEL_SIZE + 4, 1);
+    put(settings.data, LAYER0_HANDLE, &handle, sizeof(handle));
+    real(settings.data, LAYER0_OPACITY, opacity);
+    protect(&settings, 0);
+    ICImageFile *file = api.createSource(path, NULL);
+    require(file != NULL, "ICIF_Create failed");
+    const int32_t processor = api.createProcessor("synthetic TIFF oracle");
+    require(processor >= 0, "ICP_Create failed");
+    require(api.setSource(processor, file, "", 0) == 0, "ICP_SetSource failed");
+    ICBitmap *destination = api.createBitmap(bitmapWidth, bitmapHeight, argb8);
+    require(destination != NULL, "ICB_CreateAlloc failed");
+    const int32_t status = api.process(processor, (const ICSettings *)settings.data, fullResolution,
+                                       destination, 0, 0, 0);
+    if (status == 0) {
+        int32_t stride;
+        const unsigned char *pixels = bitmapPixels(api, destination, argb8, 4, &stride);
+        for (int y = 0; y < bitmapHeight; ++y)
+            memcpy(output + y * bitmapWidth * 4, pixels + y * stride, bitmapWidth * 4);
+    }
+    api.releaseBitmap(destination);
+    require(api.releaseProcessor(processor) == 0, "ICP_Release failed");
+    api.releaseSource(file);
+    release(&settings);
+    return status;
+}
+
+static void runBitmapControl(BitmapAPI api, const char *path, const unsigned char *seed, int edge, int withClone) {
+    unsigned char control[bitmapWidth * bitmapHeight * 4];
+    require(renderFixture(api, path, seed, edge, 0, 0, control) == 0, "unmasked TIFF render failed");
+    for (int y = 0; y < bitmapHeight; ++y) for (int x = 0; x < bitmapWidth; ++x) {
+        unsigned char expected[4] = {255};
+        fixtureRGB(x, y, expected + 1);
+        require(!memcmp(control + (y * bitmapWidth + x) * 4, expected, 4),
+                "unmasked TIFF control did not reproduce source pixels");
+    }
+    printf("{\"case\":\"bitmap-control\",\"edge\":%d,\"format\":%d,\"size\":[%d,%d],\"exactPixels\":%d}\n",
+           edge, argb8, bitmapWidth, bitmapHeight, bitmapWidth * bitmapHeight);
+    if (!withClone) return;
+
+    // TODO(native parity): the synchronous route currently fails before it
+    // delivers Clone pixels. Compare the original viewer's bitmap job next.
+    unsigned char clone[sizeof(control)];
+    const uint32_t handle = createCloneMask(api);
+    const int32_t status = renderFixture(api, path, seed, edge, handle, 1, clone);
+    require(api.freeMask(handle) == 0, "placed mask release");
+    if (status != 0) fprintf(stderr, "clone-bitmap: ICP_ProcessToBitmap status=%d\n", status);
+    require(status == 0, "single Clone TIFF render failed");
+    int changed = 0, exact = 0, outside = 0;
+    for (int y = 0; y < bitmapHeight; ++y) for (int x = 0; x < bitmapWidth; ++x) {
+        const unsigned char *original = control + (y * bitmapWidth + x) * 4;
+        const unsigned char *repaired = clone + (y * bitmapWidth + x) * 4;
+        if (memcmp(original, repaired, 4)) {
+            ++changed;
+            if (!insideClone(x, y)) ++outside;
+        }
+        if (insideClone(x, y) && !memcmp(repaired, original - 64 * 4, 4)) ++exact;
+    }
+    const unsigned char *center = clone + (48 * bitmapWidth + 96) * 4;
+    fprintf(stderr, "clone-bitmap: changed=%d exactClone=%d outside=%d center=%u/%u/%u/%u\n",
+            changed, exact, outside, center[0], center[1], center[2], center[3]);
+    require(changed == 64 && exact == 64 && outside == 0, "expected exactly 64 shifted source pixels");
+    printf("{\"case\":\"single-clone\",\"edge\":%d,\"changed\":%d,\"exactClone\":%d,\"outside\":%d,"
+           "\"centerARGB\":[%u,%u,%u,%u]}\n",
+           edge, changed, exact, outside, center[0], center[1], center[2], center[3]);
+}
+
+static void loadBitmapConfig(BitmapAPI api, const char *imagecore) {
+    const char coreSuffix[] = "/ImageCore.framework/Versions/A/ImageCore";
+    const char resources[] = "/ImageProcessing.framework/Versions/A/Resources/";
+    size_t length = strlen(imagecore);
+    require(length > sizeof(coreSuffix) - 1, "expected bundled ImageCore path");
+    size_t prefix = length - (sizeof(coreSuffix) - 1);
+    require(!strcmp(imagecore + prefix, coreSuffix), "expected bundled ImageCore path");
+    char directory[4096];
+    require(prefix + sizeof(resources) <= sizeof(directory), "resource directory too long");
+    memcpy(directory, imagecore, prefix);
+    memcpy(directory + prefix, resources, sizeof(resources));
+    int32_t status = api.loadConfig(directory);
+    fprintf(stderr, "bitmap-control: LoadConfigFile status=%d\n", status);
+    require(status == 0, "IC_LoadConfigFile failed");
+}
+
 static void isolate(void) {
     struct rlimit core = {0, 0}, cpu = {30, 30};
     require(!setrlimit(RLIMIT_CORE, &core) && !setrlimit(RLIMIT_CPU, &cpu), "resource limits");
@@ -373,13 +627,22 @@ static void isolate(void) {
 
 int main(int argc, char **argv) {
     const int limitCrop = argc == 3 && !strcmp(argv[2], "crop-limit");
-    if ((argc != 2 && !limitCrop) || argv[1][0] != '/') {
-        fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore [crop-limit]\n");
+    const int withClone = argc == 3 && !strcmp(argv[2], "clone-bitmap");
+    const int bitmapControl = withClone || (argc == 3 && !strcmp(argv[2], "bitmap-control"));
+    if ((argc != 2 && !limitCrop && !bitmapControl) || argv[1][0] != '/') {
+        fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore [crop-limit|bitmap-control|clone-bitmap]\n");
         return 2;
     }
     isolate();
-    API api = load(argv[1], limitCrop);
+    API api = load(argv[1], limitCrop, bitmapControl);
     require(!api.init(), "IC_StaticInit failed; do not bypass or fabricate state");
+    char tiff[4096] = {0};
+    if (bitmapControl) {
+        loadBitmapConfig(api.bitmap, argv[1]);
+        int length = snprintf(tiff, sizeof(tiff), "%s/clone-fixture.tif", getenv("HOME"));
+        require(length > 0 && (size_t)length < sizeof(tiff), "synthetic TIFF path");
+        writeFixtureTIFF(tiff);
+    }
     unsigned char *seed = malloc(SETTINGS_SIZE), *second = malloc(SETTINGS_SIZE);
     require(seed && second, "default snapshots");
     defaults(api, seed, 0); defaults(api, second, 1);
@@ -387,13 +650,15 @@ int main(int argc, char **argv) {
     printf("{\"uuid\":\"DFACE8CC-189A-3559-BF5B-A7A652FFCBBB\","
            "\"settingsSize\":%d,\"settingsAlignment\":8,\"defaultPoisonComparison\":true}\n", SETTINGS_SIZE);
     for (int edge = 0; edge < 2; ++edge) {
-        if (limitCrop) runCropLimits(api, seed, edge);
+        if (bitmapControl) runBitmapControl(api.bitmap, tiff, seed, edge, withClone);
+        else if (limitCrop) runCropLimits(api, seed, edge);
         else {
             mutation(api, seed, edge);
             for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
                 runCase(api, seed, &cases[i], edge);
         }
     }
+    if (bitmapControl) require(unlink(tiff) == 0, "remove synthetic TIFF");
     free(second); free(seed);
     require(!fflush(stdout) && !ferror(stdout), "coordinate output");
     return 0;

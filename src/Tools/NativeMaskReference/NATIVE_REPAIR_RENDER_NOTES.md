@@ -49,32 +49,47 @@ paths do not yet supply the verified original working RGB, prepared mask,
 grid/scale and layer order. Do not substitute display pixels or the legacy
 circle renderer.
 
-## Minimal Oracle Follow-Up
+## Original TIFF Control
 
-First prove an **unmasked** in-memory render through the public bitmap path.
-`ICIF_CreateFromBitmap` (0x11c6f54) takes bytes, signed 64-bit row stride,
-width, height and format, and retains the byte pointer. The backing allocation
-must outlive all native owners. `ICP_ProcessToBitmap` (0x11c87e8) takes a real
-processor ID, settings, quality and destination. Its private path selects
-output 0 with its final Boolean false or 11 when true (0x113ac54..0x113ac60),
-not 21. With a bitmap-backed RGB8 source, the default settings and the bundled
-camera config, the function returned status zero but logged
-`CTileExecuter::transferDst: missing destination buffers`. This is not a
-pixel oracle. Neither a zero return status nor a correctly sized allocation
-establishes a rendered frame.
+`ICP_ProcessToBitmap` (0x11c87e8) takes a real processor ID, settings, quality
+and destination. Its private path selects output 0 with its final Boolean
+false or 11 when true (0x113ac54..0x113ac60), not 21. With an RGB8 source from
+`ICIF_CreateFromBitmap`, the function returned status zero but logged
+`CTileExecuter::transferDst: missing destination buffers`. A return status and
+output allocation alone do not establish a rendered frame.
 
-Then use a synthetic RGB fixture with distinct interior source/destination
-patches, Gray8 coverage confined to the destination, and one type-1 Cover
-arrow explicitly placed in mode 0. The drawing, handle and Vec ABIs are in
-`COVER_NOTES.md` and `COVER_ARROWS_NOTES.md`. In the public 0x12af0-byte POD,
+Use `ICIF_Create(path, NULL)` (0x11c6c30), as in AppCoreShared at0x1b402c..0x1b4030,
+with an isolated synthetic TIFF instead. `geometry ... bitmap-control`
+generates a 128x96 baseline uncompressed RGB8 TIFF with different left/right
+red values, top/bottom green values, and a blue ramp. It checks every output
+pixel against the known input and alpha 255, excluding row padding. The
+bundled arm64 ImageCore reproduced **all 12,288 pixels** at both guard
+placements in format 5 (byte order ARGB). The original geometry and crop-limit
+captures remain byte-identical. See `GEOMETRY_NOTES.md` for the build and
+isolation command; append `bitmap-control` after the framework path.
+
+## Single-Clone Diagnostic
+
+`geometry ... clone-bitmap` adds Gray8 coverage only over x=92..<100,
+y=44..<52 and one Cover type-1, numeric arrow type-1, placed in mode 0 from
+(32,48) to (96,48). It checks the returned arrow and all raw coverage bytes
+after releasing the source Gray8 bitmap. The drawing, handle and Vec ABIs
+are in `COVER_NOTES.md` and `COVER_ARROWS_NOTES.md`. In the public 0x12af0-byte POD,
 slot `i` has its UInt32 handle at0x264+i*0xca0 and Float32 opacity at0x268+i*0xca0
 (AppCoreShared 0x3f9e94 and 0x402208..0x402214). Defaults zero both fields; use
 opacity 1 for a full-strength test. The ImageCore converter writes those
 fields into its own private settings at+0x1a18/+0x1a1c (0x1157310..0x1157320).
-No layer enable bit or Cover type is required in the public slot. Keep the
-native handle alive through rendering; the public settings borrow it.
-Compare the output with the unmasked control;
-verify the destination samples toward the selected source and pixels outside
-coverage are unaffected before expanding to soft edges, multiple arrows,
-Heal, zone maps and GPU/tile execution. Do not supply Cover/Data, synthetic
-zone objects or fabricated analysis state to the first test.
+No layer enable bit or Cover type is required in the public slot. The
+sidecar keeps the placed handle alive through processor release; the
+public settings borrow it. No Cover/Data or zone objects are supplied.
+
+The diagnostic currently exits nonzero, not a pixel golden: the unmasked
+control and mask/arrow validation pass, but the masked TIFF hits
+`CImgOpResampling::AcquireMasks: missing mask` followed by
+`[RGB32F] not supported by [Copy_RGB]`. It returns status 1 after step 6
+(`RunChain`, 0x113adec), even with all intermediate masks held. The two
+checks for exactly 64 shifted pixels and an unchanged surround remain the
+acceptance criteria, not observations. Follow the actual viewer bitmap job
+and verify its buffer before expanding to soft edges, multiple arrows,
+Heal, zone maps and GPU/tile execution. Do not fabricate native state to
+skip those preconditions.
