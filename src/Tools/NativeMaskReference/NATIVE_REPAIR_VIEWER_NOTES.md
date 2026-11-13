@@ -150,6 +150,8 @@ The offline comparison checks the entire archive, including unchanged
 coverage and options zero on the appended record. This is deliberately
 not bound to a Viewer brush event: adding a Vec without depositing its
 stroke would leave a phantom handle, not an original repair edit.
+The first isolated native dab, including its partial-coverage bytes and
+caller ABI, is recorded in [Cover Brush Coverage](COVER_BRUSH_NOTES.md).
 
 AppCoreShared active layer/submask change clears manual source/selection at
 0xeb214/0xeb21c. Mask replacement checks whether the selected ID still exists

@@ -66,6 +66,10 @@ typedef struct {
     int32_t (*placeArrow)(uint32_t, uint32_t *, int32_t, Point, Point, uint32_t);
     int32_t (*getArrow)(uint32_t, uint32_t, Arrow *, uint32_t *);
     int32_t (*sampleMask)(uint32_t, int32_t, int32_t, int32_t *);
+    int32_t (*beginPath)(uint32_t, uint32_t, ICImageFile *, const void *, const ICSettings *, int32_t);
+    int32_t (*drawPath)(uint32_t, int32_t, int32_t, const float *, const int32_t *,
+                        const int32_t *, const int32_t *, int32_t *);
+    int32_t (*endPath)(uint32_t);
 } BitmapAPI;
 typedef struct {
     InitFn init;
@@ -119,7 +123,7 @@ static void *symbol(void *lib, const void *base, const char *name, uintptr_t off
     return p;
 }
 
-static API load(const char *path, int limitCrop, int bitmapControl) {
+static API load(const char *path, int limitCrop, int bitmapControl, int brushControl) {
     void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!lib) { fprintf(stderr, "%s\n", dlerror()); exit(1); }
     void *init = dlsym(lib, "IC_StaticInit");
@@ -136,7 +140,7 @@ static API load(const char *path, int limitCrop, int bitmapControl) {
         limitCrop ? (LimitFn)symbol(lib, base, "IC_LimitCropSize", 0x11d0b28) : NULL,
         {0}
     };
-    if (bitmapControl) {
+    if (bitmapControl || brushControl) {
 #define BIND(field, name, offset) api.bitmap.field = (__typeof__(api.bitmap.field))symbol(lib, base, name, offset)
         BIND(loadConfig, "IC_LoadConfigFile", 0x11bc610);
         BIND(createSource, "ICIF_Create", 0x11c6c30);
@@ -160,6 +164,11 @@ static API load(const char *path, int limitCrop, int bitmapControl) {
         BIND(placeArrow, "IC_MaskCoverArrowsSetPlacement", 0x11da9e8);
         BIND(getArrow, "IC_MaskCoverArrowsGetInfo", 0x11da068);
         BIND(sampleMask, "IC_MaskSampleInt", 0x11d7318);
+        if (brushControl) {
+            BIND(beginPath, "IC_MaskBeginPath", 0x11d625c);
+            BIND(drawPath, "IC_MaskDrawPath", 0x11d639c);
+            BIND(endPath, "IC_MaskEndPath", 0x11d64f4);
+        }
 #undef BIND
     }
     // Match existing StaticInit tools: no patching, no dlclose of live globals.
@@ -527,6 +536,52 @@ static uint32_t createCloneMask(BitmapAPI api) {
     return handles[3];
 }
 
+static void runCoverBrush(BitmapAPI api, int edge) {
+    const uint32_t handle = createCloneMask(api);
+    uint32_t count = 0;
+    Arrow before = {0}, after = {0};
+    require(api.getArrow(handle, 1, &before, &count) == 0 && count == 1 && before.id > 0,
+            "read Cover arrow before brush");
+    // The native direct path reads two 32-bit words; the second is the
+    // runtime arrow ID returned by GetInfo, not a persisted Vec ordinal.
+    Guard parameters = guarded(8, edge);
+    integer(parameters.data, 0, 0);
+    integer(parameters.data, 4, before.id);
+    protect(&parameters, 0);
+    const int32_t x = 80, y = 60, time = 100;
+    const float brush[] = {7, 50, 100, 100};
+    int32_t redraw = 0;
+    const int32_t begin = api.beginPath(handle, 102, NULL, parameters.data, NULL, 0);
+    const int32_t draw = begin ? -1 : api.drawPath(handle, 3, 1, brush, &x, &y, &time, &redraw);
+    const int32_t end = begin ? -1 : api.endPath(handle);
+    release(&parameters);
+    require(begin == 0 && draw == 0 && end == 0 && redraw != 0, "Cover brush begin/draw/end");
+    require(api.getArrow(handle, 1, &after, &count) == 0 && count == 1 &&
+            !memcmp(&before, &after, sizeof(Arrow)), "stroke changed the stored arrow");
+    // Emit a bounded window and check every pixel outside it, not just the
+    // center. The pre-existing coverage must be untouched outside this dab.
+    enum { radius = 8, side = radius * 2 + 1 };
+    unsigned char window[side * side];
+    int changed = 0, center = -1;
+    for (int row = 0; row < bitmapHeight; ++row) for (int col = 0; col < bitmapWidth; ++col) {
+        int32_t pixel = -1;
+        require(api.sampleMask(handle, col, row, &pixel) == 0 && pixel >= 0 && pixel <= 255, "brush sample");
+        const int dx = col - x, dy = row - y, initial = insideClone(col, row) ? 255 : 0;
+        if (abs(dx) <= radius && abs(dy) <= radius) {
+            window[(dy + radius) * side + dx + radius] = (unsigned char)pixel;
+            if (pixel != initial) ++changed;
+        } else require(pixel == initial, "brush changed pixels outside the comparison window");
+        if (!dx && !dy) center = pixel;
+    }
+    require(api.freeMask(handle) == 0, "stroke mask release");
+    require(changed == 101 && center == 255, "unexpected stroke footprint");
+    printf("{\"case\":\"cover-brush\",\"edge\":%d,\"mode\":102,\"brush\":[7,50,100,100],"
+           "\"point\":[%d,%d],\"window\":[%d,%d,%d,%d],\"changed\":%d,\"gray8\":\"",
+           edge, x, y, x - radius, y - radius, side, side, changed);
+    for (size_t i = 0; i < sizeof(window); ++i) printf("%02x", (unsigned int)window[i]);
+    printf("\"}\n");
+}
+
 static int32_t renderFixture(BitmapAPI api, const char *path, const unsigned char *seed, int edge,
                              uint32_t handle, float opacity, unsigned char *output) {
     Guard settings = guarded(SETTINGS_SIZE, edge);
@@ -629,13 +684,15 @@ static void isolate(void) {
 int main(int argc, char **argv) {
     const int limitCrop = argc == 3 && !strcmp(argv[2], "crop-limit");
     const int withClone = argc == 3 && !strcmp(argv[2], "clone-bitmap");
+    const int brushControl = argc == 3 && !strcmp(argv[2], "cover-brush");
     const int bitmapControl = withClone || (argc == 3 && !strcmp(argv[2], "bitmap-control"));
-    if ((argc != 2 && !limitCrop && !bitmapControl) || argv[1][0] != '/') {
-        fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore [crop-limit|bitmap-control|clone-bitmap]\n");
+    if ((argc != 2 && !limitCrop && !bitmapControl && !brushControl) || argv[1][0] != '/') {
+        fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore "
+                        "[crop-limit|bitmap-control|clone-bitmap|cover-brush]\n");
         return 2;
     }
     isolate();
-    API api = load(argv[1], limitCrop, bitmapControl);
+    API api = load(argv[1], limitCrop, bitmapControl, brushControl);
     require(!api.init(), "IC_StaticInit failed; do not bypass or fabricate state");
     char tiff[4096] = {0};
     if (bitmapControl) {
@@ -651,7 +708,8 @@ int main(int argc, char **argv) {
     printf("{\"uuid\":\"DFACE8CC-189A-3559-BF5B-A7A652FFCBBB\","
            "\"settingsSize\":%d,\"settingsAlignment\":8,\"defaultPoisonComparison\":true}\n", SETTINGS_SIZE);
     for (int edge = 0; edge < 2; ++edge) {
-        if (bitmapControl) runBitmapControl(api.bitmap, tiff, seed, edge, withClone);
+        if (brushControl) runCoverBrush(api.bitmap, edge);
+        else if (bitmapControl) runBitmapControl(api.bitmap, tiff, seed, edge, withClone);
         else if (limitCrop) runCropLimits(api, seed, edge);
         else {
             mutation(api, seed, edge);
