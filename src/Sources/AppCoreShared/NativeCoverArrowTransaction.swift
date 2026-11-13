@@ -83,8 +83,7 @@ public final class NativeCoverArrowTransaction {
         switch edit {
         case .delete: name = "Delete Repair Arrow"
         case .clear: name = "Clear Repair Arrows"
-        // TODO(native parity): the viewer groups the brush coverage and arrow
-        // together. This standalone edit is only for metadata on an owned Cover.
+        // Standalone metadata operation; a brush uses commitStroke instead.
         case .insert: name = "Add Repair Arrow"
         case .placement, .sourcePlacement: name = "Move Repair Arrow"
         }
@@ -93,6 +92,19 @@ public final class NativeCoverArrowTransaction {
 
     func apply(_ edit: NativeCoverArrowEdit, actionName: String) throws -> Bool {
         try commit(source.archive.editingCoverArrows(for: source.id, edit), actionName: actionName)
+    }
+
+    /// Publishes the final drawing and appended arrow together, or neither.
+    /// TODO(native parity): supply this from the Viewer only after its native
+    /// brush path deposits coverage on the transaction's frozen source grid.
+    @discardableResult
+    package func commitStroke(coverage: NativeMaskArchive.Raster, rawType: UInt32,
+                              sourcePoint: NativeCoverArrow.Point,
+                              destinationPoint: NativeCoverArrow.Point) throws -> Bool {
+        try validateContext()
+        let result = try source.archive.addingCoveredStroke(for: source.id, raster: coverage,
+            rawType: rawType, source: sourcePoint, destination: destinationPoint)
+        return try commit(result, actionName: "Add Repair Stroke")
     }
 
     private func commit(_ result: NativeMaskArchive, actionName: String) throws -> Bool {

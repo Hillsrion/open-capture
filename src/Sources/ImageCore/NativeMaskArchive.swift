@@ -590,6 +590,24 @@ public struct NativeMaskArchive {
         return try drawingWithoutCover(id).raster(for: id, maximumPixels: maximumPixels)
     }
 
+    /// Stores already deposited Gray8 coverage and its explicit arrow in one
+    /// archive value. The raster must be the final full-size drawing on this
+    /// Cover's grid, not an overlay or a cropped/normalized image.
+    package func addingCoveredStroke(for id: UUID, raster: Raster, rawType: UInt32,
+                                    source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point,
+                                    maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
+        guard let cover = try coverMetadata(for: id), cover.type == 1 || cover.type == 2 else {
+            throw RasterError.unsupportedRaster
+        }
+        // Native Begin/Draw require the arrow to exist first. This value is
+        // never published alone: a no-op deposit must not leave a new handle.
+        let drawing = DrawingMask(id: id, raster: raster, zeroPadEdges: true)
+        let inserted = try editingCoverArrows(for: id, .insert(rawType: rawType, source: source,
+                                                              destination: destination))
+        return try inserted.settingDrawingMask(drawing, copyingMetadataFrom: nil,
+                                               maximumPixels: maximumPixels, coveringStroke: true) ?? self
+    }
+
     private func drawingWithoutCover(_ id: UUID) throws -> NativeMaskArchive {
         var mask = try maskChunk(for: id)
         mask.children.removeAll { $0.isNamed("Cover") }
@@ -1591,6 +1609,12 @@ public struct NativeMaskArchive {
     /// The caller must handle shared SQL ownership before changing a referenced UUID.
     public func settingDrawingMask(_ drawing: DrawingMask, copyingMetadataFrom sourceID: UUID? = nil,
                                    maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
+        try settingDrawingMask(drawing, copyingMetadataFrom: sourceID, maximumPixels: maximumPixels,
+                               coveringStroke: false) ?? self
+    }
+
+    private func settingDrawingMask(_ drawing: DrawingMask, copyingMetadataFrom sourceID: UUID?,
+                                    maximumPixels: Int, coveringStroke: Bool) throws -> NativeMaskArchive? {
         try Self.validate(drawing.raster, maximumPixels: maximumPixels)
         let infoIndex = try root.onlyChildIndex("MaskInfo")
         let headerIndex = try root.children[infoIndex].onlyChildIndex("Hdr")
@@ -1606,8 +1630,11 @@ public struct NativeMaskArchive {
         let existing = masks.first(where: { $0.id == drawing.id })
         if existing != nil {
             guard sourceID == nil || sourceID == drawing.id else { throw ArchiveError.invalidReplacementID }
-            let old = try raster(for: drawing.id, maximumPixels: maximumPixels)
+            let old = try coveringStroke
+                ? coveredDrawingRaster(for: drawing.id, maximumPixels: maximumPixels)
+                : raster(for: drawing.id, maximumPixels: maximumPixels)
             if old == drawing.raster {
+                if coveringStroke { return nil }
                 // Explicit Rasterize still changes a procedural root's TYPE.
                 // Already-drawing sources use native CopyLocked, preserving even
                 // unusual allocation flags rather than canonicalizing a no-op.
@@ -1616,6 +1643,8 @@ public struct NativeMaskArchive {
             }
         } else if Self.contains(drawing.id, in: masks) {
             throw ArchiveError.submaskSelectionUnsupported(drawing.id)
+        } else if coveringStroke {
+            throw ArchiveError.maskNotFound(drawing.id)
         }
         var blocks = try rasterBlocks()
         let map = try Self.drawingMap(drawing.raster, blocks: &blocks, zeroPadEdges: drawing.zeroPadEdges)
@@ -1634,7 +1663,15 @@ public struct NativeMaskArchive {
             info.children[index].children.removeAll { child in rasterized.contains(where: child.isNamed) }
             let typeIndex = try info.children[index].onlyChildIndex("MaskType")
             info.children[index].children[typeIndex].payload = Self.uint32Data(0)
-            if let map { info.children[index].children.append(Self.chunk("Map", map, alignment: 0)) }
+            if let map {
+                let chunk = Self.chunk("Map", map, alignment: 0)
+                if coveringStroke {
+                    let coverIndex = try info.children[index].onlyChildIndex("Cover")
+                    info.children[index].children.insert(chunk, at: coverIndex)
+                } else {
+                    info.children[index].children.append(chunk)
+                }
+            }
             // Keep the existing type-1 data (not a SQL layer name).
             info.children[index] = info.children[index].rebuilt()
         } else {

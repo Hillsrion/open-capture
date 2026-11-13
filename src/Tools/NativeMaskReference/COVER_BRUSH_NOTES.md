@@ -62,6 +62,10 @@ zero placeholders, not native samples.
 
 Still to port: recover the brush field units, subpixel stamp/falloff,
 spacing and accumulation, dither sequence, time/pressure and continuation
-behavior. Then commit the deposited coverage and explicit Vec together in
-one Viewer transaction. Do not replace this path with legacy circle
-coverage, or treat this fixture as a validation of the repair renderer.
+behavior. The Swift archive/transaction already accepts final Gray8
+coverage and the explicit Vec together. It preserves the source and other
+roots and does not publish an arrow for an unchanged drawing. The original
+writer places Map before Cover (0x126e738..0x126e7b4). This storage support
+is not a Viewer binding and does not establish identical compressed tile
+allocation after native brushing. Do not replace the missing deposit
+with legacy circle coverage or treat this fixture as a repair render.

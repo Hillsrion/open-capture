@@ -36,6 +36,38 @@ final class NativeCoverArrowTests: XCTestCase {
             source: .init(x: .nan, y: 0), destination: destination)))
     }
 
+    func testCoveredStrokeKeepsTheSharedPackAndNeverAddsAnArrowForUnchangedCoverage() throws {
+        let before = try NativeMaskArchive(data: nativeInsertFixture(type: 1, count: 1))
+        let other = UUID()
+        let otherRaster = NativeMaskArchive.Raster(width: 3, height: 2, pixels: [31, 32, 33, 34, 35, 36])
+        let packed = try before.settingDrawingMask(.init(id: other, raster: otherRaster))
+        let source = NativeCoverArrow.Point(x: 1, y: 1), destination = NativeCoverArrow.Point(x: 2, y: 1)
+        let original = try packed.coveredDrawingRaster(for: id)
+        let unchanged = try packed.addingCoveredStroke(for: id, raster: original, rawType: 1,
+                                                       source: source, destination: destination)
+        XCTAssertEqual(unchanged.serialized(), packed.serialized())
+
+        let stroke = NativeMaskArchive.Raster(width: 3, height: 2, pixels: [9, 8, 7, 255, 255, 255])
+        let result = try packed.addingCoveredStroke(for: id, raster: stroke, rawType: 1,
+                                                    source: source, destination: destination)
+        XCTAssertEqual(try result.coveredDrawingRaster(for: id), stroke)
+        XCTAssertEqual(try result.isolatingMask(other).serialized(), try packed.isolatingMask(other).serialized())
+        XCTAssertEqual(try result.nameData(for: id), try packed.nameData(for: id))
+        XCTAssertEqual(try result.compositionParameters(for: id), try packed.compositionParameters(for: id))
+        let arrows = try XCTUnwrap(result.coverMetadata(for: id)?.arrows)
+        XCTAssertEqual(Array(arrows.dropLast()), try packed.coverMetadata(for: id)?.arrows)
+        XCTAssertEqual(arrows.last?.options, 0)
+        XCTAssertEqual(arrows.last?.destinationX, 2)
+        XCTAssertEqual(try packed.coveredDrawingRaster(for: id), original)
+        XCTAssertThrowsError(try packed.raster(for: id))
+        XCTAssertThrowsError(try packed.settingDrawingMask(.init(id: id, raster: stroke)))
+        XCTAssertThrowsError(try packed.addingCoveredStroke(for: id, raster: otherRaster, rawType: 1,
+                                                           source: source, destination: destination, maximumPixels: 5))
+        let wrongGrid = NativeMaskArchive.Raster(width: 2, height: 3, pixels: otherRaster.pixels)
+        XCTAssertThrowsError(try packed.addingCoveredStroke(for: id, raster: wrongGrid, rawType: 1,
+                                                           source: source, destination: destination))
+    }
+
     private func nativeInsertFixture(type: UInt32, count: Int) throws -> Data {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "cover-\(type)-\(count)",
                                                   withExtension: "comask", subdirectory: "NativeCoverInsert"))
