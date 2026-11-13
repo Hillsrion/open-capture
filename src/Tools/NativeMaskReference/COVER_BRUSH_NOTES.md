@@ -38,6 +38,28 @@ the ordered pair byte-for-byte. Preserve both captures; do not assume the
 dither state restarts with every mask or choose an arbitrary symmetric
 average as the original result.
 
+## Parameter Sweep
+
+`cover-brush-sweep` records 14 cases at each guard placement in
+`cover-brush-sweep.ndjson`. Two processes reproduced the full ordered
+matrix. Each run starts with the same existing rectangle, checks unchanged
+coverage outside a 21x21 window, and checks that the stroke leaves the
+arrow record alone. Out-of-image positions in the clipped window are
+zero placeholders, not native samples.
+
+- Field 0 changes size: 3, 7, 7.5 and 10 at field 1 = 50 changed 21,
+  101, 121 and 213 pixels. The fractional size is not truncated.
+- Field 1 changes the falloff: 0 and 100 at size 7 changed 193 and 37
+  pixels. The hard profile is not just the soft profile with more opacity.
+- Either of fields 2/3 at zero leaves coverage unchanged even though
+  redraw is requested. At (25,100), (100,25) and (50,50), the dab center is
+  64 instead of 255, consistent with a product of two percentage gains.
+  The differing per-pixel noise across cases is not a gain asymmetry.
+- Time 1000 versus 100 does not change the footprint of this isolated dab.
+  Existing full coverage stays full in the overlap case (51 other pixels
+  change), and the dab centered at (1,1) is clipped, not translated
+  (44 pixels change).
+
 Still to port: recover the brush field units, subpixel stamp/falloff,
 spacing and accumulation, dither sequence, time/pressure and continuation
 behavior. Then commit the deposited coverage and explicit Vec together in
