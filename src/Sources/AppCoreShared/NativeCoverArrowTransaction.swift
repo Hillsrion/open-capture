@@ -83,6 +83,9 @@ public final class NativeCoverArrowTransaction {
         switch edit {
         case .delete: name = "Delete Repair Arrow"
         case .clear: name = "Clear Repair Arrows"
+        // TODO(native parity): the viewer groups the brush coverage and arrow
+        // together. This standalone edit is only for metadata on an owned Cover.
+        case .insert: name = "Add Repair Arrow"
         case .placement, .sourcePlacement: name = "Move Repair Arrow"
         }
         return try apply(edit, actionName: name)

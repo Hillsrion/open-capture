@@ -468,7 +468,7 @@ public struct NativeMaskArchive {
         return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
     }
 
-    /// Independently measured Delete/Clear/SetPlacement metadata effects. Native
+    /// Independently measured Insert/Delete/Clear/SetPlacement metadata effects. Native
     /// GetInfo IDs are not serialized: callers freeze vector order/ownership.
     /// Populated analysis/zone data remains refused by the supported root reader.
     public func editingCoverArrows(for id: UUID, _ edit: NativeCoverArrowEdit) throws -> NativeMaskArchive {
@@ -485,6 +485,16 @@ public struct NativeMaskArchive {
             arrows.remove(at: index)
         case .clear:
             arrows.removeAll()
+        case let .insert(type, source, destination):
+            // IC_MaskCoverArrowsInsert requires a nonzero CoverType and appends
+            // with options zero (0x1135630, 0x11356b0..0x11356e4). Keep this
+            // authoring API to the measured numeric types and finite points.
+            guard metadata.type != 0, type <= 2,
+                  [source.xBits, source.yBits, destination.xBits, destination.yBits]
+                    .allSatisfy({ Float(bitPattern: $0).isFinite }) else { throw RasterError.unsupportedRaster }
+            arrows.append(NativeCoverArrow(rawType: type,
+                sourceXBits: source.xBits, sourceYBits: source.yBits,
+                destinationXBits: destination.xBits, destinationYBits: destination.yBits))
         case let .sourcePlacement(index, source, mode):
             guard arrows.indices.contains(index) else { throw RasterError.malformedRaster }
             let selected = arrows[index]

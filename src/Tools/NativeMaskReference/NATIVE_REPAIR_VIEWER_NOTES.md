@@ -142,6 +142,15 @@ forwards to the verified `IC_MaskCoverArrowsInsert` export at0xa588. That
 proves where Vec insertion fits; it does not prove the surrounding brush
 stroke, role/type choice, auto-source policy, or native analysis update.
 
+The independent archive edit can now append an explicit Vec to an already
+typed, supported Cover and publish it with normal layer history. The
+original's `cover-arrows.c generate` produced the 3x2 filled one-/two-arrow
+Clone and Heal fixtures in `Tests/ImageCoreTests/Fixtures/NativeCoverInsert`.
+The offline comparison checks the entire archive, including unchanged
+coverage and options zero on the appended record. This is deliberately
+not bound to a Viewer brush event: adding a Vec without depositing its
+stroke would leave a phantom handle, not an original repair edit.
+
 AppCoreShared active layer/submask change clears manual source/selection at
 0xeb214/0xeb21c. Mask replacement checks whether the selected ID still exists
 at0xea414..0xea43c. Clear Mask clears selection at0x1866e0. Main variant departure
@@ -203,7 +212,7 @@ read-only variants, and changed source paths or file identities refuse or
 cancel publication.
 The supported path is limited to the default-lens, unit-aspect geometry
 subset. Exact camera active-area, proxy mapping, lens/keystone, source
-analysis, manual picks/insertion and original overlay
+analysis, manual source picks, Viewer brush insertion and original overlay
 appearance remain to be reconstructed. The source handle changes only
 native metadata; it does not produce Clone/Heal pixels and never routes an
 owned Cover root to the legacy normalized circle renderer.

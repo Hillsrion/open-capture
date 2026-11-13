@@ -6,6 +6,42 @@ final class NativeCoverArrowTests: XCTestCase {
     private typealias Tree = NativeCoverMaskTests.Tree
     private let id = NativeCoverArrowFixture.id
 
+    func testInsertMatchesOriginalFilledCloneAndHealArchivesByteForByte() throws {
+        for type: UInt32 in [1, 2] {
+            let original = try nativeInsertFixture(type: type, count: 1)
+            let archive = try NativeMaskArchive(data: original)
+            let result = try archive.editingCoverArrows(for: id, .insert(rawType: type,
+                source: .init(x: 0.1875, y: 0.3125), destination: .init(x: 0.6875, y: 0.8125)))
+            XCTAssertEqual(result.serialized(), try nativeInsertFixture(type: type, count: 2))
+            XCTAssertEqual(archive.serialized(), original)
+            XCTAssertEqual(try result.coveredDrawingRaster(for: id).pixels, [255, 255, 255, 255, 255, 255])
+        }
+    }
+
+    func testInsertPreservesExplicitBitsAndRejectsUntypedOrUnsupportedAuthors() throws {
+        let before = try NativeMaskArchive(data: NativeCoverArrowFixture.three)
+        let source = NativeCoverArrow.Point(x: -0.0, y: 30.25)
+        let destination = NativeCoverArrow.Point(x: 0.0, y: -1.25)
+        let inserted = try before.editingCoverArrows(for: id, .insert(rawType: 0, source: source, destination: destination))
+        let arrows = try XCTUnwrap(inserted.coverMetadata(for: id)?.arrows)
+        XCTAssertEqual(Array(arrows.dropLast()), try before.coverMetadata(for: id)?.arrows)
+        XCTAssertEqual(arrows.last?.sourceXBits, source.xBits)
+        XCTAssertEqual(arrows.last?.destinationYBits, destination.yBits)
+        XCTAssertEqual(arrows.last?.options, 0)
+
+        let untyped = try NativeMaskArchive(data: NativeCoverArrowFixture.zero)
+        XCTAssertThrowsError(try untyped.editingCoverArrows(for: id, .insert(rawType: 1, source: source, destination: destination)))
+        XCTAssertThrowsError(try before.editingCoverArrows(for: id, .insert(rawType: 3, source: source, destination: destination)))
+        XCTAssertThrowsError(try before.editingCoverArrows(for: id, .insert(rawType: 1,
+            source: .init(x: .nan, y: 0), destination: destination)))
+    }
+
+    private func nativeInsertFixture(type: UInt32, count: Int) throws -> Data {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "cover-\(type)-\(count)",
+                                                  withExtension: "comask", subdirectory: "NativeCoverInsert"))
+        return try Data(contentsOf: url)
+    }
+
     func testOriginalOrderedVectorsAndTypeZeroAreOwnedWithoutPersistedRuntimeIDs() throws {
         for (data, type, arrowType, count, width, height, pixel) in NativeCoverArrowFixture.cases {
             let archive = try NativeMaskArchive(data: data)

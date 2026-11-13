@@ -115,6 +115,32 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
     }
 
+    func testNativeArrowInsertionPersistsAnAppendedVectorWithoutChangingDrawing() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 1))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        let edit = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+
+        XCTAssertTrue(try edit.apply(.insert(rawType: 2, source: .init(x: 1.25, y: 0.25),
+                                              destination: .init(x: 2.5, y: 1.5))))
+        let installed = try XCTUnwrap(savedLayer().nativeMaskAsset)
+        let arrows = try XCTUnwrap(installed.coverMetadata?.arrows)
+        XCTAssertEqual(Array(arrows.dropLast()), original.coverMetadata?.arrows)
+        XCTAssertEqual(arrows.count, 2)
+        XCTAssertEqual(arrows.last?.rawType, 2)
+        XCTAssertEqual(arrows.last?.options, 0)
+        XCTAssertEqual(arrows.last?.sourceX, 1.25)
+        XCTAssertEqual(arrows.last?.destinationY, 1.5)
+        XCTAssertEqual(installed.raster, original.raster)
+        history.undo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+        XCTAssertFalse(history.canUndo)
+        history.redo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, installed)
+    }
+
     func testNativeSourceSessionPreviewAndCancelNeverPublishOrCreateHistory() throws {
         layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
         XCTAssertTrue(try LayerStackPersistence.synchronize(variant))

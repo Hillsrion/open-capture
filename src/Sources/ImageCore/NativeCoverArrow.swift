@@ -56,6 +56,9 @@ public enum NativeCoverArrowEdit {
     /// Selection is an ordinal in the FROZEN persisted vector order, not an ID.
     case delete(index: Int)
     case clear
+    /// Appends one explicit raw-point Vec to an already typed Cover.
+    /// This does not paint its mask, select a source automatically or analyze it.
+    case insert(rawType: UInt32, source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point)
     case placement(index: Int, source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point,
                    mode: NativeCoverArrowPlacementMode)
     /// Original source-point update keeps the selected destination bits intact.
