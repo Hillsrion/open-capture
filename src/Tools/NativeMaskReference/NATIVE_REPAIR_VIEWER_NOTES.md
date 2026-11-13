@@ -100,9 +100,13 @@ clipping enabled. It does not add a raw-pixel delta. AppKit view Y increases
 upward for these events, unlike the reconstruction's top-left view adapter.
 The key-up call uses **zero** view delta on the current transient source and
 isFinal true at0x100f112a4..0x100f112b8, then commits the temporal group with
-the label `Move Mask Selection Point` (0x100f112e4..0x100f11310). A future
-port must keep repeat samples in one session and project the zero-delta
-release rather than treating every key-down as a separate durable edit.
+the label `Move Mask Selection Point` (0x100f112e4..0x100f11310).
+The reconstructed focused Viewer (macOS 14+) now shares the source
+transaction with pointer drags. A key-down and repeats update only the
+overlay in mode 1. The arrow-key release reprojects the transient source with
+zero delta and commits in mode 0 as one named history item. An unfocused
+Viewer or an invalid selection does not capture arrows. Focus loss or an
+invalidated frame cancels rather than handing the release to a new target.
 
 Original ImageProcessing source update at0x6c60 resolves the selected runtime
 ID, converts the incoming Double source to Float and forwards the existing
@@ -199,7 +203,7 @@ read-only variants, and changed source paths or file identities refuse or
 cancel publication.
 The supported path is limited to the default-lens, unit-aspect geometry
 subset. Exact camera active-area, proxy mapping, lens/keystone, source
-analysis, manual picks/insertion, keyboard nudging and original overlay
+analysis, manual picks/insertion and original overlay
 appearance remain to be reconstructed. The source handle changes only
 native metadata; it does not produce Clone/Heal pixels and never routes an
 owned Cover root to the legacy normalized circle renderer.

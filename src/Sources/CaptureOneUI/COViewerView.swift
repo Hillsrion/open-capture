@@ -41,6 +41,7 @@ public struct COViewerView: View {
     @State private var publishedNativeFrame: PublishedNativeFrame?
     @State private var nativeRepairSelection: NativeRepairArrowSelection?
     @State private var nativeRepairDrag: NativeRepairSourceDrag?
+    @State private var nativeRepairNudge: NativeRepairSourceNudge?
     private enum PointerOwner { case nativeRepair, legacyRetouch, other }
     @State private var pointerOwner: PointerOwner?
     @GestureState private var viewerDragActive = false
@@ -87,11 +88,7 @@ public struct COViewerView: View {
     public var body: some View {
         VStack(spacing: 0) {
             GeometryReader { geo in
-                mainRenderingArea(size: geo.size)
-                    .focusable(nativeRepairLayer != nil)
-                    .focused($isFocused)
-                    .onDeleteCommand(perform: canDeleteNativeRepairArrow(size: geo.size)
-                        ? { deleteNativeRepairArrow(size: geo.size) } : nil)
+                focusableRenderingArea(size: geo.size)
             }
             COViewerBarView(zoomLevel: Binding(
                 get: { adjustmentController.zoomLevel },
@@ -135,6 +132,11 @@ public struct COViewerView: View {
         .onChange(of: gradientViewportState(size: .zero)) { _ in
             cancelGradientInteraction()
             cancelNativeRepairDrag()
+            cancelNativeRepairNudge()
+        }
+        .onChange(of: isFocused) { focused in if !focused { cancelNativeRepairNudge() } }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            cancelNativeRepairNudge()
         }
         .onChange(of: beforeAfter.isEnabled) { _ in invalidateNativePresentation() }
         .onChange(of: beforeAfter.isLongPressingBefore) { _ in invalidateNativePresentation() }
@@ -186,6 +188,24 @@ public struct COViewerView: View {
              // Trigger re-render or UI update if needed, though SwiftUI should handle it
         }
     }
+
+    @ViewBuilder
+    private func focusableRenderingArea(size: CGSize) -> some View {
+        let area = mainRenderingArea(size: size)
+            .focusable(nativeRepairLayer != nil)
+            .focused($isFocused)
+            .onDeleteCommand(perform: canDeleteNativeRepairArrow(size: size)
+                ? { deleteNativeRepairArrow(size: size) } : nil)
+        if #available(macOS 14.0, *) {
+            area.onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow], phases: .all) { press in
+                handleNativeRepairKey(press, size: size)
+            }
+        } else {
+            // The inspected original requires macOS 14. Keep the existing
+            // focus/delete behavior on our macOS 13 compatibility target.
+            area
+        }
+    }
     
     @ViewBuilder
     private func mainRenderingArea(size: CGSize) -> some View {
@@ -207,8 +227,10 @@ public struct COViewerView: View {
         .onChange(of: size) { _ in
             cancelGradientInteraction()
             cancelNativeRepairDrag()
+            cancelNativeRepairNudge()
         }
-        .onExitCommand(perform: nativeRepairDrag == nil ? nil : cancelNativeRepairDrag)
+        .onExitCommand(perform: nativeRepairDrag == nil && nativeRepairNudge == nil
+            ? nil : { cancelNativeRepairDrag(); cancelNativeRepairNudge() })
         .onTapGesture { isFocused = true } // Ensure focus on click
         .simultaneousGesture(longPressGesture)
         .onHover(perform: handleHover)
@@ -789,6 +811,7 @@ public struct COViewerView: View {
     private func handleNativeRepairGesture(_ gesture: DragGesture.Value, size: CGSize, ending: Bool) -> Bool {
         // Even a miss on an owned native root must not start the legacy brush.
         if pointerOwner == nil {
+            cancelNativeRepairNudge()
             guard !adjustmentController.directColorEditorEnabled else { pointerOwner = .other; return false }
             guard nativeRepairLayer != nil else {
                 pointerOwner = legacyRetouchMode == nil ? .other : .legacyRetouch
@@ -839,13 +862,13 @@ public struct COViewerView: View {
     }
 
     private func canDeleteNativeRepairArrow(size: CGSize) -> Bool {
-        guard pointerOwner == nil, let selection = nativeRepairSelection,
+        guard pointerOwner == nil, nativeRepairNudge == nil, let selection = nativeRepairSelection,
               let context = nativeRepairContext(size: size), !context.variant.isReadOnly else { return false }
         return selection.matches(variant: context.variant, layer: context.layer)
     }
 
     private func deleteNativeRepairArrow(size: CGSize) {
-        guard pointerOwner == nil, let selection = nativeRepairSelection else { return }
+        guard pointerOwner == nil, nativeRepairNudge == nil, let selection = nativeRepairSelection else { return }
         adjustmentController.flushPendingAdjustments()
         guard let context = nativeRepairContext(size: size),
               (try? selection.delete(from: context.variant, layer: context.layer)) == true else { return }
@@ -857,20 +880,88 @@ public struct COViewerView: View {
         if nativeRepairDrag != nil { nativeRepairDrag = nil }
     }
 
+    @available(macOS 14.0, *)
+    private func handleNativeRepairKey(_ press: KeyPress, size: CGSize) -> KeyPress.Result {
+        let direction: NativeRepairSourceNudge.Direction
+        switch press.key {
+        case .upArrow: direction = .up
+        case .downArrow: direction = .down
+        case .leftArrow: direction = .left
+        case .rightArrow: direction = .right
+        default: return .ignored
+        }
+        guard isFocused, pointerOwner == nil, let selection = nativeRepairSelection else {
+            cancelNativeRepairNudge()
+            return .ignored
+        }
+        // A repeat or release without an owning key-down cannot recreate an
+        // interaction cancelled by focus, document, frame or tool changes.
+        let existing = nativeRepairNudge
+        if existing == nil {
+            guard press.phase == .down else { return .ignored }
+            adjustmentController.flushPendingAdjustments()
+        }
+        guard let context = nativeRepairContext(size: size), !context.variant.isReadOnly,
+              selection.matches(variant: context.variant, layer: context.layer) else {
+            cancelNativeRepairNudge()
+            return existing == nil ? .ignored : .handled
+        }
+        var nudge: NativeRepairSourceNudge
+        if let existing {
+            guard existing.session.index == selection.index,
+                  existing.retainContext(generation: context.frame.generation, viewport: context.viewport, asset: context.asset)
+            else { cancelNativeRepairNudge(); return .handled }
+            nudge = existing
+        } else {
+            guard let session = try? NativeCoverArrowSourceSession(variant: context.variant, layer: context.layer,
+                                                                   index: selection.index) else { return .ignored }
+            nudge = NativeRepairSourceNudge(session: session, projection: context.projection,
+                                           generation: context.frame.generation, viewport: context.viewport)
+        }
+        do {
+            if press.phase == .up {
+                nativeRepairNudge = nil
+                if try nudge.finish(), let asset = context.layer.nativeMaskAsset {
+                    selectNativeRepairArrow(nudge.session.index, variant: context.variant, layer: context.layer, asset: asset)
+                }
+            } else {
+                nativeRepairNudge = try nudge.advance(direction, shift: press.modifiers.contains(.shift)) ? nudge : nil
+            }
+        } catch {
+            nudge.session.cancel()
+            nativeRepairNudge = nil
+        }
+        return .handled
+    }
+
+    private func cancelNativeRepairNudge() {
+        guard let nudge = nativeRepairNudge else { return }
+        nativeRepairNudge = nil
+        nudge.session.cancel()
+    }
+
     private func clearNativeRepairSelection() {
         cancelNativeRepairDrag()
+        cancelNativeRepairNudge()
         if nativeRepairSelection != nil { nativeRepairSelection = nil }
     }
 
     private func invalidateNativePresentation() {
         cancelNativeRepairDrag()
+        cancelNativeRepairNudge()
         renderPublication.invalidatePresentation()
     }
 
     private func nativeRepairOverlay(context: NativeRepairContext) -> some View {
         let drag = nativeRepairDrag
-        let arrows = drag?.session.source == context.asset
-            ? (drag?.session.previewArrows ?? []) : (context.asset.coverMetadata?.arrows ?? [])
+        let arrows: [NativeCoverArrow]
+        if let drag, drag.session.source == context.asset {
+            arrows = drag.session.previewArrows
+        } else if let nudge = nativeRepairNudge, nudge.session.source == context.asset {
+            arrows = nudge.previewArrows
+        } else {
+            arrows = context.asset.coverMetadata?.arrows ?? []
+        }
         let selection = nativeRepairSelection?.matches(variant: context.variant, layer: context.layer) == true
             ? nativeRepairSelection?.index : nil
         return Canvas { graphics, _ in
@@ -895,6 +986,7 @@ public struct COViewerView: View {
 
     private func requestCoalescedRender(forceQuality: IC_ProcessQuality?) {
         cancelNativeRepairDrag()
+        cancelNativeRepairNudge()
         let generation = renderPublication.beginRequest()
         guard let image = image else {
             publishedNativeFrame = nil

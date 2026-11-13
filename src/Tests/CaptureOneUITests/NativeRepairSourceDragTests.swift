@@ -53,6 +53,73 @@ final class NativeRepairSourceDragTests: XCTestCase {
         XCTAssertFalse(COUndoRedoManager.shared.canUndo)
     }
 
+    func testNudgeUsesViewPointStepsAndCommitsRepeatsAsOneNamedUndo() throws {
+        let (variant, layer, original, viewport, drag) = try fixture(zoom: 2)
+        let history = COUndoRedoManager.shared
+        defer { history.clearHistory(for: variant) }
+        var nudge = NativeRepairSourceNudge(session: drag.session, projection: drag.projection,
+                                            generation: drag.generation, viewport: viewport)
+        XCTAssertTrue(nudge.retainContext(generation: drag.generation, viewport: viewport, asset: original))
+        XCTAssertTrue(try nudge.advance(.right, shift: false))
+        XCTAssertEqual(nudge.previewArrows[0].sourceX, 30.5)
+        XCTAssertTrue(try nudge.advance(.right, shift: true))
+        XCTAssertTrue(try nudge.advance(.up, shift: false))
+        XCTAssertEqual(nudge.previewArrows[0].sourceY, 60.5)
+        XCTAssertTrue(try nudge.advance(.down, shift: true))
+        XCTAssertTrue(try nudge.advance(.left, shift: false))
+        XCTAssertEqual(nudge.previewArrows[0].sourceX, 32.5)
+        XCTAssertEqual(nudge.previewArrows[0].sourceY, 58)
+        XCTAssertEqual(nudge.previewArrows.map(\.options), [16, 4])
+        XCTAssertEqual(layer.nativeMaskAsset, original)
+        XCTAssertFalse(history.canUndo)
+
+        XCTAssertTrue(try nudge.finish())
+        let saved = try XCTUnwrap(layer.nativeMaskAsset?.coverMetadata?.arrows)
+        XCTAssertEqual(saved[0].sourceX, 32.5)
+        XCTAssertEqual(saved[0].sourceY, 58)
+        XCTAssertEqual(saved.map(\.options), [16, 0])
+        XCTAssertEqual(saved.map(\.destinationXBits), original.coverMetadata?.arrows.map(\.destinationXBits))
+        XCTAssertEqual(saved.map(\.destinationYBits), original.coverMetadata?.arrows.map(\.destinationYBits))
+        XCTAssertEqual(history.stack(for: variant).currentItem?.name, "Move Mask Selection Point")
+        history.undo(for: variant)
+        XCTAssertEqual(variant.activeLayer?.nativeMaskAsset, original)
+        XCTAssertFalse(history.canUndo)
+        history.redo(for: variant)
+        XCTAssertEqual(variant.activeLayer?.nativeMaskAsset?.coverMetadata?.arrows, saved)
+    }
+
+    func testNudgeClampsToFullCanvasAndAStaleFrameCannotCommit() throws {
+        let (variant, layer, original, viewport, drag) = try fixture()
+        let history = COUndoRedoManager.shared
+        defer { history.clearHistory(for: variant) }
+        var nudge = NativeRepairSourceNudge(session: drag.session, projection: drag.projection,
+                                            generation: drag.generation, viewport: viewport)
+        for _ in 0..<7 { XCTAssertTrue(try nudge.advance(.left, shift: true)) }
+        XCTAssertEqual(nudge.previewArrows[0].sourceX, 0)
+        XCTAssertEqual(nudge.previewArrows[0].sourceY, 60)
+        XCTAssertFalse(nudge.retainContext(generation: drag.generation + 1, viewport: viewport, asset: original))
+        XCTAssertEqual(drag.session.state, .cancelled)
+        XCTAssertFalse(try nudge.finish())
+        XCTAssertEqual(layer.nativeMaskAsset, original)
+        XCTAssertFalse(history.canUndo)
+    }
+
+    func testNudgeAtCanvasBoundaryDoesNotRecordAnotherEdit() throws {
+        let (variant, layer, _, viewport, drag) = try fixture()
+        let history = COUndoRedoManager.shared
+        defer { history.clearHistory(for: variant) }
+        XCTAssertTrue(try drag.session.commitSource(.init(x: 0, y: 60)))
+        history.clearHistory(for: variant)
+        let saved = try XCTUnwrap(layer.nativeMaskAsset)
+        let next = try NativeCoverArrowSourceSession(variant: variant, layer: layer, index: 0)
+        var nudge = NativeRepairSourceNudge(session: next, projection: drag.projection,
+                                            generation: drag.generation, viewport: viewport)
+        XCTAssertTrue(try nudge.advance(.left, shift: false))
+        XCTAssertTrue(try nudge.finish())
+        XCTAssertEqual(layer.nativeMaskAsset, saved)
+        XCTAssertFalse(history.canUndo)
+    }
+
     func testDeleteRemovesOnlyTheSelectedOrdinalAndUndoDoesNotReviveSelection() throws {
         let (variant, layer, original, _, _) = try fixture()
         let history = COUndoRedoManager.shared
@@ -85,7 +152,7 @@ final class NativeRepairSourceDragTests: XCTestCase {
         XCTAssertFalse(COUndoRedoManager.shared.canUndo)
     }
 
-    private func fixture() throws -> (VariantBase, LayerBase, NativeMaskAsset, GradientMaskViewportState, NativeRepairSourceDrag) {
+    private func fixture(zoom: Double = 1) throws -> (VariantBase, LayerBase, NativeMaskAsset, GradientMaskViewportState, NativeRepairSourceDrag) {
         // Native Save64 filled 3x2 drawing with an empty type-two Cover.
         let bytes = try XCTUnwrap(Data(base64Encoded:
             "BFhDb27AQga+uv7KAAIEVFlQRcAAD0NhcHR1cmVPbmUgTWFza/4YA1ZFUgAAAgMA/gr//whNYXNrSW5mbwAiAANIZHIAIv8Y" +
@@ -110,11 +177,11 @@ final class NativeRepairSourceDragTests: XCTestCase {
         let session = try NativeCoverArrowSourceSession(variant: variant, layer: layer, index: 0)
         let geometry = try XCTUnwrap(NativeRawCanvasGeometry(rawWidth: 100, rawHeight: 80))
         let viewport = GradientMaskViewportState(settings: IC_ProcessSettings(), sourceSize: geometry.rawSize,
-            viewerSize: geometry.canvasSize, zoom: 1, viewport: CGRect(x: 0, y: 0, width: 1, height: 1))
+            viewerSize: geometry.canvasSize, zoom: zoom, viewport: CGRect(x: 0, y: 0, width: 1, height: 1))
         let projection = try XCTUnwrap(NativeRepairViewportProjection(geometry: geometry,
             cropPixelRect: CGRect(origin: .zero, size: geometry.canvasSize), viewerSize: viewport.viewerSize,
             zoomLevel: viewport.zoom, viewportRect: viewport.viewport))
-        XCTAssertEqual(projection.firstSourceHit(at: press, arrows: arrows), 0)
+        if zoom == 1 { XCTAssertEqual(projection.firstSourceHit(at: press, arrows: arrows), 0) }
         return (variant, layer, asset, viewport, NativeRepairSourceDrag(session: session, projection: projection,
             generation: 4, viewport: viewport, start: press))
     }

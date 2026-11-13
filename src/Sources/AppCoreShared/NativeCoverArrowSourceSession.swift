@@ -50,6 +50,14 @@ public final class NativeCoverArrowSourceSession: ObservableObject {
     /// means selection-only, with no fabricated mask edit or Undo item.
     @discardableResult
     public func commitSource(_ point: NativeCoverArrow.Point? = nil) throws -> Bool {
+        try commitSource(point, actionName: "Move Repair Arrow")
+    }
+
+    package func commitNudgedSource(_ point: NativeCoverArrow.Point) throws -> Bool {
+        try commitSource(point, actionName: "Move Mask Selection Point")
+    }
+
+    private func commitSource(_ point: NativeCoverArrow.Point?, actionName: String) throws -> Bool {
         try requireActive()
         isCommitting = true
         defer { isCommitting = false }
@@ -61,7 +69,8 @@ public final class NativeCoverArrowSourceSession: ObservableObject {
                 return true
             }
             let finalArrows = try arrows(at: point, mode: .mode0)
-            let committed = try transaction.apply(.sourcePlacement(index: index, source: point, mode: .mode0))
+            let committed = try transaction.apply(.sourcePlacement(index: index, source: point, mode: .mode0),
+                                                  actionName: actionName)
             if committed { previewArrows = finalArrows; state = .committed; publish() }
             else { fail() }
             return committed

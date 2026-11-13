@@ -100,7 +100,9 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     @Published public var viewportRect: CGRect = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
     
     // Multi-view sync (Pan Cursor Tool spec)
-    @Published public var multiViewPanning: Bool = false
+    // Read only while routing pointer events. Shift changes must not request
+    // a new image frame and cancel a focused source-handle keyboard gesture.
+    public var multiViewPanning: Bool = false
     
     // AI Crop Studio State (UI-204)
     @Published public var aiCropTopMargin: Double = 10.0 {

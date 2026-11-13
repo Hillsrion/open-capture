@@ -189,6 +189,34 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         XCTAssertThrowsError(try session.updateSource(.init(x: 1, y: 1)))
     }
 
+    func testNativeKeyboardReleasePublishesOnlyTheFinalSampleAndOneNamedHistoryItem() throws {
+        layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        let originalFile = try Data(contentsOf: maskURL)
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        let session = try NativeCoverArrowSourceSession(variant: variant, layer: layer, index: 0)
+
+        try session.updateSource(.init(x: 20, y: 41))
+        try session.updateSource(.init(x: 20, y: 46))
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+        XCTAssertEqual(try Data(contentsOf: maskURL), originalFile)
+        XCTAssertFalse(history.canUndo)
+
+        let release = NativeCoverArrow.Point(x: 20, y: Float(46).nextDown)
+        XCTAssertTrue(try session.commitNudgedSource(release))
+        let final = try XCTUnwrap(savedLayer().nativeMaskAsset)
+        XCTAssertEqual(final.coverMetadata?.arrows[0].sourceYBits, release.yBits)
+        XCTAssertEqual(final.coverMetadata?.arrows.map(\.options), [16, 0, 0])
+        XCTAssertEqual(history.stack(for: variant).currentItem?.name, "Move Mask Selection Point")
+        history.undo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+        XCTAssertFalse(history.canUndo)
+        history.redo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, final)
+    }
+
     func testNativeSourceSessionRejectsChangedContextBeforePreviewWithoutMutatingLayer() throws {
         layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
         XCTAssertTrue(try LayerStackPersistence.synchronize(variant))

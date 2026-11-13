@@ -85,7 +85,11 @@ public final class NativeCoverArrowTransaction {
         case .clear: name = "Clear Repair Arrows"
         case .placement, .sourcePlacement: name = "Move Repair Arrow"
         }
-        return try commit(source.archive.editingCoverArrows(for: source.id, edit), actionName: name)
+        return try apply(edit, actionName: name)
+    }
+
+    func apply(_ edit: NativeCoverArrowEdit, actionName: String) throws -> Bool {
+        try commit(source.archive.editingCoverArrows(for: source.id, edit), actionName: actionName)
     }
 
     private func commit(_ result: NativeMaskArchive, actionName: String) throws -> Bool {
