@@ -93,3 +93,34 @@ unchanged drawing. The original writer places Map before Cover
 (0x126e738..0x126e7b4). Neither this storage support nor the single-stamp
 port establishes identical compressed tile allocation or rendered repair
 pixels.
+
+## Sampled Paths
+
+`cover-brush-path` records eight original Gray8 paths. Each has four raw
+samples (X, Y, time, and the four brush values). A nonzero `split` sends
+that many samples in the first call with flags3 and the rest with flags2.
+The scenarios cover short segments, a turn across four base tiles,
+changing brush values and a timestamp that moves backwards. Two isolated
+processes agree byte-for-byte, and the oracle also checks every pixel
+outside the 45x45 window and verifies that the arrow has not changed.
+With this exact probe ordering the observed BeginPath revisions are
+5, 12, 20, 28, 35, 42, 50 and 58; a continuation call consumes one extra
+revision but leaves the current path's captured seed unchanged.
+
+- `CDrawBuf::DrawPath` (0x1252144..21ec, 0x125289c..28cc) initializes
+  or restores the previous sample, carried distance and spacing band.
+  For the tested mode102 parameter word 0 there is no airbrush clock;
+  out-of-order timestamps are still discarded (0x1252270..2294).
+- The nominal spacing ratio from 0x1252598..25f4 is
+  0.5 - 0.0025 * hardness, with a further quadratic reduction above
+  hardness80. Clamp the nominal pixel gap to at least 0.75, then derive
+  the 0.98x/1.045x spacing band (0x1252634..2680).
+  0x1252794..2824 fits a subdivision to that band: it is not a fixed
+  stride or unconditional endpoint stamp. Interpolate all four brush
+  values at the fitted fraction, not independently of the coordinates.
+- Successive stamps approach each stamp's opacity target in the same
+  Q8 scratch. Where existing scratch is already at or above the new
+  target the body does nothing; otherwise the stamp affects only the
+  difference (0x124f7ac..800). Only when the path ends is the scratch
+  blended with the old Gray8 mask. Repeated single-stamp Gray8 blends
+  differ from this pipeline.
