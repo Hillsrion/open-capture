@@ -95,8 +95,6 @@ public final class NativeCoverArrowTransaction {
     }
 
     /// Publishes the final drawing and appended arrow together, or neither.
-    /// TODO(native parity): supply this from the Viewer only after its native
-    /// brush path deposits coverage on the transaction's frozen source grid.
     @discardableResult
     package func commitStroke(coverage: NativeMaskArchive.Raster, rawType: UInt32,
                               sourcePoint: NativeCoverArrow.Point,
@@ -105,6 +103,19 @@ public final class NativeCoverArrowTransaction {
         let result = try source.archive.addingCoveredStroke(for: source.id, raster: coverage,
             rawType: rawType, source: sourcePoint, destination: destinationPoint)
         return try commit(result, actionName: "Add Repair Stroke")
+    }
+
+    /// Commits a mode-102 path against the frozen native grid.
+    /// TODO(native parity): connect the Viewer path and explicit source picker,
+    /// and supply a drawing revision captured when the gesture starts.
+    @discardableResult
+    package func commitStroke(samples: [NativeCoverBrushStroke.Sample], seed: UInt32, rawType: UInt32,
+                              sourcePoint: NativeCoverArrow.Point,
+                              destinationPoint: NativeCoverArrow.Point) throws -> Bool {
+        try validateContext()
+        let coverage = try NativeCoverBrushStroke.applying(samples, to: source.raster, seed: seed)
+        return try commitStroke(coverage: coverage, rawType: rawType, sourcePoint: sourcePoint,
+                                destinationPoint: destinationPoint)
     }
 
     private func commit(_ result: NativeMaskArchive, actionName: String) throws -> Bool {

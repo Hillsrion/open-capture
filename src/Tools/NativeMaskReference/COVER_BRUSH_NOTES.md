@@ -84,16 +84,6 @@ zero placeholders, not native samples.
   partial-overlap captures (including unchanged pixels outside each
   frozen window).
 
-Still to port: interpolation and deposit spacing, time/pressure and
-continuation behavior, accumulating in shared Q8 scratch before blending
-once per tile, and the Viewer preview/commit binding. The Swift archive
-transaction accepts final Gray8 coverage and the explicit Vec together,
-preserves the source and other roots, and does not publish an arrow for an
-unchanged drawing. The original writer places Map before Cover
-(0x126e738..0x126e7b4). Neither this storage support nor the single-stamp
-port establishes identical compressed tile allocation or rendered repair
-pixels.
-
 ## Sampled Paths
 
 `cover-brush-path` records eight original Gray8 paths. Each has four raw
@@ -124,3 +114,13 @@ revision but leaves the current path's captured seed unchanged.
   difference (0x124f7ac..800). Only when the path ends is the scratch
   blended with the old Gray8 mask. Repeated single-stamp Gray8 blends
   differ from this pipeline.
+
+The Swift path accepts the concatenated samples for this timer-disabled
+mode. It matches all eight seeded captures and can publish final coverage
+and an explicit Vec atomically on the transaction's frozen source mask,
+without allocating an arrow for an unchanged drawing. The original writer
+places Map before Cover (0x126e738..0x126e7b4).
+
+Still to port: the Viewer event, pressure and explicit source-pick binding,
+its preview and seed lifecycle, airbrush timing, other brush modes, native
+compressed tile allocation, and actual repair pixel synthesis.

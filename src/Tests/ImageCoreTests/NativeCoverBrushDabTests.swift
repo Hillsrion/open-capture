@@ -5,70 +5,103 @@ import XCTest
 final class NativeCoverBrushDabTests: XCTestCase {
     private typealias Raster = NativeMaskArchive.Raster
     private struct Capture: Decodable {
-        let `case`: String?
-        let edge: Int?
-        let mode: Int?
+        let `case`: String
+        let edge: Int
+        let mode: Int
         let partial: Bool?
-        let brush: [Float]?
-        let point: [Int]?
-        let window: [Int]?
-        let changed: Int?
-        let gray8: String?
+        let brush: [Float]
+        let point: [Int]
+        let window: [Int]
+        let changed: Int
+        let gray8: String
+        let samples: [StrokeSample]?
+        let split: Int?
+    }
+
+    private struct StrokeSample: Decodable {
+        let sample: NativeCoverBrushStroke.Sample
+
+        init(from decoder: Decoder) throws {
+            var row = try decoder.unkeyedContainer()
+            let x = try row.decode(Int32.self), y = try row.decode(Int32.self), time = try row.decode(Int32.self)
+            let size = try row.decode(Float.self), hardness = try row.decode(Float.self)
+            let opacity = try row.decode(Float.self), flow = try row.decode(Float.self)
+            sample = .init(x: x, y: y, time: time, size: size, hardness: hardness, opacity: opacity, flow: flow)
+        }
+    }
+
+    private func captures(_ fixture: String, count: Int) throws -> [Capture] {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Tools/NativeMaskReference/cover-brush-\(fixture).ndjson")
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(lines.count, count + 1)
+        return try lines.dropFirst().map { try JSONDecoder().decode(Capture.self, from: Data($0.utf8)) }
     }
 
     func testSeededNativeMode102MatchesEveryOriginalPixel() throws {
-        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Tools/NativeMaskReference")
-        let width = 128, height = 96
         for (fixture, count) in [("golden", 2), ("sweep", 28), ("blend", 4)] {
-            let url = directory.appendingPathComponent("cover-brush-\(fixture).ndjson")
-            let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
-            XCTAssertEqual(lines.count, count + 1)
-            for (i, line) in lines.dropFirst().enumerated() {
-                let capture = try JSONDecoder().decode(Capture.self, from: Data(line.utf8))
-                let p = try XCTUnwrap(capture.point), brush = try XCTUnwrap(capture.brush)
-                let rect = try XCTUnwrap(capture.window), hex = try XCTUnwrap(capture.gray8)
-                guard p.count == 2, brush.count == 4, rect.count == 4 else {
-                    return XCTFail("Bad \(fixture) reference")
+            for (i, capture) in try captures(fixture, count: count).enumerated() {
+                try assertCapture(capture) { raster in
+                    let p = capture.point, brush = capture.brush
+                    let dab = NativeCoverBrushDab(x: Float(p[0]), y: Float(p[1]), size: brush[0],
+                                                  hardness: brush[1], opacity: brush[2], flow: brush[3])
+                    // Each fixture starts a fresh oracle process.
+                    return try dab.applying(to: raster, seed: UInt32(5 + 7 * i))
                 }
-                let name = "\(fixture)/\(capture.case ?? "?") edge \(capture.edge ?? -1)"
-                XCTAssertEqual(capture.mode, 102, name)
-                let mask: [UInt8] = (0..<(width * height)).map { index in
-                    Self.initialCoverage(x: index % width, y: index / width,
-                                         center: capture.partial == true ? p : nil)
-                }
-                var expected = mask
-                var start = hex.startIndex
-                for y in rect[1]..<(rect[1] + rect[3]) {
-                    for x in rect[0]..<(rect[0] + rect[2]) {
-                        let end = try XCTUnwrap(hex.index(start, offsetBy: 2, limitedBy: hex.endIndex))
-                        let value = try XCTUnwrap(UInt8(hex[start..<end], radix: 16))
-                        if (0..<width).contains(x), (0..<height).contains(y) {
-                            expected[y * width + x] = value
-                        } else {
-                            XCTAssertEqual(value, 0, name)
-                        }
-                        start = end
-                    }
-                }
-                XCTAssertEqual(start, hex.endIndex, name)
-                let dab = NativeCoverBrushDab(x: Float(p[0]), y: Float(p[1]), size: brush[0],
-                                              hardness: brush[1], opacity: brush[2], flow: brush[3])
-                // The tool starts from a fresh process for each fixture.
-                // Its fixed creation sequence uses revisions 5, 12, 19, ...
-                let result = try dab.applying(to: .init(width: width, height: height, pixels: mask),
-                                              seed: UInt32(5 + 7 * i))
-                XCTAssertEqual(result.width, width, name); XCTAssertEqual(result.height, height, name)
-                let mismatches = result.pixels.indices.filter { result.pixels[$0] != expected[$0] }
-                let examples = mismatches.prefix(5).map { index in
-                    "\(index % width),\(index / width): \(result.pixels[index]) != \(expected[index])"
-                }
-                XCTAssertTrue(mismatches.isEmpty,
-                              "\(name): \(mismatches.count) mismatches, first \(examples)")
-                XCTAssertEqual(zip(mask, result.pixels).filter { $0 != $1 }.count, capture.changed, name)
             }
         }
+    }
+
+    func testSeededPathsMatchEveryOriginalPixelIncludingContinuedBatches() throws {
+        var seed: UInt32 = 5
+        for (i, capture) in try captures("path", count: 8).enumerated() {
+            let samples = try XCTUnwrap(capture.samples).map(\.sample)
+            XCTAssertEqual(samples.count, 4)
+            let split = try XCTUnwrap(capture.split)
+            XCTAssertEqual(split, [0, 2, 1, 0][i % 4])
+            let dabs = try NativeCoverBrushStroke.deposits(for: samples, maximumDeposits: 20)
+            XCTAssertEqual(dabs.count, [10, 10, 19, 7][i % 4])
+            try assertCapture(capture) {
+                try NativeCoverBrushStroke.applying(samples, to: $0, seed: seed)
+            }
+            seed += split == 0 ? 7 : 8
+        }
+    }
+
+    private func assertCapture(_ capture: Capture, apply: (Raster) throws -> Raster) throws {
+        let width = 128, height = 96
+        let p = capture.point, rect = capture.window, hex = capture.gray8
+        let name = "\(capture.case) edge \(capture.edge)"
+        guard p.count == 2, capture.brush.count == 4, rect.count == 4 else {
+            return XCTFail("Bad \(name) reference")
+        }
+        XCTAssertEqual(capture.mode, 102, name)
+        let mask: [UInt8] = (0..<(width * height)).map { index in
+            Self.initialCoverage(x: index % width, y: index / width, center: capture.partial == true ? p : nil)
+        }
+        var expected = mask
+        var start = hex.startIndex
+        for y in rect[1]..<(rect[1] + rect[3]) {
+            for x in rect[0]..<(rect[0] + rect[2]) {
+                let end = try XCTUnwrap(hex.index(start, offsetBy: 2, limitedBy: hex.endIndex))
+                let value = try XCTUnwrap(UInt8(hex[start..<end], radix: 16))
+                if (0..<width).contains(x), (0..<height).contains(y) {
+                    expected[y * width + x] = value
+                } else {
+                    XCTAssertEqual(value, 0, name)
+                }
+                start = end
+            }
+        }
+        XCTAssertEqual(start, hex.endIndex, name)
+        let result = try apply(.init(width: width, height: height, pixels: mask))
+        XCTAssertEqual(result.width, width, name); XCTAssertEqual(result.height, height, name)
+        let mismatches = result.pixels.indices.filter { result.pixels[$0] != expected[$0] }
+        let examples = mismatches.prefix(5).map { index in
+            "\(index % width),\(index / width): \(result.pixels[index]) != \(expected[index])"
+        }
+        XCTAssertTrue(mismatches.isEmpty, "\(name): \(mismatches.count) mismatches, first \(examples)")
+        XCTAssertEqual(zip(mask, result.pixels).filter { $0 != $1 }.count, capture.changed, name)
     }
 
     private static func initialCoverage(x: Int, y: Int, center: [Int]?) -> UInt8 {
@@ -102,5 +135,18 @@ final class NativeCoverBrushDabTests: XCTestCase {
         XCTAssertThrowsError(try dab.applying(to: valid, seed: 1, maximumPixels: 0))
         XCTAssertThrowsError(try nonFinite.applying(to: valid, seed: 1))
         XCTAssertThrowsError(try invalidHardness.applying(to: valid, seed: 1))
+    }
+
+    func testPathBudgetsFailWithoutReturningPartialCoverage() throws {
+        let mask = Raster(width: 16, height: 16, pixels: .init(repeating: 0, count: 256))
+        let samples: [NativeCoverBrushStroke.Sample] = [0, 15].map {
+            .init(x: $0, y: 8, time: 0, size: 3, hardness: 0, opacity: 100, flow: 100)
+        }
+        XCTAssertThrowsError(try NativeCoverBrushStroke.applying(samples, to: mask, seed: 5, maximumDeposits: 2)) {
+            XCTAssertEqual($0 as? NativeMaskArchive.RasterError, .pixelLimitExceeded)
+        }
+        XCTAssertThrowsError(try NativeCoverBrushDab.applying(samples.map(\.dab), to: mask, seed: 5,
+                                                               maximumPixels: 256, maximumWorkPixels: 1))
+        XCTAssertEqual(try NativeCoverBrushStroke.applying([], to: mask, seed: 5).pixels, mask.pixels)
     }
 }

@@ -151,22 +151,26 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         let edit = try NativeCoverArrowTransaction(variant: variant, layer: layer)
         let stale = try NativeCoverArrowTransaction(variant: variant, layer: layer)
         let unchanged = try NativeCoverArrowTransaction(variant: variant, layer: layer)
-        XCTAssertTrue(try unchanged.commitStroke(coverage: original.raster, rawType: 2,
+        XCTAssertTrue(try unchanged.commitStroke(samples: [], seed: 5, rawType: 2,
                                                  sourcePoint: source, destinationPoint: destination))
         XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
         XCTAssertFalse(history.canUndo)
 
-        var pixels = original.raster.pixels
-        pixels[0] ^= 0xff
-        let stroke = NativeMaskArchive.Raster(width: original.raster.width, height: original.raster.height, pixels: pixels)
-        XCTAssertTrue(try edit.commitStroke(coverage: stroke, rawType: 2,
+        let samples: [NativeCoverBrushStroke.Sample] = [
+            .init(x: 0, y: 0, time: 100, size: 3, hardness: 100, opacity: 100, flow: 100),
+            .init(x: 2, y: 1, time: 112, size: 1, hardness: 30, opacity: 60, flow: 45)
+        ]
+        let stroke = try NativeCoverBrushStroke.applying(samples, to: original.raster, seed: 5)
+        XCTAssertEqual(stroke.pixels[0], 255)
+        XCTAssertNotEqual(stroke, original.raster)
+        XCTAssertTrue(try edit.commitStroke(samples: samples, seed: 5, rawType: 2,
                                             sourcePoint: source, destinationPoint: destination))
         let installed = try XCTUnwrap(savedLayer().nativeMaskAsset)
         XCTAssertEqual(installed.raster, stroke)
         XCTAssertEqual(installed.coverMetadata?.arrowCount, 2)
         XCTAssertEqual(installed.coverMetadata?.arrows.last?.sourceX, 1)
         XCTAssertEqual(installed.coverMetadata?.arrows.last?.destinationX, 2)
-        XCTAssertThrowsError(try stale.commitStroke(coverage: stroke, rawType: 2,
+        XCTAssertThrowsError(try stale.commitStroke(samples: samples, seed: 5, rawType: 2,
                                                    sourcePoint: source, destinationPoint: destination))
         history.undo(for: variant)
         XCTAssertEqual(try savedLayer().nativeMaskAsset, original)

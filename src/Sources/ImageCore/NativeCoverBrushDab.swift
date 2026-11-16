@@ -13,80 +13,145 @@ package struct NativeCoverBrushDab: Sendable {
         self.opacity = opacity; self.flow = flow
     }
 
-    /// Mode 102's 16-bit scratch path and Gray8 Draw blend. `seed` is the
-    /// drawing revision captured at BeginPath, before hashing the tile origin.
-    /// TODO: Schedule native deposits for a full path, share the Q8 scratch across
-    /// its overlapping stamps, then blend once on EndPath. Blending each dab into
-    /// Gray8 here is not equivalent. Recover preview and native tile allocation
-    /// before wiring this to the Viewer.
     package func applying(
         to raster: NativeMaskArchive.Raster, seed: UInt32, maximumPixels: Int = 64 * 1024 * 1024
+    ) throws -> NativeMaskArchive.Raster {
+        try Self.applying([self], to: raster, seed: seed, maximumPixels: maximumPixels)
+    }
+
+    var isValid: Bool {
+        abs(x) < 2_147_483_648 && abs(y) < 2_147_483_648
+            && size.isFinite && size < 2_147_483_648 && (0...100).contains(hardness)
+            && opacity.isFinite && flow.isFinite
+    }
+
+    /// Mode 102's ordered 16-bit scratch path and Gray8 Draw blend. `seed`
+    /// is the revision captured at BeginPath, before hashing the tile origin.
+    /// TODO: Match native compressed tile allocation and preview separately.
+    static func applying(
+        _ dabs: [Self], to raster: NativeMaskArchive.Raster, seed: UInt32,
+        maximumPixels: Int, maximumWorkPixels: Int = 256 * 1024 * 1024
     ) throws -> NativeMaskArchive.Raster {
         typealias Failure = NativeMaskArchive.RasterError
         let width = raster.width, height = raster.height
         let count = width.multipliedReportingOverflow(by: height)
         guard width > 0, height > 0, width <= Int(Int32.max), height <= Int(Int32.max),
               !count.overflow, count.partialValue == raster.pixels.count else { throw Failure.malformedRaster }
-        guard maximumPixels > 0, count.partialValue <= maximumPixels else { throw Failure.pixelLimitExceeded }
-        guard abs(x) < 2_147_483_648, abs(y) < 2_147_483_648,
-              size.isFinite, size < 2_147_483_648, (0...100).contains(hardness),
-              opacity.isFinite, flow.isFinite else { throw Failure.malformedRaster }
+        guard maximumPixels > 0, count.partialValue <= maximumPixels, maximumWorkPixels > 0 else {
+            throw Failure.pixelLimitExceeded
+        }
 
-        // CDrawBuf::DrawPathStroke (0x124f024..204). The three radii are
-        // distinct; a hardness change can alter the footprint itself.
-        let midpoint = max(1, size) * 0.5
-        let core = (hardness * midpoint) * 0.01
-        let outer = max(1, ((midpoint * 5) - (core * 3)) * 0.5)
-        let inner = min(core, outer - 0.5)
-        let left = max(0, Int((x - outer).rounded(.down)))
-        let top = max(0, Int((y - outer).rounded(.down)))
-        let right = min(width, Int((x + outer).rounded(.down)) + 1)
-        let bottom = min(height, Int((y + outer).rounded(.down)) + 1)
-        guard left < right, top < bottom else { return raster }
+        let edge = 64
+        var remainingWork = maximumWorkPixels
+        var scratch = [TileOrigin: [UInt16]]()
+        var profile: Profile?
+        for dab in dabs {
+            guard dab.isValid else { throw Failure.malformedRaster }
+            let size = max(1, dab.size)
+            if profile?.size != size || profile?.hardness != dab.hardness {
+                profile = Profile(size: size, hardness: dab.hardness)
+            }
+            guard let profile else { continue }
+            let outer = profile.outer
+            let left = max(0, Int((dab.x - outer).rounded(.down)))
+            let top = max(0, Int((dab.y - outer).rounded(.down)))
+            let right = min(width, Int((dab.x + outer).rounded(.down)) + 1)
+            let bottom = min(height, Int((dab.y + outer).rounded(.down)) + 1)
+            guard left < right, top < bottom else { continue }
+            let visits = (right - left) * (bottom - top)
+            guard visits <= remainingWork else { throw Failure.pixelLimitExceeded }
+            remainingWork -= visits
 
-        // 0x124ef00..28, 0x124f23c..284. The truncated Q8 deposit comes
-        // before the rounded Q10 flow gain; the two controls are not aliases.
-        let target = Int(((Float(65_280) * 0.01) * min(100, max(0, opacity))) + 0.5)
-        let rate = Int(((min(100, max(0, flow)) * 1024) * 0.01) + 0.5)
-        let radiusSquared = outer * outer
-        let lut = Self.falloff(inner: inner, midpoint: midpoint, outer: outer, radiusSquared: radiusSquared)
-        let distanceScale = 1_048_576 / radiusSquared
+            // 0x124ef00..28, 0x124f23c..284, 0x124f7ac..800. Only the
+            // remaining difference to the target receives the current deposit.
+            let target = Int(((Float(65_280) * 0.01) * min(100, max(0, dab.opacity))) + 0.5)
+            let rate = Int(((min(100, max(0, dab.flow)) * 1024) * 0.01) + 0.5)
+            for tileY in stride(from: top / edge * edge, to: bottom, by: edge) {
+                let tileHeight = min(edge, height - tileY)
+                for tileX in stride(from: left / edge * edge, to: right, by: edge) {
+                    let tileWidth = min(edge, width - tileX)
+                    let origin = TileOrigin(x: tileX, y: tileY)
+                    var tile = scratch.removeValue(forKey: origin)
+                        ?? [UInt16](repeating: 0, count: tileWidth * tileHeight)
+                    if target > 0, rate > 0 {
+                        let firstX = max(tileX, left)
+                        let xDistances = (firstX..<min(right, tileX + tileWidth)).map {
+                            profile.distanceIndex($0, from: dab.x)
+                        }
+                        for row in max(tileY, top)..<min(bottom, tileY + tileHeight) {
+                            let dy = profile.distanceIndex(row, from: dab.y)
+                            let offset = (row - tileY) * tileWidth + (firstX - tileX)
+                            for (column, dx) in xDistances.enumerated() {
+                                let index = offset + column
+                                let current = Int(tile[index])
+                                let distance = dx + dy
+                                guard current < target, distance < 1_048_576 else { continue }
+                                let weight = profile.weight(at: distance)
+                                let delta = (weight * (target - current)) >> 12
+                                tile[index] = UInt16(current + ((delta * rate + 512) >> 10))
+                            }
+                        }
+                    }
+                    scratch[origin] = tile
+                }
+            }
+        }
+
+        // EndPathLocked hashes each 64x64 tile separately. The dither
+        // advances even on zero/full pixels, starting at the clipped tile's
+        // top-left, not at the first nonzero deposit. Blend once per tile.
+        var pixels = raster.pixels
+        for (origin, tile) in scratch {
+            let tileWidth = min(edge, width - origin.x)
+            var blend = DrawBlend(seed: seed, tileX: origin.x, tileY: origin.y)
+            for row in 0..<min(edge, height - origin.y) {
+                let offset = (origin.y + row) * width + origin.x
+                for column in 0..<tileWidth {
+                    let index = offset + column
+                    let old = pixels[index]
+                    let value = blend.draw(old: old, deposit: Int(tile[row * tileWidth + column]))
+                    if old != value { pixels[index] = value }
+                }
+            }
+        }
+        return .init(width: width, height: height, pixels: pixels)
+    }
+
+    private struct TileOrigin: Hashable {
+        let x: Int
+        let y: Int
+    }
+
+    private struct Profile {
+        let size: Float
+        let hardness: Float
+        let outer: Float
+        let distanceScale: Float
+        let lut: [Int]
+
+        init(size: Float, hardness: Float) {
+            self.size = size; self.hardness = hardness
+            // CDrawBuf::DrawPathStroke (0x124f024..204). Hardness changes
+            // all but the middle radius, so it can change the footprint itself.
+            let midpoint = size * 0.5
+            let core = (hardness * midpoint) * 0.01
+            outer = max(1, ((midpoint * 5) - (core * 3)) * 0.5)
+            let inner = min(core, outer - 0.5)
+            let radiusSquared = outer * outer
+            distanceScale = 1_048_576 / radiusSquared
+            lut = NativeCoverBrushDab.falloff(inner: inner, midpoint: midpoint,
+                                             outer: outer, radiusSquared: radiusSquared)
+        }
+
         func distanceIndex(_ coordinate: Int, from center: Float) -> Int {
             let d = Float(coordinate) - center
             return Int(min(1_048_576, (d * d) * distanceScale))
         }
 
-        // EndPathLocked hashes each 64x64 tile separately. The dither
-        // advances even on zero/full pixels, starting at the clipped tile's
-        // top-left, not at the first nonzero deposit.
-        let edge = 64
-        var pixels = raster.pixels
-        for tileY in stride(from: top / edge * edge, to: bottom, by: edge) {
-            for tileX in stride(from: left / edge * edge, to: right, by: edge) {
-                let tileRight = min(tileX + edge, width)
-                let xDistances = (tileX..<tileRight).map { distanceIndex($0, from: x) }
-                var blend = DrawBlend(seed: seed, tileX: tileX, tileY: tileY)
-                for row in tileY..<min(tileY + edge, height) {
-                    let dy = distanceIndex(row, from: y)
-                    let offset = row * width + tileX
-                    for (column, dx) in xDistances.enumerated() {
-                        let distance = dx + dy
-                        var deposit = 0
-                        if distance < 1_048_576 {
-                            let index = distance >> 10, fraction = distance & 1023
-                            let weight = (lut[index] * (1024 - fraction) + lut[index + 1] * fraction) >> 8
-                            deposit = (weight * target) >> 12
-                            deposit = (deposit * rate + 512) >> 10
-                        }
-                        let index = offset + column
-                        let old = pixels[index]
-                        let value = blend.draw(old: old, deposit: deposit)
-                        if old != value { pixels[index] = value }
-                    }
-                }
-            }
+        func weight(at distance: Int) -> Int {
+            let index = distance >> 10, fraction = distance & 1023
+            return (lut[index] * (1024 - fraction) + lut[index + 1] * fraction) >> 8
         }
-        return .init(width: width, height: height, pixels: pixels)
     }
 
     // 0x124f4dc..61c: Float32 distances, Q10 weights, then Q10 interpolation

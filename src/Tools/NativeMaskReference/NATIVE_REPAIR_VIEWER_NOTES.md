@@ -220,6 +220,12 @@ native metadata; it does not produce Clone/Heal pixels and never routes an
 owned Cover root to the legacy normalized circle renderer.
 The separately traced [repair pixel route](NATIVE_REPAIR_RENDER_NOTES.md)
 locates the original single-arrow CPU path and its unproven bitmap prerequisites.
+The [mode-102 brush coverage port](COVER_BRUSH_NOTES.md) now takes raw
+samples and a BeginPath seed and can save the resulting drawing alongside
+an explicitly placed arrow in one transaction. It is not yet called by
+the Viewer. The next Viewer step is an explicit source-pick and frozen
+gesture session; neither legacy fallback nor an invented automatic source
+should be used for a preserved Cover root.
 
 ## Verification Checkpoint
 
