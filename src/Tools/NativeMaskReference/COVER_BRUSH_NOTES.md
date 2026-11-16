@@ -34,9 +34,8 @@ outside it and verifies the arrow record is unchanged. Begin/Draw/End
 return zero with redraw requested. Exactly 101 pixels change: 9 full
 coverage and 92 partial. The two ordered guard placements differ by one
 coverage level at 16 pixels; two separate isolated processes reproduced
-the ordered pair byte-for-byte. Preserve both captures; do not assume the
-dither state restarts with every mask or choose an arbitrary symmetric
-average as the original result.
+the ordered pair byte-for-byte. The difference comes from the drawing
+revision used to seed the per-tile dither, not the guard address.
 
 ## Parameter Sweep
 
@@ -53,19 +52,44 @@ zero placeholders, not native samples.
   pixels. The hard profile is not just the soft profile with more opacity.
 - Either of fields 2/3 at zero leaves coverage unchanged even though
   redraw is requested. At (25,100), (100,25) and (50,50), the dab center is
-  64 instead of 255, consistent with a product of two percentage gains.
-  The differing per-pixel noise across cases is not a gain asymmetry.
+  64 instead of 255. The fields are distinct: field 2 sets the Q8 opacity
+  target and field 3 scales the truncated deposit with a rounded Q10 gain.
 - Time 1000 versus 100 does not change the footprint of this isolated dab.
   Existing full coverage stays full in the overlap case (51 other pixels
   change), and the dab centered at (1,1) is clipped, not translated
   (44 pixels change).
 
-Still to port: recover the brush field units, subpixel stamp/falloff,
-spacing and accumulation, dither sequence, time/pressure and continuation
-behavior. The Swift archive/transaction already accepts final Gray8
-coverage and the explicit Vec together. It preserves the source and other
-roots and does not publish an arrow for an unchanged drawing. The original
-writer places Map before Cover (0x126e738..0x126e7b4). This storage support
-is not a Viewer binding and does not establish identical compressed tile
-allocation after native brushing. Do not replace the missing deposit
-with legacy circle coverage or treat this fixture as a repair render.
+## Single-Stamp Port
+
+- `CDrawBuf::DrawPathStroke` (0x124f024..61c) computes three radii,
+  separately truncates each axis's squared distance, and interpolates the
+  two adjacent Q10 falloff entries. The falloff is quadratic inside the
+  midpoint and cubic outside. The wide path (0x124f7ac..800 and
+  0x124f950..99c) writes Q8 coverage to scratch, not directly to Gray8.
+- BeginPath saves the drawing revision at0x1250ae4..af8. EndPath hashes
+  that revision with the 64-pixel tile origins (X then Y;
+  0x1264ef0..f18 and 0x12664fc..65a8). The Draw branch of
+  `BlendDither16` (0x1248364..8418) restores precision to an old partial
+  byte, combines the old coverage and the deposit, then dithers when
+  returning to Gray8. It advances the two sequences even for zero/full
+  pixels, and restarts at each tile's origin with its own seed.
+- `cover-brush-blend` starts with a second synthetic panel of 1..254
+  coverage centered on each dab. It exercises the existing-byte branch,
+  crossing both tile axes at (64,63) and clipping to a corner at (126,94).
+  Two independent processes produced the same four reference captures.
+- The synthetic runs start at revision 5 and advance by seven per case.
+  These values are inferred from the ordered captures with the recovered
+  seed formula; they are not wire-format constants. The Swift test
+  compares the whole mask against the two single-dab, 28 sweep and four
+  partial-overlap captures (including unchanged pixels outside each
+  frozen window).
+
+Still to port: interpolation and deposit spacing, time/pressure and
+continuation behavior, accumulating in shared Q8 scratch before blending
+once per tile, and the Viewer preview/commit binding. The Swift archive
+transaction accepts final Gray8 coverage and the explicit Vec together,
+preserves the source and other roots, and does not publish an arrow for an
+unchanged drawing. The original writer places Map before Cover
+(0x126e738..0x126e7b4). Neither this storage support nor the single-stamp
+port establishes identical compressed tile allocation or rendered repair
+pixels.

@@ -498,13 +498,22 @@ static void releaseHandles(BitmapAPI api, const uint32_t handles[4], int count) 
     require(ok, "IC_MaskFree failed");
 }
 
-static uint32_t createCloneMask(BitmapAPI api) {
+static int initialCoverage(int x, int y, const Point *partialCenter) {
+    if (insideClone(x, y)) return 255;
+    if (partialCenter) {
+        int dx = x - (int)partialCenter->x, dy = y - (int)partialCenter->y;
+        if (abs(dx) <= 9 && abs(dy) <= 9) return 1 + ((dx + 9) * 17 + (dy + 9) * 31) % 254;
+    }
+    return 0;
+}
+
+static uint32_t createCloneMaskWithCoverage(BitmapAPI api, const Point *partialCenter) {
     ICBitmap *mask = api.createBitmap(bitmapWidth, bitmapHeight, gray8);
     require(mask != NULL, "Gray8 allocation");
     int32_t stride;
     unsigned char *pixels = bitmapPixels(api, mask, gray8, 1, &stride);
     for (int y = 0; y < bitmapHeight; ++y) for (int x = 0; x < bitmapWidth; ++x)
-        pixels[y * stride + x] = insideClone(x, y) ? 255 : 0;
+        pixels[y * stride + x] = (unsigned char)initialCoverage(x, y, partialCenter);
     uint32_t handles[4] = {0}, type = 0, count = 0;
     int32_t id = 0;
     Arrow record = {0};
@@ -527,13 +536,17 @@ static uint32_t createCloneMask(BitmapAPI api) {
     }
     for (int y = 0; y < bitmapHeight; ++y) for (int x = 0; x < bitmapWidth; ++x) {
         int32_t value = -1;
-        if (api.sampleMask(handles[3], x, y, &value) || value != (insideClone(x, y) ? 255 : 0)) {
+        if (api.sampleMask(handles[3], x, y, &value) || value != initialCoverage(x, y, partialCenter)) {
             releaseHandles(api, handles, 4);
             require(0, "placed Cover changed raw Gray8 coverage");
         }
     }
     releaseHandles(api, handles, 3);
     return handles[3];
+}
+
+static uint32_t createCloneMask(BitmapAPI api) {
+    return createCloneMaskWithCoverage(api, NULL);
 }
 
 typedef struct {
@@ -561,8 +574,15 @@ static const BrushCase brushCases[] = {
     {"clipped",       {7,   50, 100, 100},  1,  1, 100, 0}
 };
 
-static void runCoverBrush(BitmapAPI api, int edge, const BrushCase *test, int differential) {
-    const uint32_t handle = createCloneMask(api);
+static const BrushCase blendCases[] = {
+    {"partial-overlap", {7.5, 30, 73, 44}, 64, 63, 100, 0},
+    {"partial-corner", {9, 40, 88, 100}, 126, 94, 100, 0}
+};
+
+static void runCoverBrush(BitmapAPI api, int edge, const BrushCase *test, int differential, int partial) {
+    const Point centerPoint = {(float)test->x, (float)test->y};
+    const Point *partialCenter = partial ? &centerPoint : NULL;
+    const uint32_t handle = createCloneMaskWithCoverage(api, partialCenter);
     uint32_t count = 0;
     Arrow before = {0}, after = {0};
     require(api.getArrow(handle, 1, &before, &count) == 0 && count == 1 && before.id > 0,
@@ -591,7 +611,7 @@ static void runCoverBrush(BitmapAPI api, int edge, const BrushCase *test, int di
     for (int row = 0; row < bitmapHeight; ++row) for (int col = 0; col < bitmapWidth; ++col) {
         int32_t pixel = -1;
         require(api.sampleMask(handle, col, row, &pixel) == 0 && pixel >= 0 && pixel <= 255, "brush sample");
-        const int dx = col - x, dy = row - y, initial = insideClone(col, row) ? 255 : 0;
+        const int dx = col - x, dy = row - y, initial = initialCoverage(col, row, partialCenter);
         if (abs(dx) <= radius && abs(dy) <= radius) {
             window[(dy + radius) * side + dx + radius] = (unsigned char)pixel;
             if (pixel != initial) ++changed;
@@ -601,10 +621,11 @@ static void runCoverBrush(BitmapAPI api, int edge, const BrushCase *test, int di
     require(api.freeMask(handle) == 0, "stroke mask release");
     require(test->zeroCoverage ? changed == 0 : changed > 0 && redraw != 0, "unexpected brush change");
     if (differential) {
-        printf("{\"case\":\"%s\",\"edge\":%d,\"mode\":102,\"brush\":[%g,%g,%g,%g],"
+        printf("{\"case\":\"%s\",\"edge\":%d,\"mode\":102,%s\"brush\":[%g,%g,%g,%g],"
                "\"time\":%d,\"redraw\":%d,\"center\":%d,\"point\":[%d,%d],"
                "\"window\":[%d,%d,%d,%d],\"changed\":%d,\"gray8\":\"",
-               test->name, edge, test->brush[0], test->brush[1], test->brush[2], test->brush[3],
+               test->name, edge, partial ? "\"partial\":true," : "",
+               test->brush[0], test->brush[1], test->brush[2], test->brush[3],
                time, redraw, center, x, y, x - radius, y - radius, side, side, changed);
     } else {
         require(changed == 101 && center == 255, "unexpected stroke footprint");
@@ -719,11 +740,12 @@ int main(int argc, char **argv) {
     const int limitCrop = argc == 3 && !strcmp(argv[2], "crop-limit");
     const int withClone = argc == 3 && !strcmp(argv[2], "clone-bitmap");
     const int brushSweep = argc == 3 && !strcmp(argv[2], "cover-brush-sweep");
-    const int brushControl = brushSweep || (argc == 3 && !strcmp(argv[2], "cover-brush"));
+    const int brushBlend = argc == 3 && !strcmp(argv[2], "cover-brush-blend");
+    const int brushControl = brushSweep || brushBlend || (argc == 3 && !strcmp(argv[2], "cover-brush"));
     const int bitmapControl = withClone || (argc == 3 && !strcmp(argv[2], "bitmap-control"));
     if ((argc != 2 && !limitCrop && !bitmapControl && !brushControl) || argv[1][0] != '/') {
         fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore "
-                        "[crop-limit|bitmap-control|clone-bitmap|cover-brush|cover-brush-sweep]\n");
+                        "[crop-limit|bitmap-control|clone-bitmap|cover-brush|cover-brush-sweep|cover-brush-blend]\n");
         return 2;
     }
     isolate();
@@ -745,8 +767,11 @@ int main(int argc, char **argv) {
     for (int edge = 0; edge < 2; ++edge) {
         if (brushSweep) {
             for (size_t i = 0; i < sizeof(brushCases) / sizeof(brushCases[0]); ++i)
-                runCoverBrush(api.bitmap, edge, &brushCases[i], 1);
-        } else if (brushControl) runCoverBrush(api.bitmap, edge, &baseBrush, 0);
+                runCoverBrush(api.bitmap, edge, &brushCases[i], 1, 0);
+        } else if (brushBlend) {
+            for (size_t i = 0; i < sizeof(blendCases) / sizeof(blendCases[0]); ++i)
+                runCoverBrush(api.bitmap, edge, &blendCases[i], 1, 1);
+        } else if (brushControl) runCoverBrush(api.bitmap, edge, &baseBrush, 0, 0);
         else if (bitmapControl) runBitmapControl(api.bitmap, tiff, seed, edge, withClone);
         else if (limitCrop) runCropLimits(api, seed, edge);
         else {
