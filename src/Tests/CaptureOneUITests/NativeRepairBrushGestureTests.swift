@@ -13,7 +13,8 @@ final class NativeRepairBrushGestureTests: XCTestCase {
         let transaction = try NativeCoverArrowTransaction(variant: variant, layer: layer)
         let start = CGPoint(x: 0.2, y: 1.4), source = NativeCoverArrow.Point(x: 2, y: 1)
         let gesture = try XCTUnwrap(NativeRepairBrushGesture(transaction: transaction, projection: projection,
-            generation: 7, viewport: viewport, seed: 21, rawType: 2, source: source, start: start, time: 100,
+            generation: 7, viewport: viewport, seed: 21, target: .manual(source: source, rawType: 2),
+            start: start, time: 100,
             settings: settings, tabletPressure: 0.25))
         XCTAssertTrue(gesture.append(at: CGPoint(x: 2.7, y: 0.1), time: 100.012, settings: settings,
                                      tabletPressure: 0.5, lockAxis: true))
@@ -55,7 +56,7 @@ final class NativeRepairBrushGestureTests: XCTestCase {
             settings.opacity = opacity
             let transaction = try NativeCoverArrowTransaction(variant: variant, layer: layer)
             return try XCTUnwrap(NativeRepairBrushGesture(transaction: transaction, projection: projection,
-                generation: 7, viewport: viewport, seed: 21, rawType: 2, source: .init(x: 2, y: 1),
+                generation: 7, viewport: viewport, seed: 21, target: .manual(source: .init(x: 2, y: 1), rawType: 2),
                 start: CGPoint(x: 1, y: 1), time: 0, settings: settings, tabletPressure: nil))
         }
         XCTAssertTrue(try makeGesture(opacity: 0).finish())
@@ -63,6 +64,37 @@ final class NativeRepairBrushGestureTests: XCTestCase {
         XCTAssertFalse(stale.retainContext(generation: 8, viewport: viewport, asset: original))
         XCTAssertFalse(try stale.finish())
         XCTAssertEqual(layer.nativeMaskAsset, original)
+        XCTAssertFalse(history.canUndo)
+    }
+
+    func testSelectedArrowExtendsCoverageWithoutChangingItsVectorOrOpeningAnotherArrow() throws {
+        let (variant, layer, initial, projection, viewport) = try fixture()
+        let history = COUndoRedoManager.shared
+        defer { history.clearHistory(for: variant) }
+        let arrows = [Float(1), 2].map {
+            NativeCoverArrow(rawType: 2, sourceXBits: $0.bitPattern, sourceYBits: Float(1).bitPattern,
+                             destinationXBits: 0, destinationYBits: 0, options: 0x10)
+        }
+        let before = try NativeMaskAsset(archive: initial.archive.settingCoverArrows(arrows, for: initial.id),
+                                         id: initial.id)
+        layer.setNativeMaskAsset(before)
+        history.clearHistory(for: variant)
+        let edit = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+        XCTAssertThrowsError(try edit.extendStroke(samples: [], seed: 21, index: 2))
+        XCTAssertNil(NativeRepairBrushGesture(transaction: edit, projection: projection,
+            generation: 7, viewport: viewport, seed: 21, target: .selected(index: 2),
+            start: CGPoint(x: 1, y: 1), time: 0, settings: BrushSettings(), tabletPressure: nil))
+        let gesture = try XCTUnwrap(NativeRepairBrushGesture(transaction: edit, projection: projection,
+            generation: 7, viewport: viewport, seed: 21, target: .selected(index: 1),
+            start: CGPoint(x: 1, y: 1), time: 0, settings: BrushSettings(), tabletPressure: nil))
+        XCTAssertNil(gesture.manualSource)
+        XCTAssertTrue(try gesture.finish())
+        let installed = try XCTUnwrap(layer.nativeMaskAsset)
+        XCTAssertNotEqual(installed.raster, before.raster)
+        XCTAssertEqual(installed.coverMetadata, before.coverMetadata)
+        XCTAssertEqual(gesture.selection(in: installed), 1)
+        history.undo(for: variant)
+        XCTAssertEqual(variant.activeLayer?.nativeMaskAsset, before)
         XCTAssertFalse(history.canUndo)
     }
 

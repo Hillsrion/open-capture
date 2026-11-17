@@ -116,6 +116,19 @@ public final class NativeCoverArrowTransaction {
                                 destinationPoint: destinationPoint)
     }
 
+    /// Paints into the existing Cover drawing with the selected ordinal,
+    /// retaining the entire vector table and publishing one history item.
+    @discardableResult
+    package func extendStroke(samples: [NativeCoverBrushStroke.Sample], seed: UInt32, index: Int) throws -> Bool {
+        try validateContext()
+        guard source.coverMetadata?.arrows.indices.contains(index) == true else {
+            throw Self.failure("The selected repair arrow does not exist.")
+        }
+        let coverage = try NativeCoverBrushStroke.applying(samples, to: source.raster, seed: seed)
+        let result = try source.archive.extendingCoveredStroke(for: source.id, raster: coverage, index: index)
+        return try commit(result, actionName: "Extend Repair Stroke")
+    }
+
     private func commit(_ result: NativeMaskArchive, actionName: String) throws -> Bool {
         try validate()
         if result.serialized() == source.data { finished = true; return true }

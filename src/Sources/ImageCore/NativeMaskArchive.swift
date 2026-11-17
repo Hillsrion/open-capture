@@ -608,6 +608,17 @@ public struct NativeMaskArchive {
                                                maximumPixels: maximumPixels, coveringStroke: true) ?? self
     }
 
+    /// Mode 102/103 with an existing runtime arrow ID does not insert or
+    /// reposition a Vec. The application resolves the equivalent frozen ordinal.
+    package func extendingCoveredStroke(for id: UUID, raster: Raster, index: Int,
+                                       maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
+        guard let cover = try coverMetadata(for: id), cover.type == 1 || cover.type == 2,
+              cover.arrows.indices.contains(index) else { throw RasterError.unsupportedRaster }
+        let drawing = DrawingMask(id: id, raster: raster, zeroPadEdges: true)
+        return try settingDrawingMask(drawing, copyingMetadataFrom: nil,
+                                      maximumPixels: maximumPixels, coveringStroke: true) ?? self
+    }
+
     private func drawingWithoutCover(_ id: UUID) throws -> NativeMaskArchive {
         var mask = try maskChunk(for: id)
         mask.children.removeAll { $0.isNamed("Cover") }

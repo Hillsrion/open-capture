@@ -3,15 +3,20 @@ import CoreGraphics
 import Foundation
 import ImageCore
 
-/// One manual-source, non-airbrush gesture. Only final publication edits the
+/// One non-airbrush repair gesture. Only final publication edits the
 /// owned Cover; pending brush samples never enter layer or history state.
 final class NativeRepairBrushGesture {
+    enum Target {
+        case manual(source: NativeCoverArrow.Point, rawType: UInt32)
+        case selected(index: Int)
+    }
+
     private let transaction: NativeCoverArrowTransaction
     private let projection: NativeRepairViewportProjection
     private let generation: UInt64
     private let viewport: GradientMaskViewportState
     private let seed: UInt32
-    private let rawType: UInt32
+    private let target: Target
     private let start: CGPoint
     private let firstTick: Double
     private var samples: [NativeCoverBrushStroke.Sample] = []
@@ -19,22 +24,31 @@ final class NativeRepairBrushGesture {
     private enum Axis { case horizontal, vertical }
     private var axis: Axis?
 
-    let source: NativeCoverArrow.Point
     let destination: NativeCoverArrow.Point
     var asset: NativeMaskAsset { transaction.source }
+    var manualSource: NativeCoverArrow.Point? {
+        if case let .manual(source, _) = target { return source }
+        return nil
+    }
 
     init?(transaction: NativeCoverArrowTransaction, projection: NativeRepairViewportProjection,
-          generation: UInt64, viewport: GradientMaskViewportState, seed: UInt32, rawType: UInt32,
-          source: NativeCoverArrow.Point, start: CGPoint, time: TimeInterval,
+          generation: UInt64, viewport: GradientMaskViewportState, seed: UInt32, target: Target,
+          start: CGPoint, time: TimeInterval,
           settings: BrushSettings, tabletPressure: Float?) {
         guard let destination = projection.rawPoint(fromViewerPoint: start),
               projection.matchesRasterGrid(transaction.source.raster),
               projection.containsImagePoint(start), projection.containsRawPixel(destination),
-              projection.containsRawPixel(source), time.isFinite else { return nil }
+              time.isFinite else { return nil }
+        switch target {
+        case let .manual(source, _):
+            guard projection.containsRawPixel(source) else { return nil }
+        case let .selected(index):
+            guard transaction.source.coverMetadata?.arrows.indices.contains(index) == true else { return nil }
+        }
         self.transaction = transaction; self.projection = projection
         self.generation = generation; self.viewport = viewport
-        self.seed = seed; self.rawType = rawType
-        self.source = source; self.destination = destination
+        self.seed = seed; self.target = target
+        self.destination = destination
         self.start = start
         firstTick = (time * 1000).rounded(.towardZero)
         guard append(at: start, time: time, settings: settings, tabletPressure: tabletPressure,
@@ -86,8 +100,23 @@ final class NativeRepairBrushGesture {
         guard isActive else { return false }
         isActive = false
         defer { samples.removeAll() }
-        return try transaction.commitStroke(samples: samples, seed: seed, rawType: rawType,
-                                             sourcePoint: source, destinationPoint: destination)
+        switch target {
+        case let .manual(source, rawType):
+            return try transaction.commitStroke(samples: samples, seed: seed, rawType: rawType,
+                                                 sourcePoint: source, destinationPoint: destination)
+        case let .selected(index):
+            return try transaction.extendStroke(samples: samples, seed: seed, index: index)
+        }
+    }
+
+    func selection(in installed: NativeMaskAsset) -> Int? {
+        guard installed != asset, let before = asset.coverMetadata, let after = installed.coverMetadata else { return nil }
+        switch target {
+        case .manual:
+            return after.arrows.count == before.arrows.count + 1 ? before.arrows.count : nil
+        case let .selected(index):
+            return after.arrows == before.arrows ? index : nil
+        }
     }
 
     func cancel() {
