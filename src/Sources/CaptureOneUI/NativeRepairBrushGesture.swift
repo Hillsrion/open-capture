@@ -1,0 +1,97 @@
+import AppCoreShared
+import CoreGraphics
+import Foundation
+import ImageCore
+
+/// One manual-source, non-airbrush gesture. Only final publication edits the
+/// owned Cover; pending brush samples never enter layer or history state.
+final class NativeRepairBrushGesture {
+    private let transaction: NativeCoverArrowTransaction
+    private let projection: NativeRepairViewportProjection
+    private let generation: UInt64
+    private let viewport: GradientMaskViewportState
+    private let seed: UInt32
+    private let rawType: UInt32
+    private let start: CGPoint
+    private let firstTick: Double
+    private var samples: [NativeCoverBrushStroke.Sample] = []
+    private var isActive = true
+    private enum Axis { case horizontal, vertical }
+    private var axis: Axis?
+
+    let source: NativeCoverArrow.Point
+    let destination: NativeCoverArrow.Point
+    var asset: NativeMaskAsset { transaction.source }
+
+    init?(transaction: NativeCoverArrowTransaction, projection: NativeRepairViewportProjection,
+          generation: UInt64, viewport: GradientMaskViewportState, seed: UInt32, rawType: UInt32,
+          source: NativeCoverArrow.Point, start: CGPoint, time: TimeInterval,
+          settings: BrushSettings, tabletPressure: Float?) {
+        guard let destination = projection.rawPoint(fromViewerPoint: start),
+              projection.matchesRasterGrid(transaction.source.raster),
+              projection.containsImagePoint(start), projection.containsRawPixel(destination),
+              projection.containsRawPixel(source), time.isFinite else { return nil }
+        self.transaction = transaction; self.projection = projection
+        self.generation = generation; self.viewport = viewport
+        self.seed = seed; self.rawType = rawType
+        self.source = source; self.destination = destination
+        self.start = start
+        firstTick = (time * 1000).rounded(.towardZero)
+        guard append(at: start, time: time, settings: settings, tabletPressure: tabletPressure,
+                     lockAxis: false) else { return nil }
+    }
+
+    func retainContext(generation: UInt64, viewport: GradientMaskViewportState, asset: NativeMaskAsset) -> Bool {
+        guard isActive, self.generation == generation, self.viewport == viewport, self.asset == asset else {
+            cancel()
+            return false
+        }
+        return true
+    }
+
+    @discardableResult
+    func append(at point: CGPoint, time: TimeInterval, settings: BrushSettings, tabletPressure: Float?,
+                lockAxis: Bool) -> Bool {
+        guard isActive, point.x.isFinite, point.y.isFinite, samples.count < 65_536 else {
+            cancel()
+            return false
+        }
+        var viewPoint = point
+        if lockAxis {
+            // 0x100f6b7dc..830: choose the first Shift direction from
+            // the mouse-down point, with horizontal winning a tie.
+            if axis == nil {
+                axis = abs(Float(point.x - start.x)) >= abs(Float(point.y - start.y)) ? .horizontal : .vertical
+            }
+            if axis == .horizontal { viewPoint.y = start.y } else { viewPoint.x = start.x }
+        }
+        let elapsed = (time * 1000).rounded(.towardZero) - firstTick
+        guard let timestamp = Int32(exactly: elapsed),
+              let raw = projection.rawPoint(fromViewerPoint: viewPoint),
+              let x = Int32(exactly: raw.x.rounded(.towardZero)),
+              let y = Int32(exactly: raw.y.rounded(.towardZero)) else {
+            cancel()
+            return false
+        }
+        // The original multiplies only the size field for a tablet-point
+        // event when pen pressure is enabled (0x100f6b100..124, 0x100f6b860..880).
+        let size = settings.size * (settings.penPressureEnabled ? (tabletPressure ?? 1) : 1)
+        samples.append(.init(x: x, y: y, time: timestamp, size: size, hardness: settings.hardness,
+                             opacity: settings.opacity, flow: settings.flow))
+        return true
+    }
+
+    /// Mouse-up stops sampling (0x100f6b780..7a8); it is not another dab.
+    func finish() throws -> Bool {
+        guard isActive else { return false }
+        isActive = false
+        defer { samples.removeAll() }
+        return try transaction.commitStroke(samples: samples, seed: seed, rawType: rawType,
+                                             sourcePoint: source, destinationPoint: destination)
+    }
+
+    func cancel() {
+        isActive = false
+        samples.removeAll()
+    }
+}

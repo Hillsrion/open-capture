@@ -76,6 +76,10 @@ struct NativeRepairViewportProjection {
             && CGFloat(point.x) < geometry.rawSize.width && CGFloat(point.y) < geometry.rawSize.height
     }
 
+    func matchesRasterGrid(_ raster: NativeMaskArchive.Raster) -> Bool {
+        geometry.rawSize == CGSize(width: raster.width, height: raster.height)
+    }
+
     /// VariantLABaseLayer click: rounds the local AppKit point in Float32
     /// before projecting it. AppKit Y increases up; this adapter's Y increases down.
     func rawManualSource(at point: CGPoint) -> NativeCoverArrow.Point? {

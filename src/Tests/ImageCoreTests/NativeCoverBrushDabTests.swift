@@ -53,29 +53,31 @@ final class NativeCoverBrushDabTests: XCTestCase {
     }
 
     func testSeededPathsMatchEveryOriginalPixelIncludingContinuedBatches() throws {
-        var seed: UInt32 = 5
-        for (i, capture) in try captures("path", count: 8).enumerated() {
-            let samples = try XCTUnwrap(capture.samples).map(\.sample)
-            XCTAssertEqual(samples.count, 4)
-            let split = try XCTUnwrap(capture.split)
-            XCTAssertEqual(split, [0, 2, 1, 0][i % 4])
-            let dabs = try NativeCoverBrushStroke.deposits(for: samples, maximumDeposits: 20)
-            XCTAssertEqual(dabs.count, [10, 10, 19, 7][i % 4])
-            try assertCapture(capture) {
-                try NativeCoverBrushStroke.applying(samples, to: $0, seed: seed)
+        for (fixture, mode) in [("path", 102), ("path-clone", 103)] {
+            var seed: UInt32 = 5
+            for (i, capture) in try captures(fixture, count: 8).enumerated() {
+                let samples = try XCTUnwrap(capture.samples).map(\.sample)
+                XCTAssertEqual(samples.count, 4)
+                let split = try XCTUnwrap(capture.split)
+                XCTAssertEqual(split, [0, 2, 1, 0][i % 4])
+                let dabs = try NativeCoverBrushStroke.deposits(for: samples, maximumDeposits: 20)
+                XCTAssertEqual(dabs.count, [10, 10, 19, 7][i % 4])
+                try assertCapture(capture, mode: mode) {
+                    try NativeCoverBrushStroke.applying(samples, to: $0, seed: seed)
+                }
+                seed += split == 0 ? 7 : 8
             }
-            seed += split == 0 ? 7 : 8
         }
     }
 
-    private func assertCapture(_ capture: Capture, apply: (Raster) throws -> Raster) throws {
+    private func assertCapture(_ capture: Capture, mode: Int = 102, apply: (Raster) throws -> Raster) throws {
         let width = 128, height = 96
         let p = capture.point, rect = capture.window, hex = capture.gray8
         let name = "\(capture.case) edge \(capture.edge)"
         guard p.count == 2, capture.brush.count == 4, rect.count == 4 else {
             return XCTFail("Bad \(name) reference")
         }
-        XCTAssertEqual(capture.mode, 102, name)
+        XCTAssertEqual(capture.mode, mode, name)
         let mask: [UInt8] = (0..<(width * height)).map { index in
             Self.initialCoverage(x: index % width, y: index / width, center: capture.partial == true ? p : nil)
         }

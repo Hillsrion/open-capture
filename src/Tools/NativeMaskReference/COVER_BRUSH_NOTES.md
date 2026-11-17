@@ -116,11 +116,16 @@ revision but leaves the current path's captured seed unchanged.
   differ from this pipeline.
 
 The Swift path accepts the concatenated samples for this timer-disabled
-mode. It matches all eight seeded captures and can publish final coverage
+mode. The same eight paths run as Clone mode103 via `cover-brush-path-clone`:
+two independent runs matched, and the Gray8 output is identical to mode102
+with the same initial mask and seed. Both dispatch entries use Draw blend
+0 (0x124fd98..c4). The Swift rasterizer matches both sets and can publish final coverage
 and an explicit Vec atomically on the transaction's frozen source mask,
 without allocating an arrow for an unchanged drawing. The original writer
 places Map before Cover (0x126e738..0x126e7b4).
 
-Still to port: the Viewer event, pressure and explicit source-pick binding,
-its preview and seed lifecycle, airbrush timing, other brush modes, native
-compressed tile allocation, and actual repair pixel synthesis.
+The Viewer now submits explicit manual-source Heal and Clone paths, with
+tablet pressure affecting size only. Its local stroke revision seeds the
+same dither but is not identical to the original process-wide cache-ID
+allocator. Still to port: preview rasterization, airbrush timing, other
+brush modes, native compressed tile allocation, and repair pixel synthesis.

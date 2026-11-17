@@ -149,14 +149,13 @@ forwards to the verified `IC_MaskCoverArrowsInsert` export at0xa588. That
 proves where Vec insertion fits; it does not prove the surrounding brush
 stroke, role/type choice, auto-source policy, or native analysis update.
 
-The independent archive edit can now append an explicit Vec to an already
+The independent archive edit can append an explicit Vec to an already
 typed, supported Cover and publish it with normal layer history. The
 original's `cover-arrows.c generate` produced the 3x2 filled one-/two-arrow
 Clone and Heal fixtures in `Tests/ImageCoreTests/Fixtures/NativeCoverInsert`.
 The offline comparison checks the entire archive, including unchanged
-coverage and options zero on the appended record. This is deliberately
-not bound to a Viewer brush event: adding a Vec without depositing its
-stroke would leave a phantom handle, not an original repair edit.
+coverage and options zero on the appended record. The Viewer commits it
+with coverage, never as a standalone handle for an empty stroke.
 The first isolated native dab, including its partial-coverage bytes and
 caller ABI, is recorded in [Cover Brush Coverage](COVER_BRUSH_NOTES.md).
 
@@ -227,12 +226,18 @@ native metadata; it does not produce Clone/Heal pixels and never routes an
 owned Cover root to the legacy normalized circle renderer.
 The separately traced [repair pixel route](NATIVE_REPAIR_RENDER_NOTES.md)
 locates the original single-arrow CPU path and its unproven bitmap prerequisites.
-The [mode-102 brush coverage port](COVER_BRUSH_NOTES.md) now takes raw
-samples and a BeginPath seed and can save the resulting drawing alongside
-an explicitly placed arrow in one transaction. It is not yet called by
-the Viewer. The next Viewer step is an explicit source-pick and frozen
-gesture session; neither legacy fallback nor an invented automatic source
-should be used for a preserved Cover root.
+The [brush coverage port](COVER_BRUSH_NOTES.md) now accepts the Viewer
+gesture on a matching native grid. After Option-click, a plain stroke
+consumes that source, keeps the destination at mouse-down, and publishes
+coverage and a new arrow together on release. `VariantBrushLayer
+brushModeForCursorTool:` (0x101284038) maps explicit Heal 45 to mode102
+and Clone 46 to mode103. New Vec types are 2 and 1 respectively
+(0x100f6ae70..80). Mouse-up stops sampling (0x100f6b780..7a8); Shift locks
+an axis from the initial view point (0x100f6b7dc..830), and tablet-point
+pressure multiplies size only when enabled (0x100f6b100..124,
+0x100f6b860..880). The temporary source/destination marker does not
+preview image synthesis. The unsupported automatic-source Heal mode101
+does not fall through to the legacy brush.
 
 ## Verification Checkpoint
 

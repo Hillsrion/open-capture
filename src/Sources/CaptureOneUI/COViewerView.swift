@@ -44,6 +44,8 @@ public struct COViewerView: View {
     @State private var nativeRepairNudge: NativeRepairSourceNudge?
     @State private var nativeRepairSourcePick: NativeRepairSourcePickGesture?
     @State private var nativeRepairManualSource: NativeRepairManualSource?
+    @State private var nativeRepairBrushGesture: NativeRepairBrushGesture?
+    @State private var nativeRepairBrushRevision: UInt32 = 0
     private enum PointerOwner { case nativeRepair, legacyRetouch, other }
     @State private var pointerOwner: PointerOwner?
     @GestureState private var viewerDragActive = false
@@ -817,8 +819,14 @@ public struct COViewerView: View {
     }
 
     private func handleNativeRepairGesture(_ gesture: DragGesture.Value, size: CGSize, ending: Bool) -> Bool {
-        let modifiers = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+        let event = NSApp.currentEvent
+        let modifiers = event?.modifierFlags ?? NSEvent.modifierFlags
         let pickingSource = NativeRepairSourcePickGesture.isSourceModifier(modifiers)
+        let tabletPressure: Float? = event.flatMap {
+            ($0.type == .leftMouseDown || $0.type == .leftMouseDragged) && $0.subtype == .tabletPoint
+                ? $0.pressure : nil
+        }
+        let time = gesture.time.timeIntervalSinceReferenceDate
         // Even a miss on an owned native root must not start the legacy brush.
         if pointerOwner == nil {
             cancelNativeRepairNudge()
@@ -828,7 +836,7 @@ public struct COViewerView: View {
                 return false
             }
             pointerOwner = .nativeRepair
-            guard !ending || pickingSource else { return true }
+            guard !ending || pickingSource || nativeRepairManualSource != nil else { return true }
             adjustmentController.flushPendingAdjustments()
             guard let context = nativeRepairContext(size: size), !context.variant.isReadOnly else { return true }
             if pickingSource {
@@ -845,7 +853,34 @@ public struct COViewerView: View {
                 isFocused = true
                 nativeRepairDrag = NativeRepairSourceDrag(session: session, projection: context.projection,
                     generation: context.frame.generation, viewport: context.viewport, start: gesture.startLocation)
+            } else if let manual = nativeRepairManualSource {
+                guard manual.matches(variant: context.variant, layer: context.layer) else {
+                    nativeRepairManualSource = nil
+                    return true
+                }
+                guard context.projection.containsImagePoint(gesture.startLocation) else { return true }
+                // The original consumes a manual pick on the Add attempt.
+                nativeRepairManualSource = nil
+                nativeRepairSelection = nil
+                // VariantBrushLayer uses Heal 102 / Clone 103 here; the Add
+                // caller chooses Vec 2 / 1 respectively (0x100f6ae70..80).
+                // Those happen to equal these two supported Cover types.
+                guard let settings = nativeRepairBrushSettings,
+                      let rawType = context.asset.coverMetadata?.type,
+                      let transaction = try? NativeCoverArrowTransaction(variant: context.variant, layer: context.layer),
+                      transaction.source == context.asset else { return true }
+                // Original BeginPath captures a transient drawing revision for
+                // dither. Its process-wide counter is not serialized in Cover.
+                nativeRepairBrushRevision &+= 1
+                nativeRepairBrushGesture = NativeRepairBrushGesture(transaction: transaction, projection: context.projection,
+                    generation: context.frame.generation, viewport: context.viewport, seed: nativeRepairBrushRevision,
+                    rawType: UInt32(rawType), source: manual.point, start: gesture.startLocation, time: time,
+                    settings: settings, tabletPressure: tabletPressure)
+                isFocused = true
+                if !ending && gesture.location == gesture.startLocation { return true }
             } else {
+                // TODO(native parity): extend an already selected repair arrow;
+                // Heal without a source uses mode 101 and source analysis.
                 nativeRepairSelection = nil
                 return true
             }
@@ -868,6 +903,27 @@ public struct COViewerView: View {
                 }
             } else {
                 nativeRepairSourcePick = pick
+            }
+            return true
+        }
+        if let brush = nativeRepairBrushGesture {
+            guard let context = nativeRepairContext(size: size), !context.variant.isReadOnly,
+                  brush.retainContext(generation: context.frame.generation, viewport: context.viewport, asset: context.asset),
+                  let settings = nativeRepairBrushSettings else {
+                cancelNativeRepairDrag()
+                return true
+            }
+            if ending {
+                nativeRepairBrushGesture = nil
+                if (try? brush.finish()) == true, let installed = context.layer.nativeMaskAsset,
+                   let oldCount = context.asset.coverMetadata?.arrows.count,
+                   installed.coverMetadata?.arrows.count == oldCount + 1 {
+                    selectNativeRepairArrow(oldCount, variant: context.variant, layer: context.layer, asset: installed)
+                }
+            } else if !brush.append(at: gesture.location, time: time, settings: settings,
+                                    tabletPressure: tabletPressure,
+                                    lockAxis: modifiers.contains(.shift) && !modifiers.contains(.option)) {
+                nativeRepairBrushGesture = nil
             }
             return true
         }
@@ -894,6 +950,11 @@ public struct COViewerView: View {
         return true
     }
 
+    private var nativeRepairBrushSettings: BrushSettings? {
+        guard let tool = BrushSettingsManager.cursorToolType(for: commands.selectedCursorToolID) else { return nil }
+        return BrushSettingsManager.shared.brushSettingsForCursorTool(tool)
+    }
+
     private func selectNativeRepairArrow(_ index: Int, variant: VariantBase, layer: LayerBase, asset: NativeMaskAsset) {
         nativeRepairSelection = NativeRepairArrowSelection(variant: variant, layer: layer, asset: asset, index: index)
     }
@@ -914,6 +975,10 @@ public struct COViewerView: View {
 
     private func cancelNativeRepairDrag() {
         if nativeRepairSourcePick != nil { nativeRepairSourcePick = nil }
+        if let brush = nativeRepairBrushGesture {
+            nativeRepairBrushGesture = nil
+            brush.cancel()
+        }
         nativeRepairDrag?.session.cancel()
         if nativeRepairDrag != nil { nativeRepairDrag = nil }
     }
@@ -987,7 +1052,7 @@ public struct COViewerView: View {
 
     private var hasTransientNativeRepairInteraction: Bool {
         nativeRepairDrag != nil || nativeRepairNudge != nil
-            || nativeRepairSourcePick != nil || nativeRepairManualSource != nil
+            || nativeRepairSourcePick != nil || nativeRepairManualSource != nil || nativeRepairBrushGesture != nil
     }
 
     private func invalidateNativePresentation() {
@@ -998,13 +1063,19 @@ public struct COViewerView: View {
 
     private func nativeRepairOverlay(context: NativeRepairContext) -> some View {
         let drag = nativeRepairDrag
-        let arrows: [NativeCoverArrow]
+        var arrows: [NativeCoverArrow]
         if let drag, drag.session.source == context.asset {
             arrows = drag.session.previewArrows
         } else if let nudge = nativeRepairNudge, nudge.session.source == context.asset {
             arrows = nudge.previewArrows
         } else {
             arrows = context.asset.coverMetadata?.arrows ?? []
+        }
+        if let brush = nativeRepairBrushGesture, brush.asset == context.asset {
+            // Temporary marker only; do not style the pending path as a saved
+            // edit or use it as the actual Clone/Heal image preview.
+            arrows.append(NativeCoverArrow(rawType: 0, sourceXBits: brush.source.xBits, sourceYBits: brush.source.yBits,
+                destinationXBits: brush.destination.xBits, destinationYBits: brush.destination.yBits))
         }
         let selection = nativeRepairSelection?.matches(variant: context.variant, layer: context.layer) == true
             ? nativeRepairSelection?.index : nil

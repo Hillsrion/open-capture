@@ -1,7 +1,6 @@
-/// A committed mode-102 paint path with parameter word 0 (no airbrush clock).
+/// A committed mode-102 or mode-103 paint path with parameter word 0 (no airbrush clock).
 /// Raw coordinates and timestamps are the signed integers passed by Viewer.
-/// TODO: Bind the verified raw Viewer gesture, resolve its arrow and capture
-/// the drawing revision at BeginPath. Preview has its own bounds and scale.
+/// TODO: Port the original preview bounds/scale and airbrush timing separately.
 package enum NativeCoverBrushStroke {
     package struct Sample: Sendable {
         let dab: NativeCoverBrushDab

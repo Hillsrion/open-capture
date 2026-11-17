@@ -105,9 +105,7 @@ public final class NativeCoverArrowTransaction {
         return try commit(result, actionName: "Add Repair Stroke")
     }
 
-    /// Commits a mode-102 path against the frozen native grid.
-    /// TODO(native parity): connect the Viewer path and explicit source picker,
-    /// and supply a drawing revision captured when the gesture starts.
+    /// Commits a mode-102 or mode-103 path against the frozen native grid.
     @discardableResult
     package func commitStroke(samples: [NativeCoverBrushStroke.Sample], seed: UInt32, rawType: UInt32,
                               sourcePoint: NativeCoverArrow.Point,

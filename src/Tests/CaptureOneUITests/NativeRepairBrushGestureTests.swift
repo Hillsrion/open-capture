@@ -1,0 +1,95 @@
+import AppCoreShared
+import ImageCore
+import XCTest
+@testable import CaptureOneUI
+
+final class NativeRepairBrushGestureTests: XCTestCase {
+    func testManualGestureCommitsOnReleaseWithNativeRoundingShiftAndSizePressure() throws {
+        let (variant, layer, original, projection, viewport) = try fixture()
+        let history = COUndoRedoManager.shared
+        defer { history.clearHistory(for: variant) }
+        var settings = BrushSettings()
+        settings.size = 3; settings.opacity = 85; settings.flow = 60; settings.penPressureEnabled = true
+        let transaction = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+        let start = CGPoint(x: 0.2, y: 1.4), source = NativeCoverArrow.Point(x: 2, y: 1)
+        let gesture = try XCTUnwrap(NativeRepairBrushGesture(transaction: transaction, projection: projection,
+            generation: 7, viewport: viewport, seed: 21, rawType: 2, source: source, start: start, time: 100,
+            settings: settings, tabletPressure: 0.25))
+        XCTAssertTrue(gesture.append(at: CGPoint(x: 2.7, y: 0.1), time: 100.012, settings: settings,
+                                     tabletPressure: 0.5, lockAxis: true))
+        XCTAssertEqual(layer.nativeMaskAsset, original)
+        XCTAssertFalse(history.canUndo)
+
+        // The first pressure only changes size, clamped by the engine to 1.
+        // Shift fixes the second sample's Y to the start, not to the raw edge.
+        let samples: [NativeCoverBrushStroke.Sample] = [
+            .init(x: 0, y: 0, time: 0, size: 0.75, hardness: 50, opacity: 85, flow: 60),
+            .init(x: 2, y: 0, time: 12, size: 1.5, hardness: 50, opacity: 85, flow: 60)
+        ]
+        let expected = try NativeCoverBrushStroke.applying(samples, to: original.raster, seed: 21)
+        XCTAssertNotEqual(expected, original.raster)
+        XCTAssertTrue(try gesture.finish())
+        let installed = try XCTUnwrap(layer.nativeMaskAsset)
+        XCTAssertEqual(installed.raster, expected)
+        let arrows = try XCTUnwrap(installed.coverMetadata?.arrows)
+        XCTAssertEqual(arrows.count, 1)
+        XCTAssertEqual(arrows[0].rawType, 2)
+        XCTAssertEqual(arrows[0].sourceXBits, source.xBits)
+        XCTAssertEqual(arrows[0].sourceYBits, source.yBits)
+        XCTAssertEqual(arrows[0].destinationXBits, gesture.destination.xBits)
+        XCTAssertEqual(arrows[0].destinationYBits, gesture.destination.yBits)
+        XCTAssertFalse(try gesture.finish())
+        history.undo(for: variant)
+        XCTAssertEqual(variant.activeLayer?.nativeMaskAsset, original)
+        XCTAssertFalse(history.canUndo)
+        history.redo(for: variant)
+        XCTAssertEqual(variant.activeLayer?.nativeMaskAsset, installed)
+    }
+
+    func testNoOpAndInvalidatedGestureLeaveNoArrowOrHistory() throws {
+        let (variant, layer, original, projection, viewport) = try fixture()
+        let history = COUndoRedoManager.shared
+        defer { history.clearHistory(for: variant) }
+        func makeGesture(opacity: Float) throws -> NativeRepairBrushGesture {
+            var settings = BrushSettings()
+            settings.opacity = opacity
+            let transaction = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+            return try XCTUnwrap(NativeRepairBrushGesture(transaction: transaction, projection: projection,
+                generation: 7, viewport: viewport, seed: 21, rawType: 2, source: .init(x: 2, y: 1),
+                start: CGPoint(x: 1, y: 1), time: 0, settings: settings, tabletPressure: nil))
+        }
+        XCTAssertTrue(try makeGesture(opacity: 0).finish())
+        let stale = try makeGesture(opacity: 100)
+        XCTAssertFalse(stale.retainContext(generation: 8, viewport: viewport, asset: original))
+        XCTAssertFalse(try stale.finish())
+        XCTAssertEqual(layer.nativeMaskAsset, original)
+        XCTAssertFalse(history.canUndo)
+    }
+
+    private func fixture() throws -> (VariantBase, LayerBase, NativeMaskAsset, NativeRepairViewportProjection,
+                                      GradientMaskViewportState) {
+        let bytes = try XCTUnwrap(Data(base64Encoded:
+            "BFhDb27AQga+uv7KAAIEVFlQRcAAD0NhcHR1cmVPbmUgTWFza/4YA1ZFUgAAAgMA/gr//whNYXNrSW5mbyAiAANIZHIAIv8Y" +
+            "AQAAAAMAAAACAAAADAAAAAAAAAAAAAAA/iH//wlNYXNrSW5kZXgAIv///wQAAAAACFVzZXJJbmZvACIABEluZm8AIiQxMTEx" +
+            "MTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTH+Lf//BE5hbWUAIgD+Cf5BR////whNYXNrVHlwZQAiBAAAAAD+Ef//" +
+            "CUNvbXBQYXJhbQAi////EAEAAAAAAIA/AAAAAAAAAAD+IQNNYXAAAAIA//4K////BUNvdmVyACIA////A0hkcgAi/wwCAAAA" +
+            "AgAAAAAAAAD+Ff4j/kNJ/kN8//8DQmxrACIA/wNIZHIAIv8QAAAAAAAAAAAAAAAAAAAAAP4Z//8DSWR4ACIA/ggDZGF0AAAA" +
+            "/gj+N/5FbQ=="))
+        let id = try XCTUnwrap(UUID(uuidString: "11111111-1111-4111-8111-111111111111"))
+        let archive = try NativeMaskArchive(data: bytes).clearingCoverDrawing(for: id)
+        let asset = try NativeMaskAsset(archive: archive, id: id)
+        let variant = VariantBase(variantUUID: UUID().uuidString, image: nil, context: nil)
+        let layer = LayerBase(uuid: UUID().uuidString, name: "Heal", type: .heal, context: nil)
+        layer.setNativeMaskAsset(asset)
+        variant.layers.append(layer)
+        variant.activeLayerIndex = 1
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        let geometry = try XCTUnwrap(NativeRawCanvasGeometry(rawWidth: 3, rawHeight: 2))
+        let viewport = GradientMaskViewportState(settings: IC_ProcessSettings(), sourceSize: geometry.rawSize,
+            viewerSize: geometry.canvasSize, zoom: 1, viewport: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let projection = try XCTUnwrap(NativeRepairViewportProjection(geometry: geometry,
+            cropPixelRect: CGRect(origin: .zero, size: geometry.canvasSize), viewerSize: viewport.viewerSize,
+            zoomLevel: viewport.zoom, viewportRect: viewport.viewport))
+        return (variant, layer, asset, projection, viewport)
+    }
+}
