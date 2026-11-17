@@ -122,5 +122,32 @@ that mismatch on this TIFF is still unknown. The TIFF control does not
 establish Clone parity, nor does the result establish a general original
 Viewer bug.
 
-Next obtain a valid masked source chain and actual pixels. Only then
-compare soft edges, multiple arrows, Heal, zone maps and GPU/tile execution.
+## Rendered RAW Reference
+
+`geometry ... clone-bitmap-dng` uses the same supported type-1 Cover,
+type-1 arrow and 8x8 drawing, now with an internally generated 320x256
+16-bit RGGB DNG. It contains one uncompressed CFA strip and no preview;
+no camera file is required. The RGB TIFF remains a useful negative control,
+but the original synchronous DNG path returns actual repaired ARGB8 pixels.
+The DNG carries an asymmetric left/right color step to distinguish the
+source from an unchanged or reflected destination.
+
+The probe renders no mask, then the same placed mask at opacity 0, 0.5 and
+1. It verifies all alpha bytes and all pixels outside the destination,
+and freezes all 64 source and destination pixels at each measured opacity
+in `clone-bitmap-dng-golden.ndjson`. Two isolated processes matched both
+guard placements byte-for-byte.
+
+- All 64 destination pixels change between opacity 0 and 1. At opacity 1
+  the shifted source matches within 2 output levels per channel; outside the
+  drawing 26 pixels differ by at most 1 level. The opacity-zero layer path
+  is itself not identical to the unmasked render (171 different pixels).
+- The center RGB triplets at opacity 0, 0.5 and 1 are respectively
+  [160,121,145], [139,138,119] and [116,153,88]. The fixture is in encoded
+  output space, not the working buffer: do not linearly combine those
+  ARGB values or drop the per-layer opacity.
+- This proves the output path for this synthetic single Clone. It does not
+  prove the transfer function or tile conversion into working RGB32F,
+  vertical displacement, soft masks, Heal gain, multiple arrows or GPU
+  parity. The Viewer now stores native brush coverage, but the matching
+  pixel synthesis is still not bound to either Viewer or export.

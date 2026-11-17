@@ -438,7 +438,8 @@ static void runCropLimits(API api, const unsigned char *seed, int edge) {
     release(&s); release(&point); release(&input); release(&output);
 }
 
-enum { bitmapWidth = 128, bitmapHeight = 96, argb8 = 5, gray8 = 12, fullResolution = 1 };
+enum { dngWidth = 320, dngHeight = 256, argb8 = 5, gray8 = 12, fullResolution = 1 };
+static int bitmapWidth = 128, bitmapHeight = 96;
 static const Point cloneSource = {32, 48}, cloneDestination = {96, 48};
 
 static void fixtureRGB(int x, int y, unsigned char rgb[3]) {
@@ -472,6 +473,74 @@ static void writeFixtureTIFF(const char *path) {
         require(fwrite(row, sizeof(row), 1, file) == 1, "synthetic TIFF pixels");
     }
     require(fclose(file) == 0, "close synthetic TIFF");
+}
+
+static void writeFixtureDNG(const char *path) {
+    // One uncompressed 16-bit RGGB strip; no embedded JPEG or RGB preview.
+    const unsigned char header[] = {'I', 'I', 42, 0, 8, 0, 0, 0};
+    const char make[] = "Synthetic Test Camera", model[] = "RGGB 320x256";
+    const char unique[] = "Synthetic Test Camera RGGB 320x256";
+    const int32_t matrix[] = {3240454, 1000000, -1537139, 1000000, -498531, 1000000,
+                            -969266, 1000000, 1876011, 1000000, 41556, 1000000,
+                            55643, 1000000, -204026, 1000000, 1057225, 1000000};
+    const uint32_t black[] = {64, 1}, unit[] = {1, 1, 1, 1, 1, 1}, zero[] = {0, 1};
+    const uint32_t crop[] = {dngWidth, dngHeight}, area[] = {0, 0, dngHeight, dngWidth};
+    const uint32_t nextIFD = 0;
+    enum {
+        count = 36, makeOffset = 8 + 2 + count * 12 + 4,
+        modelOffset = makeOffset + ((sizeof(make) + 1) & ~1),
+        uniqueOffset = modelOffset + ((sizeof(model) + 1) & ~1),
+        blackOffset = uniqueOffset + ((sizeof(unique) + 1) & ~1),
+        scaleOffset = blackOffset + sizeof(black), cropOffset = scaleOffset + 4 * sizeof(uint32_t),
+        matrixOffset = cropOffset + sizeof(crop), neutralOffset = matrixOffset + sizeof(matrix),
+        exposureOffset = neutralOffset + sizeof(unit), noiseOffset = exposureOffset + sizeof(zero),
+        sharpnessOffset = noiseOffset + 2 * sizeof(uint32_t), linearOffset = sharpnessOffset + 2 * sizeof(uint32_t),
+        areaOffset = linearOffset + 2 * sizeof(uint32_t), stripOffset = areaOffset + sizeof(area)
+    };
+    const uint16_t tagCount = count;
+    const struct { uint16_t tag, type; uint32_t count, value; } tags[] = {
+        {254, 4, 1, 0}, {256, 4, 1, dngWidth}, {257, 4, 1, dngHeight}, {258, 3, 1, 16},
+        {259, 3, 1, 1}, {262, 3, 1, 32803}, {271, 2, sizeof(make), makeOffset},
+        {272, 2, sizeof(model), modelOffset}, {273, 4, 1, stripOffset}, {274, 3, 1, 1},
+        {277, 3, 1, 1}, {278, 4, 1, dngHeight}, {279, 4, 1, dngWidth * dngHeight * 2},
+        {284, 3, 1, 1}, {339, 3, 1, 1}, {33421, 3, 2, 0x00020002}, {33422, 1, 4, 0x02010100},
+        {50706, 1, 4, 0x401}, {50707, 1, 4, 0x101}, {50708, 2, sizeof(unique), uniqueOffset},
+        {50710, 1, 3, 0x020100}, {50711, 3, 1, 1}, {50713, 3, 2, 0x00010001},
+        {50714, 5, 1, blackOffset}, {50717, 4, 1, 65535}, {50718, 5, 2, scaleOffset},
+        {50719, 3, 2, 0}, {50720, 4, 2, cropOffset}, {50721, 10, 9, matrixOffset},
+        {50728, 5, 3, neutralOffset}, {50730, 10, 1, exposureOffset}, {50731, 5, 1, noiseOffset},
+        {50732, 5, 1, sharpnessOffset}, {50734, 5, 1, linearOffset}, {50778, 3, 1, 21},
+        {50829, 4, 4, areaOffset}
+    };
+    _Static_assert(sizeof(tags) == count * 12 && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "DNG encoding");
+    unsigned char metadata[stripOffset] = {0};
+    memcpy(metadata, header, sizeof(header));
+    memcpy(metadata + 8, &tagCount, sizeof(tagCount));
+    memcpy(metadata + 10, tags, sizeof(tags));
+    memcpy(metadata + 10 + sizeof(tags), &nextIFD, sizeof(nextIFD));
+    memcpy(metadata + makeOffset, make, sizeof(make));
+    memcpy(metadata + modelOffset, model, sizeof(model));
+    memcpy(metadata + uniqueOffset, unique, sizeof(unique));
+    memcpy(metadata + blackOffset, black, sizeof(black));
+    memcpy(metadata + scaleOffset, unit, 4 * sizeof(uint32_t));
+    memcpy(metadata + cropOffset, crop, sizeof(crop));
+    memcpy(metadata + matrixOffset, matrix, sizeof(matrix));
+    memcpy(metadata + neutralOffset, unit, sizeof(unit));
+    memcpy(metadata + exposureOffset, zero, sizeof(zero));
+    memcpy(metadata + noiseOffset, unit, sizeof(unit));
+    memcpy(metadata + areaOffset, area, sizeof(area));
+    FILE *file = fopen(path, "wbx");
+    require(file && fwrite(metadata, sizeof(metadata), 1, file) == 1, "synthetic DNG metadata");
+    for (int y = 0; y < dngHeight; ++y) {
+        uint16_t row[dngWidth];
+        for (int x = 0; x < dngWidth; ++x) {
+            const uint16_t pigments[2][3] = {{13000, 23000, 10000}, {27000, 16000, 21000}};
+            const int channel = (x & 1) + (y & 1);
+            row[x] = (uint16_t)(pigments[x >= 64][channel] + (y / 16) * 100);
+        }
+        require(fwrite(row, sizeof(row), 1, file) == 1, "synthetic DNG pixels");
+    }
+    require(fclose(file) == 0, "close synthetic DNG");
 }
 
 static int insideClone(int x, int y) {
@@ -757,6 +826,63 @@ static void runBitmapControl(BitmapAPI api, const char *path, const unsigned cha
            edge, changed, exact, outside, center[0], center[1], center[2], center[3]);
 }
 
+static void runCloneDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge) {
+    const size_t frameBytes = dngWidth * dngHeight * 4;
+    unsigned char *frames = malloc(4 * frameBytes);
+    require(frames != NULL, "synthetic DNG destination frames");
+    unsigned char *control = frames, *zero = frames + frameBytes;
+    unsigned char *half = zero + frameBytes, *clone = half + frameBytes;
+    const int32_t baseline = renderFixture(api, path, seed, edge, 0, 0, control);
+    const uint32_t handle = createCloneMask(api);
+    const int32_t s0 = renderFixture(api, path, seed, edge, handle, 0, zero);
+    const int32_t s50 = renderFixture(api, path, seed, edge, handle, 0.5f, half);
+    const int32_t s100 = renderFixture(api, path, seed, edge, handle, 1, clone);
+    require(api.freeMask(handle) == 0, "placed DNG mask release");
+    require(baseline == 0 && s0 == 0 && s50 == 0 && s100 == 0, "DNG opacity controls failed");
+    int zeroChanged = 0, outside = 0, outsideMax = 0, fullMax = 0, inside = 0, halfOrder = 0;
+    for (int y = 0; y < dngHeight; ++y) for (int x = 0; x < dngWidth; ++x) {
+        const int o = (y * dngWidth + x) * 4;
+        require(control[o] == 255 && zero[o] == 255 && half[o] == 255 && clone[o] == 255, "DNG alpha");
+        zeroChanged += memcmp(control + o, zero + o, 4) != 0;
+        const int in = insideClone(x, y);
+        inside += in && memcmp(zero + o, clone + o, 4) != 0;
+        outside += !in && memcmp(zero + o, clone + o, 4) != 0;
+        for (int c = 1; c < 4; ++c) {
+            const int dst = o + c;
+            if (in) {
+                const int error = abs(zero[dst - 64 * 4] - clone[dst]);
+                if (error > fullMax) fullMax = error;
+                const int lo = zero[dst] < clone[dst] ? zero[dst] : clone[dst];
+                const int hi = zero[dst] > clone[dst] ? zero[dst] : clone[dst];
+                halfOrder += half[dst] < lo - 1 || half[dst] > hi + 1;
+            } else {
+                const int error = abs(zero[dst] - clone[dst]);
+                if (error > outsideMax) outsideMax = error;
+            }
+        }
+    }
+    require(inside == 64 && outsideMax <= 1 && fullMax <= 2 && halfOrder == 0,
+            "DNG Clone changed the wrong pixels or source");
+    printf("{\"case\":\"single-clone-dng\",\"edge\":%d,\"size\":[%d,%d],"
+           "\"window\":[92,44,8,8],\"arrow\":[32,48,96,48],"
+           "\"unmaskedVsOpacityZero\":%d,\"destinationChanged\":%d,\"outsideChanged\":%d,"
+           "\"outsideMaxError\":%d,\"shiftedMaxError\":%d",
+           edge, dngWidth, dngHeight, zeroChanged, inside, outside, outsideMax, fullMax);
+    const char *fields[] = {"sourceARGB", "destination0ARGB", "destination50ARGB", "destination100ARGB"};
+    const unsigned char *patches[] = {zero, zero, half, clone};
+    for (size_t p = 0; p < sizeof(fields) / sizeof(fields[0]); ++p) {
+        printf(",\"%s\":\"", fields[p]);
+        for (int y = 44; y < 52; ++y) for (int x = 92; x < 100; ++x) {
+            const int column = p == 0 ? x - 64 : x;
+            const unsigned char *pixel = patches[p] + (y * dngWidth + column) * 4;
+            for (int c = 0; c < 4; ++c) printf("%02x", (unsigned)pixel[c]);
+        }
+        printf("\"");
+    }
+    printf("}\n");
+    free(frames);
+}
+
 static void loadBitmapConfig(BitmapAPI api, const char *imagecore) {
     const char coreSuffix[] = "/ImageCore.framework/Versions/A/ImageCore";
     const char resources[] = "/ImageProcessing.framework/Versions/A/Resources/";
@@ -787,27 +913,32 @@ static void isolate(void) {
 int main(int argc, char **argv) {
     const int limitCrop = argc == 3 && !strcmp(argv[2], "crop-limit");
     const int withClone = argc == 3 && !strcmp(argv[2], "clone-bitmap");
+    const int withCloneDNG = argc == 3 && !strcmp(argv[2], "clone-bitmap-dng");
     const int brushSweep = argc == 3 && !strcmp(argv[2], "cover-brush-sweep");
     const int brushBlend = argc == 3 && !strcmp(argv[2], "cover-brush-blend");
     const int cloneBrushPath = argc == 3 && !strcmp(argv[2], "cover-brush-path-clone");
     const int brushPath = cloneBrushPath || (argc == 3 && !strcmp(argv[2], "cover-brush-path"));
     const int brushControl = brushSweep || brushBlend || brushPath || (argc == 3 && !strcmp(argv[2], "cover-brush"));
-    const int bitmapControl = withClone || (argc == 3 && !strcmp(argv[2], "bitmap-control"));
+    const int bitmapControl = withClone || withCloneDNG || (argc == 3 && !strcmp(argv[2], "bitmap-control"));
     if ((argc != 2 && !limitCrop && !bitmapControl && !brushControl) || argv[1][0] != '/') {
         fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore "
-                        "[crop-limit|bitmap-control|clone-bitmap|cover-brush|cover-brush-sweep|"
+                        "[crop-limit|bitmap-control|clone-bitmap|clone-bitmap-dng|cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone]\n");
         return 2;
     }
     isolate();
     API api = load(argv[1], limitCrop, bitmapControl, brushControl);
     require(!api.init(), "IC_StaticInit failed; do not bypass or fabricate state");
-    char tiff[4096] = {0};
+    char fixture[4096] = {0};
     if (bitmapControl) {
         loadBitmapConfig(api.bitmap, argv[1]);
-        int length = snprintf(tiff, sizeof(tiff), "%s/clone-fixture.tif", getenv("HOME"));
-        require(length > 0 && (size_t)length < sizeof(tiff), "synthetic TIFF path");
-        writeFixtureTIFF(tiff);
+        int length = snprintf(fixture, sizeof(fixture), "%s/clone-fixture.%s", getenv("HOME"),
+                              withCloneDNG ? "dng" : "tif");
+        require(length > 0 && (size_t)length < sizeof(fixture), "synthetic bitmap path");
+        if (withCloneDNG) {
+            bitmapWidth = dngWidth; bitmapHeight = dngHeight;
+            writeFixtureDNG(fixture);
+        } else writeFixtureTIFF(fixture);
     }
     unsigned char *seed = malloc(SETTINGS_SIZE), *second = malloc(SETTINGS_SIZE);
     require(seed && second, "default snapshots");
@@ -826,7 +957,8 @@ int main(int argc, char **argv) {
             for (size_t i = 0; i < sizeof(pathCases) / sizeof(pathCases[0]); ++i)
                 runCoverBrush(api.bitmap, edge, &pathCases[i].capture, 1, 0, &pathCases[i], cloneBrushPath ? 103 : 102);
         } else if (brushControl) runCoverBrush(api.bitmap, edge, &baseBrush, 0, 0, NULL, 102);
-        else if (bitmapControl) runBitmapControl(api.bitmap, tiff, seed, edge, withClone);
+        else if (withCloneDNG) runCloneDNG(api.bitmap, fixture, seed, edge);
+        else if (bitmapControl) runBitmapControl(api.bitmap, fixture, seed, edge, withClone);
         else if (limitCrop) runCropLimits(api, seed, edge);
         else {
             mutation(api, seed, edge);
@@ -834,7 +966,7 @@ int main(int argc, char **argv) {
                 runCase(api, seed, &cases[i], edge);
         }
     }
-    if (bitmapControl) require(unlink(tiff) == 0, "remove synthetic TIFF");
+    if (bitmapControl) require(unlink(fixture) == 0, "remove synthetic bitmap");
     free(second); free(seed);
     require(!fflush(stdout) && !ferror(stdout), "coordinate output");
     return 0;
