@@ -133,6 +133,13 @@ zero in Float32 before the raw projection (0x1013b36c8..0x1013b36ec). This
 does not establish insertion/analysis behavior or authorize a metadata write
 on Option-click in the reconstruction.
 
+The Viewer now holds an Option-click as a transient raw point on the
+verified image and exact owned Cover, including an empty Cover. It does
+not modify the layer, files or history. The AppKit Y rounding precedes the
+top-left adapter and the pick clears arrow selection. An Option drag,
+invalidated frame, replacement layer/file, or click outside the displayed
+image cannot create a source. The temporary ring is not a verified skin.
+
 The Add call is not itself a render. AppCoreShared
 `POLocalAdjLayer addRepairArrow:sourcePoint:destinationPoint:arrowType:error:`
 at0x1f8484 forwards to the copy-returning mask wrapper, takes the new runtime

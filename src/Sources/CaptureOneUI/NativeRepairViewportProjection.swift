@@ -7,6 +7,7 @@ struct NativeRepairViewportProjection {
     let displayRect: CGRect
 
     private let geometry: NativeRawCanvasGeometry
+    private let viewerSize: CGSize
     private let canvasCropOrigin: CGPoint
     private let viewPointsPerCanvasPixel: CGFloat
     private let canvasPixelsPerViewPoint: CGFloat
@@ -41,6 +42,7 @@ struct NativeRepairViewportProjection {
               Self.isFinite(cropOrigin) else { return nil }
 
         self.geometry = geometry
+        self.viewerSize = viewerSize
         displayRect = rect
         canvasCropOrigin = cropOrigin
         viewPointsPerCanvasPixel = scale
@@ -63,6 +65,26 @@ struct NativeRepairViewportProjection {
     func rawPoint(fromViewerPoint point: CGPoint, clampToCanvas: Bool = false) -> NativeCoverArrow.Point? {
         guard let raw = rawCGPoint(fromViewerPoint: point, clampToCanvas: clampToCanvas) else { return nil }
         return NativeCoverArrow.Point(x: Float(raw.x), y: Float(raw.y))
+    }
+
+    func containsImagePoint(_ point: CGPoint) -> Bool {
+        displayRect.contains(point) && CGRect(origin: .zero, size: viewerSize).contains(point)
+    }
+
+    func containsRawPixel(_ point: NativeCoverArrow.Point) -> Bool {
+        point.x >= 0 && point.y >= 0
+            && CGFloat(point.x) < geometry.rawSize.width && CGFloat(point.y) < geometry.rawSize.height
+    }
+
+    /// VariantLABaseLayer click: rounds the local AppKit point in Float32
+    /// before projecting it. AppKit Y increases up; this adapter's Y increases down.
+    func rawManualSource(at point: CGPoint) -> NativeCoverArrow.Point? {
+        guard containsImagePoint(point) else { return nil }
+        let rounded = CGPoint(x: CGFloat(Float(point.x).rounded(.toNearestOrAwayFromZero)),
+                              y: viewerSize.height
+                                  - CGFloat(Float(viewerSize.height - point.y).rounded(.toNearestOrAwayFromZero)))
+        guard let raw = rawPoint(fromViewerPoint: rounded), containsRawPixel(raw) else { return nil }
+        return raw
     }
 
     /// Projects either visual endpoint without clipping to the displayed crop.

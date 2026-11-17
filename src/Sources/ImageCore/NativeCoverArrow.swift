@@ -7,6 +7,8 @@ public struct NativeCoverArrow: Equatable {
     public struct Point: Equatable {
         public let xBits: UInt32
         public let yBits: UInt32
+        package var x: Float { Float(bitPattern: xBits) }
+        package var y: Float { Float(bitPattern: yBits) }
         public init(xBits: UInt32, yBits: UInt32) { self.xBits = xBits; self.yBits = yBits }
         public init(x: Float, y: Float) { xBits = x.bitPattern; yBits = y.bitPattern }
     }

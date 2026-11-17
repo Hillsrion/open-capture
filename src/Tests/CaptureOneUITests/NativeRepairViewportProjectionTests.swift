@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import ImageCore
 import XCTest
@@ -99,6 +100,26 @@ final class NativeRepairViewportProjectionTests: XCTestCase {
         XCTAssertNil(projection.firstSourceHit(at: CGPoint(x: 60, y: 50), arrows: [first]))
         XCTAssertNil(projection.firstSourceHit(at: CGPoint(x: 80, y: 50), arrows: [first]))
         XCTAssertNil(projection.firstSourceHit(at: pointer, arrows: []))
+    }
+
+    func testManualSourceRoundsInAppKitViewSpaceBeforeRawProjection() throws {
+        let projection = try identityProjection(zoom: 2)
+        // View (50.5, 49.5) in AppKit is (50.5, 50.5). Float32
+        // ties round to (51,51) before both axes are inverse-zoomed.
+        XCTAssertEqual(projection.rawManualSource(at: CGPoint(x: 50.5, y: 49.5)),
+                       NativeCoverArrow.Point(x: 50.5, y: 50.5))
+        XCTAssertNil(projection.rawManualSource(at: CGPoint(x: -1, y: 50)))
+        XCTAssertNil(projection.rawManualSource(at: CGPoint(x: CGFloat.nan, y: 50)))
+        let fitted = try identityProjection(zoom: 0.5)
+        XCTAssertNil(fitted.rawManualSource(at: CGPoint(x: 10, y: 50)))
+    }
+
+    func testSourcePickRequiresExactOptionModifier() {
+        XCTAssertTrue(NativeRepairSourcePickGesture.isSourceModifier(.option))
+        XCTAssertTrue(NativeRepairSourcePickGesture.isSourceModifier(.init(rawValue: 0x80002)))
+        for flags: NSEvent.ModifierFlags in [[], [.option, .shift], [.option, .command], [.option, .control]] {
+            XCTAssertFalse(NativeRepairSourcePickGesture.isSourceModifier(flags))
+        }
     }
 
     func testInvalidLayoutAndNonfinitePointsReturnNil() throws {
