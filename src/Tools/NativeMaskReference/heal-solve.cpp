@@ -1,4 +1,4 @@
-// Fixed synthetic float arrays for the original Heal diffusion solver.
+// Fixed synthetic arrays for the original Heal diffusion and zone math.
 #include <dlfcn.h>
 #include <mach-o/loader.h>
 #include <sys/resource.h>
@@ -54,6 +54,64 @@ static void emitBits(const float *values, int count) {
     std::printf("]");
 }
 
+struct ZoneBlock {
+    uint16_t reserved, first, second, third;
+    uint8_t firstWeights[4], secondWeights[4];
+};
+struct ZoneWeights { float first, second, third; };
+struct Tile {
+    void *pixels;
+    int64_t stride;
+    int32_t width, height, format, reserved;
+};
+static_assert(sizeof(ZoneBlock) == 16 && sizeof(ZoneWeights) == 12 && sizeof(Tile) == 32);
+static_assert(offsetof(ZoneBlock, firstWeights) == 8 && offsetof(Tile, format) == 24);
+using Weights = ZoneWeights (*)(ZoneBlock, int32_t, int32_t, float, float, float,
+                                const ZoneBlock *, int32_t, int32_t, int32_t);
+using Resize = void (*)(const Tile *, Tile *);
+
+static void captureZones(uintptr_t base) {
+    uint32_t instruction;
+    constexpr uintptr_t weightsOffset = 0x1395414, resizeOffset = 0x61dfa0;
+    std::memcpy(&instruction, reinterpret_cast<const void *>(base + weightsOffset), sizeof(instruction));
+    require(instruction == 0xd10403ff, "unexpected original zone weight entry");
+    const auto weights = reinterpret_cast<Weights>(base + weightsOffset);
+    std::memcpy(&instruction, reinterpret_cast<const void *>(base + resizeOffset), sizeof(instruction));
+    require(instruction == 0xd10383ff, "unexpected original Gray8 resize entry");
+    const auto resize = reinterpret_cast<Resize>(base + resizeOffset);
+    const ZoneBlock full = {0,10000,0,0,{255,255,255,255},{0,0,0,0}};
+    const ZoneBlock empty = {0,0,0,0,{255,255,255,255},{0,0,0,0}};
+    ZoneBlock map[25];
+    for (int i = 0; i < 25; ++i) {
+        const int x = i % 5, y = i / 5;
+        map[i] = (x >= 1 && x <= 2 && y >= 1 && y <= 2) ? full : empty;
+    }
+    const int points[][2] = {{4,4},{5,4},{5,5},{11,11},{12,11},{6,10}};
+    std::printf("{\"case\":\"render-weights\",\"points\":[");
+    for (size_t i = 0; i < sizeof(points) / sizeof(points[0]); ++i) {
+        const int x = points[i][0], y = points[i][1], bx = x / 4, by = y / 4;
+        const ZoneBlock &block = map[by * 5 + bx];
+        const auto result = weights(block, bx, by, float(x), float(y), 1.0f, map, 5, 5, 5);
+        const float repair = block.first == 10000 ? result.first : 0;
+        std::printf("%s[%d,%d,%.9g]", i ? "," : "", x, y, repair);
+    }
+    std::printf("]}\n");
+
+    // Mask of a cropped 3x2-block zone, one hole in the first row.
+    // GetZoneMask's CImageBuffer has a two-pixel zero halo before the
+    // bilinear call. Stride is 6 active bytes plus four halo bytes.
+    uint8_t half[80] = {}, output[96] = {};
+    uint8_t *interior = half + 2 * 10 + 2;
+    for (int y = 0; y < 4; ++y) for (int x = 0; x < 6; ++x)
+        interior[y * 10 + x] = (y < 2 && x >= 2 && x < 4) ? 0 : 255;
+    const Tile src = {interior, 10, 6, 4, 12, 0};
+    Tile dst = {output, 12, 12, 8, 12, 0};
+    resize(&src, &dst);
+    std::printf("{\"case\":\"analysis-resize\",\"width\":12,\"height\":8,\"gray8\":\"");
+    for (uint8_t value : output) std::printf("%02x", unsigned(value));
+    std::printf("\"}\n");
+}
+
 template<size_t N>
 static void capture(Solve solve, int32_t width, int32_t height, const float (&obs)[N], const float (&conf)[N]) {
     const int count = width * height;
@@ -72,7 +130,8 @@ static void capture(Solve solve, int32_t width, int32_t height, const float (&ob
 }
 
 int main(int argc, char **argv) {
-    require(argc == 2 && argv[1][0] == '/', "Usage: heal-solve /absolute/path/to/original/ImageCore");
+    const bool zone = argc == 3 && std::strcmp(argv[2], "zone") == 0;
+    require((argc == 2 || zone) && argv[1][0] == '/', "Usage: heal-solve /absolute/path/to/original/ImageCore [zone]");
     const rlimit core = {0, 0}, cpu = {10, 10};
     require(!setrlimit(RLIMIT_CORE, &core) && !setrlimit(RLIMIT_CPU, &cpu), "resource limits");
     alarm(15);
@@ -84,6 +143,10 @@ int main(int argc, char **argv) {
             "requires the inspected arm64 ImageCore UUID");
     const uintptr_t base = reinterpret_cast<uintptr_t>(info.dli_fbase);
     require(reinterpret_cast<uintptr_t>(anchor) - base == 0x11bac24, "unexpected ImageCore slide");
+    if (zone) {
+        captureZones(base);
+        return std::fflush(stdout) || std::ferror(stdout);
+    }
     constexpr uintptr_t solverOffset = 0x1280ba8;
     uint32_t instruction;
     std::memcpy(&instruction, reinterpret_cast<const void *>(base + solverOffset), sizeof(instruction));

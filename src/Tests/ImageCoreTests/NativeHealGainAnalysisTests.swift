@@ -10,7 +10,10 @@ final class NativeHealGainAnalysisTests: XCTestCase {
         let source: SIMD3<UInt16> = .init(6000, 12000, 16000)
         let rgb = rgb16 { x, _ in x >= 72 ? source : target }
         let drawing = raster { x, y in (8..<48).contains(x) && (8..<104).contains(y) ? 128 : 0 }
-        let grid = try XCTUnwrap(analyze(rgb, drawing: drawing, zone: drawing))
+        let simpleZone = try XCTUnwrap(NativeRepairSimpleZone(drawing: drawing))
+        let grid = try XCTUnwrap(NativeHealGainAnalysis.build(rgb16: rgb, rgbRowStride: stride,
+            drawing: drawing, zone: simpleZone, bounds: simpleZone.bounds,
+            source: .init(x: 96, y: 24), destination: .init(x: 24, y: 24)))
         for point: SIMD2<Float> in [.init(8, 8), .init(28, 48), .init(47, 103)] {
             let gain = grid.gain(atRawPixel: point)
             XCTAssertEqual(gain.x, 2, accuracy: 0.009)

@@ -19,12 +19,28 @@ enum NativeHealGainAnalysis {
     static func build(rgb16: [UInt16], rgbRowStride: Int, drawing: NativeMaskArchive.Raster,
                       zone: NativeMaskArchive.Raster, bounds: Bounds,
                       source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point) -> NativeHealGainGrid? {
+        guard zone.width == drawing.width, zone.height == drawing.height,
+              zone.pixels.count == drawing.pixels.count else { return nil }
+        return build(rgb16: rgb16, rgbRowStride: rgbRowStride, drawing: drawing, bounds: bounds,
+                     source: source, destination: destination, zoneWeight: { x, y in zone.pixels[y * zone.width + x] })
+    }
+
+    static func build(rgb16: [UInt16], rgbRowStride: Int, drawing: NativeMaskArchive.Raster,
+                      zone: NativeRepairSimpleZone, bounds: Bounds,
+                      source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point) -> NativeHealGainGrid? {
+        guard zone.width == drawing.width, zone.height == drawing.height else { return nil }
+        return build(rgb16: rgb16, rgbRowStride: rgbRowStride, drawing: drawing, bounds: bounds,
+                     source: source, destination: destination, zoneWeight: zone.analysisWeight)
+    }
+
+    private static func build(rgb16: [UInt16], rgbRowStride: Int, drawing: NativeMaskArchive.Raster, bounds: Bounds,
+                              source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point,
+                              zoneWeight: (Int, Int) -> UInt8) -> NativeHealGainGrid? {
         // bounds is the intersection of the drawing, this arrow's zone box,
         // and the image. Do not infer zones from the raw drawing's alpha.
         let width = drawing.width, height = drawing.height
         guard (1...Int(Int32.max) / 2).contains(width), (1...Int(Int32.max) / 2).contains(height),
-              zone.width == width, zone.height == height, drawing.pixels.count == width * height,
-              zone.pixels.count == drawing.pixels.count, rgbRowStride >= 3 * width,
+              drawing.pixels.count == width * height, rgbRowStride >= 3 * width,
               bounds.x >= 0, bounds.y >= 0, bounds.x < width, bounds.y < height,
               bounds.width > 0, bounds.height > 0,
               bounds.width <= width - bounds.x, bounds.height <= height - bounds.y,
@@ -48,7 +64,7 @@ enum NativeHealGainAnalysis {
         func weightedMask(_ x: Int, _ y: Int) -> Int {
             guard x >= 0, y >= 0, x < width, y < height else { return 0 }
             let i = y * width + x
-            return (257 * Int(drawing.pixels[i]) * Int(zone.pixels[i]) + 0x8080) >> 16
+            return (257 * Int(drawing.pixels[i]) * Int(zoneWeight(x, y)) + 0x8080) >> 16
         }
 
         var confidence: [Float] = []

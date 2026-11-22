@@ -1,5 +1,5 @@
 /// CPU working-buffer port of ImageCore's CloneBlend::ApplySimple (0x1396408).
-/// Single arrow, null zone map, and an optional precomputed native Heal grid.
+/// Single arrow with an optional precomputed Heal grid and simple zone map.
 /// This is not a renderer for a Cover archive or for display/encoded RGB pixels.
 enum NativeSimpleClone {
     // TODO(native parity): rebuild Heal analysis, not just interpolate a grid.
@@ -8,7 +8,7 @@ enum NativeSimpleClone {
         base: [Float], coverage: [UInt8], width: Int, height: Int,
         rgbRowStride: Int, maskRowStride: Int,
         source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point,
-        scale: Double, opacity: Float, healGain: NativeHealGainGrid? = nil
+        scale: Double, opacity: Float, healGain: NativeHealGainGrid? = nil, zone: NativeRepairSimpleZone? = nil
     ) -> [Float]? {
         // Strides are measured in elements, not bytes. A dimension's reflected
         // upper limit, 2*(dimension-1), must fit the original signed int.
@@ -26,6 +26,7 @@ enum NativeSimpleClone {
 
         let rawPixelsPerCanvasPixel = Float(1 / scale)
         guard healGain == nil || rawPixelsPerCanvasPixel.isFinite else { return nil }
+        if let zone, zone.width != width || zone.height != height || scale != 1 { return nil }
         let opacityPerByte = opacity / Float(255)
         var output = base
         for y in 0..<height {
@@ -41,7 +42,20 @@ enum NativeSimpleClone {
                 let src = srcRow + reflected(Int32(x) &+ dx, limit: width - 1) * 3
                 // Read the immutable base even where source overlaps coverage.
                 // Separate Float32 products/add, not addingProduct (FMA).
-                if let healGain {
+                if let zone, !zone.isFastInterior(x: x, y: y) {
+                    let weight = zone.renderWeight(x: x, y: y)
+                    guard weight > 0 else { continue }
+                    let gain = healGain?.gain(atRawPixel: .init(Float(x), Float(y))) ?? .init(repeating: 1)
+                    // ApplyZoneMap averages source and background in Float32,
+                    // THEN blends that result with the per-layer drawing.
+                    let background = 255 - weight
+                    let reciprocal = Float(1) / (weight + background)
+                    for channel in 0..<3 {
+                        let corrected = base[src + channel] * gain[channel]
+                        let average = (corrected * weight + base[dst + channel] * background) * reciprocal
+                        output[dst + channel] = base[dst + channel] * remainder + average * alpha
+                    }
+                } else if let healGain {
                     let gain = healGain.gain(atRawPixel: .init(Float(x) * rawPixelsPerCanvasPixel,
                                                               Float(y) * rawPixelsPerCanvasPixel))
                     for channel in 0..<3 {

@@ -278,6 +278,32 @@ Exact RGB16 preparation and box-filter reduction precision still need
 verification against the textured native capture before this becomes a
 production Heal renderer.
 
+### Single-Arrow Simple Zone
+
+- With no existing map, `CalculateSimpleZoneMap` (0x1294808) allocates
+  `ceil(width/4) * ceil(height/4)` blocks and assigns all four half-grid
+  samples of a block to ID 10000 if **any** of its 16 drawing bytes is
+  nonzero (0x1294948..0x1295048). Empty blocks are background. The bounding
+  rectangle contains whole blocks, then analysis intersects with the
+  image and drawing.
+- `GetZoneMask` (0x1296050) builds a cropped half-resolution Gray8 mask.
+  The original zeroes its two-pixel allocation border (0x1296110,
+  0x129614c..0x1296194) before filling the interior and resizing ×2
+  (0x12963c8). **The resize reads the zero halo; it does not repeat crop
+  edges.** Feed the rounded Gray8 result back to the fit, not the render.
+- At unit scale, `ApplyZoneMap` uses the IDs from the current block and
+  interpolates Float32 weights from the whole map (0x1395414..0x139590c).
+  Background contributes the unshifted RGB and the repair ID contributes
+  gain-corrected shifted RGB. The original normalizes this sum before
+  blending with Gray8 drawing and opacity (0x1397a0c..0x1397a58). Combining
+  both coefficients into a single alpha changes Float32 rounding.
+- `NativeRepairSimpleZone` matches six native render samples and all 96
+  bytes of a cropped mask with an internal hole. Reproduce with the
+  `zone` argument to `heal-solve` and compare with
+  `heal-zone-golden.ndjson`. Unit-scale zone blending is covered by the
+  working-buffer tests. Stored zones, multiple arrows, priority attenuation
+  and non-unit zone sampling still need separate ports.
+
 ## Runtime Binding
 
 A single active type-1 Cover/type-1 Vec on a matching full-resolution RAW
