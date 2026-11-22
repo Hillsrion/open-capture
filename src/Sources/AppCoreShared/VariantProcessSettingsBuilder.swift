@@ -211,12 +211,13 @@ public enum VariantProcessSettingsBuilder {
                 opacity: arrow.opacity
             )
         }
-        if layer.nativeMaskAsset?.coverMetadata != nil {
+        if let asset = layer.nativeMaskAsset, asset.coverMetadata != nil {
             // Defensive boundary even if a legacy caller manually supplied a
             // transient preview or synthetic arrows. Owned Cover is not that
             // representation and must not leak an invented repair into export.
             config.maskData = nil; config.maskWidth = 0; config.maskHeight = 0
             config.repairArrows = []
+            config.nativeRepair = layer.type == .clone ? asset.nativeRepair : .unsupported
         }
         config.settings.exposure = source.float("ZEXPOSURE")
         config.settings.contrast = source.float("ZCONTRAST")

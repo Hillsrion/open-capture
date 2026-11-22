@@ -1,9 +1,9 @@
 # Original Repair Pixel Route
 
-The CPU arithmetic below is ported independently in `NativeSimpleClone`.
-Its tests check working-buffer predictions from the arm64 instructions,
-not original output bitmaps. A Cover getter or output 21 is not an independently
-usable repaired image.
+The CPU arithmetic below is implemented in `NativeSimpleClone` and the
+linear-pixel patch operation. The working-buffer tests and the independent
+original bitmap captures verify different layers. A Cover getter or output
+21 is not an independently usable repaired image.
 
 ## Analysis Versus Rendering
 
@@ -44,10 +44,13 @@ usable repaired image.
   color conversion or clamp in that blend. The gain grid is populated for
   numeric arrow type 2, not type 1 (0x1393cf0, 0x1393d64..0x1393da4).
 
-The independent port intentionally stays off viewer and export paths. Those
-paths do not yet supply the verified original working RGB, prepared mask,
-grid/scale and layer order. Do not substitute display pixels or the legacy
-circle renderer.
+The normal RAW chain's prepass selects output 26 (0x1560264), neutralizes
+geometry (0x15602c8..0340) and substitutes its linear buffer
+(0x1560c54..0c74). The main RAW chain adds CloneBlend at0x1525774..5788,
+before Resampling at0x1529d18..2c and downstream exposure/film and output
+ICC at0x152b224..b3f8. The resampler derives the working-grid scale at
+0x159c33c..3b4; Clone reads it at0x1393830. It is not Viewer zoom or
+recipe scaling.
 
 ## Original TIFF Control
 
@@ -146,8 +149,23 @@ guard placements byte-for-byte.
   [160,121,145], [139,138,119] and [116,153,88]. The fixture is in encoded
   output space, not the working buffer: do not linearly combine those
   ARGB values or drop the per-layer opacity.
+- The diagonal fixture moves the source to (32,24) and keeps the destination
+  at (96,48). In top-down output rows, shift (-64,-24) gives a summed
+  absolute RGB error of 393 over 64 pixels, versus 2714 with reversed Y.
 - This proves the output path for this synthetic single Clone. It does not
-  prove the transfer function or tile conversion into working RGB32F,
-  vertical displacement, soft masks, Heal gain, multiple arrows or GPU
-  parity. The Viewer now stores native brush coverage, but the matching
-  pixel synthesis is still not bound to either Viewer or export.
+  prove the transfer function, tile conversion into working RGB32F,
+  soft masks in the original, Heal gain, multiple arrows or GPU parity.
+
+## Runtime Binding
+
+A single active type-1 Cover/type-1 Vec on a matching full-resolution RAW
+grid is now rendered for Viewer and export. Gray8 stays separate from the
+legacy adjustment and circle paths. The native patch reads the immutable
+source and destination rectangles as linear Float32 RGB, applies the
+measured reflection, alpha and opacity, then hands the result to finishing.
+The Swift synthetic RAW test verifies the copied pixel with a source
+outside the export crop. The patch test checks each pixel against the
+working-buffer formula including negative Y, a reflected edge, and fractional
+coverage. Apple RAW decoding and extended linear sRGB are not established
+as bit-identical to the original CFA/ICC chain. Proxies, mixed repair stacks,
+Heal, large scattered masks and zone-mapped/multi-arrow Covers remain out.

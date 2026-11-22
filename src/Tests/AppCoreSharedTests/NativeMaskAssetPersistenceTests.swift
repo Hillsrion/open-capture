@@ -59,6 +59,24 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
     }
 
+    func testOriginalSingleCloneReopensWithNativeRenderInputAndSavedOpacity() throws {
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("ImageCoreTests/Fixtures/NativeCoverInsert/cover-1-1.comask")
+        let archive = try NativeMaskArchive(data: Data(contentsOf: fixture))
+        layer.setNativeMaskAsset(try NativeMaskAsset(archive: archive, id: XCTUnwrap(archive.masks.first?.id)))
+        layer.opacity = 0.65
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+
+        DataCoreManager.shared.closeDatabase()
+        try DataCoreManager.shared.openDatabase(at: databaseURL)
+        let reopened = try XCTUnwrap(try images().first?.primaryVariant)
+        let local = try XCTUnwrap(VariantProcessSettingsBuilder.makeSettings(for: reopened).localAdjustments.first)
+        guard case .clone? = local.nativeRepair else { return XCTFail("Expected a typed Clone render input") }
+        XCTAssertEqual(local.opacity, 0.65)
+        XCTAssertNil(local.maskData)
+        XCTAssertTrue(local.repairArrows.isEmpty)
+    }
+
     func testNativeVectorTransactionPublishesPlacementWithOneDurableUndoAndRejectsReuse() throws {
         layer.setNativeMaskAsset(try nativeArrowAsset(count: 3))
         XCTAssertTrue(try LayerStackPersistence.synchronize(variant))

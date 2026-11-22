@@ -172,8 +172,8 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
     /// axis vectors that a normalized UI ellipse cannot round-trip losslessly.
     public internal(set) var nativeProceduralParameters: NativeMaskArchive.ProceduralParameters?
     /// Immutable compound/Luma/Cover storage. For compound/Luma, `mask` is its
-    /// derived coverage. Cover keeps `mask` nil until repair rendering exists;
-    /// history/persistence still retain its complete descriptor without flattening.
+    /// derived coverage. Cover keeps `mask` nil: its drawing is not an ordinary
+    /// adjustment mask. History and the repair renderer use the owned descriptor.
     public internal(set) var nativeMaskAsset: NativeMaskAsset?
     /// Stable only for this runtime layer object; not a published SQL binding.
     /// Undo/copy creates a new object/token and invalidates outstanding sources.
@@ -187,7 +187,7 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
     public func setNativeMaskAsset(_ asset: NativeMaskAsset, bindingIdentity: Bool = true) {
         if asset.coverMetadata != nil {
             // The owned raw drawing is not a repair result. Keep it out of
-            // viewer/export mask coverage until native Cover rendering exists.
+            // the ordinary adjustment-mask path, including during export.
             mask = nil
         } else {
             setMask(asset.raster.pixels.map { Float($0) / 255 }, width: asset.raster.width, height: asset.raster.height)
@@ -200,10 +200,13 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
             case 2: type = .heal
             default: type = .adjustment // Unsupported role, not a renderable adjustment.
             }
-            // TODO(original repair rendering): native analysis caches and
-            // 101/102 roles are not ordinary adjustments. Source-handle edits
-            // can preserve Vec metadata without rendering the repair itself.
-            maskLoadingError = "Native Cover type \(cover.type) preserved; native repair pixels are not rendered."
+            // Loaded simple Clone is rendered only if the source/stack also
+            // meets the RAW-grid contract. Other Covers are preserved.
+            if case .clone? = asset.nativeRepair {
+                maskLoadingError = nil
+            } else {
+                maskLoadingError = "Native Cover type \(cover.type) preserved; this repair is not rendered."
+            }
         } else { maskLoadingError = nil }
     }
     

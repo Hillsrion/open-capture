@@ -100,6 +100,58 @@ final class SyntheticRAWGuideTests: XCTestCase {
         assertColoredAndNonempty(guide.rgb16)
     }
 
+    func testSimpleNativeCloneUsesTheFullRAWGridForViewerAndCroppedExport() throws {
+        let url = try writeDNG(orientation: .up)
+        var settings = IC_ProcessSettings()
+        settings.toneCurveID = "Linear"
+        settings.sharpening.amount = 0
+        settings.noiseReduction.luminance = 0
+        settings.noiseReduction.color = 0
+        settings.noiseReduction.singlePixel = 0
+        let engine = RawImageEngine.shared
+        let baseline = try XCTUnwrap(engine.developNativeViewerFrame(at: url, expectedRawSize: Self.bounds.size,
+                                                                     with: settings))
+        let x = 246, y = 150
+        let sx = 64, sy = 64
+        var mask = [UInt8](repeating: 0, count: Self.width * Self.height)
+        for row in (y - 3)...(y + 3) {
+            for column in (x - 3)...(x + 3) { mask[row * Self.width + column] = 255 }
+        }
+        let clone = try XCTUnwrap(NativeCloneRenderOperationTests.makeClone(width: Self.width, height: Self.height,
+            pixels: mask, source: .init(x: Float(sx), y: Float(sy)), destination: .init(x: Float(x), y: Float(y))))
+        settings.localAdjustments[0].nativeRepair = .clone(clone)
+        let full = try XCTUnwrap(engine.developNativeViewerFrame(at: url, expectedRawSize: Self.bounds.size,
+                                                                 with: settings))
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.extendedLinearSRGB))
+        let context = CIContext(options: [.workingColorSpace: space, .workingFormat: CIFormat.RGBAf])
+        func rgba(_ image: CIImage, _ x: CGFloat, _ y: CGFloat) -> [Float] {
+            var pixel = [Float](repeating: 0, count: 4)
+            pixel.withUnsafeMutableBytes {
+                context.render(image, toBitmap: $0.baseAddress!, rowBytes: 16, bounds: CGRect(x: x, y: y, width: 1, height: 1),
+                               format: .RGBAf, colorSpace: space)
+            }
+            return pixel
+        }
+        let sourcePoint = CGPoint(x: sx, y: Self.height - 1 - sy)
+        let targetPoint = CGPoint(x: x, y: Self.height - 1 - y)
+        let expected = rgba(baseline.image, sourcePoint.x, sourcePoint.y)
+        let old = rgba(baseline.image, targetPoint.x, targetPoint.y)
+        XCTAssertGreaterThan(zip(expected, old).map { abs($0 - $1) }.max() ?? 0, 0.03)
+        let copied = rgba(full.image, targetPoint.x, targetPoint.y)
+        for i in 0..<4 { XCTAssertEqual(copied[i], expected[i], accuracy: 0.001) }
+
+        settings.geometry.cropRect = CGRect(x: 0.57, y: 0.29, width: 0.39, height: 0.55)
+        let cropped = try XCTUnwrap(engine.developNativeViewerFrame(at: url, expectedRawSize: Self.bounds.size,
+                                                                    with: settings))
+        XCTAssertFalse(cropped.cropPixelRect.contains(sourcePoint))
+        XCTAssertTrue(cropped.cropPixelRect.contains(targetPoint))
+        let exported = try XCTUnwrap(engine.developImage(at: url, with: settings, quality: .export))
+        XCTAssertEqual(exported.extent, cropped.image.extent)
+        let exportedPixel = rgba(exported, targetPoint.x - cropped.cropPixelRect.minX,
+                                 targetPoint.y - cropped.cropPixelRect.minY)
+        for i in 0..<4 { XCTAssertEqual(exportedPixel[i], expected[i], accuracy: 0.001) }
+    }
+
     func testEXIFRotationIsRetainedWithoutRotatingTheNativeCFAGrid() throws {
         let uprightURL = try writeDNG(orientation: .up)
         let rotatedURL = try writeDNG(orientation: .right)

@@ -35,6 +35,16 @@ public class RawImageEngine {
                              isLiveDrag: Bool = false,
                              viewport: CGRect? = nil,
                              quality requestedQuality: IC_ProcessQuality? = nil) -> CIImage? {
+        let quality = requestedQuality ?? (isLiveDrag ? .display : .render)
+        if let clone = settings.simpleNativeClone,
+           let version = SourceVersion(at: url),
+           let pipeline = fullSourcePipeline(at: url, version: version, settings: settings, requiresRAW: true),
+           pipeline.sourceImage.extent.size == CGSize(width: clone.input.raster.width, height: clone.input.raster.height),
+           SourceVersion(at: url) == version {
+            return pipeline.process(settings: settings, quality: quality, isLiveDrag: isLiveDrag,
+                                    viewport: viewport)
+        }
+        // A scaled or oriented proxy must never receive raw-grid Clone points.
         let sourceKey = ProxyCache.Key(url: url, usesRawAxes: settings.geometry.nativeCanvasOrientation != nil)
         guard let resolvedPipeline = proxyCache.pipeline(for: sourceKey, context: context, loader: { [weak self] in
             guard let self = self else { return nil }
@@ -42,7 +52,6 @@ public class RawImageEngine {
         }) else {
             return createPlaceholderImage()
         }
-        let quality = requestedQuality ?? (isLiveDrag ? .display : .render)
         let output = resolvedPipeline.process(
             settings: settings,
             quality: quality,
@@ -105,19 +114,30 @@ public class RawImageEngine {
                                                       rotation: orientation?.rotation ?? 0,
                                                       flip: orientation?.flip ?? .none),
               let version = SourceVersion(at: url) else { return nil }
-        let key = ProxyCache.Key(url: url, usesRawAxes: true, fullSourceVersion: version,
-                                 requiresUprightEXIF: orientation == nil)
-        guard let pipeline = proxyCache.pipeline(for: key, context: context, loader: {
-            guard let source = try? FullResolutionImageSource.loadWithMetadata(from: url),
-                  !key.requiresUprightEXIF || source.exifOrientation == .up else { return nil }
-            return source.image
-        }), pipeline.sourceImage.extent == CGRect(origin: .zero, size: expectedRawSize),
+        let clonePipeline = settings.simpleNativeClone == nil ? nil
+            : fullSourcePipeline(at: url, version: version, settings: settings, requiresRAW: true)
+        guard let pipeline = clonePipeline ?? fullSourcePipeline(at: url, version: version, settings: settings,
+                                                                  requiresRAW: false),
+            pipeline.sourceImage.extent == CGRect(origin: .zero, size: expectedRawSize),
             let frame = pipeline.processNativeViewerFrame(settings: settings),
             SourceVersion(at: url) == version else { return nil }
         // TODO(original source grid): validate camera-specific active area and
         // non-unit pixel aspect rather than relying on the common unit grid.
         return NativeViewerFrame(image: frame.image, rawCanvas: rawCanvas,
                                  cropPixelRect: frame.crop, sourceURL: url, sourceVersion: version)
+    }
+
+    private func fullSourcePipeline(at url: URL, version: SourceVersion, settings: IC_ProcessSettings,
+                                    requiresRAW: Bool) -> RenderPipeline? {
+        let key = ProxyCache.Key(url: url, usesRawAxes: true, fullSourceVersion: version,
+                                 requiresUprightEXIF: settings.geometry.nativeCanvasOrientation == nil,
+                                 requiresRAW: requiresRAW)
+        return proxyCache.pipeline(for: key, context: context, loader: {
+            guard let source = try? FullResolutionImageSource.loadWithMetadata(from: url),
+                  !key.requiresRAW || source.isRAW,
+                  !key.requiresUprightEXIF || source.exifOrientation == .up else { return nil }
+            return source.image
+        })
     }
 
     /// Materializes a developed image for consumers such as Match Look inference.
@@ -131,6 +151,7 @@ public class RawImageEngine {
     final class RenderPipeline {
         let sourceImage: CIImage
         private let context: CIContext
+        private let hasFullRawSource: Bool
         private let processQueue = DispatchQueue(label: "ImageCore.RenderPipeline.process")
         private let displayChainBuilder = OperationChainBuilder()
         private let renderChainBuilder = OperationChainBuilder()
@@ -139,9 +160,10 @@ public class RawImageEngine {
         private var lastRenderImage: CIImage?
         private var displayBaseCache: (scale: CGFloat, sourceID: ObjectIdentifier, image: CIImage)?
         
-        init(sourceImage: CIImage, context: CIContext) {
+        init(sourceImage: CIImage, context: CIContext, hasFullRawSource: Bool = false) {
             self.sourceImage = sourceImage
             self.context = context
+            self.hasFullRawSource = hasFullRawSource
             self.displayExecutor = TileGPUExecutor(context: context)
             self.renderExecutor = TileGPUExecutor(context: context)
         }
@@ -149,8 +171,9 @@ public class RawImageEngine {
         func processNativeViewerFrame(settings: IC_ProcessSettings) -> (image: CIImage, crop: CGRect)? {
             processQueue.sync {
                 let extent = sourceImage.extent
-                let parameters = SImageOperationAllParameters(settings: settings, quality: .render,
+                var parameters = SImageOperationAllParameters(settings: settings, quality: .render,
                     isInteractive: false, viewport: nil, fullSize: extent.size, destination: .normal)
+                parameters.allowsNativeClone = canRenderNativeClone(settings)
                 let chain = renderChainBuilder.buildChain(parameters)
                 var current = sourceImage
                 var crop = extent
@@ -184,7 +207,8 @@ public class RawImageEngine {
                 // single fixed-profile conversion, outside this operation chain.
                 let settings = destination.isMaskGuide
                     ? MaskRefineGuideRenderer.guideSettings(from: settings) : settings
-                let displayScale = isLiveDrag ? displayScaleFactor(for: viewport) : 1
+                let nativeClone = !destination.isMaskGuide && canRenderNativeClone(settings)
+                let displayScale = isLiveDrag && !nativeClone ? displayScaleFactor(for: viewport) : 1
                 let canTile = canTileProcess(settings: settings, quality: quality)
                 let chainBuilder = isLiveDrag ? displayChainBuilder : renderChainBuilder
                 // Input for the tiling pipeline (already scaled for display if needed)
@@ -195,12 +219,13 @@ public class RawImageEngine {
                 let extent = sourceForTiles.extent
                 guard !extent.isEmpty, !extent.isNull else { return sourceForTiles }
 
-                let parameters = SImageOperationAllParameters(settings: settings,
+                var parameters = SImageOperationAllParameters(settings: settings,
                                                               quality: quality,
                                                               isInteractive: isLiveDrag,
                                                               viewport: viewport,
                                                               fullSize: extent.size,
                                                               destination: destination)
+                parameters.allowsNativeClone = nativeClone
                 let chain = chainBuilder.buildChain(parameters)
                 let operationKey = operationSignature(for: chain, destination: destination)
                 
@@ -228,11 +253,9 @@ public class RawImageEngine {
                     return current
                 }
 
-                if isLiveDrag || quality == .render {
-                    // PERFORMANCE: For viewer rendering (both live and static), we bypass 
-                    // the tiling TileGPUExecutor and return the full CIImage graph directly.
-                    // This avoids coordinate mismatch bugs ("cut in two") and ensures 
-                    // high-fidelity previews.
+                if isLiveDrag || quality == .render || nativeClone {
+                    // The current export tile stages do not carry Clone's full
+                    // raw source. Keep it on the full-grid graph, just like Viewer.
                     return applyChain(sourceForTiles)
                 }
 
@@ -280,6 +303,12 @@ public class RawImageEngine {
                 }
                 return finalImage
             }
+        }
+
+        private func canRenderNativeClone(_ settings: IC_ProcessSettings) -> Bool {
+            guard hasFullRawSource, let clone = settings.simpleNativeClone else { return false }
+            let raster = clone.input.raster
+            return sourceImage.extent == CGRect(x: 0, y: 0, width: raster.width, height: raster.height)
         }
 
         private func operations(for stage: TileStage, in chain: [ImageOperation]) -> [ImageOperation] {
@@ -1222,6 +1251,7 @@ internal final class OperationChainBuilder {
     private let noiseReduction = NoiseReductionOperation()
     private let sharpen = SharpenOperation()
     private let repairs = RepairOperation()
+    private let nativeClone = NativeCloneRenderOperation()
     private let localAdjustments = LocalAdjustmentsOperation()
     private let iccOutput = ICCOutputOperation()
     private let softProofing = SoftProofingOperation()
@@ -1231,8 +1261,16 @@ internal final class OperationChainBuilder {
         let settings = isGuide ? MaskRefineGuideRenderer.guideSettings(from: parameters.settings) : parameters.settings
         var chain: [ImageOperation] = []
         
-        if shouldApplyExposure(settings) { chain.append(exposure) }
-        if shouldApplyWhiteBalance(settings) { chain.append(whiteBalance) }
+        if !isGuide, parameters.allowsNativeClone {
+            // Raw BuildChain 0x1523ac0..3acc, 0x1525774..5788 and 0x1529d18:
+            // clone after linear RAW preparation, before the finishing chain.
+            if shouldApplyWhiteBalance(settings) { chain.append(whiteBalance) }
+            chain.append(nativeClone)
+            if shouldApplyExposure(settings) { chain.append(exposure) }
+        } else {
+            if shouldApplyExposure(settings) { chain.append(exposure) }
+            if shouldApplyWhiteBalance(settings) { chain.append(whiteBalance) }
+        }
         if shouldApplyICCInput(settings) { chain.append(iccInput) }
         if shouldApplyFilmCurve(settings) { chain.append(filmCurve) }
         if shouldApplyColorControls(settings) { chain.append(colorControls) }

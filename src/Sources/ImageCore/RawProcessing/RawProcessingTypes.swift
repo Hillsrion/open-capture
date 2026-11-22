@@ -341,6 +341,7 @@ public struct IC_LocalAdjustCfg {
     public var maskWidth: Int
     public var maskHeight: Int
     public var repairArrows: [IC_RepairArrow]
+    package var nativeRepair: NativeRepairRenderInput? = nil
     
     // Compatibility for pipeline
     public var exposure: Float { settings.exposure }
@@ -403,6 +404,8 @@ public struct SImageOperationAllParameters {
     public var viewport: CGRect?
     public var fullSize: CGSize?
     public var tileRect: CGRect?
+    // Set only by full-resolution RAW decode, never by a proxy or mask guide.
+    var allowsNativeClone = false
 
     public init(settings: IC_ProcessSettings,
                 quality: IC_ProcessQuality,

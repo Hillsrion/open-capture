@@ -15,6 +15,7 @@ public struct NativeMaskAsset: Equatable {
     public let raster: NativeMaskArchive.Raster
     public let kind: Kind
     public let data: Data
+    package let nativeRepair: NativeRepairRenderInput?
     public var coverMetadata: NativeMaskArchive.CoverMetadata? {
         if case let .cover(metadata) = kind { return metadata }
         return nil
@@ -25,12 +26,16 @@ public struct NativeMaskAsset: Equatable {
         if let cover = try isolated.coverMetadata(for: id) {
             kind = .cover(cover)
             raster = try isolated.coveredDrawingRaster(for: id, maximumPixels: maximumPixels)
+            nativeRepair = NativeCloneRenderInput(cover: cover, raster: raster).map(NativeRepairRenderInput.clone)
+                ?? .unsupported
         } else if let composite = try isolated.compositeMask(for: id, maximumPixels: maximumPixels) {
             kind = .composite
             raster = try composite.rawRaster(maximumPixels: maximumPixels)
+            nativeRepair = nil
         } else if let luma = try isolated.cachedLumaMask(for: id, maximumPixels: maximumPixels) {
             kind = .luma
             raster = luma.raster
+            nativeRepair = nil
         } else {
             throw NativeMaskArchive.RasterError.unsupportedRaster
         }

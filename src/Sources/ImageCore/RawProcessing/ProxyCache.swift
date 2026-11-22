@@ -11,6 +11,7 @@ internal final class ProxyCache: MemoryEvictable {
         let usesRawAxes: Bool
         var fullSourceVersion: RawImageEngine.SourceVersion? = nil
         var requiresUprightEXIF = false
+        var requiresRAW = false
     }
 
     private struct MemoryItem {
@@ -54,7 +55,8 @@ internal final class ProxyCache: MemoryEvictable {
                 touch(key)
                 return existing.pipeline
             }
-            let pipeline = RawImageEngine.RenderPipeline(sourceImage: image, context: context)
+            let pipeline = RawImageEngine.RenderPipeline(sourceImage: image, context: context,
+                                                         hasFullRawSource: key.requiresRAW && key.fullSourceVersion != nil)
             let cost = estimateCost(for: image)
             insert(key: key, pipeline: pipeline, cost: cost)
             return pipeline

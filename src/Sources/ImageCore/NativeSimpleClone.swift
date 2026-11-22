@@ -2,9 +2,8 @@
 /// Only the single numeric type-1 arrow, null zone map, no-gain path. This is
 /// not a renderer for a Cover archive or for display/encoded RGB pixels.
 enum NativeSimpleClone {
-    // TODO(native parity): bind only after verifying the render stage's RGB32F
-    // space, grid/scale, prepared Gray8 mask and opacity against the original.
-    // Heal/gain, multiple arrows, zone maps and GPU execution are separate.
+    // Reference for the linear patch operation. TODO(native parity): original
+    // RGB32F color conversion, Heal gain, multiple arrows, zones and GPU.
     static func apply(
         base: [Float], coverage: [UInt8], width: Int, height: Int,
         rgbRowStride: Int, maskRowStride: Int,
@@ -48,14 +47,14 @@ enum NativeSimpleClone {
         return output
     }
 
-    private static func shift(from source: Float, to destination: Float, scale: Double) -> Int32? {
+    static func shift(from source: Float, to destination: Float, scale: Double) -> Int32? {
         // 0x1393c80: subtract at Float32 precision, scale as Double, narrow,
         // then round ties away from zero. Reject non-representable results.
         let scaled = Float(Double(source - destination) * scale)
         return Int32(exactly: scaled.rounded(.toNearestOrAwayFromZero))
     }
 
-    private static func reflected(_ coordinate: Int32, limit: Int) -> Int {
+    static func reflected(_ coordinate: Int32, limit: Int) -> Int {
         // Clamp before a single reflection; not a periodic mirror.
         let doubled = 2 * limit
         let magnitude = abs(min(max(Int(coordinate), -limit), doubled))
