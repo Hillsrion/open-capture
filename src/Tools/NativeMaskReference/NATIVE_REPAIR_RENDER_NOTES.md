@@ -205,6 +205,73 @@ skips analysis just because this lower-level bare load does.
   A production Heal still needs zone weights and the RGB16 analysis stage;
   do not treat a missing grid as a faithful Heal render.
 
+### Gain Analysis and Diffusion
+
+- At0x127c33c..0x127c350 `CMaskCover::Update` requires format-3 packed
+  RGB16 from output 21 and a Gray8 drawing. This is not the linear RGB32F
+  blend buffer. At0x127c504..0x127c6d8 only Vec type 2 is analysed.
+  Intersect drawing bounds, the arrow's zone box and the actual image
+  bounds. The grid starts at that intersection's origin and has
+  `ceil(width/32)+1` by `ceil(height/32)+1` nodes. The analysis offset is
+  truncation of Float32 `(source + 0.5) - destination` per axis
+  (0x127c710..0x127c718), not the blend offset.
+- Each node fits without an intercept over the intersection clipped to a
+  64x64 window centered on that node (0x127dfac..0x127e010). The original
+  uses raw Gray8 for the opacity penalty and the zone-weighted byte
+  `(257 * mask * zone + 0x8080) >> 16` for the edge and its four-neighbor
+  gradient (0x127f404..0x127f41c, 0x12805e8..0x12808c4).
+  The weights combine that edge, the separable triangle around the
+  node, a high-opacity penalty and chroma and texture penalties. See the
+  exact reconstruction target below; no replacement estimator is wired in.
+- At0x127cbdc..0x127cc68 a total confidence below 0.01 produces no
+  model. Otherwise `TiledCoverSolve` at0x1280ba8 solves each log-gain
+  channel independently, then `expf` produces the stored gains
+  (0x127d080..0x127d1a0). The solver coarsens 2x2 groups when both axes
+  are at least 2 and the longest is at least 5. It averages log observations
+  but **sums** confidences, repeating the last row/column at odd edges.
+  Coarse solutions seed fine nodes by integer division of their indices.
+  Jacobi steps sum valid left, up, right and down neighbors in that order.
+  Confidence at least 1 pins the observation. Otherwise step to
+  `c * observation + ((1-c) / degree) * neighborSum`.
+  The original stops when no unpinned node changes by more than 0.001,
+  or after `1000 * (cols + rows)` iterations.
+- `NativeHealGainDiffusion` reproduces the original Float32 result bits
+  for a 2x2 grid, a recursive odd 5x3 grid and a 1x4 strip. The sidecar
+  `heal-solve.cpp` calls only the pinned scalar solver with fixed
+  synthetic float arrays and a result pointer, not private image objects.
+  Build it with `xcrun clang++ -std=c++17 -Wall -Wextra -Werror` and the
+  same rpath, ImageCore path and restricted `geometry.sb` wrapper as the
+  other probes. Compare stdout with `heal-solve-golden.ndjson`.
+
+#### Node Fit To Port
+
+Use raw byte `M0`, zone-weighted byte `M`, `D = RGB16(destination)`,
+`S = RGB16(reflect(destination + analysisOffset))`, and
+`delta = S - D`. The scalar path uses Float32 per-pixel products and
+Float64 sums (0x127fe9c, 0x12805e8..0x12808c4). The box means are
+9x9, replicating borders (0x127e8b0..0x127e9d8).
+
+```text
+edge = max(0, min(M, 245 - M), 4 * (max5(M) - min5(M)) - 4)
+spatial = (32 - abs(x - nodeX)) * (32 - abs(y - nodeY))
+maskWeight = clamp(1 + (M0 * (1/255) - 0.9) * -9.999998, 0.01, 1)
+V = box9x9(sum(delta[c]^2)) - sum(box9x9(delta[c])^2)
+A = (1 + sum(D[c]^2))^2
+textureWeight = A / (A + (1000 * V)^2)
+r[c] = delta[c] / max(1, min(S[c], D[c]))
+C = 6.6666665 * sum(r[c]^2) - 2.2222223 * sum(r[c])^2
+chromaWeight = 1 / (1 + C^2)
+w = ((spatial * edge * Float32(bits: 0x33a47b86)) * maskWeight * chromaWeight) * textureWeight
+W = sum(w)
+P = Float32(max(0, Float64(Float32(0.01)) - W))
+gain[c] = clamp((sum(w * S[c] * D[c]) + P) / (sum(w * S[c]^2) + P), 1/16, 16)
+observation[c] = logf(gain[c])  # gain 1 if denominator is not positive
+confidence = Float32(min(W, 1))
+```
+
+Exact RGB16 preparation, zone coverage and reduction precision still need
+verification against the textured gain capture before this becomes a renderer.
+
 ## Runtime Binding
 
 A single active type-1 Cover/type-1 Vec on a matching full-resolution RAW
