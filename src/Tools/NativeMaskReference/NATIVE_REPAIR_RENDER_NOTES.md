@@ -311,6 +311,19 @@ byte buffers (and a separate process) match SHA-256
 `heal-cover-rgb16.deflate` is that exact buffer compressed as raw DEFLATE,
 with no header and no row padding.
 
+The input DNG is frozen in `heal-cover-textured.dng.deflate` (164,534
+uncompressed bytes, SHA-256
+`ffeb8bb8a04d09fc22e86070bde3c0da92de0b6355ea95b3573a2a7ec62eb0c7`).
+Given this same RAW, the app's neutral decoder rendered to extended linear
+sRGB differs from original output 21 by mean absolute normalized
+0.00054/0.00050/0.00079 per channel on a stride-3 interior sample grid.
+Across all 27 gain components, 16-bit quantization of that app input
+differs by at most 0.00188 in gain, versus 0.01412 for linear P3 and 0.11486
+for display-encoded sRGB. The tested adapter reads only the analysis
+destination and its independently reflected source rectangle. This
+supports a linear neutral adapter with the app decoder; it is not a
+claim of camera ICC/demosaic equality across all RAW formats.
+
 ### Single-Arrow Simple Zone
 
 - With no existing map, `CalculateSimpleZoneMap` (0x1294808) allocates

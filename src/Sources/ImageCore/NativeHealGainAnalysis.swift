@@ -20,45 +20,63 @@ enum NativeHealGainAnalysis {
                       zone: NativeMaskArchive.Raster, bounds: Bounds,
                       source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point) -> NativeHealGainGrid? {
         guard zone.width == drawing.width, zone.height == drawing.height,
-              zone.pixels.count == drawing.pixels.count else { return nil }
-        return build(rgb16: rgb16, rgbRowStride: rgbRowStride, drawing: drawing, bounds: bounds,
+              zone.pixels.count == drawing.pixels.count,
+              let pixel = packedRGB16(rgb16, stride: rgbRowStride, width: drawing.width, height: drawing.height)
+        else { return nil }
+        return build(pixel: pixel, drawing: drawing, bounds: bounds,
                      source: source, destination: destination, zoneWeight: { x, y in zone.pixels[y * zone.width + x] })
     }
 
     static func build(rgb16: [UInt16], rgbRowStride: Int, drawing: NativeMaskArchive.Raster,
                       zone: NativeRepairSimpleZone, bounds: Bounds,
                       source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point) -> NativeHealGainGrid? {
+        guard let pixel = packedRGB16(rgb16, stride: rgbRowStride, width: drawing.width, height: drawing.height)
+        else { return nil }
+        return build(pixel: pixel, drawing: drawing, zone: zone, bounds: bounds, source: source, destination: destination)
+    }
+
+    static func build(pixel: (Int, Int) -> SIMD3<UInt16>, drawing: NativeMaskArchive.Raster,
+                      zone: NativeRepairSimpleZone, bounds: Bounds,
+                      source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point) -> NativeHealGainGrid? {
         guard zone.width == drawing.width, zone.height == drawing.height else { return nil }
-        return build(rgb16: rgb16, rgbRowStride: rgbRowStride, drawing: drawing, bounds: bounds,
+        return build(pixel: pixel, drawing: drawing, bounds: bounds,
                      source: source, destination: destination, zoneWeight: zone.analysisWeight)
     }
 
-    private static func build(rgb16: [UInt16], rgbRowStride: Int, drawing: NativeMaskArchive.Raster, bounds: Bounds,
+    private static func packedRGB16(_ rgb16: [UInt16], stride: Int, width: Int, height: Int) -> ((Int, Int) -> SIMD3<UInt16>)? {
+        let (elements, overflow) = stride.multipliedReportingOverflow(by: height)
+        guard (1...Int(Int32.max) / 2).contains(width), height > 0, stride >= 3 * width,
+              !overflow, elements == rgb16.count else { return nil }
+        return { x, y in
+            let i = y * stride + x * 3
+            return .init(rgb16[i], rgb16[i + 1], rgb16[i + 2])
+        }
+    }
+
+    private static func build(pixel: (Int, Int) -> SIMD3<UInt16>, drawing: NativeMaskArchive.Raster, bounds: Bounds,
                               source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point,
                               zoneWeight: (Int, Int) -> UInt8) -> NativeHealGainGrid? {
         // bounds is the intersection of the drawing, this arrow's zone box,
         // and the image. Do not infer zones from the raw drawing's alpha.
         let width = drawing.width, height = drawing.height
         guard (1...Int(Int32.max) / 2).contains(width), (1...Int(Int32.max) / 2).contains(height),
-              drawing.pixels.count == width * height, rgbRowStride >= 3 * width,
+              drawing.pixels.count == width * height,
               bounds.x >= 0, bounds.y >= 0, bounds.x < width, bounds.y < height,
               bounds.width > 0, bounds.height > 0,
               bounds.width <= width - bounds.x, bounds.height <= height - bounds.y,
               let dx = offset(source.x, destination.x), let dy = offset(source.y, destination.y)
         else { return nil }
-        let (elements, overflow) = rgbRowStride.multipliedReportingOverflow(by: height)
-        guard !overflow, elements == rgb16.count else { return nil }
         let cols = (bounds.width + spacing - 1) / spacing + 1
         let rows = (bounds.height + spacing - 1) / spacing + 1
         guard cols * rows <= Int(Int32.max) / 1000 else { return nil }
         let right = bounds.x + bounds.width, bottom = bounds.y + bounds.height
 
-        @inline(__always) func pixel(_ x: Int, _ y: Int) -> SIMD3<Float> {
-            let i = y * rgbRowStride + x * 3
-            return .init(Float(rgb16[i]), Float(rgb16[i + 1]), Float(rgb16[i + 2]))
+        @inline(__always) func sample(_ x: Int, _ y: Int) -> SIMD3<Float> {
+            let rgb = pixel(x, y)
+            return .init(Float(rgb.x), Float(rgb.y), Float(rgb.z))
         }
         @inline(__always) func mirroredPixel(_ x: Int, _ y: Int, _ dx: Int32, _ dy: Int32) -> SIMD3<Float> {
-            pixel(NativeSimpleClone.reflected(Int32(x) &+ dx, limit: width - 1),
+            sample(NativeSimpleClone.reflected(Int32(x) &+ dx, limit: width - 1),
                   NativeSimpleClone.reflected(Int32(y) &+ dy, limit: height - 1))
         }
         func weightedMask(_ x: Int, _ y: Int) -> Int {
@@ -76,7 +94,7 @@ enum NativeHealGainAnalysis {
                 let left = max(bounds.x, x - spacing), top = max(bounds.y, y - spacing)
                 let w = min(right, x + spacing) - left, h = min(bottom, y + spacing) - top
                 let node = fit(nodeX: x, nodeY: y, window: .init(x: left, y: top, width: w, height: h),
-                    destination: pixel, source: { mirroredPixel($0, $1, dx, dy) },
+                    destination: sample, source: { mirroredPixel($0, $1, dx, dy) },
                     rawMask: { drawing.pixels[$1 * width + $0] }, weightedMask: weightedMask)
                 confidence.append(node.confidence)
                 totalConfidence += node.confidence
