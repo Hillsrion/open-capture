@@ -172,9 +172,38 @@ identical results in `heal-bitmap-dng-golden.ndjson`.
   encoded levels per channel relative to the unanalysed result, despite
   unchanged source, destination and Gray8 drawing. Outside the drawing,
   compared to the opacity-zero Heal, the largest difference is 4 levels.
-- This is a nonidentity gain oracle, not a gain-grid formula. The native
-  Heal path should remain separate from Clone until the gain sampling and
-  analysis inputs can explain these pixels in the working color space.
+- This small drawing generates a ZoneMap, but its public Save64 has no
+  `Cover/Data` and a bare reload keeps its pixels. Its pixel delta alone
+  does not prove nonidentity gain; zone blending is a separate effect.
+
+`geometry ... heal-gain-dng` instead uses a repeated texture with per-channel
+intensity shifts and a 64x64 drawing. Native Save64 now returns a 148-byte
+`Cover/Data` for the single arrow. The public bare Load64 (flags 0, no new
+analysis) renders without that correction and a second Save64 omits the block.
+At (156,140), the ARGB samples are `ff757575`, `ff787d82`, `ff757575`
+before analysis, after analysis, and after bare reload. All 4096 pixels of
+the drawing differ between the analysed and bare-reloaded frames. The
+two guard placements and isolated reproductions are saved in
+`heal-gain-dng-golden.ndjson`. Do not assume application document reopen
+skips analysis just because this lower-level bare load does.
+
+### Gain Consumption
+
+- `GetTiledCover` at0x127dc8c reads version 1, type 2, positive grid steps,
+  origin, node counts and a byte offset to row-major Float32 RGB triplets.
+  The captured header is `[1,40,2,32,32,128,112,3,3,40]`.
+- The simple path 0x1396a9c..0x1396be0 looks up gain at the **destination**
+  canvas pixel (tile origin plus local pixel), multiplied by Float32
+  `1/workingScale`. It clamps to `[origin, origin + step * count - 1]`
+  before division by step. Floors choose the base node and next indices
+  clamp to count-1. The zone path repeats this interpolation at
+  0x1397dcc..0x1397f08 and 0x1398044..0x1398178.
+- Four separately rounded products are summed in top-left, top-right,
+  bottom-left, bottom-right order. Gain multiplies only the shifted source,
+  before opacity and unshifted RGB are blended. `NativeHealGainGrid` and
+  the working-buffer tests verify this with the captured native block.
+  A production Heal still needs zone weights and the RGB16 analysis stage;
+  do not treat a missing grid as a faithful Heal render.
 
 ## Runtime Binding
 

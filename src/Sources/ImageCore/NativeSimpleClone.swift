@@ -1,14 +1,14 @@
 /// CPU working-buffer port of ImageCore's CloneBlend::ApplySimple (0x1396408).
-/// Only the single numeric type-1 arrow, null zone map, no-gain path. This is
-/// not a renderer for a Cover archive or for display/encoded RGB pixels.
+/// Single arrow, null zone map, and an optional precomputed native Heal grid.
+/// This is not a renderer for a Cover archive or for display/encoded RGB pixels.
 enum NativeSimpleClone {
-    // Reference for the linear patch operation. TODO(native parity): original
-    // RGB32F color conversion, Heal gain, multiple arrows, zones and GPU.
+    // TODO(native parity): rebuild Heal analysis, not just interpolate a grid.
+    // Original RGB32F color conversion, multiple arrows, zones and GPU are separate.
     static func apply(
         base: [Float], coverage: [UInt8], width: Int, height: Int,
         rgbRowStride: Int, maskRowStride: Int,
         source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point,
-        scale: Double, opacity: Float
+        scale: Double, opacity: Float, healGain: NativeHealGainGrid? = nil
     ) -> [Float]? {
         // Strides are measured in elements, not bytes. A dimension's reflected
         // upper limit, 2*(dimension-1), must fit the original signed int.
@@ -24,6 +24,8 @@ enum NativeSimpleClone {
               let dy = shift(from: Float(bitPattern: source.yBits), to: Float(bitPattern: destination.yBits), scale: scale)
         else { return nil }
 
+        let rawPixelsPerCanvasPixel = Float(1 / scale)
+        guard healGain == nil || rawPixelsPerCanvasPixel.isFinite else { return nil }
         let opacityPerByte = opacity / Float(255)
         var output = base
         for y in 0..<height {
@@ -39,8 +41,17 @@ enum NativeSimpleClone {
                 let src = srcRow + reflected(Int32(x) &+ dx, limit: width - 1) * 3
                 // Read the immutable base even where source overlaps coverage.
                 // Separate Float32 products/add, not addingProduct (FMA).
-                for channel in 0..<3 {
-                    output[dst + channel] = base[dst + channel] * remainder + base[src + channel] * alpha
+                if let healGain {
+                    let gain = healGain.gain(atRawPixel: .init(Float(x) * rawPixelsPerCanvasPixel,
+                                                              Float(y) * rawPixelsPerCanvasPixel))
+                    for channel in 0..<3 {
+                        let corrected = base[src + channel] * gain[channel]
+                        output[dst + channel] = base[dst + channel] * remainder + corrected * alpha
+                    }
+                } else {
+                    for channel in 0..<3 {
+                        output[dst + channel] = base[dst + channel] * remainder + base[src + channel] * alpha
+                    }
                 }
             }
         }
