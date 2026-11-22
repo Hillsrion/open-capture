@@ -475,7 +475,7 @@ static void writeFixtureTIFF(const char *path) {
     require(fclose(file) == 0, "close synthetic TIFF");
 }
 
-static void writeFixtureDNG(const char *path) {
+static void writeFixtureDNG(const char *path, int diagonal) {
     // One uncompressed 16-bit RGGB strip; no embedded JPEG or RGB preview.
     const unsigned char header[] = {'I', 'I', 42, 0, 8, 0, 0, 0};
     const char make[] = "Synthetic Test Camera", model[] = "RGGB 320x256";
@@ -536,7 +536,8 @@ static void writeFixtureDNG(const char *path) {
         for (int x = 0; x < dngWidth; ++x) {
             const uint16_t pigments[2][3] = {{13000, 23000, 10000}, {27000, 16000, 21000}};
             const int channel = (x & 1) + (y & 1);
-            row[x] = (uint16_t)(pigments[x >= 64][channel] + (y / 16) * 100);
+            const int vertical = diagonal ? (y < 40 ? 8500 : (y >= 64 ? 5000 : 0)) : 0;
+            row[x] = (uint16_t)(pigments[x >= 64][channel] + vertical + (y / 16) * 100);
         }
         require(fwrite(row, sizeof(row), 1, file) == 1, "synthetic DNG pixels");
     }
@@ -576,7 +577,7 @@ static int initialCoverage(int x, int y, const Point *partialCenter) {
     return 0;
 }
 
-static uint32_t createCloneMaskWithCoverage(BitmapAPI api, const Point *partialCenter) {
+static uint32_t createCloneMaskWithCoverage(BitmapAPI api, const Point *partialCenter, Point source) {
     ICBitmap *mask = api.createBitmap(bitmapWidth, bitmapHeight, gray8);
     require(mask != NULL, "Gray8 allocation");
     int32_t stride;
@@ -590,14 +591,14 @@ static uint32_t createCloneMaskWithCoverage(BitmapAPI api, const Point *partialC
     api.releaseBitmap(mask); // The native drawing buffer copies the pixels.
     if (status || !handles[0] ||
         api.setCover(handles[0], &handles[1], 1) || !handles[1] || handles[1] == handles[0] ||
-        api.insertArrow(handles[1], &handles[2], 1, cloneSource, cloneDestination, &id) ||
+        api.insertArrow(handles[1], &handles[2], 1, source, cloneDestination, &id) ||
         !handles[2] || handles[2] == handles[1] || handles[2] == handles[0] || id <= 0 ||
-        api.placeArrow(handles[2], &handles[3], id, cloneSource, cloneDestination, 0) ||
+        api.placeArrow(handles[2], &handles[3], id, source, cloneDestination, 0) ||
         !handles[3] || handles[3] == handles[2] || handles[3] == handles[1] || handles[3] == handles[0] ||
         api.coverType(handles[3], &type) || type != 1 ||
         api.getArrow(handles[3], 1, &record, &count) || count != 1 ||
         record.type != 1 || record.options != 0x10 || record.id != id ||
-        memcmp(&record.source, &cloneSource, sizeof(Point)) ||
+        memcmp(&record.source, &source, sizeof(Point)) ||
         memcmp(&record.destination, &cloneDestination, sizeof(Point))) {
         // Copy-returning exports can publish an owned handle even on error.
         releaseHandles(api, handles, 4);
@@ -615,7 +616,7 @@ static uint32_t createCloneMaskWithCoverage(BitmapAPI api, const Point *partialC
 }
 
 static uint32_t createCloneMask(BitmapAPI api) {
-    return createCloneMaskWithCoverage(api, NULL);
+    return createCloneMaskWithCoverage(api, NULL, cloneSource);
 }
 
 typedef struct {
@@ -675,7 +676,7 @@ static void runCoverBrush(BitmapAPI api, int edge, const BrushCase *test, int di
                           int partial, const BrushPathCase *path, uint32_t mode) {
     const Point centerPoint = {(float)test->x, (float)test->y};
     const Point *partialCenter = partial ? &centerPoint : NULL;
-    const uint32_t handle = createCloneMaskWithCoverage(api, partialCenter);
+    const uint32_t handle = createCloneMaskWithCoverage(api, partialCenter, cloneSource);
     uint32_t count = 0;
     Arrow before = {0}, after = {0};
     require(api.getArrow(handle, 1, &before, &count) == 0 && count == 1 && before.id > 0,
@@ -826,20 +827,23 @@ static void runBitmapControl(BitmapAPI api, const char *path, const unsigned cha
            edge, changed, exact, outside, center[0], center[1], center[2], center[3]);
 }
 
-static void runCloneDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge) {
+static void runCloneDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge, int diagonal) {
     const size_t frameBytes = dngWidth * dngHeight * 4;
     unsigned char *frames = malloc(4 * frameBytes);
     require(frames != NULL, "synthetic DNG destination frames");
     unsigned char *control = frames, *zero = frames + frameBytes;
     unsigned char *half = zero + frameBytes, *clone = half + frameBytes;
     const int32_t baseline = renderFixture(api, path, seed, edge, 0, 0, control);
-    const uint32_t handle = createCloneMask(api);
+    const Point source = {32, diagonal ? 24 : 48};
+    const int dy = (int)(source.y - cloneDestination.y);
+    const uint32_t handle = createCloneMaskWithCoverage(api, NULL, source);
     const int32_t s0 = renderFixture(api, path, seed, edge, handle, 0, zero);
     const int32_t s50 = renderFixture(api, path, seed, edge, handle, 0.5f, half);
     const int32_t s100 = renderFixture(api, path, seed, edge, handle, 1, clone);
     require(api.freeMask(handle) == 0, "placed DNG mask release");
     require(baseline == 0 && s0 == 0 && s50 == 0 && s100 == 0, "DNG opacity controls failed");
     int zeroChanged = 0, outside = 0, outsideMax = 0, fullMax = 0, inside = 0, halfOrder = 0;
+    int expectedDistance = 0, wrongYDistance = 0;
     for (int y = 0; y < dngHeight; ++y) for (int x = 0; x < dngWidth; ++x) {
         const int o = (y * dngWidth + x) * 4;
         require(control[o] == 255 && zero[o] == 255 && half[o] == 255 && clone[o] == 255, "DNG alpha");
@@ -850,7 +854,9 @@ static void runCloneDNG(BitmapAPI api, const char *path, const unsigned char *se
         for (int c = 1; c < 4; ++c) {
             const int dst = o + c;
             if (in) {
-                const int error = abs(zero[dst - 64 * 4] - clone[dst]);
+                const int error = abs(zero[dst + (dy * dngWidth - 64) * 4] - clone[dst]);
+                expectedDistance += error;
+                wrongYDistance += abs(zero[dst + (-dy * dngWidth - 64) * 4] - clone[dst]);
                 if (error > fullMax) fullMax = error;
                 const int lo = zero[dst] < clone[dst] ? zero[dst] : clone[dst];
                 const int hi = zero[dst] > clone[dst] ? zero[dst] : clone[dst];
@@ -861,20 +867,24 @@ static void runCloneDNG(BitmapAPI api, const char *path, const unsigned char *se
             }
         }
     }
-    require(inside == 64 && outsideMax <= 1 && fullMax <= 2 && halfOrder == 0,
+    require(inside == 64 && outsideMax <= (diagonal ? 5 : 1) &&
+            fullMax <= (diagonal ? 9 : 2) && halfOrder == 0,
             "DNG Clone changed the wrong pixels or source");
+    if (diagonal) require(wrongYDistance > 4 * expectedDistance, "DNG did not disambiguate Y");
     printf("{\"case\":\"single-clone-dng\",\"edge\":%d,\"size\":[%d,%d],"
-           "\"window\":[92,44,8,8],\"arrow\":[32,48,96,48],"
+           "\"window\":[92,44,8,8],\"arrow\":[32,%d,96,48],"
            "\"unmaskedVsOpacityZero\":%d,\"destinationChanged\":%d,\"outsideChanged\":%d,"
            "\"outsideMaxError\":%d,\"shiftedMaxError\":%d",
-           edge, dngWidth, dngHeight, zeroChanged, inside, outside, outsideMax, fullMax);
+           edge, dngWidth, dngHeight, (int)source.y, zeroChanged, inside, outside, outsideMax, fullMax);
+    if (diagonal) printf(",\"shiftDistance\":%d,\"reversedYDistance\":%d", expectedDistance, wrongYDistance);
     const char *fields[] = {"sourceARGB", "destination0ARGB", "destination50ARGB", "destination100ARGB"};
     const unsigned char *patches[] = {zero, zero, half, clone};
     for (size_t p = 0; p < sizeof(fields) / sizeof(fields[0]); ++p) {
         printf(",\"%s\":\"", fields[p]);
         for (int y = 44; y < 52; ++y) for (int x = 92; x < 100; ++x) {
             const int column = p == 0 ? x - 64 : x;
-            const unsigned char *pixel = patches[p] + (y * dngWidth + column) * 4;
+            const int row = p == 0 ? y + dy : y;
+            const unsigned char *pixel = patches[p] + (row * dngWidth + column) * 4;
             for (int c = 0; c < 4; ++c) printf("%02x", (unsigned)pixel[c]);
         }
         printf("\"");
@@ -913,7 +923,8 @@ static void isolate(void) {
 int main(int argc, char **argv) {
     const int limitCrop = argc == 3 && !strcmp(argv[2], "crop-limit");
     const int withClone = argc == 3 && !strcmp(argv[2], "clone-bitmap");
-    const int withCloneDNG = argc == 3 && !strcmp(argv[2], "clone-bitmap-dng");
+    const int cloneDiagonal = argc == 3 && !strcmp(argv[2], "clone-bitmap-dng-diagonal");
+    const int withCloneDNG = cloneDiagonal || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng"));
     const int brushSweep = argc == 3 && !strcmp(argv[2], "cover-brush-sweep");
     const int brushBlend = argc == 3 && !strcmp(argv[2], "cover-brush-blend");
     const int cloneBrushPath = argc == 3 && !strcmp(argv[2], "cover-brush-path-clone");
@@ -922,7 +933,7 @@ int main(int argc, char **argv) {
     const int bitmapControl = withClone || withCloneDNG || (argc == 3 && !strcmp(argv[2], "bitmap-control"));
     if ((argc != 2 && !limitCrop && !bitmapControl && !brushControl) || argv[1][0] != '/') {
         fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore "
-                        "[crop-limit|bitmap-control|clone-bitmap|clone-bitmap-dng|cover-brush|cover-brush-sweep|"
+                        "[crop-limit|bitmap-control|clone-bitmap|clone-bitmap-dng|clone-bitmap-dng-diagonal|cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone]\n");
         return 2;
     }
@@ -937,7 +948,7 @@ int main(int argc, char **argv) {
         require(length > 0 && (size_t)length < sizeof(fixture), "synthetic bitmap path");
         if (withCloneDNG) {
             bitmapWidth = dngWidth; bitmapHeight = dngHeight;
-            writeFixtureDNG(fixture);
+            writeFixtureDNG(fixture, cloneDiagonal);
         } else writeFixtureTIFF(fixture);
     }
     unsigned char *seed = malloc(SETTINGS_SIZE), *second = malloc(SETTINGS_SIZE);
@@ -957,7 +968,7 @@ int main(int argc, char **argv) {
             for (size_t i = 0; i < sizeof(pathCases) / sizeof(pathCases[0]); ++i)
                 runCoverBrush(api.bitmap, edge, &pathCases[i].capture, 1, 0, &pathCases[i], cloneBrushPath ? 103 : 102);
         } else if (brushControl) runCoverBrush(api.bitmap, edge, &baseBrush, 0, 0, NULL, 102);
-        else if (withCloneDNG) runCloneDNG(api.bitmap, fixture, seed, edge);
+        else if (withCloneDNG) runCloneDNG(api.bitmap, fixture, seed, edge, cloneDiagonal);
         else if (bitmapControl) runBitmapControl(api.bitmap, fixture, seed, edge, withClone);
         else if (limitCrop) runCropLimits(api, seed, edge);
         else {
