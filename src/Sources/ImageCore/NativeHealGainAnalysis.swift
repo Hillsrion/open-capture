@@ -1,0 +1,160 @@
+import Darwin
+
+/// Gain analysis for one type-2 arrow. Input is packed RGB16 from the
+/// high-resolution cover pass, not the developed image or its linear blend
+/// buffer. Callers supply the original zone weights on the same RAW grid.
+enum NativeHealGainAnalysis {
+    struct Bounds {
+        let x: Int, y: Int, width: Int, height: Int
+    }
+
+    private struct Node {
+        let gain: SIMD3<Float>
+        let confidence: Float
+    }
+
+    private static let spacing = 32
+    private static let minimumConfidence: Float = 0.01
+
+    static func build(rgb16: [UInt16], rgbRowStride: Int, drawing: NativeMaskArchive.Raster,
+                      zone: NativeMaskArchive.Raster, bounds: Bounds,
+                      source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point) -> NativeHealGainGrid? {
+        // bounds is the intersection of the drawing, this arrow's zone box,
+        // and the image. Do not infer zones from the raw drawing's alpha.
+        let width = drawing.width, height = drawing.height
+        guard (1...Int(Int32.max) / 2).contains(width), (1...Int(Int32.max) / 2).contains(height),
+              zone.width == width, zone.height == height, drawing.pixels.count == width * height,
+              zone.pixels.count == drawing.pixels.count, rgbRowStride >= 3 * width,
+              bounds.x >= 0, bounds.y >= 0, bounds.x < width, bounds.y < height,
+              bounds.width > 0, bounds.height > 0,
+              bounds.width <= width - bounds.x, bounds.height <= height - bounds.y,
+              let dx = offset(source.x, destination.x), let dy = offset(source.y, destination.y)
+        else { return nil }
+        let (elements, overflow) = rgbRowStride.multipliedReportingOverflow(by: height)
+        guard !overflow, elements == rgb16.count else { return nil }
+        let cols = (bounds.width + spacing - 1) / spacing + 1
+        let rows = (bounds.height + spacing - 1) / spacing + 1
+        guard cols * rows <= Int(Int32.max) / 1000 else { return nil }
+        let right = bounds.x + bounds.width, bottom = bounds.y + bounds.height
+
+        @inline(__always) func pixel(_ x: Int, _ y: Int) -> SIMD3<Float> {
+            let i = y * rgbRowStride + x * 3
+            return .init(Float(rgb16[i]), Float(rgb16[i + 1]), Float(rgb16[i + 2]))
+        }
+        @inline(__always) func mirroredPixel(_ x: Int, _ y: Int, _ dx: Int32, _ dy: Int32) -> SIMD3<Float> {
+            pixel(NativeSimpleClone.reflected(Int32(x) &+ dx, limit: width - 1),
+                  NativeSimpleClone.reflected(Int32(y) &+ dy, limit: height - 1))
+        }
+        func weightedMask(_ x: Int, _ y: Int) -> Int {
+            guard x >= 0, y >= 0, x < width, y < height else { return 0 }
+            let i = y * width + x
+            return (257 * Int(drawing.pixels[i]) * Int(zone.pixels[i]) + 0x8080) >> 16
+        }
+
+        var confidence: [Float] = []
+        var observation = [[Float]](repeating: [], count: 3)
+        var totalConfidence: Float = 0
+        for row in 0..<rows {
+            for col in 0..<cols {
+                let x = bounds.x + col * spacing, y = bounds.y + row * spacing
+                let left = max(bounds.x, x - spacing), top = max(bounds.y, y - spacing)
+                let w = min(right, x + spacing) - left, h = min(bottom, y + spacing) - top
+                let node = fit(nodeX: x, nodeY: y, window: .init(x: left, y: top, width: w, height: h),
+                    destination: pixel, source: { mirroredPixel($0, $1, dx, dy) },
+                    differences: { mirroredPixel($0, $1, dx, dy) - mirroredPixel($0, $1, 0, 0) },
+                    rawMask: { drawing.pixels[$1 * width + $0] }, weightedMask: weightedMask)
+                confidence.append(node.confidence)
+                totalConfidence += node.confidence
+                for channel in 0..<3 { observation[channel].append(logf(node.gain[channel])) }
+            }
+        }
+        guard totalConfidence >= minimumConfidence else { return nil }
+        let solved = observation.compactMap {
+            NativeHealGainDiffusion.solve(observations: $0, confidence: confidence, width: cols, height: rows)
+        }
+        guard solved.count == 3 else { return nil }
+        let gains: [SIMD3<Float>] = confidence.indices.map {
+            .init(expf(solved[0][$0]), expf(solved[1][$0]), expf(solved[2][$0]))
+        }
+        return NativeHealGainGrid(origin: .init(Int32(bounds.x), Int32(bounds.y)),
+                                  step: .init(repeating: Int32(spacing)),
+                                  size: .init(Int32(cols), Int32(rows)), gains: gains)
+    }
+
+    static func offset(_ source: Float, _ destination: Float) -> Int32? {
+        // 0x127c710: add a half to the source BEFORE subtracting and
+        // truncating. Negative shifts need not match the blend's rounding.
+        Int32(exactly: ((source + 0.5) - destination).rounded(.towardZero))
+    }
+
+    private static func fit(nodeX: Int, nodeY: Int, window: Bounds,
+                            destination: (Int, Int) -> SIMD3<Float>, source: (Int, Int) -> SIMD3<Float>,
+                            differences: (Int, Int) -> SIMD3<Float>, rawMask: (Int, Int) -> UInt8,
+                            weightedMask: (Int, Int) -> Int) -> Node {
+        let side = 9, radius = side / 2
+        let width = window.width, height = window.height
+        let paddedWidth = width + 2 * radius, paddedHeight = height + 2 * radius
+        // Each node reads a four-pixel reflected RGB halo before box
+        // filtering. Mask neighbors are drawn from their own Gray8 halo.
+        let diff: [SIMD4<Float>] = (0..<paddedHeight).flatMap { row in
+            (0..<paddedWidth).map { col in
+                let d = differences(window.x + col - radius, window.y + row - radius)
+                return .init(d.x, d.y, d.z, (d.x * d.x + d.y * d.y) + d.z * d.z)
+            }
+        }
+        var vertical = [SIMD4<Float>](repeating: .zero, count: paddedWidth)
+        var denominator = SIMD3<Double>.zero, numerator = SIMD3<Double>.zero
+        var sumWeight: Double = 0
+        for row in 0..<height {
+            for col in 0..<paddedWidth {
+                var sum = SIMD4<Float>.zero
+                for y in row..<(row + side) { sum += diff[y * paddedWidth + col] }
+                vertical[col] = sum
+            }
+            let y = window.y + row
+            for col in 0..<width {
+                let x = window.x + col
+                let center = weightedMask(x, y)
+                let left = weightedMask(x - 1, y), right = weightedMask(x + 1, y)
+                let up = weightedMask(x, y - 1), down = weightedMask(x, y + 1)
+                let edge = max(0, min(center, 245 - center),
+                               4 * (max(center, left, right, up, down) - min(center, left, right, up, down)) - 4)
+                let spatial = (spacing - abs(x - nodeX)) * (spacing - abs(y - nodeY))
+                guard spatial > 0, edge > 0 else { continue }
+                let raw = Float(rawMask(x, y)) * Float(bitPattern: 0x3b808081)
+                let penalty = (raw - 0.9) * Float(bitPattern: 0xc11ffffe) + 1
+                var weight = Float(spatial * edge) * Float(bitPattern: 0x33a47b86) * min(max(penalty, 0.01), 1)
+
+                var box = SIMD4<Float>.zero
+                for i in col..<(col + side) { box += vertical[i] }
+                box *= SIMD4(repeating: 1 / 81)
+                let variance = ((box.w - box.x * box.x) - box.y * box.y) - box.z * box.z
+                let d = destination(x, y), s = source(x, y)
+                let signal = ((d.x * d.x + d.y * d.y) + d.z * d.z) + 1
+                let a = signal * signal, b = variance * 1000
+                let delta = s - d
+                let r = SIMD3(delta.x / max(1, min(d.x, s.x)),
+                              delta.y / max(1, min(d.y, s.y)),
+                              delta.z / max(1, min(d.z, s.z)))
+                let squareSum = (r.x * r.x + r.y * r.y) + r.z * r.z
+                let sum = (r.x + r.y) + r.z
+                let chroma = 6.6666665 * squareSum - 2.2222223 * (sum * sum)
+                weight *= 1 / (1 + chroma * chroma)
+                weight *= a / (a + b * b)
+
+                let w = SIMD3<Float>(repeating: weight)
+                let n = (s * d) * w, q = (s * s) * w
+                numerator += SIMD3(Double(n.x), Double(n.y), Double(n.z))
+                denominator += SIMD3(Double(q.x), Double(q.y), Double(q.z))
+                sumWeight += Double(weight)
+            }
+        }
+        let prior = Double(Float(max(0, Double(minimumConfidence) - sumWeight)))
+        var gain = SIMD3<Float>(repeating: 1)
+        for channel in 0..<3 {
+            let q = denominator[channel] + prior
+            if q > 0 { gain[channel] = min(16, max(1 / 16, Float((numerator[channel] + prior) / q))) }
+        }
+        return Node(gain: gain, confidence: Float(min(sumWeight, 1)))
+    }
+}

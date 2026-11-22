@@ -22,20 +22,29 @@ struct NativeHealGainGrid {
         let cols = signed(28), rows = signed(32), offset = Int(word(36))
         guard cols > 0, rows > 0, xStep > 0, yStep > 0, offset >= 40, offset <= data.count else { return nil }
         let count = cols * rows // positive Int32 inputs, 64-bit Swift
-        let maxX = x + cols * xStep, maxY = y + rows * yStep
-        guard maxX <= Int(Int32.max), maxY <= Int(Int32.max),
-              (data.count - offset) % 12 == 0, count == (data.count - offset) / 12 else { return nil }
+        guard (data.count - offset) % 12 == 0, count == (data.count - offset) / 12 else { return nil }
         var gains: [SIMD3<Float>] = []
         gains.reserveCapacity(count)
         for i in 0..<count {
             let node = offset + i * 12
             let g = SIMD3(Float(bitPattern: word(node)), Float(bitPattern: word(node + 4)),
                           Float(bitPattern: word(node + 8)))
-            guard g.x.isFinite, g.y.isFinite, g.z.isFinite else { return nil }
             gains.append(g)
         }
+        self.init(origin: .init(Int32(x), Int32(y)), step: .init(Int32(xStep), Int32(yStep)),
+                  size: .init(Int32(cols), Int32(rows)), gains: gains)
+    }
+
+    init?(origin: SIMD2<Int32>, step: SIMD2<Int32>, size: SIMD2<Int32>, gains: [SIMD3<Float>]) {
+        let cols = Int(size.x), rows = Int(size.y)
+        let sx = Int(step.x), sy = Int(step.y)
+        let x = Int(origin.x), y = Int(origin.y)
+        let maxX = x + cols * sx, maxY = y + rows * sy
+        guard cols > 0, rows > 0, sx > 0, sy > 0, cols * rows == gains.count,
+              maxX <= Int(Int32.max), maxY <= Int(Int32.max),
+              gains.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) else { return nil }
         self.origin = .init(x, y)
-        self.step = .init(xStep, yStep)
+        self.step = .init(sx, sy)
         self.size = .init(cols, rows)
         self.limit = .init(maxX, maxY)
         self.gains = gains

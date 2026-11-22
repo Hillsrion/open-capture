@@ -221,8 +221,9 @@ skips analysis just because this lower-level bare load does.
   `(257 * mask * zone + 0x8080) >> 16` for the edge and its four-neighbor
   gradient (0x127f404..0x127f41c, 0x12805e8..0x12808c4).
   The weights combine that edge, the separable triangle around the
-  node, a high-opacity penalty and chroma and texture penalties. See the
-  exact reconstruction target below; no replacement estimator is wired in.
+  node, a high-opacity penalty and chroma and texture penalties.
+  `NativeHealGainAnalysis` now builds a grid from explicit packed RGB16,
+  Gray8 drawing, zone weights and the intersected bounds.
 - At0x127cbdc..0x127cc68 a total confidence below 0.01 produces no
   model. Otherwise `TiledCoverSolve` at0x1280ba8 solves each log-gain
   channel independently, then `expf` produces the stored gains
@@ -243,13 +244,15 @@ skips analysis just because this lower-level bare load does.
   same rpath, ImageCore path and restricted `geometry.sb` wrapper as the
   other probes. Compare stdout with `heal-solve-golden.ndjson`.
 
-#### Node Fit To Port
+#### Node Fit
 
 Use raw byte `M0`, zone-weighted byte `M`, `D = RGB16(destination)`,
 `S = RGB16(reflect(destination + analysisOffset))`, and
 `delta = S - D`. The scalar path uses Float32 per-pixel products and
 Float64 sums (0x127fe9c, 0x12805e8..0x12808c4). The box means are
-9x9, replicating borders (0x127e8b0..0x127e9d8).
+9x9 (0x127e8b0..0x127e9d8). Both destinations and shifted sources
+in the four-pixel RGB halo use bounded reflection in the scalar
+diff pass (0x127faac..0x127fb74).
 
 ```text
 edge = max(0, min(M, 245 - M), 4 * (max5(M) - min5(M)) - 4)
@@ -269,8 +272,11 @@ observation[c] = logf(gain[c])  # gain 1 if denominator is not positive
 confidence = Float32(min(W, 1))
 ```
 
-Exact RGB16 preparation, zone coverage and reduction precision still need
-verification against the textured gain capture before this becomes a renderer.
+Synthetic RGB16 tests exercise fit, diffusion and linear blend together,
+including distinct RGB ratios, zone selection and insufficient confidence.
+Exact RGB16 preparation and box-filter reduction precision still need
+verification against the textured native capture before this becomes a
+production Heal renderer.
 
 ## Runtime Binding
 
