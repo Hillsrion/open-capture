@@ -249,10 +249,14 @@ skips analysis just because this lower-level bare load does.
 Use raw byte `M0`, zone-weighted byte `M`, `D = RGB16(destination)`,
 `S = RGB16(reflect(destination + analysisOffset))`, and
 `delta = S - D`. The scalar path uses Float32 per-pixel products and
-Float64 sums (0x127fe9c, 0x12805e8..0x12808c4). The box means are
-9x9 (0x127e8b0..0x127e9d8). Both destinations and shifted sources
-in the four-pixel RGB halo use bounded reflection in the scalar
-diff pass (0x127faac..0x127fb74).
+Float64 sums (0x127fe9c, 0x12805e8..0x12808c4). Although the diff pass
+populates a four-pixel reflected halo (0x127faac..0x127fb74), the boxes
+operate on the active ROI only (0x127e800..0x127e9d8). The scalar filter
+replicates that ROI's boundary: first accumulate vertical Float32 sums,
+then slide horizontally, adding the entering sample before the mean and
+subtracting the departing one afterward (0x64b620..0x64b950). Rebuilding
+each sum from scratch disagrees by one ULP on the textured oracle;
+sampling through the reflected halo disagrees by up to 0.00249 in gain.
 
 ```text
 edge = max(0, min(M, 245 - M), 4 * (max5(M) - min5(M)) - 4)
@@ -272,11 +276,40 @@ observation[c] = logf(gain[c])  # gain 1 if denominator is not positive
 confidence = Float32(min(W, 1))
 ```
 
-Synthetic RGB16 tests exercise fit, diffusion and linear blend together,
+Synthetic tests exercise fit, diffusion and linear blend together,
 including distinct RGB ratios, zone selection and insufficient confidence.
-Exact RGB16 preparation and box-filter reduction precision still need
-verification against the textured native capture before this becomes a
-production Heal renderer.
+More directly, the grid built from the original textured RGB16 buffer
+matches **all 27 Float32 gain bits** from the matching native Save64.
+It does not establish that the application's RAW decoder yet produces
+the same cover-analysis RGB16 colors.
+
+The opt-in `cover-rgb16.cpp` sidecar runs the same output-21 request as
+`IC_MaskCoverUpdate` (0x11db364..0x11db37c), retaining the genuine
+image buffer until its active format-3 rows are copied unchanged. It
+accepts only the dimensions and contiguous result of the fixed synthetic
+case. See the standard isolated geometry command above; compile with:
+
+```sh
+repo="$(git rev-parse --show-toplevel)"
+ref="$repo/src/Tools/NativeMaskReference"
+frameworks="$repo/Capture One.app/Contents/Frameworks"
+out="$(mktemp -d /private/tmp/capture-heal-rgb16.XXXXXX)"
+xcrun clang -std=c11 -Wall -Wextra -Werror -DCAPTURE_COVER_RGB16 \
+  -c "$ref/geometry.c" -o "$out/geometry.o"
+xcrun clang++ -std=c++17 -Wall -Wextra -Werror \
+  "$out/geometry.o" "$ref/cover-rgb16.cpp" -Wl,-rpath,"$frameworks" \
+  -o "$out/geometry"
+/usr/bin/sandbox-exec -D FRAMEWORKS="$frameworks" -f "$ref/geometry.sb" \
+  "$out/geometry" "$frameworks/ImageCore.framework/Versions/A/ImageCore" \
+  heal-gain-dng > "$out/gains.ndjson" 2> "$out/original.stderr"
+```
+
+The two copies `cover-rgb16-0.rgb` and `cover-rgb16-1.rgb` appear only in
+the isolated synthetic runtime directory printed to stderr. Both 491,520
+byte buffers (and a separate process) match SHA-256
+`4b90b9bb8e1dd5102b2b4d3c5e678a9c07ded92176f94de90384a3fc94a26081`.
+`heal-cover-rgb16.deflate` is that exact buffer compressed as raw DEFLATE,
+with no header and no row padding.
 
 ### Single-Arrow Simple Zone
 

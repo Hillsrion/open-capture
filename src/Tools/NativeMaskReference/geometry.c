@@ -956,6 +956,10 @@ static const unsigned char *fixtureGainData(const unsigned char *pack, size_t co
     return answer;
 }
 
+#ifdef CAPTURE_COVER_RGB16
+extern int captureCoverRGB16(void *, const void *, int, int, int);
+#endif
+
 static void runHealGainDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge) {
     const Point source = {32, 112}, destination = {160, 144};
     const uint32_t handle = createRepairMaskWithCoverage(api, NULL, source, destination, 32, 2);
@@ -964,6 +968,10 @@ static void runHealGainDNG(BitmapAPI api, const char *path, const unsigned char 
     require(before && after && reopenedPixels, "Heal gain frame allocations");
     require(renderFixture(api, path, seed, edge, handle, 1, before) == 0, "unanalysed Heal render");
     ICImageFile *file = api.createSource(path, NULL);
+#ifdef CAPTURE_COVER_RGB16
+    require(file && !captureCoverRGB16((void *)api.updateCover, file, dngWidth, dngHeight, edge),
+            "native highres cover RGB16");
+#endif
     require(file && api.updateCover(handle, file) == 0, "textured Heal analysis");
     require(renderFixture(api, path, seed, edge, handle, 1, after) == 0, "analysed Heal render");
 

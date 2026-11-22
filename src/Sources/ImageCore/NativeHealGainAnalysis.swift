@@ -77,7 +77,6 @@ enum NativeHealGainAnalysis {
                 let w = min(right, x + spacing) - left, h = min(bottom, y + spacing) - top
                 let node = fit(nodeX: x, nodeY: y, window: .init(x: left, y: top, width: w, height: h),
                     destination: pixel, source: { mirroredPixel($0, $1, dx, dy) },
-                    differences: { mirroredPixel($0, $1, dx, dy) - mirroredPixel($0, $1, 0, 0) },
                     rawMask: { drawing.pixels[$1 * width + $0] }, weightedMask: weightedMask)
                 confidence.append(node.confidence)
                 totalConfidence += node.confidence
@@ -105,30 +104,39 @@ enum NativeHealGainAnalysis {
 
     private static func fit(nodeX: Int, nodeY: Int, window: Bounds,
                             destination: (Int, Int) -> SIMD3<Float>, source: (Int, Int) -> SIMD3<Float>,
-                            differences: (Int, Int) -> SIMD3<Float>, rawMask: (Int, Int) -> UInt8,
+                            rawMask: (Int, Int) -> UInt8,
                             weightedMask: (Int, Int) -> Int) -> Node {
         let side = 9, radius = side / 2
         let width = window.width, height = window.height
-        let paddedWidth = width + 2 * radius, paddedHeight = height + 2 * radius
-        // Each node reads a four-pixel reflected RGB halo before box
-        // filtering. Mask neighbors are drawn from their own Gray8 halo.
-        let diff: [SIMD4<Float>] = (0..<paddedHeight).flatMap { row in
-            (0..<paddedWidth).map { col in
-                let d = differences(window.x + col - radius, window.y + row - radius)
+        let paddedWidth = width + 2 * radius
+        let diff: [SIMD4<Float>] = (window.y..<(window.y + height)).flatMap { y in
+            (window.x..<(window.x + width)).map { x in
+                let d = source(x, y) - destination(x, y)
                 return .init(d.x, d.y, d.z, (d.x * d.x + d.y * d.y) + d.z * d.z)
             }
         }
+        // The box receives the active node ROI, not the full reflected
+        // allocation. The scalar kernel at 0x64b620 repeats the ROI border
+        // and uses rolling sums: add entering, normalize, remove departing.
         var vertical = [SIMD4<Float>](repeating: .zero, count: paddedWidth)
+        let columns = (0..<paddedWidth).map { min(max($0 - radius, 0), width - 1) }
+        for y in -radius..<radius {
+            let begin = min(max(0, y), height - 1) * width
+            for i in columns.indices { vertical[i] += diff[begin + columns[i]] }
+        }
         var denominator = SIMD3<Double>.zero, numerator = SIMD3<Double>.zero
         var sumWeight: Double = 0
         for row in 0..<height {
-            for col in 0..<paddedWidth {
-                var sum = SIMD4<Float>.zero
-                for y in row..<(row + side) { sum += diff[y * paddedWidth + col] }
-                vertical[col] = sum
-            }
+            let enter = min(row + radius, height - 1) * width
+            let depart = max(row - radius, 0) * width
+            for i in columns.indices { vertical[i] += diff[enter + columns[i]] }
+            var horizontal = SIMD4<Float>.zero
+            for i in 0..<(side - 1) { horizontal += vertical[i] }
             let y = window.y + row
             for col in 0..<width {
+                horizontal += vertical[col + side - 1]
+                let box = horizontal * SIMD4(repeating: 1 / 81)
+                horizontal -= vertical[col]
                 let x = window.x + col
                 let center = weightedMask(x, y)
                 let left = weightedMask(x - 1, y), right = weightedMask(x + 1, y)
@@ -141,9 +149,6 @@ enum NativeHealGainAnalysis {
                 let penalty = (raw - 0.9) * Float(bitPattern: 0xc11ffffe) + 1
                 var weight = Float(spatial * edge) * Float(bitPattern: 0x33a47b86) * min(max(penalty, 0.01), 1)
 
-                var box = SIMD4<Float>.zero
-                for i in col..<(col + side) { box += vertical[i] }
-                box *= SIMD4(repeating: 1 / 81)
                 let variance = ((box.w - box.x * box.x) - box.y * box.y) - box.z * box.z
                 let d = destination(x, y), s = source(x, y)
                 let signal = ((d.x * d.x + d.y * d.y) + d.z * d.z) + 1
@@ -164,6 +169,7 @@ enum NativeHealGainAnalysis {
                 denominator += SIMD3(Double(q.x), Double(q.y), Double(q.z))
                 sumWeight += Double(weight)
             }
+            for i in columns.indices { vertical[i] -= diff[depart + columns[i]] }
         }
         let prior = Double(Float(max(0, Double(minimumConfidence) - sumWeight)))
         var gain = SIMD3<Float>(repeating: 1)
