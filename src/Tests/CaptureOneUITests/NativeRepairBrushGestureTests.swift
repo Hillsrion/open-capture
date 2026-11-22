@@ -24,8 +24,8 @@ final class NativeRepairBrushGestureTests: XCTestCase {
         // The first pressure only changes size, clamped by the engine to 1.
         // Shift fixes the second sample's Y to the start, not to the raw edge.
         let samples: [NativeCoverBrushStroke.Sample] = [
-            .init(x: 0, y: 0, time: 0, size: 0.75, hardness: 50, opacity: 85, flow: 60),
-            .init(x: 2, y: 0, time: 12, size: 1.5, hardness: 50, opacity: 85, flow: 60)
+            .init(x: 0, y: 1, time: 0, size: 0.75, hardness: 50, opacity: 85, flow: 60),
+            .init(x: 2, y: 1, time: 12, size: 1.5, hardness: 50, opacity: 85, flow: 60)
         ]
         let expected = try NativeCoverBrushStroke.applying(samples, to: original.raster, seed: 21)
         XCTAssertNotEqual(expected, original.raster)

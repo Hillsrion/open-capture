@@ -28,11 +28,12 @@ The optional raw-height flip at0x26dafc is deliberately bypassed by this viewer.
 Despite its name, `normalizeRawPoint:` at0x26d610 CLAMPS to
 `[0, rawWidth] x [0, rawHeight]`; it does NOT divide by dimensions.
 Thus Vec points are native RAW PIXELS, not source-normalized fractions.
-Do not multiply a Vec by viewer width/height, normalize it on save, or add a
-second raw-height flip. Crop/rotation/perspective require the geometry transform,
-not a displayed-image fraction. The reconstructed ICGeometryMapping has a
-different public convention (top-left normalized points) and is not itself
-independent evidence of original IC_Canvas2Raw/Raw2Canvas parity.
+Do not multiply a Vec by viewer width/height or normalize it on save.
+Crop/rotation/perspective require the geometry transform, not a displayed
+fraction. The original diagonal DNG capture proves stored Y follows top-down
+bitmap rows. The reconstructed Viewer adapts its Core Image frame coordinate
+to that convention at the presentation boundary, after inverting geometry.
+This does not change the low-level IC_Canvas2Raw/Raw2Canvas port or stored Vecs.
 
 The subsequent [isolated geometry oracle](GEOMETRY_NOTES.md) now measures the
 public POD/defaults and both native coordinate exports independently. Identity,
@@ -221,11 +222,10 @@ cancel publication.
 The supported path is limited to the default-lens, unit-aspect geometry
 subset. Exact camera active-area, proxy mapping, lens/keystone, source
 analysis, native layer creation and original overlay appearance remain to
-be reconstructed. The source handle changes only
-native metadata; it does not produce Clone/Heal pixels and never routes an
-owned Cover root to the legacy normalized circle renderer.
-The separately traced [repair pixel route](NATIVE_REPAIR_RENDER_NOTES.md)
-locates the original single-arrow CPU path and its unproven bitmap prerequisites.
+be reconstructed. The source handle changes native metadata, and the
+[repair pixel route](NATIVE_REPAIR_RENDER_NOTES.md) uses it for the supported
+single Clone on matching RAW data. Heal remains metadata-only; owned Cover
+roots never fall back to the legacy normalized circle renderer.
 The [brush coverage port](COVER_BRUSH_NOTES.md) now accepts the Viewer
 gesture on a matching native grid. After Option-click, a plain stroke
 consumes that source, keeps the destination at mouse-down, and publishes

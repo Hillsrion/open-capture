@@ -25,7 +25,7 @@ final class NativeRepairSourceDragTests: XCTestCase {
         var drag = initial
         try drag.advance(to: CGPoint(x: 33, y: 23)) // 6 points: do not edit.
         try drag.advance(to: CGPoint(x: 30, y: 23)) // 9 accumulated, despite net travel of 3.
-        XCTAssertEqual(drag.session.previewArrows[0].sourceY, 57)
+        XCTAssertEqual(drag.session.previewArrows[0].sourceY, 23)
         XCTAssertEqual(drag.session.previewArrows.map(\.options), [16, 4])
         XCTAssertEqual(layer.nativeMaskAsset, original)
         XCTAssertFalse(history.canUndo)
@@ -34,7 +34,7 @@ final class NativeRepairSourceDragTests: XCTestCase {
         let saved = try XCTUnwrap(layer.nativeMaskAsset?.coverMetadata?.arrows)
         XCTAssertEqual(saved.map(\.options), [16, 0])
         XCTAssertEqual(saved[0].sourceX, 90)
-        XCTAssertEqual(saved[0].sourceY, 0) // Release beyond the full canvas is constrained.
+        XCTAssertEqual(saved[0].sourceY, 80) // Release beyond the full canvas is constrained.
         XCTAssertEqual(saved.map(\.destinationXBits), original.coverMetadata?.arrows.map(\.destinationXBits))
         XCTAssertEqual(saved.map(\.destinationYBits), original.coverMetadata?.arrows.map(\.destinationYBits))
         history.undo(for: variant)
@@ -64,11 +64,11 @@ final class NativeRepairSourceDragTests: XCTestCase {
         XCTAssertEqual(nudge.previewArrows[0].sourceX, 30.5)
         XCTAssertTrue(try nudge.advance(.right, shift: true))
         XCTAssertTrue(try nudge.advance(.up, shift: false))
-        XCTAssertEqual(nudge.previewArrows[0].sourceY, 60.5)
+        XCTAssertEqual(nudge.previewArrows[0].sourceY, 19.5)
         XCTAssertTrue(try nudge.advance(.down, shift: true))
         XCTAssertTrue(try nudge.advance(.left, shift: false))
         XCTAssertEqual(nudge.previewArrows[0].sourceX, 32.5)
-        XCTAssertEqual(nudge.previewArrows[0].sourceY, 58)
+        XCTAssertEqual(nudge.previewArrows[0].sourceY, 22)
         XCTAssertEqual(nudge.previewArrows.map(\.options), [16, 4])
         XCTAssertEqual(layer.nativeMaskAsset, original)
         XCTAssertFalse(history.canUndo)
@@ -76,7 +76,7 @@ final class NativeRepairSourceDragTests: XCTestCase {
         XCTAssertTrue(try nudge.finish())
         let saved = try XCTUnwrap(layer.nativeMaskAsset?.coverMetadata?.arrows)
         XCTAssertEqual(saved[0].sourceX, 32.5)
-        XCTAssertEqual(saved[0].sourceY, 58)
+        XCTAssertEqual(saved[0].sourceY, 22)
         XCTAssertEqual(saved.map(\.options), [16, 0])
         XCTAssertEqual(saved.map(\.destinationXBits), original.coverMetadata?.arrows.map(\.destinationXBits))
         XCTAssertEqual(saved.map(\.destinationYBits), original.coverMetadata?.arrows.map(\.destinationYBits))
@@ -96,7 +96,7 @@ final class NativeRepairSourceDragTests: XCTestCase {
                                             generation: drag.generation, viewport: viewport)
         for _ in 0..<7 { XCTAssertTrue(try nudge.advance(.left, shift: true)) }
         XCTAssertEqual(nudge.previewArrows[0].sourceX, 0)
-        XCTAssertEqual(nudge.previewArrows[0].sourceY, 60)
+        XCTAssertEqual(nudge.previewArrows[0].sourceY, 20)
         XCTAssertFalse(nudge.retainContext(generation: drag.generation + 1, viewport: viewport, asset: original))
         XCTAssertEqual(drag.session.state, .cancelled)
         XCTAssertFalse(try nudge.finish())
@@ -163,7 +163,7 @@ final class NativeRepairSourceDragTests: XCTestCase {
             "/gj+N/5FbQ=="))
         let id = try XCTUnwrap(UUID(uuidString: "11111111-1111-4111-8111-111111111111"))
         let arrows = [Float(30), 60].map { x in
-            NativeCoverArrow(rawType: 1, sourceXBits: x.bitPattern, sourceYBits: Float(60).bitPattern,
+            NativeCoverArrow(rawType: 1, sourceXBits: x.bitPattern, sourceYBits: Float(20).bitPattern,
                              destinationXBits: Float(25).bitPattern, destinationYBits: Float(12.5).bitPattern)
         }
         let archive = try NativeMaskArchive(data: bytes).settingCoverArrows(arrows, for: id)

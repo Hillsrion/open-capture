@@ -18,17 +18,17 @@ final class NativeRepairViewportProjectionTests: XCTestCase {
 
         // Base fit is 300x150, zoom doubles it, and viewer-relative pan is (-75, 50).
         XCTAssertEqual(projection.displayRect, CGRect(x: -225, y: 0, width: 600, height: 300))
-        let raw = NativeCoverArrow.Point(x: 35, y: 28)
+        let raw = NativeCoverArrow.Point(x: 35, y: 52)
         let viewer = CGPoint(x: 45, y: 150)
         XCTAssertEqual(projection.topLeftCanvasPoint(fromViewerPoint: viewer), CGPoint(x: 28, y: 65))
         XCTAssertEqual(projection.rawPoint(fromViewerPoint: viewer), raw)
-        XCTAssertEqual(projection.viewerPoint(fromRawPoint: CGPoint(x: 35, y: 28)), viewer)
+        XCTAssertEqual(projection.viewerPoint(fromRawPoint: CGPoint(x: 35, y: 52)), viewer)
 
-        let outside = NativeCoverArrow.Point(x: 45, y: 58)
+        let outside = NativeCoverArrow.Point(x: 45, y: 22)
         let outsideViewer = CGPoint(x: 495, y: 0)
-        XCTAssertEqual(projection.viewerPoint(fromRawPoint: CGPoint(x: 45, y: 58)), outsideViewer)
+        XCTAssertEqual(projection.viewerPoint(fromRawPoint: CGPoint(x: 45, y: 22)), outsideViewer)
         XCTAssertEqual(projection.rawPoint(fromViewerPoint: outsideViewer), outside)
-        XCTAssertEqual(projection.firstSourceHit(at: outsideViewer, arrows: [arrow(x: 45, y: 58)]), 0)
+        XCTAssertEqual(projection.firstSourceHit(at: outsideViewer, arrows: [arrow(x: 45, y: 22)]), 0)
     }
 
     func testDragClampsToFullCanvasNotCropOrFitMargins() throws {
@@ -43,18 +43,18 @@ final class NativeRepairViewportProjectionTests: XCTestCase {
         XCTAssertEqual(projection.topLeftCanvasPoint(fromViewerPoint: outsideCrop, clampToCanvas: true),
                        CGPoint(x: 10, y: 67.5))
         XCTAssertEqual(projection.rawPoint(fromViewerPoint: outsideCrop, clampToCanvas: true),
-                       NativeCoverArrow.Point(x: 10, y: 12.5))
+                       NativeCoverArrow.Point(x: 10, y: 67.5))
 
         let bottomLeft = CGPoint(x: -100, y: 160)
-        XCTAssertEqual(projection.rawPoint(fromViewerPoint: bottomLeft), NativeCoverArrow.Point(x: -25, y: -20))
+        XCTAssertEqual(projection.rawPoint(fromViewerPoint: bottomLeft), NativeCoverArrow.Point(x: -25, y: 100))
         XCTAssertEqual(projection.rawPoint(fromViewerPoint: bottomLeft, clampToCanvas: true),
-                       NativeCoverArrow.Point(x: 0, y: 0))
+                       NativeCoverArrow.Point(x: 0, y: 80))
 
         let topRight = CGPoint(x: 200, y: -100)
         XCTAssertEqual(projection.topLeftCanvasPoint(fromViewerPoint: topRight, clampToCanvas: true),
                        CGPoint(x: 100, y: 0))
         XCTAssertEqual(projection.rawPoint(fromViewerPoint: topRight, clampToCanvas: true),
-                       NativeCoverArrow.Point(x: 100, y: 80))
+                       NativeCoverArrow.Point(x: 100, y: 0))
     }
 
     func testIntegerEdgeSpillIsDisplayedButDragUsesFloatCanvasBounds() throws {
@@ -73,7 +73,7 @@ final class NativeRepairViewportProjectionTests: XCTestCase {
                        CGPoint(x: geometry.canvasSize.width, y: geometry.canvasSize.height))
         let raw = try XCTUnwrap(projection.rawPoint(fromViewerPoint: .zero, clampToCanvas: true))
         // This corner is in a rotation wedge. It must not be clamped in raw space.
-        XCTAssertEqual(Float(bitPattern: raw.yBits), 130, accuracy: 0.0001)
+        XCTAssertEqual(Float(bitPattern: raw.yBits), -50, accuracy: 0.0001)
     }
 
     func testSourceHitUsesInclusiveTwelveViewPointRadiusWithRawFloatBridge() throws {
@@ -107,7 +107,7 @@ final class NativeRepairViewportProjectionTests: XCTestCase {
         // View (50.5, 49.5) in AppKit is (50.5, 50.5). Float32
         // ties round to (51,51) before both axes are inverse-zoomed.
         XCTAssertEqual(projection.rawManualSource(at: CGPoint(x: 50.5, y: 49.5)),
-                       NativeCoverArrow.Point(x: 50.5, y: 50.5))
+                       NativeCoverArrow.Point(x: 50.5, y: 49.5))
         XCTAssertNil(projection.rawManualSource(at: CGPoint(x: -1, y: 50)))
         XCTAssertNil(projection.rawManualSource(at: CGPoint(x: CGFloat.nan, y: 50)))
         let fitted = try identityProjection(zoom: 0.5)

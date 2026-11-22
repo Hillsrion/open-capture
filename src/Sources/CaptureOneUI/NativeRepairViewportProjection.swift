@@ -93,7 +93,10 @@ struct NativeRepairViewportProjection {
 
     /// Projects either visual endpoint without clipping to the displayed crop.
     func viewerPoint(fromRawPoint point: CGPoint) -> CGPoint? {
-        guard let canvas = geometry.topLeftCanvasPoint(fromRawPoint: point) else { return nil }
+        // Cover coordinates index top-down RAW scanlines (see the diagonal
+        // Clone bitmap oracle). The presented Core Image frame is bottom-up.
+        let framePoint = CGPoint(x: point.x, y: geometry.rawSize.height - point.y)
+        guard let canvas = geometry.topLeftCanvasPoint(fromRawPoint: framePoint) else { return nil }
         let viewer = CGPoint(x: displayRect.minX + (canvas.x - canvasCropOrigin.x) * viewPointsPerCanvasPixel,
                              y: displayRect.minY + (canvas.y - canvasCropOrigin.y) * viewPointsPerCanvasPixel)
         return Self.isFinite(viewer) ? viewer : nil
@@ -117,8 +120,9 @@ struct NativeRepairViewportProjection {
     }
 
     private func rawCGPoint(fromViewerPoint point: CGPoint, clampToCanvas: Bool) -> CGPoint? {
-        guard let canvas = topLeftCanvasPoint(fromViewerPoint: point, clampToCanvas: clampToCanvas) else { return nil }
-        return geometry.rawPoint(fromTopLeftCanvasPoint: canvas)
+        guard let canvas = topLeftCanvasPoint(fromViewerPoint: point, clampToCanvas: clampToCanvas),
+              let framePoint = geometry.rawPoint(fromTopLeftCanvasPoint: canvas) else { return nil }
+        return CGPoint(x: framePoint.x, y: geometry.rawSize.height - framePoint.y)
     }
 
     private static func isFinite(_ point: CGPoint) -> Bool {
