@@ -156,6 +156,26 @@ guard placements byte-for-byte.
   prove the transfer function, tile conversion into working RGB32F,
   soft masks in the original, Heal gain, multiple arrows or GPU parity.
 
+## Analysed Heal Control
+
+`geometry ... heal-bitmap-dng` reuses the diagonal DNG and drawing, with a
+type-2 Cover and a numeric type-2 arrow. It renders full opacity before
+analysis, then calls public `IC_MaskCoverUpdate` with the real DNG image
+file. Every raw Gray8 sample is checked again before the 0/0.5/1 opacity
+renders. The two guard placements and two isolated processes produced
+identical results in `heal-bitmap-dng-golden.ndjson`.
+
+- Without analysis, all 64 full-opacity destination pixels match the
+  diagonal Clone fixture. The analysed opacity-zero patch still matches
+  the Clone opacity-zero patch byte-for-byte.
+- At full strength, analysis changes 48 of the 64 pixels by up to 29
+  encoded levels per channel relative to the unanalysed result, despite
+  unchanged source, destination and Gray8 drawing. Outside the drawing,
+  compared to the opacity-zero Heal, the largest difference is 4 levels.
+- This is a nonidentity gain oracle, not a gain-grid formula. The native
+  Heal path should remain separate from Clone until the gain sampling and
+  analysis inputs can explain these pixels in the working color space.
+
 ## Runtime Binding
 
 A single active type-1 Cover/type-1 Vec on a matching full-resolution RAW

@@ -60,6 +60,7 @@ typedef struct {
     int32_t (*process)(int32_t, const ICSettings *, int32_t, ICBitmap *, uintptr_t, uintptr_t, int32_t);
     int32_t (*createMask)(ICBitmap *, uint32_t *);
     int32_t (*freeMask)(uint32_t);
+    int32_t (*updateCover)(uint32_t, ICImageFile *);
     int32_t (*setCover)(uint32_t, uint32_t *, uint32_t);
     int32_t (*coverType)(uint32_t, uint32_t *);
     int32_t (*insertArrow)(uint32_t, uint32_t *, uint32_t, Point, Point, int32_t *);
@@ -158,6 +159,7 @@ static API load(const char *path, int limitCrop, int bitmapControl, int brushCon
         BIND(process, "ICP_ProcessToBitmap", 0x11c87e8);
         BIND(createMask, "IC_MaskCreateFromBitmap", 0x11d4f68);
         BIND(freeMask, "IC_MaskFree", 0x11d521c);
+        BIND(updateCover, "IC_MaskCoverUpdate", 0x11db134);
         BIND(setCover, "IC_MaskCoverSetType", 0x11d9c68);
         BIND(coverType, "IC_MaskCoverGetType", 0x11d9ac0);
         BIND(insertArrow, "IC_MaskCoverArrowsInsert", 0x11da198);
@@ -577,7 +579,7 @@ static int initialCoverage(int x, int y, const Point *partialCenter) {
     return 0;
 }
 
-static uint32_t createCloneMaskWithCoverage(BitmapAPI api, const Point *partialCenter, Point source) {
+static uint32_t createRepairMaskWithCoverage(BitmapAPI api, const Point *partialCenter, Point source, uint32_t repairType) {
     ICBitmap *mask = api.createBitmap(bitmapWidth, bitmapHeight, gray8);
     require(mask != NULL, "Gray8 allocation");
     int32_t stride;
@@ -590,14 +592,14 @@ static uint32_t createCloneMaskWithCoverage(BitmapAPI api, const Point *partialC
     const int32_t status = api.createMask(mask, &handles[0]);
     api.releaseBitmap(mask); // The native drawing buffer copies the pixels.
     if (status || !handles[0] ||
-        api.setCover(handles[0], &handles[1], 1) || !handles[1] || handles[1] == handles[0] ||
-        api.insertArrow(handles[1], &handles[2], 1, source, cloneDestination, &id) ||
+        api.setCover(handles[0], &handles[1], repairType) || !handles[1] || handles[1] == handles[0] ||
+        api.insertArrow(handles[1], &handles[2], (int32_t)repairType, source, cloneDestination, &id) ||
         !handles[2] || handles[2] == handles[1] || handles[2] == handles[0] || id <= 0 ||
         api.placeArrow(handles[2], &handles[3], id, source, cloneDestination, 0) ||
         !handles[3] || handles[3] == handles[2] || handles[3] == handles[1] || handles[3] == handles[0] ||
-        api.coverType(handles[3], &type) || type != 1 ||
+        api.coverType(handles[3], &type) || type != repairType ||
         api.getArrow(handles[3], 1, &record, &count) || count != 1 ||
-        record.type != 1 || record.options != 0x10 || record.id != id ||
+        record.type != repairType || record.options != 0x10 || record.id != id ||
         memcmp(&record.source, &source, sizeof(Point)) ||
         memcmp(&record.destination, &cloneDestination, sizeof(Point))) {
         // Copy-returning exports can publish an owned handle even on error.
@@ -616,7 +618,7 @@ static uint32_t createCloneMaskWithCoverage(BitmapAPI api, const Point *partialC
 }
 
 static uint32_t createCloneMask(BitmapAPI api) {
-    return createCloneMaskWithCoverage(api, NULL, cloneSource);
+    return createRepairMaskWithCoverage(api, NULL, cloneSource, 1);
 }
 
 typedef struct {
@@ -676,7 +678,7 @@ static void runCoverBrush(BitmapAPI api, int edge, const BrushCase *test, int di
                           int partial, const BrushPathCase *path, uint32_t mode) {
     const Point centerPoint = {(float)test->x, (float)test->y};
     const Point *partialCenter = partial ? &centerPoint : NULL;
-    const uint32_t handle = createCloneMaskWithCoverage(api, partialCenter, cloneSource);
+    const uint32_t handle = createRepairMaskWithCoverage(api, partialCenter, cloneSource, 1);
     uint32_t count = 0;
     Arrow before = {0}, after = {0};
     require(api.getArrow(handle, 1, &before, &count) == 0 && count == 1 && before.id > 0,
@@ -827,59 +829,85 @@ static void runBitmapControl(BitmapAPI api, const char *path, const unsigned cha
            edge, changed, exact, outside, center[0], center[1], center[2], center[3]);
 }
 
-static void runCloneDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge, int diagonal) {
+static void runRepairDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge, int diagonal, int heal) {
     const size_t frameBytes = dngWidth * dngHeight * 4;
-    unsigned char *frames = malloc(4 * frameBytes);
+    unsigned char *frames = malloc((heal ? 5 : 4) * frameBytes);
     require(frames != NULL, "synthetic DNG destination frames");
     unsigned char *control = frames, *zero = frames + frameBytes;
-    unsigned char *half = zero + frameBytes, *clone = half + frameBytes;
+    unsigned char *half = zero + frameBytes, *full = half + frameBytes;
+    unsigned char *uncorrected = heal ? full + frameBytes : NULL;
     const int32_t baseline = renderFixture(api, path, seed, edge, 0, 0, control);
     const Point source = {32, diagonal ? 24 : 48};
     const int dy = (int)(source.y - cloneDestination.y);
-    const uint32_t handle = createCloneMaskWithCoverage(api, NULL, source);
+    const uint32_t handle = createRepairMaskWithCoverage(api, NULL, source, heal ? 2 : 1);
+    ICImageFile *analysisSource = NULL;
+    if (heal) {
+        require(renderFixture(api, path, seed, edge, handle, 1, uncorrected) == 0, "unanalysed Heal render");
+        analysisSource = api.createSource(path, NULL);
+        require(analysisSource != NULL && api.updateCover(handle, analysisSource) == 0, "Heal analysis");
+        for (int y = 0; y < dngHeight; ++y) for (int x = 0; x < dngWidth; ++x) {
+            int32_t value = -1;
+            require(api.sampleMask(handle, x, y, &value) == 0 && value == initialCoverage(x, y, NULL),
+                    "Heal analysis changed raw Gray8 coverage");
+        }
+    }
     const int32_t s0 = renderFixture(api, path, seed, edge, handle, 0, zero);
     const int32_t s50 = renderFixture(api, path, seed, edge, handle, 0.5f, half);
-    const int32_t s100 = renderFixture(api, path, seed, edge, handle, 1, clone);
+    const int32_t s100 = renderFixture(api, path, seed, edge, handle, 1, full);
     require(api.freeMask(handle) == 0, "placed DNG mask release");
+    if (analysisSource) api.releaseSource(analysisSource);
     require(baseline == 0 && s0 == 0 && s50 == 0 && s100 == 0, "DNG opacity controls failed");
     int zeroChanged = 0, outside = 0, outsideMax = 0, fullMax = 0, inside = 0, halfOrder = 0;
-    int expectedDistance = 0, wrongYDistance = 0;
+    int expectedDistance = 0, wrongYDistance = 0, analysisChanged = 0, analysisMax = 0;
     for (int y = 0; y < dngHeight; ++y) for (int x = 0; x < dngWidth; ++x) {
         const int o = (y * dngWidth + x) * 4;
-        require(control[o] == 255 && zero[o] == 255 && half[o] == 255 && clone[o] == 255, "DNG alpha");
+        require(control[o] == 255 && zero[o] == 255 && half[o] == 255 && full[o] == 255 &&
+                (!heal || uncorrected[o] == 255), "DNG alpha");
         zeroChanged += memcmp(control + o, zero + o, 4) != 0;
         const int in = insideClone(x, y);
-        inside += in && memcmp(zero + o, clone + o, 4) != 0;
-        outside += !in && memcmp(zero + o, clone + o, 4) != 0;
+        inside += in && memcmp(zero + o, full + o, 4) != 0;
+        outside += !in && memcmp(zero + o, full + o, 4) != 0;
+        analysisChanged += heal && in && memcmp(uncorrected + o, full + o, 4) != 0;
         for (int c = 1; c < 4; ++c) {
             const int dst = o + c;
             if (in) {
-                const int error = abs(zero[dst + (dy * dngWidth - 64) * 4] - clone[dst]);
+                const int error = abs(zero[dst + (dy * dngWidth - 64) * 4] - full[dst]);
                 expectedDistance += error;
-                wrongYDistance += abs(zero[dst + (-dy * dngWidth - 64) * 4] - clone[dst]);
+                wrongYDistance += abs(zero[dst + (-dy * dngWidth - 64) * 4] - full[dst]);
                 if (error > fullMax) fullMax = error;
-                const int lo = zero[dst] < clone[dst] ? zero[dst] : clone[dst];
-                const int hi = zero[dst] > clone[dst] ? zero[dst] : clone[dst];
+                const int lo = zero[dst] < full[dst] ? zero[dst] : full[dst];
+                const int hi = zero[dst] > full[dst] ? zero[dst] : full[dst];
                 halfOrder += half[dst] < lo - 1 || half[dst] > hi + 1;
+                const int gain = heal ? abs(uncorrected[dst] - full[dst]) : 0;
+                if (gain > analysisMax) analysisMax = gain;
             } else {
-                const int error = abs(zero[dst] - clone[dst]);
+                const int error = abs(zero[dst] - full[dst]);
                 if (error > outsideMax) outsideMax = error;
             }
         }
     }
-    require(inside == 64 && outsideMax <= (diagonal ? 5 : 1) &&
-            fullMax <= (diagonal ? 9 : 2) && halfOrder == 0,
-            "DNG Clone changed the wrong pixels or source");
-    if (diagonal) require(wrongYDistance > 4 * expectedDistance, "DNG did not disambiguate Y");
-    printf("{\"case\":\"single-clone-dng\",\"edge\":%d,\"size\":[%d,%d],"
+    require(inside == 64 && outsideMax <= (diagonal ? 5 : 1) && halfOrder == 0,
+            "DNG repair changed the wrong pixels");
+    if (heal) {
+        fprintf(stderr, "Heal analysis: changed=%d maxDelta=%d sourceMax=%d sourceError=%d reversedYError=%d\n",
+                analysisChanged, analysisMax, fullMax, expectedDistance, wrongYDistance);
+        require(analysisChanged == 48 && analysisMax > 9 && fullMax <= 24 &&
+                wrongYDistance > 3 * expectedDistance, "DNG Heal did not show its analysed source");
+    } else {
+        require(fullMax <= (diagonal ? 9 : 2), "DNG Clone changed the wrong source");
+        if (diagonal) require(wrongYDistance > 4 * expectedDistance, "DNG did not disambiguate Y");
+    }
+    printf("{\"case\":\"%s\",\"edge\":%d,\"size\":[%d,%d],"
            "\"window\":[92,44,8,8],\"arrow\":[32,%d,96,48],"
            "\"unmaskedVsOpacityZero\":%d,\"destinationChanged\":%d,\"outsideChanged\":%d,"
            "\"outsideMaxError\":%d,\"shiftedMaxError\":%d",
+           heal ? "single-heal-dng" : "single-clone-dng",
            edge, dngWidth, dngHeight, (int)source.y, zeroChanged, inside, outside, outsideMax, fullMax);
     if (diagonal) printf(",\"shiftDistance\":%d,\"reversedYDistance\":%d", expectedDistance, wrongYDistance);
-    const char *fields[] = {"sourceARGB", "destination0ARGB", "destination50ARGB", "destination100ARGB"};
-    const unsigned char *patches[] = {zero, zero, half, clone};
-    for (size_t p = 0; p < sizeof(fields) / sizeof(fields[0]); ++p) {
+    if (heal) printf(",\"analysisChanged\":%d,\"analysisMaxError\":%d", analysisChanged, analysisMax);
+    const char *fields[] = {"sourceARGB", "destination0ARGB", "destination50ARGB", "destination100ARGB", "noAnalysis100ARGB"};
+    const unsigned char *patches[] = {zero, zero, half, full, uncorrected};
+    for (size_t p = 0; p < sizeof(fields) / sizeof(fields[0]) && patches[p]; ++p) {
         printf(",\"%s\":\"", fields[p]);
         for (int y = 44; y < 52; ++y) for (int x = 92; x < 100; ++x) {
             const int column = p == 0 ? x - 64 : x;
@@ -923,17 +951,18 @@ static void isolate(void) {
 int main(int argc, char **argv) {
     const int limitCrop = argc == 3 && !strcmp(argv[2], "crop-limit");
     const int withClone = argc == 3 && !strcmp(argv[2], "clone-bitmap");
-    const int cloneDiagonal = argc == 3 && !strcmp(argv[2], "clone-bitmap-dng-diagonal");
-    const int withCloneDNG = cloneDiagonal || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng"));
+    const int healDNG = argc == 3 && !strcmp(argv[2], "heal-bitmap-dng");
+    const int repairDiagonal = healDNG || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng-diagonal"));
+    const int withRepairDNG = repairDiagonal || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng"));
     const int brushSweep = argc == 3 && !strcmp(argv[2], "cover-brush-sweep");
     const int brushBlend = argc == 3 && !strcmp(argv[2], "cover-brush-blend");
     const int cloneBrushPath = argc == 3 && !strcmp(argv[2], "cover-brush-path-clone");
     const int brushPath = cloneBrushPath || (argc == 3 && !strcmp(argv[2], "cover-brush-path"));
     const int brushControl = brushSweep || brushBlend || brushPath || (argc == 3 && !strcmp(argv[2], "cover-brush"));
-    const int bitmapControl = withClone || withCloneDNG || (argc == 3 && !strcmp(argv[2], "bitmap-control"));
+    const int bitmapControl = withClone || withRepairDNG || (argc == 3 && !strcmp(argv[2], "bitmap-control"));
     if ((argc != 2 && !limitCrop && !bitmapControl && !brushControl) || argv[1][0] != '/') {
         fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore "
-                        "[crop-limit|bitmap-control|clone-bitmap|clone-bitmap-dng|clone-bitmap-dng-diagonal|cover-brush|cover-brush-sweep|"
+                        "[crop-limit|bitmap-control|clone-bitmap|clone-bitmap-dng|clone-bitmap-dng-diagonal|heal-bitmap-dng|cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone]\n");
         return 2;
     }
@@ -944,11 +973,11 @@ int main(int argc, char **argv) {
     if (bitmapControl) {
         loadBitmapConfig(api.bitmap, argv[1]);
         int length = snprintf(fixture, sizeof(fixture), "%s/clone-fixture.%s", getenv("HOME"),
-                              withCloneDNG ? "dng" : "tif");
+                              withRepairDNG ? "dng" : "tif");
         require(length > 0 && (size_t)length < sizeof(fixture), "synthetic bitmap path");
-        if (withCloneDNG) {
+        if (withRepairDNG) {
             bitmapWidth = dngWidth; bitmapHeight = dngHeight;
-            writeFixtureDNG(fixture, cloneDiagonal);
+            writeFixtureDNG(fixture, repairDiagonal);
         } else writeFixtureTIFF(fixture);
     }
     unsigned char *seed = malloc(SETTINGS_SIZE), *second = malloc(SETTINGS_SIZE);
@@ -968,7 +997,7 @@ int main(int argc, char **argv) {
             for (size_t i = 0; i < sizeof(pathCases) / sizeof(pathCases[0]); ++i)
                 runCoverBrush(api.bitmap, edge, &pathCases[i].capture, 1, 0, &pathCases[i], cloneBrushPath ? 103 : 102);
         } else if (brushControl) runCoverBrush(api.bitmap, edge, &baseBrush, 0, 0, NULL, 102);
-        else if (withCloneDNG) runCloneDNG(api.bitmap, fixture, seed, edge, cloneDiagonal);
+        else if (withRepairDNG) runRepairDNG(api.bitmap, fixture, seed, edge, repairDiagonal, healDNG);
         else if (bitmapControl) runBitmapControl(api.bitmap, fixture, seed, edge, withClone);
         else if (limitCrop) runCropLimits(api, seed, edge);
         else {
