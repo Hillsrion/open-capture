@@ -61,6 +61,8 @@ typedef struct {
     int32_t (*createMask)(ICBitmap *, uint32_t *);
     int32_t (*freeMask)(uint32_t);
     int32_t (*saveMask)(uint64_t *, void **, uint32_t, uint32_t);
+    int32_t (*setMaskData)(uint32_t, uint32_t, uint64_t, const void *);
+    int32_t (*setNextMask)(uint32_t, uint32_t);
     int32_t (*loadMask)(uint64_t, void *, uint32_t *, uint32_t);
     int32_t (*freeSavedMask)(void *);
     int32_t (*updateCover)(uint32_t, ICImageFile *);
@@ -163,6 +165,8 @@ static API load(const char *path, int limitCrop, int bitmapControl, int brushCon
         BIND(createMask, "IC_MaskCreateFromBitmap", 0x11d4f68);
         BIND(freeMask, "IC_MaskFree", 0x11d521c);
         BIND(saveMask, "IC_MaskSave64", 0x11d8868);
+        BIND(setMaskData, "IC_MaskSetDataBlock64", 0x11d7d14);
+        BIND(setNextMask, "IC_SetNextMask", 0x11d8720);
         BIND(loadMask, "IC_MaskLoad64", 0x11d8228);
         BIND(freeSavedMask, "IC_MaskSaveFree", 0x11d8f0c);
         BIND(updateCover, "IC_MaskCoverUpdate", 0x11db134);
@@ -963,9 +967,28 @@ static const unsigned char *fixtureGainData(const unsigned char *pack, size_t co
 extern int captureCoverRGB16(void *, const void *, int, int, int);
 #endif
 
-static void runHealGainDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge) {
+static void captureArchive(const char *kind, int edge, const void *bytes, size_t count) {
+    char name[48];
+    const int length = snprintf(name, sizeof(name), "%s-%d.comask", kind, edge);
+    require(length > 0 && (size_t)length < sizeof(name), "bounded archive name");
+    FILE *file = fopen(name, "wbx");
+    require(file && fwrite(bytes, count, 1, file) == 1 && fclose(file) == 0, "write synthetic native archive");
+}
+
+static void captureMask(BitmapAPI api, const char *kind, int edge, uint32_t handle) {
+    uint64_t length = 0;
+    void *bytes = NULL;
+    require(api.saveMask(&length, &bytes, handle, 0) == 0 && bytes && length > 0 && length < 131072,
+            "bounded synthetic archive");
+    captureArchive(kind, edge, bytes, (size_t)length);
+    require(api.freeSavedMask(bytes) == 0, "release synthetic archive");
+}
+
+static void runHealGainDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge, int archives) {
     const Point source = {32, 112}, destination = {160, 144};
     const uint32_t handle = createRepairMaskWithCoverage(api, NULL, source, destination, 32, 2);
+    if (archives) require(api.setMaskData(handle, 0, 36, "33333333-3333-4333-8333-333333333333") == 0,
+                          "bind gain fixture UUID");
     const size_t frameBytes = dngWidth * dngHeight * 4;
     unsigned char *before = malloc(frameBytes), *after = malloc(frameBytes), *reopenedPixels = malloc(frameBytes);
     require(before && after && reopenedPixels, "Heal gain frame allocations");
@@ -1007,6 +1030,26 @@ static void runHealGainDNG(BitmapAPI api, const char *path, const unsigned char 
     printf("],\"gainData\":\"");
     for (size_t i = 0; i < healGainBytes; ++i) printf("%02x", (unsigned)gain[i]);
     printf("\"}\n");
+    if (archives) {
+        captureArchive("analysed-heal", edge, saved, (size_t)bytes);
+        captureArchive("reopened-heal", edge, resaved, (size_t)resavedBytes);
+        uint32_t count = 0, moved = 0;
+        Arrow arrow = {0};
+        require(api.getArrow(handle, 1, &arrow, &count) == 0 && count == 1 && arrow.id > 0, "fixture arrow ID");
+        const Point newSource = {37, 112};
+        require(api.placeArrow(handle, &moved, arrow.id, newSource, destination, 0) == 0 && moved && moved != handle,
+                "move analysed arrow");
+        captureMask(api, "moved-heal", edge, moved);
+        require(api.freeMask(moved) == 0, "release moved repair");
+
+        const Point source2 = {56, 70}, destination2 = {211, 92};
+        const uint32_t second = createRepairMaskWithCoverage(api, NULL, source2, destination2, 7, 2);
+        require(api.setMaskData(second, 0, 36, "44444444-4444-4444-8444-444444444444") == 0 &&
+                api.updateCover(second, file) == 0, "second bound Cover");
+        require(api.setNextMask(handle, second) == 0, "link distinct zone roots");
+        captureMask(api, "paired-heal", edge, handle);
+        require(api.setNextMask(handle, 0) == 0 && api.freeMask(second) == 0, "release linked repair");
+    }
     require(api.freeSavedMask(resaved) == 0 && api.freeSavedMask(saved) == 0, "gain save release");
     require(api.freeMask(reopened) == 0 && api.freeMask(handle) == 0, "gain handles release");
     api.releaseSource(file);
@@ -1048,7 +1091,8 @@ int main(int argc, char **argv) {
     const int healDNG = argc == 3 && !strcmp(argv[2], "heal-bitmap-dng");
     const int repairDiagonal = healDNG || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng-diagonal"));
     const int healProfileDNG = argc == 3 && !strcmp(argv[2], "heal-gain-profile-dng");
-    const int healGainDNG = healProfileDNG || (argc == 3 && !strcmp(argv[2], "heal-gain-dng"));
+    const int healArchivesDNG = argc == 3 && !strcmp(argv[2], "heal-cover-archive-dng");
+    const int healGainDNG = healProfileDNG || healArchivesDNG || (argc == 3 && !strcmp(argv[2], "heal-gain-dng"));
     const int withRepairDNG = healGainDNG || repairDiagonal || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng"));
     const int brushSweep = argc == 3 && !strcmp(argv[2], "cover-brush-sweep");
     const int brushBlend = argc == 3 && !strcmp(argv[2], "cover-brush-blend");
@@ -1059,7 +1103,7 @@ int main(int argc, char **argv) {
     if ((argc != 2 && !limitCrop && !bitmapControl && !brushControl) || argv[1][0] != '/') {
         fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore "
                         "[crop-limit|bitmap-control|clone-bitmap|clone-bitmap-dng|clone-bitmap-dng-diagonal|heal-bitmap-dng|"
-                        "heal-gain-dng|heal-gain-profile-dng|cover-brush|cover-brush-sweep|"
+                        "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone]\n");
         return 2;
     }
@@ -1094,7 +1138,7 @@ int main(int argc, char **argv) {
             for (size_t i = 0; i < sizeof(pathCases) / sizeof(pathCases[0]); ++i)
                 runCoverBrush(api.bitmap, edge, &pathCases[i].capture, 1, 0, &pathCases[i], cloneBrushPath ? 103 : 102);
         } else if (brushControl) runCoverBrush(api.bitmap, edge, &baseBrush, 0, 0, NULL, 102);
-        else if (healGainDNG) runHealGainDNG(api.bitmap, fixture, seed, edge);
+        else if (healGainDNG) runHealGainDNG(api.bitmap, fixture, seed, edge, healArchivesDNG);
         else if (withRepairDNG) runRepairDNG(api.bitmap, fixture, seed, edge, repairDiagonal, healDNG);
         else if (bitmapControl) runBitmapControl(api.bitmap, fixture, seed, edge, withClone);
         else if (limitCrop) runCropLimits(api, seed, edge);
