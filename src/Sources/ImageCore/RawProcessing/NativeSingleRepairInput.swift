@@ -11,9 +11,9 @@ package struct NativeSingleRepairInput {
     let zone: NativeRepairSimpleZone?
 
     init?(cover: NativeMaskArchive.CoverMetadata, raster: NativeMaskArchive.Raster) {
-        // NativeMaskAsset does not yet admit populated analysis/zone maps.
-        // TODO: stored/edited/multi-arrow zone dispatch and tiled patches.
-        guard cover.type == 1 || cover.type == 2, cover.arrows.count == 1,
+        // TODO: dispatch a validated stored map rather than regenerate it
+        // from a drawing whose zone weights may encode other edit history.
+        guard !cover.hasStoredAnalysis, cover.type == 1 || cover.type == 2, cover.arrows.count == 1,
               let arrow = cover.arrows.first, arrow.rawType == cover.type, arrow.options & ~0x10 == 0,
               (1...Int(Int32.max) / 2).contains(raster.width), (1...Int(Int32.max) / 2).contains(raster.height),
               raster.pixels.count == raster.width * raster.height,

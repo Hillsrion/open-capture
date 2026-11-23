@@ -428,6 +428,22 @@ public struct NativeMaskArchive {
         public let type: UInt32
         public let arrowCount: UInt32
         public let arrows: [NativeCoverArrow]
+        let hasZoneMap: Bool
+        // Data follows its Vec, and not every Vec has a cache. These bytes
+        // are persisted unchanged, not trusted to describe the current RAW.
+        let cachedGains: [Int: Data]
+
+        init(maskIndex: UInt16, type: UInt32, arrowCount: UInt32, arrows: [NativeCoverArrow],
+             hasZoneMap: Bool = false, cachedGains: [Int: Data] = [:]) {
+            self.maskIndex = maskIndex
+            self.type = type
+            self.arrowCount = arrowCount
+            self.arrows = arrows
+            self.hasZoneMap = hasZoneMap
+            self.cachedGains = cachedGains
+        }
+
+        var hasStoredAnalysis: Bool { hasZoneMap || !cachedGains.isEmpty }
     }
 
     public func coverMetadata(for id: UUID) throws -> CoverMetadata? {
@@ -442,6 +458,9 @@ public struct NativeMaskArchive {
             throw RasterError.unsupportedRaster
         }
         if metadata.arrows == arrows { return self }
+        // TODO: edits to stored zones need the native invalidation policy
+        // for each operation, not merely rewriting the Vec table.
+        guard !metadata.hasStoredAnalysis else { throw RasterError.unsupportedRaster }
         // Validate storage references without decompressing/re-encoding tiles
         // merely to move metadata. Publication validates the resulting asset.
         _ = try drawingWithoutCover(id).proceduralParameters(for: id, validatingTiles: false)
@@ -470,7 +489,7 @@ public struct NativeMaskArchive {
 
     /// Independently measured Insert/Delete/Clear/SetPlacement metadata effects. Native
     /// GetInfo IDs are not serialized: callers freeze vector order/ownership.
-    /// Populated analysis/zone data remains refused by the supported root reader.
+    /// Analysed masks are retained but authoring must not discard their caches.
     public func editingCoverArrows(for id: UUID, _ edit: NativeCoverArrowEdit) throws -> NativeMaskArchive {
         guard let metadata = try coverMetadata(for: id) else {
             // Proven native Clear on an already-empty ordinary drawing does
@@ -522,7 +541,7 @@ public struct NativeMaskArchive {
     /// Returns the cleared, isolated root. Callers publish it with a fresh UUID;
     /// shared drawing blocks and unrelated roots in the source remain untouched.
     public func clearingCoverDrawing(for id: UUID) throws -> NativeMaskArchive {
-        guard let cover = try coverMetadata(for: id) else { throw RasterError.unsupportedRaster }
+        guard let cover = try coverMetadata(for: id), !cover.hasStoredAnalysis else { throw RasterError.unsupportedRaster }
         let owned = try isolatingMask(id)
         let original = try owned.maskChunk(for: id)
         // The measured Clear wrapper accepts drawing/Hdr/Vec, not unknown
@@ -573,15 +592,28 @@ public struct NativeMaskArchive {
             throw RasterError.unsupportedRaster
         }
         guard UInt32(index) == (try uint32(mask.payload)) else { throw RasterError.malformedRaster }
-        guard UInt32(exactly: cover.children.count - 1) == count else { throw RasterError.malformedRaster }
-        let arrows = try cover.children.dropFirst().map { vector -> NativeCoverArrow in
-            // TODO(original analysis caches): Data and other nested payloads
-            // need independent ownership/invalidations, never just dropping.
-            guard vector.isNamed("Vec"), vector.flags == 0, vector.alignment == 0x22,
-                  vector.children.isEmpty else { throw RasterError.unsupportedRaster }
-            return try NativeCoverArrow(data: vector.payload)
+        let zoneCount = mask.children.filter { $0.isNamed("ZoneMap") }.count
+        guard zoneCount <= 1 else { throw RasterError.malformedRaster }
+        var arrows: [NativeCoverArrow] = [], gains: [Int: Data] = [:]
+        for entry in cover.children.dropFirst() {
+            guard entry.flags == 0, entry.alignment == 0x22, entry.children.isEmpty else { throw RasterError.unsupportedRaster }
+            if entry.isNamed("Vec") {
+                arrows.append(try NativeCoverArrow(data: entry.payload))
+            } else if entry.isNamed("Data") {
+                // writeDrawBufList 0x126e91c..0x126e998 emits one nonempty
+                // gain payload immediately after its own Vec, not a table.
+                let ordinal = arrows.count - 1
+                guard let arrow = arrows.last, arrow.rawType == 2, gains[ordinal] == nil,
+                      entry.payload.count <= 16 * 1024 * 1024,
+                      NativeHealGainGrid(data: entry.payload) != nil else { throw RasterError.unsupportedRaster }
+                gains[ordinal] = entry.payload
+            } else {
+                throw RasterError.unsupportedRaster
+            }
         }
-        return CoverMetadata(maskIndex: index, type: type, arrowCount: count, arrows: arrows)
+        guard UInt32(exactly: arrows.count) == count else { throw RasterError.malformedRaster }
+        return CoverMetadata(maskIndex: index, type: type, arrowCount: count, arrows: arrows,
+                             hasZoneMap: zoneCount == 1, cachedGains: gains)
     }
 
     /// Raw drawing coverage only, NOT native GetCover/repair/viewer output.
@@ -612,7 +644,7 @@ public struct NativeMaskArchive {
     /// reposition a Vec. The application resolves the equivalent frozen ordinal.
     package func extendingCoveredStroke(for id: UUID, raster: Raster, index: Int,
                                        maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
-        guard let cover = try coverMetadata(for: id), cover.type == 1 || cover.type == 2,
+        guard let cover = try coverMetadata(for: id), !cover.hasStoredAnalysis, cover.type == 1 || cover.type == 2,
               cover.arrows.indices.contains(index) else { throw RasterError.unsupportedRaster }
         let drawing = DrawingMask(id: id, raster: raster, zeroPadEdges: true)
         return try settingDrawingMask(drawing, copyingMetadataFrom: nil,
@@ -621,8 +653,154 @@ public struct NativeMaskArchive {
 
     private func drawingWithoutCover(_ id: UUID) throws -> NativeMaskArchive {
         var mask = try maskChunk(for: id)
-        mask.children.removeAll { $0.isNamed("Cover") }
+        // This projection is for Gray8 only. Ownership still validates and
+        // carries the Cover and zone subtree separately.
+        mask.children.removeAll { $0.isNamed("Cover") || $0.isNamed("ZoneMap") }
         return try projectingPrimitive(mask.rebuilt())
+    }
+
+    private struct ZonePack {
+        let header: Data
+        let blocks: [Data]
+    }
+
+    private func zonePack() throws -> ZonePack? {
+        let matches = root.children.filter { $0.isNamed("ZoneBlk") }
+        guard let pack = matches.first else { return nil }
+        guard matches.count == 1, pack.flags == 0, pack.alignment == 0x22, pack.payload.isEmpty,
+              let header = pack.children.first, header.isNamed("Hdr"), header.flags == 0,
+              header.alignment == 0x22, header.children.isEmpty, header.payload.count == 16
+        else { throw RasterError.malformedRaster }
+        let blocks = pack.children.dropFirst()
+        guard try Self.uint32(Data(header.payload.prefix(4))) == UInt32(exactly: blocks.count),
+              blocks.allSatisfy({ $0.isNamed("dat") && $0.flags == 0 && $0.alignment == 0
+                  && $0.children.isEmpty && (1...69633).contains($0.payload.count) })
+        else { throw RasterError.malformedRaster }
+        return ZonePack(header: header.payload, blocks: blocks.map(\.payload))
+    }
+
+    private static func encodingZonePack(_ pack: ZonePack, blocks: [Data]) throws -> Chunk {
+        guard let count = UInt32(exactly: blocks.count) else { throw RasterError.pixelLimitExceeded }
+        return chunk("ZoneBlk", children: [chunk("Hdr", uint32Data(count) + pack.header.dropFirst(4))]
+                     + blocks.map { chunk("dat", $0, alignment: 0) })
+    }
+
+    private struct ZoneSpec {
+        let zone: NativeRepairSimpleZone
+        let references: [Int]
+    }
+
+    func storedRepairZone(for id: UUID) throws -> NativeRepairSimpleZone? {
+        let mask = try maskChunk(for: id)
+        guard let cover = try Self.coverMetadata(in: mask), cover.hasZoneMap else { return nil }
+        let dimensions = try proceduralDimensions()
+        return try validatedZone(in: mask, cover: cover, width: dimensions.width, height: dimensions.height).spec.zone
+    }
+
+    private func validatedZone(in mask: Chunk, cover: CoverMetadata, width: Int, height: Int) throws
+        -> (spec: ZoneSpec, pack: ZonePack) {
+        let map = try mask.onlyChild("ZoneMap")
+        guard width > 0, height > 0, width <= 64 * 1024 * 1024 / height else { throw RasterError.pixelLimitExceeded }
+        guard let pack = try zonePack(), cover.arrows.count == 1, cover.type == 1 || cover.type == 2,
+              let arrow = cover.arrows.first, arrow.rawType == cover.type,
+              map.flags == 0, map.alignment == 0x22, map.payload.isEmpty,
+              map.children.count == 3 else { throw RasterError.unsupportedRaster }
+        let hdr = try map.onlyChild("Hdr"), bounds = try map.onlyChild("BBox"), refs = try map.onlyChild("Map")
+        guard hdr.flags == 0, hdr.alignment == 0x22, hdr.children.isEmpty, hdr.payload.count == 12,
+              bounds.flags == 0, bounds.alignment == 0x22, bounds.children.isEmpty, bounds.payload.count == 16,
+              refs.flags == 0, refs.alignment == 0, refs.children.isEmpty,
+              hdr.payload.prefix(6) == Data([2, 0, 0x10, 0x27, 64, 0]),
+              try Self.uint32(Data(hdr.payload.suffix(4))) == 1 else { throw RasterError.unsupportedRaster }
+        // Zone coordinates have one cell per 4x4 RAW pixels, and one
+        // packed block per 64x64 cells. Grid edge blocks are truncated.
+        let cols = (width + 3) / 4, rows = (height + 3) / 4
+        let tilesX = (cols + 63) / 64, tilesY = (rows + 63) / 64
+        var mapReader = ZoneByteReader(bytes: Array(refs.payload))
+        var decoded = [Bool](repeating: false, count: cols * rows), references: [Int] = []
+        var last = 0
+        for by in 0..<tilesY {
+            for bx in 0..<tilesX {
+                let tag = try mapReader.byte()
+                switch tag {
+                case 8: last += 1
+                case 9...11:
+                    last = 0
+                    for _ in 0..<Int(tag - 7) { last = last << 8 | Int(try mapReader.byte()) }
+                case 12: break
+                default: throw RasterError.unsupportedRaster
+                }
+                guard last <= pack.blocks.count else { throw RasterError.malformedRaster }
+                references.append(last)
+                guard last > 0 else { continue }
+                let w = min(64, cols - bx * 64), h = min(64, rows - by * 64)
+                var cells = ZoneByteReader(bytes: Array(pack.blocks[last - 1]))
+                guard try cells.byte() == 0 else { throw RasterError.unsupportedRaster }
+                var id: UInt16 = 0
+                for y in 0..<h {
+                    for x in 0..<w {
+                        switch try cells.byte() {
+                        case 0: continue
+                        case 0x48:
+                            id = UInt16(try cells.byte()) | UInt16(try cells.byte()) << 8
+                        case 0x08: break
+                        // General weighted/multi-ID opcodes are a separate
+                        // contract. Never coerce them to the simple case.
+                        default: throw RasterError.unsupportedRaster
+                        }
+                        guard id == 10000 else { throw RasterError.unsupportedRaster }
+                        decoded[(by * 64 + y) * cols + bx * 64 + x] = true
+                    }
+                }
+                guard cells.isConsumed else { throw RasterError.malformedRaster }
+            }
+        }
+        guard mapReader.isConsumed,
+              let zone = NativeRepairSimpleZone(width: width, height: height, active: decoded)
+        else { throw RasterError.malformedRaster }
+        let expected = try stride(from: 0, to: 16, by: 4).map {
+            Int(Int32(bitPattern: try Self.uint32(bounds.payload.subdata(in: $0..<$0 + 4))))
+        }
+        guard zone.storedBounds == expected else { throw RasterError.malformedRaster }
+        return (ZoneSpec(zone: zone, references: references), pack)
+    }
+
+    private struct ZoneByteReader {
+        let bytes: [UInt8]
+        var position = 0
+        var isConsumed: Bool { position == bytes.count }
+        mutating func byte() throws -> UInt8 {
+            guard position < bytes.count else { throw RasterError.malformedRaster }
+            defer { position += 1 }
+            return bytes[position]
+        }
+    }
+
+    private static func remappingZone(in mask: inout Chunk, references: [Int],
+                                      reference: (Int) throws -> Int) throws {
+        let zoneIndex = try mask.onlyChildIndex("ZoneMap")
+        let mapIndex = try mask.children[zoneIndex].onlyChildIndex("Map")
+        var output = Data(), previous = 0, changed = false
+        for old in references {
+            let new = old == 0 ? 0 : try reference(old - 1) + 1
+            guard UInt32(exactly: new) != nil else { throw RasterError.pixelLimitExceeded }
+            changed = changed || new != old
+            if new == previous + 1 {
+                output.append(8)
+            } else {
+                let length = new <= 0xffff ? 2 : (new <= 0xffffff ? 3 : 4)
+                output.append(UInt8(length + 7))
+                for shift in (0..<length).reversed() { output.append(UInt8(truncatingIfNeeded: new >> (shift * 8))) }
+            }
+            previous = new
+        }
+        // Native accepts repeat-previous (0x0c) as well. When references did
+        // not move, retain the original framing and bytes, including repeats.
+        if changed {
+            mask.children[zoneIndex].children[mapIndex].payload = output
+            mask.children[zoneIndex].children[mapIndex] = mask.children[zoneIndex].children[mapIndex].rebuilt()
+            mask.children[zoneIndex] = mask.children[zoneIndex].rebuilt()
+            mask = mask.rebuilt()
+        }
     }
 
     private static func remappingCoverIndex(in mask: inout Chunk, to index: Int) throws {
@@ -646,11 +824,10 @@ public struct NativeMaskArchive {
     }
 
     /// An owned, canonical single-root pack. Only supported root semantics and
-    /// their referenced compressed blocks travel with it; unknown global data
-    /// stays in the source archive. No tile is decompressed or re-encoded.
-    /// Validation is structural (including every Map reference), not a
-    /// certificate of compressed-stream integrity. NativeMaskAsset decodes and
-    /// validates those streams before publishing a runtime/history snapshot.
+    /// their referenced blocks travel with it; unknown global data stays in
+    /// the source archive. Simple zones are checked before their bytes travel.
+    /// Gray8 streams are not decoded here: NativeMaskAsset validates their
+    /// integrity before publishing a runtime/history snapshot.
     public func isolatingMask(_ id: UUID, maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
         let dimensions = try proceduralDimensions()
         let count = dimensions.width.multipliedReportingOverflow(by: dimensions.height)
@@ -679,15 +856,31 @@ public struct NativeMaskArchive {
             indices[bytes] = index
             return index
         }
+        var zoneBlockChunk: Chunk?
+        if let cover = try Self.coverMetadata(in: selected), cover.hasZoneMap {
+            let (spec, source) = try validatedZone(in: selected, cover: cover, width: dimensions.width, height: dimensions.height)
+            var selectedBlocks: [Data] = [], selectedIndices: [Data: Int] = [:]
+            try Self.remappingZone(in: &selected, references: spec.references) { reference in
+                let bytes = source.blocks[reference]
+                if let existing = selectedIndices[bytes] { return existing }
+                let index = selectedBlocks.count
+                selectedBlocks.append(bytes)
+                selectedIndices[bytes] = index
+                return index
+            }
+            zoneBlockChunk = try Self.encodingZonePack(source, blocks: selectedBlocks)
+        }
         try Self.remappingCoverIndex(in: &selected, to: 0)
         selected.payload = Self.uint32Data(0)
         let header = try root.onlyChild("MaskInfo").onlyChild("Hdr").payload
-        let container = Self.chunk("XCon", root.payload, flags: 0xc0, alignment: 0x42, children: [
+        var children: [Chunk] = [
             Self.chunk("TYPE", Data("CaptureOne Mask".utf8), flags: 0xc0, alignment: 0),
             Self.chunk("VER", Data([3, 0]), alignment: 0),
             Self.chunk("MaskInfo", children: [Self.chunk("Hdr", Self.uint32Data(1) + header.dropFirst(4)), selected.rebuilt()]),
             try Self.blockPack(blocks)
-        ])
+        ]
+        if let zoneBlockChunk { children.append(zoneBlockChunk) }
+        let container = Self.chunk("XCon", root.payload, flags: 0xc0, alignment: 0x42, children: children)
         return try NativeMaskArchive(data: container.encoded(preservingChildren: true))
     }
 
@@ -712,6 +905,25 @@ public struct NativeMaskArchive {
         var indices: [Data: Int] = [:]
         for (index, block) in blocks.enumerated() where indices[block] == nil { indices[block] = index }
         var added = try isolated.maskChunk(for: id)
+        var zonePackReplacement: Chunk?
+        if let cover = try Self.coverMetadata(in: added), cover.hasZoneMap {
+            let (spec, incoming) = try isolated.validatedZone(in: added, cover: cover, width: dimensions.width,
+                                                             height: dimensions.height)
+            let target = try zonePack() ?? ZonePack(header: incoming.header, blocks: [])
+            var merged = target.blocks, byBytes: [Data: Int] = [:]
+            for (i, bytes) in target.blocks.enumerated() where byBytes[bytes] == nil { byBytes[bytes] = i }
+            try Self.remappingZone(in: &added, references: spec.references) { reference in
+                let bytes = incoming.blocks[reference]
+                if let index = byBytes[bytes] { return index }
+                let index = merged.count
+                merged.append(bytes)
+                byBytes[bytes] = index
+                return index
+            }
+            if merged.count != target.blocks.count {
+                zonePackReplacement = try Self.encodingZonePack(target, blocks: merged)
+            }
+        }
         var used = Set<UUID>()
         func collect(_ masks: [Mask]) {
             for mask in masks { used.insert(mask.id); collect(mask.submasks) }
@@ -755,6 +967,18 @@ public struct NativeMaskArchive {
                 pack.children[index] = pack.children[index].rebuilt()
             }
             copy.children[blockIndex] = pack.rebuilt()
+        }
+        if let zonePackReplacement {
+            if let index = copy.children.firstIndex(where: { $0.isNamed("ZoneBlk") }) {
+                // Append-only indices: other roots already reference these
+                // blocks, so keep their child bytes and framing untouched.
+                var old = copy.children[index]
+                old.children[0] = zonePackReplacement.children[0]
+                old.children.append(contentsOf: zonePackReplacement.children.dropFirst(old.children.count))
+                copy.children[index] = old.rebuilt()
+            } else {
+                copy.children.append(zonePackReplacement)
+            }
         }
         return CloneResult(archive: try NativeMaskArchive(data: copy.encoded(preservingChildren: true)), idMap: idMap)
     }
@@ -1856,6 +2080,9 @@ public struct NativeMaskArchive {
         var validationIndex = 0
         for id in maskIDs + masks.filter({ preservingMaskIDs.contains($0.id) }).map(\.id) {
             var root = rootsByID[id]!
+            if try Self.coverMetadata(in: root)?.hasZoneMap == true {
+                _ = try storedRepairZone(for: id)
+            }
             try Self.remappingCoverIndex(in: &root, to: validationIndex)
             validationIndex += 1
         }

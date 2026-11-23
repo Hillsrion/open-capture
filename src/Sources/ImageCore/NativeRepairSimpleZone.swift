@@ -14,26 +14,38 @@ struct NativeRepairSimpleZone {
               !overflow, count == drawing.pixels.count else { return nil }
         let cols = (w + 3) / 4, rows = (h + 3) / 4
         var block = [Bool](repeating: false, count: cols * rows)
-        var left = cols, top = rows, right = 0, bottom = 0
         // 0x1294948..0x1295048 assigns the whole 4x4 block as soon as
         // any one of its raw drawing bytes is nonzero.
         for (i, sample) in drawing.pixels.enumerated() where sample != 0 {
             let x = (i % w) / 4, y = (i / w) / 4
             block[y * cols + x] = true
+        }
+        self.init(width: w, height: h, active: block)
+    }
+
+    init?(width: Int, height: Int, active: [Bool]) {
+        guard (1...Int(Int32.max) / 2).contains(width), (1...Int(Int32.max) / 2).contains(height) else { return nil }
+        let cols = (width + 3) / 4, rows = (height + 3) / 4
+        guard active.count == cols * rows else { return nil }
+        var left = cols, top = rows, right = 0, bottom = 0
+        for (i, occupied) in active.enumerated() where occupied {
+            let x = i % cols, y = i / cols
             left = min(left, x); top = min(top, y)
             right = max(right, x + 1); bottom = max(bottom, y + 1)
         }
         guard right > left, bottom > top else { return nil }
-        self.width = w; self.height = h
+        self.width = width; self.height = height
         self.columns = cols; self.rows = rows
         self.left = left; self.top = top; self.right = right; self.bottom = bottom
-        self.active = block
+        self.active = active
     }
 
     var bounds: NativeHealGainAnalysis.Bounds {
         .init(x: 4 * left, y: 4 * top, width: min(width, 4 * right) - 4 * left,
               height: min(height, 4 * bottom) - 4 * top)
     }
+
+    var storedBounds: [Int] { [4 * left, 4 * right, 4 * top, 4 * bottom] }
 
     /// GetZoneMask crops to the zone box with a zero halo, then resizes 2x.
     func analysisWeight(x: Int, y: Int) -> UInt8 {
