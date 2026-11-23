@@ -984,6 +984,74 @@ static void captureMask(BitmapAPI api, const char *kind, int edge, uint32_t hand
     require(api.freeSavedMask(bytes) == 0, "release synthetic archive");
 }
 
+static void runMultiHealDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge, int overlaps) {
+    const Point source = {32, 112}, destination = {160, 144};
+    const Point secondSource = {250, 46};
+    const Point secondDestination = overlaps ? (Point){184, 156} : (Point){276, 144};
+    const char *stem = overlaps ? "overlapping-heal" : "disjoint-heal";
+    uint32_t handles[3] = {createRepairMaskWithCoverage(api, NULL, source, destination, 32, 2), 0, 0};
+    unsigned char *frame = malloc(dngWidth * dngHeight * 4);
+    require(frame && renderFixture(api, path, seed, edge, handles[0], 1, frame) == 0, "first native render");
+    ICImageFile *file = api.createSource(path, NULL);
+    require(file && api.updateCover(handles[0], file) == 0, "first zone analysis");
+    int32_t arrowID = 0;
+    require(api.insertArrow(handles[0], &handles[1], 2, secondSource, secondDestination, &arrowID) == 0 &&
+            handles[1] && handles[1] != handles[0] && arrowID > 0, "insert second Heal arrow");
+    require(api.placeArrow(handles[1], &handles[2], arrowID, secondSource, secondDestination, 0) == 0 &&
+            handles[2] && handles[2] != handles[1] && handles[2] != handles[0], "place second Heal arrow");
+    const uint32_t handle = handles[2];
+    require(api.setMaskData(handle, 0, 36, "55555555-5555-4555-8555-555555555555") == 0, "multi-Heal UUID");
+    Guard parameters = guarded(8, edge);
+    integer(parameters.data, 0, 0);
+    integer(parameters.data, 4, arrowID);
+    protect(&parameters, 0);
+    const int32_t x = (int32_t)secondDestination.x, y = (int32_t)secondDestination.y, time = 100;
+    const float brush[4] = {22, 25, 100, 100};
+    int32_t redraw = 0, center = 0;
+    require(api.beginPath(handle, 102, NULL, parameters.data, NULL, 0) == 0, "begin second Heal stroke");
+    require(api.drawPath(handle, 3, 1, brush, &x, &y, &time, &redraw) == 0, "deposit second Heal stroke");
+    require(api.endPath(handle) == 0 && redraw, "end second Heal stroke");
+    release(&parameters);
+    require(api.sampleMask(handle, x, y, &center) == 0 && center == 255, "multi-Heal drawing center");
+    uint32_t count = 0;
+    Arrow records[2] = {0};
+    require(api.getArrow(handle, 2, records, &count) == 0 && count == 2 && records[1].id == arrowID,
+            "both Heal vectors after the stroke");
+    require(api.updateCover(handle, file) == 0, "analyse both Heal vectors");
+    captureMask(api, stem, edge, handle);
+    require(renderFixture(api, path, seed, edge, handle, 1, frame) == 0, "two-arrow native render");
+    const Point samples[] = {{145, 140}, {177, 145}, {192, 151}, secondDestination, {255, 144}, {256, 144}};
+    printf("{\"case\":\"%s\",\"edge\":%d,\"firstOptions\":%u,\"secondOptions\":%u,\"samples\":[",
+           stem, edge, records[0].options, records[1].options);
+    for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); ++i) {
+        const int px = (int)samples[i].x, py = (int)samples[i].y;
+        const unsigned char *argb = frame + (py * dngWidth + px) * 4;
+        printf("%s[%d,%d,\"%02x%02x%02x%02x\"]", i ? "," : "", px, py, argb[0], argb[1], argb[2], argb[3]);
+    }
+    printf("]}\n");
+    if (overlaps) {
+        uint64_t length = 0;
+        void *bytes = NULL;
+        uint32_t reopened = 0;
+        require(api.saveMask(&length, &bytes, handle, 0) == 0 && bytes && length && length < 131072 &&
+                api.loadMask(length, bytes, &reopened, 0) == 0 && reopened && reopened != handle &&
+                api.freeSavedMask(bytes) == 0, "bare multi-Heal reload");
+        captureMask(api, "reopened-overlapping-heal", edge, reopened);
+        require(api.freeMask(reopened) == 0, "release reloaded multi-Heal mask");
+        const Point movedSource = {238, 46};
+        for (uint32_t mode = 0; mode <= 1; ++mode) {
+            uint32_t moved = 0;
+            require(api.placeArrow(handle, &moved, arrowID, movedSource, secondDestination, mode) == 0 &&
+                    moved && moved != handle, "move second source with saved zones");
+            captureMask(api, mode == 0 ? "moved-overlapping-heal" : "preview-overlapping-heal", edge, moved);
+            require(api.freeMask(moved) == 0, "release moved multi-Heal mask");
+        }
+    }
+    free(frame);
+    api.releaseSource(file);
+    releaseHandles(api, handles, 3);
+}
+
 static void runHealGainDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge, int archives) {
     const Point source = {32, 112}, destination = {160, 144};
     const uint32_t handle = createRepairMaskWithCoverage(api, NULL, source, destination, 32, 2);
@@ -1097,7 +1165,8 @@ int main(int argc, char **argv) {
     const int repairDiagonal = healDNG || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng-diagonal"));
     const int healProfileDNG = argc == 3 && !strcmp(argv[2], "heal-gain-profile-dng");
     const int healArchivesDNG = argc == 3 && !strcmp(argv[2], "heal-cover-archive-dng");
-    const int healGainDNG = healProfileDNG || healArchivesDNG || (argc == 3 && !strcmp(argv[2], "heal-gain-dng"));
+    const int multiHealDNG = argc == 3 && !strcmp(argv[2], "multi-heal-dng");
+    const int healGainDNG = healProfileDNG || healArchivesDNG || multiHealDNG || (argc == 3 && !strcmp(argv[2], "heal-gain-dng"));
     const int withRepairDNG = healGainDNG || repairDiagonal || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng"));
     const int brushSweep = argc == 3 && !strcmp(argv[2], "cover-brush-sweep");
     const int brushBlend = argc == 3 && !strcmp(argv[2], "cover-brush-blend");
@@ -1108,12 +1177,12 @@ int main(int argc, char **argv) {
     if ((argc != 2 && !limitCrop && !bitmapControl && !brushControl) || argv[1][0] != '/') {
         fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore "
                         "[crop-limit|bitmap-control|clone-bitmap|clone-bitmap-dng|clone-bitmap-dng-diagonal|heal-bitmap-dng|"
-                        "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|cover-brush|cover-brush-sweep|"
+                        "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|multi-heal-dng|cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone]\n");
         return 2;
     }
     isolate();
-    API api = load(argv[1], limitCrop, bitmapControl, brushControl);
+    API api = load(argv[1], limitCrop, bitmapControl, brushControl || multiHealDNG);
     require(!api.init(), "IC_StaticInit failed; do not bypass or fabricate state");
     char fixture[4096] = {0};
     if (bitmapControl) {
@@ -1143,7 +1212,10 @@ int main(int argc, char **argv) {
             for (size_t i = 0; i < sizeof(pathCases) / sizeof(pathCases[0]); ++i)
                 runCoverBrush(api.bitmap, edge, &pathCases[i].capture, 1, 0, &pathCases[i], cloneBrushPath ? 103 : 102);
         } else if (brushControl) runCoverBrush(api.bitmap, edge, &baseBrush, 0, 0, NULL, 102);
-        else if (healGainDNG) runHealGainDNG(api.bitmap, fixture, seed, edge, healArchivesDNG);
+        else if (multiHealDNG) {
+            runMultiHealDNG(api.bitmap, fixture, seed, edge, 0);
+            runMultiHealDNG(api.bitmap, fixture, seed, edge, 1);
+        } else if (healGainDNG) runHealGainDNG(api.bitmap, fixture, seed, edge, healArchivesDNG);
         else if (withRepairDNG) runRepairDNG(api.bitmap, fixture, seed, edge, repairDiagonal, healDNG);
         else if (bitmapControl) runBitmapControl(api.bitmap, fixture, seed, edge, withClone);
         else if (limitCrop) runCropLimits(api, seed, edge);

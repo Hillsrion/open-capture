@@ -44,5 +44,31 @@ root index from the block index and uses a second drawing at (211,92).
 The native readers/writers used to verify the framing and cell grammar
 are at offsets `0x126ed34`, `0x126f52c`, `0x126dabc`, `0x1272460`,
 and `0x12995c4` in the pinned arm64 image; the optional Data writer is at
-`0x126e91c..0x126e998`. Weighted multi-ID cell opcodes and multiple Vecs
-within a single stored zone map are not established by these fixtures.
+`0x126e91c..0x126e998`.
+
+## Multiple arrows in one Cover
+
+`geometry ... multi-heal-dng` uses the same restricted runtime and textured
+DNG. It starts with the existing 64x64 drawing and one analysed Heal arrow,
+inserts and places a second arrow, and draws its feathered deposit via
+BeginPath/DrawPath/EndPath (mode 102, public runtime ID). UpdateCover fits the
+two arrows. The first-placement archives are saved untouched.
+
+* `disjoint-heal`: ID 10000 in the first packed tile, and ID 10001 in
+  a truncated 16x64-cell second tile. The two map bytes `08 08` reference
+  these two blocks in order. Both Vecs have separate `Data` grids.
+* `overlapping-heal`: the second destination at (184,156) overlaps the first
+  and leaves both IDs in weighted cells. The zone's BBox order is
+  `(128,192,112,176)`, `(164,208,136,180)`. Map `08 09 00 00` points to
+  one tile and one implicit background tile. One transition from the
+  preceding full ID 10000 is `26 11 27 ff ff ff fd`.
+* `reopened-overlapping-heal`: a bare load/save removes both `Data` grids.
+  `moved-overlapping-heal` and `preview-overlapping-heal` move only the
+  second source from (250,46) to (238,46). Both keep the two boxes, map,
+  zone blocks and drawing, and no longer serialize either gain. Preview
+  sets option bit 0x04 on the other arrow; release clears that bit.
+
+Two isolated processes agreed on the box, map, block payloads and Vecs at
+both guard placements. The probe also emits sampled native render colors
+for future compositor comparisons; Gray8 brush dither can vary between
+placements, so use the mask bytes from the same capture when comparing.
