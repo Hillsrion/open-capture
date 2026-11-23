@@ -492,8 +492,8 @@ public struct NativeMaskArchive {
 
     /// Independently measured Insert/Delete/Clear/SetPlacement metadata effects. Native
     /// GetInfo IDs are not serialized: callers freeze vector order/ownership.
-    /// For a stored single Heal, only a verified source move may drop the
-    /// previous gain grid while keeping the stored zone and drawing.
+    /// For stored Heal maps, only a verified source-only move may drop the
+    /// previous gains while keeping all stored zones and the drawing.
     public func editingCoverArrows(for id: UUID, _ edit: NativeCoverArrowEdit) throws -> NativeMaskArchive {
         guard let metadata = try coverMetadata(for: id) else {
             // Proven native Clear on an already-empty ordinary drawing does
@@ -540,15 +540,15 @@ public struct NativeMaskArchive {
             }
             if metadata.hasStoredAnalysis {
                 if arrows == metadata.arrows { return self }
-                // Native mode 0 and mode 1 both leave the destination's
-                // map/Gray8 unchanged and stop serializing this Vec's gain.
-                // TODO(native parity): destination moves and multi-arrow
-                // edits can change zones and need their own oracle.
-                guard metadata.hasZoneMap, metadata.type == 2, metadata.arrows.count == 1,
-                      before.rawType == 2, before.options & ~0x10 == 0,
+                // Native mode 0 and mode 1 leave the destination's map
+                // unchanged and clear ALL gain grids in the copied Cover.
+                // TODO(native parity): destination moves, strokes and
+                // deletion may change the zone topology.
+                guard metadata.hasZoneMap, metadata.type == 2,
+                      metadata.arrows.allSatisfy({ $0.rawType == 2 && $0.options & ~0x14 == 0 }),
                       before.destinationXBits == destination.xBits, before.destinationYBits == destination.yBits,
                       source.x.isFinite, source.y.isFinite,
-                      try storedRepairZone(for: id) != nil else { throw RasterError.unsupportedRaster }
+                      try storedRepairZoneMap(for: id) != nil else { throw RasterError.unsupportedRaster }
                 return try replacingCoverVectors(arrows, for: id, metadata: metadata)
             }
         }
@@ -692,7 +692,7 @@ public struct NativeMaskArchive {
         let blocks = pack.children.dropFirst()
         guard try Self.uint32(Data(header.payload.prefix(4))) == UInt32(exactly: blocks.count),
               blocks.allSatisfy({ $0.isNamed("dat") && $0.flags == 0 && $0.alignment == 0
-                  && $0.children.isEmpty && (1...69633).contains($0.payload.count) })
+                  && $0.children.isEmpty && (1...NativeRepairStoredZone.maximumTileBytes).contains($0.payload.count) })
         else { throw RasterError.malformedRaster }
         return ZonePack(header: header.payload, blocks: blocks.map(\.payload))
     }
@@ -704,11 +704,15 @@ public struct NativeMaskArchive {
     }
 
     private struct ZoneSpec {
-        let zone: NativeRepairSimpleZone
+        let zone: NativeRepairStoredZone
         let references: [Int]
     }
 
     func storedRepairZone(for id: UUID) throws -> NativeRepairSimpleZone? {
+        try storedRepairZoneMap(for: id)?.simpleZone
+    }
+
+    func storedRepairZoneMap(for id: UUID) throws -> NativeRepairStoredZone? {
         let mask = try maskChunk(for: id)
         guard let cover = try Self.coverMetadata(in: mask), cover.hasZoneMap else { return nil }
         let dimensions = try proceduralDimensions()
@@ -719,22 +723,28 @@ public struct NativeMaskArchive {
         -> (spec: ZoneSpec, pack: ZonePack) {
         let map = try mask.onlyChild("ZoneMap")
         guard width > 0, height > 0, width <= 64 * 1024 * 1024 / height else { throw RasterError.pixelLimitExceeded }
-        guard let pack = try zonePack(), cover.arrows.count == 1, cover.type == 1 || cover.type == 2,
-              let arrow = cover.arrows.first, arrow.rawType == cover.type,
+        let arrowCount = cover.arrows.count
+        guard let pack = try zonePack(), (1...(0xffff - NativeRepairStoredZone.idBase)).contains(arrowCount),
+              cover.type == 1 || cover.type == 2, cover.arrows.allSatisfy({ $0.rawType == cover.type }),
               map.flags == 0, map.alignment == 0x22, map.payload.isEmpty,
               map.children.count == 3 else { throw RasterError.unsupportedRaster }
         let hdr = try map.onlyChild("Hdr"), bounds = try map.onlyChild("BBox"), refs = try map.onlyChild("Map")
         guard hdr.flags == 0, hdr.alignment == 0x22, hdr.children.isEmpty, hdr.payload.count == 12,
-              bounds.flags == 0, bounds.alignment == 0x22, bounds.children.isEmpty, bounds.payload.count == 16,
+              bounds.flags == 0, bounds.alignment == 0x22, bounds.children.isEmpty,
+              bounds.payload.count == 16 * arrowCount,
               refs.flags == 0, refs.alignment == 0, refs.children.isEmpty,
               hdr.payload.prefix(6) == Data([2, 0, 0x10, 0x27, 64, 0]),
-              try Self.uint32(Data(hdr.payload.suffix(4))) == 1 else { throw RasterError.unsupportedRaster }
+              try Self.uint32(Data(hdr.payload.suffix(4))) == UInt32(arrowCount)
+        else { throw RasterError.unsupportedRaster }
         // Zone coordinates have one cell per 4x4 RAW pixels, and one
         // packed block per 64x64 cells. Grid edge blocks are truncated.
+        let side = NativeRepairStoredZone.tileSide
         let cols = (width + 3) / 4, rows = (height + 3) / 4
-        let tilesX = (cols + 63) / 64, tilesY = (rows + 63) / 64
-        var mapReader = ZoneByteReader(bytes: Array(refs.payload))
-        var decoded = [Bool](repeating: false, count: cols * rows), references: [Int] = []
+        let tilesX = (cols + side - 1) / side, tilesY = (rows + side - 1) / side
+        var mapReader = NativeZoneBytes(refs.payload), references: [Int] = []
+        var tiles: [NativeRepairStoredZone.Tile?] = []
+        struct BlockKey: Hashable { let index, width, height: Int }
+        var decoded: [BlockKey: NativeRepairStoredZone.Tile] = [:]
         var last = 0
         for by in 0..<tilesY {
             for bx in 0..<tilesX {
@@ -749,48 +759,30 @@ public struct NativeMaskArchive {
                 }
                 guard last <= pack.blocks.count else { throw RasterError.malformedRaster }
                 references.append(last)
-                guard last > 0 else { continue }
-                let w = min(64, cols - bx * 64), h = min(64, rows - by * 64)
-                var cells = ZoneByteReader(bytes: Array(pack.blocks[last - 1]))
-                guard try cells.byte() == 0 else { throw RasterError.unsupportedRaster }
-                var id: UInt16 = 0
-                for y in 0..<h {
-                    for x in 0..<w {
-                        switch try cells.byte() {
-                        case 0: continue
-                        case 0x48:
-                            id = UInt16(try cells.byte()) | UInt16(try cells.byte()) << 8
-                        case 0x08: break
-                        // General weighted/multi-ID opcodes are a separate
-                        // contract. Never coerce them to the simple case.
-                        default: throw RasterError.unsupportedRaster
-                        }
-                        guard id == 10000 else { throw RasterError.unsupportedRaster }
-                        decoded[(by * 64 + y) * cols + bx * 64 + x] = true
-                    }
+                guard last > 0 else { tiles.append(nil); continue }
+                let w = min(side, cols - bx * side), h = min(side, rows - by * side)
+                let key = BlockKey(index: last, width: w, height: h)
+                if let tile = decoded[key] { tiles.append(tile) }
+                else {
+                    let tile = try NativeRepairStoredZone.decodeTile(pack.blocks[last - 1],
+                        columns: w, rows: h, arrows: arrowCount)
+                    decoded[key] = tile
+                    tiles.append(tile)
                 }
-                guard cells.isConsumed else { throw RasterError.malformedRaster }
             }
         }
-        guard mapReader.isConsumed,
-              let zone = NativeRepairSimpleZone(width: width, height: height, active: decoded)
-        else { throw RasterError.malformedRaster }
-        let expected = try stride(from: 0, to: 16, by: 4).map {
-            Int(Int32(bitPattern: try Self.uint32(bounds.payload.subdata(in: $0..<$0 + 4))))
+        guard mapReader.isConsumed else { throw RasterError.malformedRaster }
+        let boxes = try stride(from: 0, to: bounds.payload.count, by: 16).map { offset in
+            var box = SIMD4<Int32>.zero
+            for i in 0..<4 {
+                let start = offset + i * 4
+                box[i] = Int32(bitPattern: try Self.uint32(bounds.payload.subdata(in: start..<start + 4)))
+            }
+            return box
         }
-        guard zone.storedBounds == expected else { throw RasterError.malformedRaster }
+        let zone = NativeRepairStoredZone(width: width, height: height, boxes: boxes, tiles: tiles)
+        guard zone.matchesStoredBoxes() else { throw RasterError.malformedRaster }
         return (ZoneSpec(zone: zone, references: references), pack)
-    }
-
-    private struct ZoneByteReader {
-        let bytes: [UInt8]
-        var position = 0
-        var isConsumed: Bool { position == bytes.count }
-        mutating func byte() throws -> UInt8 {
-            guard position < bytes.count else { throw RasterError.malformedRaster }
-            defer { position += 1 }
-            return bytes[position]
-        }
     }
 
     private static func remappingZone(in mask: inout Chunk, references: [Int],
@@ -843,7 +835,7 @@ public struct NativeMaskArchive {
 
     /// An owned, canonical single-root pack. Only supported root semantics and
     /// their referenced blocks travel with it; unknown global data stays in
-    /// the source archive. Simple zones are checked before their bytes travel.
+    /// the source archive. Stored zone maps are checked before their bytes travel.
     /// Gray8 streams are not decoded here: NativeMaskAsset validates their
     /// integrity before publishing a runtime/history snapshot.
     public func isolatingMask(_ id: UUID, maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
@@ -2099,7 +2091,7 @@ public struct NativeMaskArchive {
         for id in maskIDs + masks.filter({ preservingMaskIDs.contains($0.id) }).map(\.id) {
             var root = rootsByID[id]!
             if try Self.coverMetadata(in: root)?.hasZoneMap == true {
-                _ = try storedRepairZone(for: id)
+                _ = try storedRepairZoneMap(for: id)
             }
             try Self.remappingCoverIndex(in: &root, to: validationIndex)
             validationIndex += 1

@@ -72,3 +72,23 @@ Two isolated processes agreed on the box, map, block payloads and Vecs at
 both guard placements. The probe also emits sampled native render colors
 for future compositor comparisons; Gray8 brush dither can vary between
 placements, so use the mask bytes from the same capture when comparing.
+
+`CPackedZoneBlock::unpack` (0x12995c4) reads the following fields after
+the tile's zero prefix, for every cell in row-major order:
+
+| Tag field | Decoded field |
+| --- | --- |
+| 0 | Blank cell. Keep the three previous IDs. |
+| 0x80 | Read a little-endian auxiliary UInt16, reset per cell. |
+| 0x40 / 0x20 / 0x10 | Replace the previous little-endian ID of slot A / B / C. |
+| tag & 0x0c | A: 0x04 reads four bytes; 0x08 means all 255; otherwise zero. |
+| tag & 0x03 | B: 0x01 reads four bytes; 0x02 takes the complement of A; otherwise zero. |
+
+For each TL/TR/BL/BR lane, C holds the residual `255 - A - B`. Its ID is
+cached even when its four weights are zero. IDs start at zero on each
+tile, not each row; zero denotes background. Foreground IDs map to
+`10000 + Vec ordinal`, with no relation to the shared tile pack index.
+The port checks byte consumption, non-overflowing weight sums, ID ranges,
+and all per-Vec boxes, before attaching any stored map to an owned asset.
+Unlike the original's partial read recovery (0x12973ac..0x1297434), the
+port does not silently substitute a blank tile for malformed input.

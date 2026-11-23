@@ -5,6 +5,7 @@ import XCTest
 final class NativeHealArchiveTests: XCTestCase {
     static let first = UUID(uuidString: "33333333-3333-4333-8333-333333333333")!
     static let second = UUID(uuidString: "44444444-4444-4444-8444-444444444444")!
+    static let multiple = UUID(uuidString: "55555555-5555-4555-8555-555555555555")!
 
     static func read(_ name: String) throws -> NativeMaskArchive {
         let fixture = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "comask",
@@ -108,5 +109,74 @@ final class NativeHealArchiveTests: XCTestCase {
             .placement(index: 0, source: .init(x: 37, y: 112), destination: .init(x: 161, y: 144), mode: .mode0)))
         XCTAssertThrowsError(try original.editingCoverArrows(for: id,
             .sourcePlacement(index: 0, source: .init(x: .infinity, y: 112), mode: .mode1)))
+    }
+
+    func testNativeOverlappingAndDisjointZonesRetainIDsWeightsAndClippedTiles() throws {
+        let id = Self.multiple
+        let disjoint = try Self.read("disjoint-heal")
+        let overlap = try Self.read("overlapping-heal")
+        let reopened = try Self.read("reopened-overlapping-heal")
+        let separate = try XCTUnwrap(disjoint.storedRepairZoneMap(for: id))
+        XCTAssertEqual(separate.boxes, [.init(128, 192, 112, 176), .init(256, 300, 124, 168)])
+        XCTAssertEqual(separate.tiles[1]?.columns, 16)
+        XCTAssertEqual(separate.tiles[1]?.cells.count, 16 * 64)
+        XCTAssertEqual(separate.cell(x: 69, y: 36).weights(for: 10001), .init(repeating: 255))
+        XCTAssertEqual(separate.cell(x: 63, y: 36).weights(for: 10001), .zero)
+
+        let map = try XCTUnwrap(overlap.storedRepairZoneMap(for: id))
+        XCTAssertEqual(map.boxes, [.init(128, 192, 112, 176), .init(164, 208, 136, 180)])
+        XCTAssertNil(map.tiles[1])
+        let shared = map.cell(x: 44, y: 36)
+        XCTAssertEqual(shared.weights(for: 10000), .init(195, 175, 159, 128))
+        XCTAssertEqual(shared.weights(for: 10001), .init(60, 80, 96, 127))
+        XCTAssertEqual(shared.weights(for: 0), .zero)
+        XCTAssertEqual(try reopened.storedRepairZoneMap(for: id)?.cell(x: 44, y: 36), shared)
+        XCTAssertEqual(try reopened.coverMetadata(for: id)?.cachedGains, [:])
+
+        let owned = try NativeMaskAsset(archive: overlap, id: id)
+        XCTAssertEqual(owned.coverMetadata?.cachedGains.keys.sorted(), [0, 1])
+        XCTAssertEqual(try reopened.coveredDrawingRaster(for: id), owned.raster)
+        let target = try Self.read("analysed-heal")
+        let importedID = UUID()
+        let imported = try target.importingMask(from: overlap, id: id, makeUUID: { importedID }).archive
+        XCTAssertEqual(try imported.coverMetadata(for: importedID)?.maskIndex, 1)
+        XCTAssertEqual(try imported.storedRepairZoneMap(for: importedID)?.cell(x: 44, y: 36), shared)
+        XCTAssertEqual(try imported.coveredDrawingRaster(for: importedID), owned.raster)
+        XCTAssertEqual(try imported.coverMetadata(for: importedID)?.cachedGains, owned.coverMetadata?.cachedGains)
+        XCTAssertEqual(try imported.storedRepairZoneMap(for: Self.first)?.boxes.first, .init(128, 192, 112, 176))
+    }
+
+    func testMovingSecondHealSourceMatchesOriginalPreviewAndCommit() throws {
+        let id = Self.multiple, original = try Self.read("overlapping-heal")
+        for (mode, fixture): (NativeCoverArrowPlacementMode, String) in
+            [(.mode0, "moved-overlapping-heal"), (.mode1, "preview-overlapping-heal")] {
+            let moved = try original.editingCoverArrows(for: id,
+                .sourcePlacement(index: 1, source: .init(x: 238, y: 46), mode: mode))
+            let expected = try NativeMaskAsset(archive: Self.read(fixture), id: id)
+            let result = try NativeMaskAsset(archive: moved, id: id)
+            XCTAssertEqual(result.data, expected.data)
+            XCTAssertEqual(result.coverMetadata?.cachedGains, [:])
+            XCTAssertEqual(result.coverMetadata?.arrows.map(\.options), mode == .mode1 ? [20, 16] : [16, 16])
+        }
+    }
+
+    func testZoneCellCodecReadsAllThreeContributorsAndRejectsInvalidWeights() throws {
+        let input = Data([0, 0xf5, 0x34, 0x12, 0x10, 0x27, 0x11, 0x27, 0x12, 0x27,
+            200, 128, 10, 255, 20, 127, 100, 0,
+            0x06, 200, 128, 10, 255,
+            0x04, 200, 128, 10, 255,
+            0x14, 0, 0, 200, 128, 10, 255])
+        let cells = try NativeRepairStoredZone.decodeTile(input, columns: 2, rows: 2, arrows: 3).cells
+        XCTAssertEqual(cells[0].ids, .init(0x1234, 10000, 10001, 10002))
+        XCTAssertEqual(cells[0].third, .init(35, 0, 145, 0))
+        XCTAssertEqual(cells[1].second, .init(55, 127, 245, 0))
+        XCTAssertEqual(cells[1].ids[3], 0)
+        XCTAssertEqual(cells[2].weights(for: 10002), .init(55, 127, 245, 0))
+        XCTAssertEqual(cells[3].weights(for: 0), .init(55, 127, 245, 0))
+        var bad = input
+        bad[14] = 100
+        for bytes in [bad, input.dropLast(), input + Data([0])] {
+            XCTAssertThrowsError(try NativeRepairStoredZone.decodeTile(bytes, columns: 2, rows: 2, arrows: 3))
+        }
     }
 }
