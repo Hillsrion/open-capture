@@ -67,10 +67,14 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         try verifySingleNativeRepairReopens(type: 2)
     }
 
-    func testAnalysedNativeHealReopensWithStoredZonesAndNoLegacyMask() throws {
+    private func analysedHealFixture() throws -> NativeMaskAsset {
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("ImageCoreTests/Fixtures/NativeHealArchive/analysed-heal.comask")
-        let asset = try NativeMaskAsset(archive: NativeMaskArchive(data: Data(contentsOf: fixture)), id: root)
+        return try NativeMaskAsset(archive: NativeMaskArchive(data: Data(contentsOf: fixture)), id: root)
+    }
+
+    func testAnalysedNativeHealReopensWithStoredZonesAndNoLegacyMask() throws {
+        let asset = try analysedHealFixture()
         layer.setNativeMaskAsset(asset)
         layer.opacity = 0.65
         XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
@@ -94,6 +98,34 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         reloaded.opacity = 0.85
         XCTAssertTrue(try LayerStackPersistence.synchronize(reopened))
         XCTAssertEqual(try Data(contentsOf: maskURL), persisted)
+    }
+
+    func testMovingAnalysedHealSourcePreservesStoredZoneAcrossUndoAndRedo() throws {
+        layer.setNativeMaskAsset(try analysedHealFixture())
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        let before = try Data(contentsOf: maskURL)
+        let drag = try NativeCoverArrowSourceSession(variant: variant, layer: layer, index: 0)
+        try drag.updateSource(.init(x: 37, y: 112))
+        XCTAssertEqual(drag.previewArrows.first?.sourceX, 37)
+        XCTAssertEqual(try Data(contentsOf: maskURL), before)
+        XCTAssertFalse(history.stack(for: variant).canUndo)
+        XCTAssertTrue(try drag.commitSource())
+
+        let moved = try XCTUnwrap(try savedLayer().nativeMaskAsset)
+        XCTAssertEqual(moved.coverMetadata?.arrows.first?.sourceX, 37)
+        XCTAssertEqual(moved.coverMetadata?.arrows.first?.destinationX, 160)
+        XCTAssertEqual(moved.raster.pixels, original.raster.pixels)
+        XCTAssertTrue(moved.nativeRepair?.isRenderable == true)
+        let after = try Data(contentsOf: maskURL)
+        history.undo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset?.data, original.data)
+        XCTAssertFalse(history.stack(for: variant).canUndo)
+        history.redo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset?.data, moved.data)
+        XCTAssertEqual(try Data(contentsOf: maskURL), after)
     }
 
     private func verifySingleNativeRepairReopens(type: Int) throws {

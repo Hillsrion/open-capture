@@ -1041,6 +1041,11 @@ static void runHealGainDNG(BitmapAPI api, const char *path, const unsigned char 
                 "move analysed arrow");
         captureMask(api, "moved-heal", edge, moved);
         require(api.freeMask(moved) == 0, "release moved repair");
+        uint32_t preview = 0;
+        require(api.placeArrow(handle, &preview, arrow.id, newSource, destination, 1) == 0 && preview && preview != handle,
+                "preview analysed arrow source");
+        captureMask(api, "preview-heal", edge, preview);
+        require(api.freeMask(preview) == 0, "release preview repair");
 
         const Point source2 = {56, 70}, destination2 = {211, 92};
         const uint32_t second = createRepairMaskWithCoverage(api, NULL, source2, destination2, 7, 2);

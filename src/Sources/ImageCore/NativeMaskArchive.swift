@@ -454,13 +454,16 @@ public struct NativeMaskArchive {
     /// rendered repair or a normalized UI point API. Callers implement proven
     /// native operation policies separately; runtime IDs never enter the writer.
     public func settingCoverArrows(_ arrows: [NativeCoverArrow], for id: UUID) throws -> NativeMaskArchive {
-        guard let metadata = try coverMetadata(for: id), let count = UInt32(exactly: arrows.count) else {
-            throw RasterError.unsupportedRaster
-        }
+        guard let metadata = try coverMetadata(for: id) else { throw RasterError.unsupportedRaster }
         if metadata.arrows == arrows { return self }
-        // TODO: edits to stored zones need the native invalidation policy
-        // for each operation, not merely rewriting the Vec table.
+        // Arbitrary vector replacement has no proven zone invalidation policy.
         guard !metadata.hasStoredAnalysis else { throw RasterError.unsupportedRaster }
+        return try replacingCoverVectors(arrows, for: id, metadata: metadata)
+    }
+
+    private func replacingCoverVectors(_ arrows: [NativeCoverArrow], for id: UUID,
+                                       metadata: CoverMetadata) throws -> NativeMaskArchive {
+        guard let count = UInt32(exactly: arrows.count) else { throw RasterError.unsupportedRaster }
         // Validate storage references without decompressing/re-encoding tiles
         // merely to move metadata. Publication validates the resulting asset.
         _ = try drawingWithoutCover(id).proceduralParameters(for: id, validatingTiles: false)
@@ -489,7 +492,8 @@ public struct NativeMaskArchive {
 
     /// Independently measured Insert/Delete/Clear/SetPlacement metadata effects. Native
     /// GetInfo IDs are not serialized: callers freeze vector order/ownership.
-    /// Analysed masks are retained but authoring must not discard their caches.
+    /// For a stored single Heal, only a verified source move may drop the
+    /// previous gain grid while keeping the stored zone and drawing.
     public func editingCoverArrows(for id: UUID, _ edit: NativeCoverArrowEdit) throws -> NativeMaskArchive {
         guard let metadata = try coverMetadata(for: id) else {
             // Proven native Clear on an already-empty ordinary drawing does
@@ -523,6 +527,7 @@ public struct NativeMaskArchive {
                 destination: .init(xBits: selected.destinationXBits, yBits: selected.destinationYBits), mode: mode))
         case let .placement(index, source, destination, mode):
             guard arrows.indices.contains(index) else { throw RasterError.malformedRaster }
+            let before = arrows[index]
             arrows = arrows.enumerated().map { offset, arrow in
                 let selected = offset == index
                 let options = selected ? (arrow.options | 0x10) & ~UInt32(0x04)
@@ -532,6 +537,19 @@ public struct NativeMaskArchive {
                     sourceYBits: selected ? source.yBits : arrow.sourceYBits,
                     destinationXBits: selected ? destination.xBits : arrow.destinationXBits,
                     destinationYBits: selected ? destination.yBits : arrow.destinationYBits, options: options)
+            }
+            if metadata.hasStoredAnalysis {
+                if arrows == metadata.arrows { return self }
+                // Native mode 0 and mode 1 both leave the destination's
+                // map/Gray8 unchanged and stop serializing this Vec's gain.
+                // TODO(native parity): destination moves and multi-arrow
+                // edits can change zones and need their own oracle.
+                guard metadata.hasZoneMap, metadata.type == 2, metadata.arrows.count == 1,
+                      before.rawType == 2, before.options & ~0x10 == 0,
+                      before.destinationXBits == destination.xBits, before.destinationYBits == destination.yBits,
+                      source.x.isFinite, source.y.isFinite,
+                      try storedRepairZone(for: id) != nil else { throw RasterError.unsupportedRaster }
+                return try replacingCoverVectors(arrows, for: id, metadata: metadata)
             }
         }
         return try settingCoverArrows(arrows, for: id)

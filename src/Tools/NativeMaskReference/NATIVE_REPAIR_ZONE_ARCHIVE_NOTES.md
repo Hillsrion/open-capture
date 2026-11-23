@@ -1,7 +1,7 @@
 # Native Heal zone archives
 
-The synthetic `heal-cover-archive-dng` probe in `geometry.c` writes four
-native captures per guard placement. The checked-in captures under
+The synthetic `heal-cover-archive-dng` probe in `geometry.c` writes the
+following native captures per guard placement. The checked-in captures under
 `Tests/ImageCoreTests/Fixtures/NativeHealArchive` are the untouched first
 placement. The engine UUID is the same as in `heal-gain-dng-golden.ndjson`.
 
@@ -10,10 +10,14 @@ placement. The engine UUID is the same as in `heal-gain-dng-golden.ndjson`.
 | analysed-heal | UpdateCover with the textured DNG, then Save64 | 3333… | 4918 |
 | reopened-heal | Load64 and Save64, without updating Cover | 3333… | 4754 |
 | moved-heal | Move only the source from (32,112) to (37,112), mode 0 | 3333… | 4754 |
+| preview-heal | Same source move, mode 1 | 3333… | 4754 |
 | paired-heal | Chain two separately updated masks, then Save64 | 3333…, 4444… | 9514 |
 
-Load/save and the source move retain the first zone but do not emit its
-gain grid. A saved gain grid is not authority for a new render; the original
+Mode 1 produces the same archive as mode 0 (checked across two processes and
+both guard placements, excluding only the reserved ZoneMap bytes), so the
+preview fixture is not checked in separately. Load/save and both source
+moves retain the first zone but do not emit its gain grid. A saved gain
+grid is not authority for a new render; the original
 recomputes it when given the matching image. The pair distinguishes the
 root index from the block index and uses a second drawing at (211,92).
 

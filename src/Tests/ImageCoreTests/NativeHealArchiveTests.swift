@@ -87,4 +87,26 @@ final class NativeHealArchiveTests: XCTestCase {
             XCTAssertThrowsError(try NativeMaskAsset(archive: archive, id: Self.first))
         }
     }
+
+    func testMovingOnlyAnalysedHealSourceMatchesNativeInBothModes() throws {
+        let id = Self.first
+        let original = try Self.read("analysed-heal")
+        let expected = try NativeMaskAsset(archive: Self.read("moved-heal"), id: id)
+        for mode: NativeCoverArrowPlacementMode in [.mode0, .mode1] {
+            let moved = try original.editingCoverArrows(for: id,
+                .sourcePlacement(index: 0, source: .init(x: 37, y: 112), mode: mode))
+            let result = try NativeMaskAsset(archive: moved, id: id)
+            XCTAssertEqual(result.data, expected.data)
+            XCTAssertEqual(result.coverMetadata?.cachedGains, [:])
+            XCTAssertEqual(try moved.storedRepairZone(for: id)?.storedBounds, [128, 192, 112, 176])
+            XCTAssertEqual(try moved.coveredDrawingRaster(for: id), expected.raster)
+        }
+        let unchanged = try original.editingCoverArrows(for: id,
+            .sourcePlacement(index: 0, source: .init(x: 32, y: 112), mode: .mode0))
+        XCTAssertEqual(unchanged.serialized(), original.serialized())
+        XCTAssertThrowsError(try original.editingCoverArrows(for: id,
+            .placement(index: 0, source: .init(x: 37, y: 112), destination: .init(x: 161, y: 144), mode: .mode0)))
+        XCTAssertThrowsError(try original.editingCoverArrows(for: id,
+            .sourcePlacement(index: 0, source: .init(x: .infinity, y: 112), mode: .mode1)))
+    }
 }
