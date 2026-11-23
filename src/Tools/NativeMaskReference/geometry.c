@@ -483,12 +483,14 @@ static void writeFixtureTIFF(const char *path) {
     require(fclose(file) == 0, "close synthetic TIFF");
 }
 
-static void writeFixtureDNG(const char *path, int diagonal, int textured) {
+static void writeFixtureDNG(const char *path, int diagonal, int textured, int differentProfile) {
     // One uncompressed 16-bit RGGB strip; no embedded JPEG or RGB preview.
     const unsigned char header[] = {'I', 'I', 42, 0, 8, 0, 0, 0};
     const char make[] = "Synthetic Test Camera", model[] = "RGGB 320x256";
     const char unique[] = "Synthetic Test Camera RGGB 320x256";
-    const int32_t matrix[] = {3240454, 1000000, -1537139, 1000000, -498531, 1000000,
+    const int32_t matrix[] = {differentProfile ? 3610550 : 3240454, 1000000,
+                            differentProfile ? -1750000 : -1537139, 1000000,
+                            differentProfile ? -400000 : -498531, 1000000,
                             -969266, 1000000, 1876011, 1000000, 41556, 1000000,
                             55643, 1000000, -204026, 1000000, 1057225, 1000000};
     const uint32_t black[] = {64, 1}, unit[] = {1, 1, 1, 1, 1, 1}, zero[] = {0, 1};
@@ -533,7 +535,8 @@ static void writeFixtureDNG(const char *path, int diagonal, int textured) {
     memcpy(metadata + scaleOffset, unit, 4 * sizeof(uint32_t));
     memcpy(metadata + cropOffset, crop, sizeof(crop));
     memcpy(metadata + matrixOffset, matrix, sizeof(matrix));
-    memcpy(metadata + neutralOffset, unit, sizeof(unit));
+    const uint32_t nonUnit[] = {73,100,1,1,89,100};
+    memcpy(metadata + neutralOffset, differentProfile ? nonUnit : unit, sizeof(unit));
     memcpy(metadata + exposureOffset, zero, sizeof(zero));
     memcpy(metadata + noiseOffset, unit, sizeof(unit));
     memcpy(metadata + areaOffset, area, sizeof(area));
@@ -1044,7 +1047,8 @@ int main(int argc, char **argv) {
     const int withClone = argc == 3 && !strcmp(argv[2], "clone-bitmap");
     const int healDNG = argc == 3 && !strcmp(argv[2], "heal-bitmap-dng");
     const int repairDiagonal = healDNG || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng-diagonal"));
-    const int healGainDNG = argc == 3 && !strcmp(argv[2], "heal-gain-dng");
+    const int healProfileDNG = argc == 3 && !strcmp(argv[2], "heal-gain-profile-dng");
+    const int healGainDNG = healProfileDNG || (argc == 3 && !strcmp(argv[2], "heal-gain-dng"));
     const int withRepairDNG = healGainDNG || repairDiagonal || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng"));
     const int brushSweep = argc == 3 && !strcmp(argv[2], "cover-brush-sweep");
     const int brushBlend = argc == 3 && !strcmp(argv[2], "cover-brush-blend");
@@ -1054,7 +1058,8 @@ int main(int argc, char **argv) {
     const int bitmapControl = withClone || withRepairDNG || (argc == 3 && !strcmp(argv[2], "bitmap-control"));
     if ((argc != 2 && !limitCrop && !bitmapControl && !brushControl) || argv[1][0] != '/') {
         fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore "
-                        "[crop-limit|bitmap-control|clone-bitmap|clone-bitmap-dng|clone-bitmap-dng-diagonal|heal-bitmap-dng|heal-gain-dng|cover-brush|cover-brush-sweep|"
+                        "[crop-limit|bitmap-control|clone-bitmap|clone-bitmap-dng|clone-bitmap-dng-diagonal|heal-bitmap-dng|"
+                        "heal-gain-dng|heal-gain-profile-dng|cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone]\n");
         return 2;
     }
@@ -1069,7 +1074,7 @@ int main(int argc, char **argv) {
         require(length > 0 && (size_t)length < sizeof(fixture), "synthetic bitmap path");
         if (withRepairDNG) {
             bitmapWidth = dngWidth; bitmapHeight = dngHeight;
-            writeFixtureDNG(fixture, repairDiagonal, healGainDNG);
+            writeFixtureDNG(fixture, repairDiagonal, healGainDNG, healProfileDNG);
         } else writeFixtureTIFF(fixture);
     }
     unsigned char *seed = malloc(SETTINGS_SIZE), *second = malloc(SETTINGS_SIZE);
@@ -1099,7 +1104,11 @@ int main(int argc, char **argv) {
                 runCase(api, seed, &cases[i], edge);
         }
     }
+#ifdef CAPTURE_COVER_RGB16
+    if (bitmapControl && !healGainDNG) require(unlink(fixture) == 0, "remove synthetic bitmap");
+#else
     if (bitmapControl) require(unlink(fixture) == 0, "remove synthetic bitmap");
+#endif
     free(second); free(seed);
     require(!fflush(stdout) && !ferror(stdout), "coordinate output");
     return 0;
