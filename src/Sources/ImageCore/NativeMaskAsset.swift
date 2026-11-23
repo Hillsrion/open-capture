@@ -26,7 +26,8 @@ public struct NativeMaskAsset: Equatable {
         if let cover = try isolated.coverMetadata(for: id) {
             kind = .cover(cover)
             raster = try isolated.coveredDrawingRaster(for: id, maximumPixels: maximumPixels)
-            if let repair = NativeSingleRepairInput(cover: cover, raster: raster) {
+            let zone = try isolated.storedRepairZone(for: id)
+            if let repair = NativeSingleRepairInput(cover: cover, raster: raster, storedZone: zone) {
                 nativeRepair = repair.kind == .clone ? .clone(repair) : .heal(repair)
             } else {
                 nativeRepair = .unsupported

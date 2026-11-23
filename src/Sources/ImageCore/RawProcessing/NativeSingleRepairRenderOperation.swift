@@ -21,7 +21,14 @@ final class NativeSingleRepairRenderOperation: ImageOperation {
         let box = repair.coveredPixels
         let gain: NativeHealGainGrid?
         if let zone = repair.zone {
-            let bounds = NativeHealGainAnalysis.Bounds(x: box.left, y: box.top, width: box.width, height: box.height)
+            let zoneBox = zone.bounds
+            let x = max(box.left, zoneBox.x), y = max(box.top, zoneBox.y)
+            let width = min(box.right, zoneBox.x + zoneBox.width) - x
+            let height = min(box.bottom, zoneBox.y + zoneBox.height) - y
+            guard width > 0, height > 0 else { return input }
+            let bounds = NativeHealGainAnalysis.Bounds(x: x, y: y, width: width, height: height)
+            // Saved Cover/Data survives persistence, but can be stale for
+            // this source. Always fit against the verified neutral RAW.
             guard let analysisSource,
                   let prepared = NativeHealAnalysisPreparation.analyze(image: analysisSource, drawing: repair.raster,
                       zone: zone, bounds: bounds, source: repair.source, destination: repair.destination)

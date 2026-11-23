@@ -48,8 +48,11 @@ final class NativeHealRAWTests: XCTestCase {
             try XCTUnwrap(engine.developNativeViewerFrame(at: url, expectedRawSize: rawSize, with: settings))
         }
         let before = try viewer(settings)
-        let heal = try healCover()
-        settings.localAdjustments[0].nativeRepair = .heal(heal)
+        let id = NativeHealArchiveTests.first
+        let archived = try NativeHealArchiveTests.read("analysed-heal")
+        let asset = try NativeMaskAsset(archive: archived, id: id)
+        guard case .heal? = asset.nativeRepair else { return XCTFail("Expected a renderable saved Heal") }
+        settings.localAdjustments[0].nativeRepair = asset.nativeRepair
         let after = try viewer(settings)
         let clone = try XCTUnwrap(NativeCloneRenderOperationTests.makeClone(width: drawing.width, height: drawing.height,
             pixels: drawing.pixels, source: source, destination: destination))
@@ -78,6 +81,26 @@ final class NativeHealRAWTests: XCTestCase {
         }
         XCTAssertEqual(healed[3], 255)
         XCTAssertEqual(channels(after.image, x: 127, y: point.y), channels(before.image, x: 127, y: point.y))
+
+        // Native bare load/save does not retain its runtime gain cache.
+        let reopened = try NativeHealArchiveTests.read("reopened-heal")
+        var other = settings
+        other.localAdjustments[0].nativeRepair = try NativeMaskAsset(archive: reopened, id: id).nativeRepair
+        XCTAssertEqual(channels(try viewer(other).image, x: point.x, y: point.y), healed)
+
+        // Keep the Gray8 drawing and BBox, but clear the saved zone cell
+        // covering the sample. A renderer that recreates the zone from
+        // Gray8 would still heal this pixel.
+        var bytes = archived.serialized()
+        let firstID = try XCTUnwrap(bytes.range(of: Data([0x48, 0x10, 0x27, 8]))).lowerBound
+        let sampleCell = firstID + 2 + (140 / 4 - 112 / 4) * 64 + (156 / 4 - 128 / 4)
+        XCTAssertEqual(bytes[sampleCell], 8)
+        bytes[sampleCell] = 0
+        let hole = try NativeMaskAsset(archive: NativeMaskArchive(data: bytes), id: id)
+        XCTAssertEqual(hole.raster, asset.raster)
+        other.localAdjustments[0].nativeRepair = hole.nativeRepair
+        XCTAssertEqual(channels(try viewer(other).image, x: point.x, y: point.y),
+                       channels(before.image, x: point.x, y: point.y))
 
         settings.geometry.cropRect = CGRect(x: 0.35, y: 0.25, width: 0.45, height: 0.5)
         let cropped = try viewer(settings)

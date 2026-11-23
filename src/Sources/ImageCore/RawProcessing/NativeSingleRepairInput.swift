@@ -10,10 +10,10 @@ package struct NativeSingleRepairInput {
     let shiftY: Int32
     let zone: NativeRepairSimpleZone?
 
-    init?(cover: NativeMaskArchive.CoverMetadata, raster: NativeMaskArchive.Raster) {
-        // TODO: dispatch a validated stored map rather than regenerate it
-        // from a drawing whose zone weights may encode other edit history.
-        guard !cover.hasStoredAnalysis, cover.type == 1 || cover.type == 2, cover.arrows.count == 1,
+    init?(cover: NativeMaskArchive.CoverMetadata, raster: NativeMaskArchive.Raster,
+          storedZone: NativeRepairSimpleZone? = nil) {
+        guard cover.type == 1 || cover.type == 2, cover.arrows.count == 1,
+              cover.hasZoneMap == (storedZone != nil), cover.cachedGains.isEmpty || storedZone != nil,
               let arrow = cover.arrows.first, arrow.rawType == cover.type, arrow.options & ~0x10 == 0,
               (1...Int(Int32.max) / 2).contains(raster.width), (1...Int(Int32.max) / 2).contains(raster.height),
               raster.pixels.count == raster.width * raster.height,
@@ -28,10 +28,14 @@ package struct NativeSingleRepairInput {
         guard right > left, bottom > top,
               (right - left) * (bottom - top) <= NativeRepairReadback.maximumPatchPixels else { return nil }
         if cover.type == 2 {
-            guard let zone = NativeRepairSimpleZone(drawing: raster) else { return nil }
+            guard let zone = storedZone ?? NativeRepairSimpleZone(drawing: raster),
+                  zone.width == raster.width, zone.height == raster.height else { return nil }
             kind = .heal
             self.zone = zone
         } else {
+            // TODO(native parity): obtain a saved zoned Clone render
+            // reference before using the Heal blending branch for it.
+            guard storedZone == nil else { return nil }
             kind = .clone
             zone = nil
         }

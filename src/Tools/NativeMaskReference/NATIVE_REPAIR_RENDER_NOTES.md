@@ -370,8 +370,8 @@ the matching DNG basis only; it is not camera ICC/demosaic equality.
   bytes of a cropped mask with an internal hole. Reproduce with the
   `zone` argument to `heal-solve` and compare with
   `heal-zone-golden.ndjson`. Unit-scale zone blending is covered by the
-  working-buffer tests. Stored zones, multiple arrows, priority attenuation
-  and non-unit zone sampling still need separate ports.
+  working-buffer tests. Multiple arrows, priority attenuation and non-unit
+  zone sampling still need separate ports.
 
 ## Runtime Binding
 
@@ -380,8 +380,9 @@ grid is now rendered for Viewer and export. Gray8 stays separate from the
 legacy adjustment and circle paths. The native patch reads the immutable
 source and destination rectangles as linear Float32 RGB, applies the
 measured reflection, alpha and opacity, then hands the result to finishing.
-For a type-2 Cover/type-2 Vec without saved zones, the same path creates
-the simple zone and derives Heal gains from the neutral RAW decode before
+For a type-2 Cover/type-2 Vec, the same path reads the saved simple zone
+when present and creates it from Gray8 otherwise. It does not reuse a saved
+gain grid for rendering: it fits gains from the neutral RAW decode before
 app adjustments. It admits only a single-profile Bayer DNG whose metadata
 establishes that the linear-sRGB axes coincide with the unit-WB sensor
 axes. Rendering applies the gain in that basis before the app's
@@ -393,7 +394,8 @@ Swift tests exercise both Viewer and cropped export with a source outside
 the crop, session reopening for both roles, and the profile-mismatched
 DNG without a repair. The Heal witness compares the change against
 unanalysed Clone, not absolute bitmap equality: the app's display tone
-and color pipeline differs. TODO: recover an uncalibrated Bayer prepass
-and apply gains on the camera axes for general RAW; extend to stored
-zones/multiple arrows and large scattered patches. Proxies and mixed
-repair stacks remain outside the full-grid branch.
+and color pipeline differs. The archived-mask test preserves a deliberately
+empty saved zone cell even where the drawing is solid. TODO: recover an
+uncalibrated Bayer prepass and apply gains on the camera axes for general RAW;
+extend to weighted/multi-arrow zones, zoned Clone and large scattered patches.
+Proxies and mixed repair stacks remain outside the full-grid branch.

@@ -67,6 +67,35 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         try verifySingleNativeRepairReopens(type: 2)
     }
 
+    func testAnalysedNativeHealReopensWithStoredZonesAndNoLegacyMask() throws {
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("ImageCoreTests/Fixtures/NativeHealArchive/analysed-heal.comask")
+        let asset = try NativeMaskAsset(archive: NativeMaskArchive(data: Data(contentsOf: fixture)), id: root)
+        layer.setNativeMaskAsset(asset)
+        layer.opacity = 0.65
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        // First assignment binds the archive root to the document's own UUID.
+        let installed = try XCTUnwrap(layer.nativeMaskAsset)
+        XCTAssertEqual(installed.raster.pixels, asset.raster.pixels)
+        XCTAssertEqual(installed.coverMetadata, asset.coverMetadata)
+        let persisted = try Data(contentsOf: maskURL)
+
+        DataCoreManager.shared.closeDatabase()
+        try DataCoreManager.shared.openDatabase(at: databaseURL)
+        let reopened = try XCTUnwrap(try images().first?.primaryVariant)
+        let reloaded = try XCTUnwrap(reopened.layers.first { $0.type == .heal })
+        XCTAssertEqual(reloaded.nativeMaskAsset?.data, installed.data)
+        XCTAssertNil(reloaded.maskLoadingError)
+        let local = try XCTUnwrap(VariantProcessSettingsBuilder.makeSettings(for: reopened).localAdjustments.first)
+        guard case .heal? = local.nativeRepair else { return XCTFail("Expected a typed native Heal input") }
+        XCTAssertEqual(local.opacity, 0.65)
+        XCTAssertNil(local.maskData)
+        XCTAssertTrue(local.repairArrows.isEmpty)
+        reloaded.opacity = 0.85
+        XCTAssertTrue(try LayerStackPersistence.synchronize(reopened))
+        XCTAssertEqual(try Data(contentsOf: maskURL), persisted)
+    }
+
     private func verifySingleNativeRepairReopens(type: Int) throws {
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("ImageCoreTests/Fixtures/NativeCoverInsert/cover-\(type)-1.comask")
