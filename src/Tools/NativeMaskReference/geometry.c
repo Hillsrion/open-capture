@@ -984,7 +984,50 @@ static void captureMask(BitmapAPI api, const char *kind, int edge, uint32_t hand
     require(api.freeSavedMask(bytes) == 0, "release synthetic archive");
 }
 
-static void runMultiHealDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge, int overlaps) {
+static void runHealPreviewDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge,
+                              ICImageFile *file, uint32_t mask, int32_t arrowID, Point destination) {
+    const Point sources[] = {{238, 46}, {202, 144}, {160, 144}};
+    const Point samples[] = {{145, 140}, {160, 130}, {177, 145}, {184, 156}, {199, 155}};
+    const size_t frameBytes = dngWidth * dngHeight * 4;
+    unsigned char *frames = malloc(5 * frameBytes);
+    require(frames && renderFixture(api, path, seed, edge, 0, 0, frames) == 0, "preview baseline");
+    captureMask(api, "heal-preview-base", edge, mask);
+    for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+        uint32_t preview = 0, committed = 0;
+        require(api.placeArrow(mask, &preview, arrowID, sources[i], destination, 1) == 0 &&
+                preview && preview != mask &&
+                api.placeArrow(mask, &committed, arrowID, sources[i], destination, 0) == 0 &&
+                committed && committed != mask && committed != preview, "mode-1 vs mode-0 placement");
+        require(renderFixture(api, path, seed, edge, preview, 1, frames + frameBytes) == 0 &&
+                renderFixture(api, path, seed, edge, committed, 1, frames + 2 * frameBytes) == 0,
+                "mode-1 and mode-0 without CoverUpdate");
+        require(api.updateCover(preview, file) == 0 &&
+                renderFixture(api, path, seed, edge, preview, 1, frames + 3 * frameBytes) == 0 &&
+                api.updateCover(committed, file) == 0 &&
+                renderFixture(api, path, seed, edge, committed, 1, frames + 4 * frameBytes) == 0,
+                "preview and release with CoverUpdate");
+        Arrow records[2] = {0};
+        uint32_t count = 0;
+        require(api.getArrow(preview, 2, records, &count) == 0 && count == 2, "read refreshed preview options");
+        printf("{\"edge\":%d,\"source\":[%g,%g],\"updatedOptions\":[%u,%u],\"samples\":[", edge,
+               sources[i].x, sources[i].y, records[0].options, records[1].options);
+        for (size_t j = 0; j < sizeof(samples) / sizeof(samples[0]); ++j) {
+            const int x = (int)samples[j].x, y = (int)samples[j].y;
+            printf("%s[%d,%d", j ? "," : "", x, y);
+            for (int k = 0; k < 5; ++k) {
+                const unsigned char *p = frames + k * frameBytes + (y * dngWidth + x) * 4;
+                printf(",\"%02x%02x%02x%02x\"", p[0], p[1], p[2], p[3]);
+            }
+            putchar(']');
+        }
+        printf("]}\n");
+        require(api.freeMask(preview) == 0 && api.freeMask(committed) == 0, "release preview and final masks");
+    }
+    free(frames);
+}
+
+static void runMultiHealDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge,
+                           int overlaps, int previewOnly) {
     const Point source = {32, 112}, destination = {160, 144};
     const Point secondSource = {250, 46};
     const Point secondDestination = overlaps ? (Point){184, 156} : (Point){276, 144};
@@ -1018,6 +1061,13 @@ static void runMultiHealDNG(BitmapAPI api, const char *path, const unsigned char
     require(api.getArrow(handle, 2, records, &count) == 0 && count == 2 && records[1].id == arrowID,
             "both Heal vectors after the stroke");
     require(api.updateCover(handle, file) == 0, "analyse both Heal vectors");
+    if (previewOnly) {
+        runHealPreviewDNG(api, path, seed, edge, file, handle, arrowID, secondDestination);
+        free(frame);
+        api.releaseSource(file);
+        releaseHandles(api, handles, 3);
+        return;
+    }
     captureMask(api, stem, edge, handle);
     require(renderFixture(api, path, seed, edge, handle, 1, frame) == 0, "two-arrow native render");
     unsigned char *control = malloc(dngWidth * dngHeight * 4);
@@ -1172,7 +1222,8 @@ int main(int argc, char **argv) {
     const int repairDiagonal = healDNG || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng-diagonal"));
     const int healProfileDNG = argc == 3 && !strcmp(argv[2], "heal-gain-profile-dng");
     const int healArchivesDNG = argc == 3 && !strcmp(argv[2], "heal-cover-archive-dng");
-    const int multiHealDNG = argc == 3 && !strcmp(argv[2], "multi-heal-dng");
+    const int healPreviewDNG = argc == 3 && !strcmp(argv[2], "heal-preview-dng");
+    const int multiHealDNG = healPreviewDNG || (argc == 3 && !strcmp(argv[2], "multi-heal-dng"));
     const int healGainDNG = healProfileDNG || healArchivesDNG || multiHealDNG || (argc == 3 && !strcmp(argv[2], "heal-gain-dng"));
     const int withRepairDNG = healGainDNG || repairDiagonal || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng"));
     const int brushSweep = argc == 3 && !strcmp(argv[2], "cover-brush-sweep");
@@ -1184,7 +1235,8 @@ int main(int argc, char **argv) {
     if ((argc != 2 && !limitCrop && !bitmapControl && !brushControl) || argv[1][0] != '/') {
         fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore "
                         "[crop-limit|bitmap-control|clone-bitmap|clone-bitmap-dng|clone-bitmap-dng-diagonal|heal-bitmap-dng|"
-                        "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|multi-heal-dng|cover-brush|cover-brush-sweep|"
+                        "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|multi-heal-dng|heal-preview-dng|"
+                        "cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone]\n");
         return 2;
     }
@@ -1220,8 +1272,8 @@ int main(int argc, char **argv) {
                 runCoverBrush(api.bitmap, edge, &pathCases[i].capture, 1, 0, &pathCases[i], cloneBrushPath ? 103 : 102);
         } else if (brushControl) runCoverBrush(api.bitmap, edge, &baseBrush, 0, 0, NULL, 102);
         else if (multiHealDNG) {
-            runMultiHealDNG(api.bitmap, fixture, seed, edge, 0);
-            runMultiHealDNG(api.bitmap, fixture, seed, edge, 1);
+            if (!healPreviewDNG) runMultiHealDNG(api.bitmap, fixture, seed, edge, 0, 0);
+            runMultiHealDNG(api.bitmap, fixture, seed, edge, 1, healPreviewDNG);
         } else if (healGainDNG) runHealGainDNG(api.bitmap, fixture, seed, edge, healArchivesDNG);
         else if (withRepairDNG) runRepairDNG(api.bitmap, fixture, seed, edge, repairDiagonal, healDNG);
         else if (bitmapControl) runBitmapControl(api.bitmap, fixture, seed, edge, withClone);
