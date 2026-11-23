@@ -218,7 +218,7 @@ public enum VariantProcessSettingsBuilder {
             config.maskData = nil; config.maskWidth = 0; config.maskHeight = 0
             config.repairArrows = []
             switch (layer.type, asset.nativeRepair) {
-            case (.clone, .clone?), (.heal, .heal?): config.nativeRepair = asset.nativeRepair
+            case (.clone, .clone?), (.heal, .heal?), (.heal, .zonedHeal?): config.nativeRepair = asset.nativeRepair
             default: config.nativeRepair = .unsupported
             }
         }

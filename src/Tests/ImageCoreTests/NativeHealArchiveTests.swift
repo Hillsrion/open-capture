@@ -179,4 +179,26 @@ final class NativeHealArchiveTests: XCTestCase {
             XCTAssertThrowsError(try NativeRepairStoredZone.decodeTile(bytes, columns: 2, rows: 2, arrows: 3))
         }
     }
+
+    func testZonedHealNormalizesOnlyTheCentralCellsCandidates() throws {
+        let tile = try NativeRepairStoredZone.decodeTile(Data([
+            0, 0x75, 0x10, 0x27, 0x11, 0x27, 0x12, 0x27, 100, 100, 100, 100, 80, 80, 80, 80,
+            0x48, 0x13, 0x27
+        ]), columns: 2, rows: 1, arrows: 4)
+        let zone = NativeRepairStoredZone(width: 8, height: 4, boxes: [], tiles: [tile])
+        XCTAssertEqual(zone.renderWeight(id: 10000, x: 3, y: 1), 75)
+        XCTAssertEqual(zone.renderWeight(id: 10003, x: 3, y: 1), 63.75)
+        var used: [Int] = []
+        let fill = try XCTUnwrap(NativeZonedHealRenderOperation.fillColor(map: zone, x: 3, y: 1,
+            background: .init(repeating: 10), source: { ordinal in
+                used.append(ordinal)
+                var channel = SIMD3<Float>.zero
+                if ordinal < 3 { channel[ordinal] = 1 }
+                return channel
+            }))
+        XCTAssertEqual(used, [0, 1, 2])
+        XCTAssertEqual(fill[0], 100.0 / 255, accuracy: 1e-6)
+        XCTAssertEqual(fill[1], 80.0 / 255, accuracy: 1e-6)
+        XCTAssertEqual(fill[2], 75.0 / 255, accuracy: 1e-6)
+    }
 }

@@ -45,6 +45,50 @@ struct NativeRepairStoredZone {
         return tile.cells[(y % side) * tile.columns + x % side]
     }
 
+    func analysisWeight(ordinal: Int, x: Int, y: Int) -> UInt8 {
+        let box = boxes[ordinal], id = UInt16(Self.idBase + ordinal)
+        guard x >= box[0], x < box[1], y >= box[2], y < box[3] else { return 0 }
+        func sample(_ x: Int, _ y: Int) -> UInt8 {
+            // GetZoneMask resizes its cropped half-grid with a zero halo.
+            guard x >= Int(box[0]) / 2, x < Int(box[1]) / 2,
+                  y >= Int(box[2]) / 2, y < Int(box[3]) / 2 else { return 0 }
+            return cell(x: x / 2, y: y / 2).weights(for: id)[(y & 1) * 2 + (x & 1)]
+        }
+        let (left, top, fx, fy) = Self.halfGrid(x, y)
+        let upper = (4 - fx) * Int(sample(left, top)) + fx * Int(sample(left + 1, top))
+        let lower = (4 - fx) * Int(sample(left, top + 1)) + fx * Int(sample(left + 1, top + 1))
+        return UInt8(((4 - fy) * upper + fy * lower + 8) / 16)
+    }
+
+    func renderWeight(id: UInt16, x: Int, y: Int) -> Float {
+        func sample(_ u: Int, _ v: Int) -> Float {
+            // ApplyZoneMap clamps the block, not its half-grid quadrant.
+            let col = min(max(u >> 1, 0), columns - 1), row = min(max(v >> 1, 0), rows - 1)
+            return Float(cell(x: col, y: row).weights(for: id)[(v & 1) * 2 + (u & 1)])
+        }
+        let (left, top, fx, fy) = Self.halfGrid(x, y)
+        let a = Float(fx) / 4, b = Float(fy) / 4
+        let upper = (1 - a) * sample(left, top) + a * sample(left + 1, top)
+        let lower = (1 - a) * sample(left, top + 1) + a * sample(left + 1, top + 1)
+        return (1 - b) * upper + b * lower
+    }
+
+    func hasFullNeighborhood(id: UInt16, x: Int, y: Int) -> Bool {
+        for j in max(0, y - 1)...min(rows - 1, y + 1) {
+            for i in max(0, x - 1)...min(columns - 1, x + 1) {
+                let neighbor = cell(x: i, y: j)
+                if neighbor.ids[1] != id || neighbor.first != Cell.full { return false }
+            }
+        }
+        return true
+    }
+
+    private static func halfGrid(_ x: Int, _ y: Int) -> (Int, Int, Int, Int) {
+        // u = x / 2 - 0.25, v = y / 2 - 0.25.
+        (x / 2 - (x.isMultiple(of: 2) ? 1 : 0), y / 2 - (y.isMultiple(of: 2) ? 1 : 0),
+         x.isMultiple(of: 2) ? 3 : 1, y.isMultiple(of: 2) ? 3 : 1)
+    }
+
     /// Only the original background/full-weight single-ID kernel is used
     /// here. A weighted single-Vec archive is not a simple drawing mask.
     var simpleZone: NativeRepairSimpleZone? {

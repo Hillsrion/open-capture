@@ -210,8 +210,14 @@ skips analysis just because this lower-level bare load does.
 - At0x127c33c..0x127c350 `CMaskCover::Update` requires format-3 packed
   RGB16 from output 21 and a Gray8 drawing. This is not the linear RGB32F
   blend buffer. At0x127c504..0x127c6d8 only Vec type 2 is analysed.
-  Intersect drawing bounds, the arrow's zone box and the actual image
-  bounds. The grid starts at that intersection's origin and has
+  Intersect **occupied 64x64 drawing tile bounds**, the arrow's zone box
+  and the image bounds. `CDrawBuf::BoundRectScaled` at0x124d698 calls
+  `BoundRect` at0x124a248. A weighted probe with last painted pixel
+  (205,177) gives drawing tile bounds [128,256,64,192] and full analysis
+  ROI [164,208,136,180] for the second Vec. Using [164,206,136,178]
+  incorrectly changes gain from about 1.18 to 0.89: the extra unpainted
+  pixels affect local variance before Gray8 weighting.
+  The grid starts at that intersection's origin and has
   `ceil(width/32)+1` by `ceil(height/32)+1` nodes. The analysis offset is
   truncation of Float32 `(source + 0.5) - destination` per axis
   (0x127c710..0x127c718), not the blend offset.
@@ -370,8 +376,8 @@ the matching DNG basis only; it is not camera ICC/demosaic equality.
   bytes of a cropped mask with an internal hole. Reproduce with the
   `zone` argument to `heal-solve` and compare with
   `heal-zone-golden.ndjson`. Unit-scale zone blending is covered by the
-  working-buffer tests. Multiple arrows, priority attenuation and non-unit
-  zone sampling still need separate ports.
+  working-buffer tests. Priority attenuation and non-unit zone sampling
+  still need separate ports.
 
 ## Runtime Binding
 
@@ -395,7 +401,35 @@ the crop, session reopening for both roles, and the profile-mismatched
 DNG without a repair. The Heal witness compares the change against
 unanalysed Clone, not absolute bitmap equality: the app's display tone
 and color pipeline differs. The archived-mask test preserves a deliberately
-empty saved zone cell even where the drawing is solid. TODO: recover an
-uncalibrated Bayer prepass and apply gains on the camera axes for general RAW;
-extend to weighted/multi-arrow zones, zoned Clone and large scattered patches.
-Proxies and mixed repair stacks remain outside the full-grid branch.
+empty saved zone cell even where the drawing is solid.
+
+For a saved weighted Heal map, each Vec receives a fit from its own
+zero-halo analysis mask; original gain data is preserved but not trusted
+for rendering. The renderer samples all candidates of the current 4x4 cell
+using four half-grid taps, across cell and tile boundaries. Only candidates
+in the central cell contribute, in slot order, once per ID. Sampled taps
+provide each ID's weight; an ID that exists only in a neighboring cell
+does not get a vote. Background contributes the unshifted destination;
+each repair reads the original source with its own gain. Normalize the RGB
+sum by the included weight sum before applying Gray8 and opacity once
+(0x13954c0..0x13959f8 and 0x1397a0c..0x1397f68).
+
+`multi-heal-dng-golden.ndjson` records original unmasked and retouched
+ARGB samples, along with Gray8, on the disjoint and overlapping captures.
+Swift compares original and recomputed per-Vec gains and the RGB change
+against the unmasked control, then checks cache-free reopen and cropped
+export. This is not absolute bitmap parity. TODO(native parity): general
+camera-space RAW; generate/update weighted zones for fresh strokes and
+destination edits; render mode-1 priority, zoned Clone and mixed/multiple
+Cover layers; tile large sparse repair stacks. Proxies do not receive
+unscaled repair coordinates.
+
+Mode-1 priority is not a change to the stored cell weights. The original
+`SetParameters` path at0x1393dd8..0x1393fc8 uses option bit 0x04 on an
+attenuated Vec and the first other Vec without it. It compares the former
+destination box with the latter source ROI independently on each axis,
+takes the minimum of the two smoothed overlaps, then interpolates that
+candidate's corrected RGB toward the unshifted destination **without
+removing the candidate's weight**. The saved mode-1 archive is tested for
+metadata fidelity only; a native pixel reference for this attenuation
+is still needed before binding it to the viewer.

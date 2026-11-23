@@ -129,6 +129,112 @@ final class NativeHealRAWTests: XCTestCase {
             rawRect: rect, width: drawing.width, height: drawing.height)))
     }
 
+    func testSavedMultipleHealArrowsRenderAgainstNativeControlsInViewerAndExport() throws {
+        let url = try writeTexturedDNG()
+        let engine = RawImageEngine.shared
+        let size = CGSize(width: drawing.width, height: drawing.height)
+        var settings = IC_ProcessSettings()
+        settings.toneCurveID = "Linear"
+        settings.sharpening.amount = 0
+        settings.noiseReduction.luminance = 0
+        settings.noiseReduction.color = 0
+        settings.noiseReduction.singlePixel = 0
+        func frame(_ settings: IC_ProcessSettings) throws -> RawImageEngine.NativeViewerFrame {
+            try XCTUnwrap(engine.developNativeViewerFrame(at: url, expectedRawSize: size, with: settings))
+        }
+        let raw = try FullResolutionImageSource.loadWithMetadata(from: url).image
+        let disk = try Data(contentsOf: reference.appendingPathComponent("heal-cover-rgb16.deflate"))
+        var exactRGB = [UInt16](repeating: 0, count: drawing.width * drawing.height * 3)
+        let count = exactRGB.withUnsafeMutableBytes { output in
+            disk.withUnsafeBytes { input in
+                compression_decode_buffer(output.bindMemory(to: UInt8.self).baseAddress!, output.count,
+                    input.bindMemory(to: UInt8.self).baseAddress!, input.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        XCTAssertEqual(count, exactRGB.count * 2)
+        let unmasked = try frame(settings)
+        let srgb = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = CIContext(options: [.workingColorSpace: NativeRepairReadback.colorSpace, .workingFormat: CIFormat.RGBAf])
+        func rgb(_ image: CIImage, _ point: CGPoint) -> [Int] {
+            var bytes = [UInt8](repeating: 0, count: 4)
+            bytes.withUnsafeMutableBytes {
+                context.render(image, toBitmap: $0.baseAddress!, rowBytes: 4,
+                    bounds: CGRect(origin: point, size: .init(width: 1, height: 1)), format: .RGBA8, colorSpace: srgb)
+            }
+            return bytes.prefix(3).map(Int.init)
+        }
+        func argb(_ hex: String) throws -> [Int] {
+            let word = try XCTUnwrap(UInt32(hex, radix: 16))
+            return [16, 8, 0].map { Int(word >> $0 & 255) }
+        }
+        let golden = try String(contentsOf: reference.appendingPathComponent("multi-heal-dng-golden.ndjson"), encoding: .utf8)
+        let id = NativeHealArchiveTests.multiple
+        for line in golden.split(separator: "\n").dropFirst() {
+            let row = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+            guard row["edge"] as? Int == 0 else { continue }
+            let name = try XCTUnwrap(row["case"] as? String)
+            let archive = try NativeHealArchiveTests.read(name)
+            let asset = try NativeMaskAsset(archive: archive, id: id)
+            guard case let .zonedHeal(repair)? = asset.nativeRepair else { return XCTFail("Expected weighted Heal: \(name)") }
+            let cover = try XCTUnwrap(asset.coverMetadata)
+            for (ordinal, value) in repair.arrows.enumerated() {
+                let arrow = try XCTUnwrap(value)
+                let decoded = try XCTUnwrap(cover.cachedGains[ordinal].flatMap(NativeHealGainGrid.init(data:)))
+                let analyzed = try XCTUnwrap(repair.analyze(raw, ordinal: ordinal, arrow: arrow)?.gain)
+                let box = arrow.analysisBox
+                let direct = try XCTUnwrap(NativeHealGainAnalysis.build(pixel: { x, y in
+                    let offset = (y * self.drawing.width + x) * 3
+                    return .init(exactRGB[offset], exactRGB[offset + 1], exactRGB[offset + 2])
+                }, drawing: asset.raster, bounds: .init(x: box.left, y: box.top,
+                    width: box.width, height: box.height), source: arrow.source, destination: arrow.destination,
+                    zoneWeight: { repair.map.analysisWeight(ordinal: ordinal, x: $0, y: $1) }))
+                for y in [box.top, (box.top + box.bottom) / 2, box.bottom] {
+                    for x in [box.left, (box.left + box.right) / 2, box.right] {
+                        let sample = SIMD2(Float(x), Float(y))
+                        let a = analyzed.gain(atRawPixel: sample), b = decoded.gain(atRawPixel: sample)
+                        let nativeRGB = direct.gain(atRawPixel: sample)
+                        for c in 0..<3 {
+                            XCTAssertEqual(nativeRGB[c], b[c], accuracy: 0.002, "\(name), arrow \(ordinal), \(sample), native RGB")
+                            XCTAssertEqual(a[c], b[c], accuracy: 0.012, "\(name), arrow \(ordinal), \(sample), decoded RAW")
+                        }
+                    }
+                }
+            }
+            var healed = settings
+            healed.localAdjustments[0].nativeRepair = asset.nativeRepair
+            let after = try frame(healed)
+            let samples = try XCTUnwrap(row["samples"] as? [[Any]])
+            for sample in samples {
+                let x = try XCTUnwrap(sample[0] as? Int), y = try XCTUnwrap(sample[1] as? Int)
+                let point = CGPoint(x: x, y: drawing.height - 1 - y)
+                let nativeBefore = try argb(XCTUnwrap(sample[2] as? String))
+                let nativeAfter = try argb(XCTUnwrap(sample[3] as? String))
+                XCTAssertEqual(Int(asset.raster.pixels[y * drawing.width + x]), sample[4] as? Int)
+                let beforePixel = rgb(unmasked.image, point), afterPixel = rgb(after.image, point)
+                for c in 0..<3 {
+                    XCTAssertEqual(Double(afterPixel[c] - beforePixel[c]), Double(nativeAfter[c] - nativeBefore[c]),
+                                   accuracy: 5, "\(name) \(x),\(y): \(beforePixel) -> \(afterPixel)")
+                }
+            }
+            if name == "overlapping-heal" {
+                let reopened = try NativeHealArchiveTests.read("reopened-overlapping-heal")
+                healed.localAdjustments[0].nativeRepair = try NativeMaskAsset(archive: reopened, id: id).nativeRepair
+                let point = CGPoint(x: 177, y: drawing.height - 1 - 145)
+                let expected = rgb(after.image, point)
+                XCTAssertEqual(rgb(try frame(healed).image, point), expected)
+                healed.geometry.cropRect = CGRect(x: 0.45, y: 0.3, width: 0.23, height: 0.3)
+                let cropped = try frame(healed)
+                XCTAssertTrue(cropped.cropPixelRect.contains(point))
+                XCTAssertFalse(cropped.cropPixelRect.contains(CGPoint(x: 32, y: drawing.height - 1 - 112)))
+                XCTAssertFalse(cropped.cropPixelRect.contains(CGPoint(x: 250, y: drawing.height - 1 - 46)))
+                let exported = try XCTUnwrap(engine.developImage(at: url, with: healed, quality: .export))
+                XCTAssertEqual(exported.extent, cropped.image.extent)
+                XCTAssertEqual(rgb(exported, .init(x: point.x - cropped.cropPixelRect.minX,
+                    y: point.y - cropped.cropPixelRect.minY)), expected)
+            }
+        }
+    }
+
     private func healCover() throws -> NativeSingleRepairInput {
         let arrow = NativeCoverArrow(rawType: 2, sourceXBits: source.xBits, sourceYBits: source.yBits,
             destinationXBits: destination.xBits, destinationYBits: destination.yBits, options: 16)

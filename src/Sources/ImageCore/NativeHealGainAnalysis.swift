@@ -53,11 +53,12 @@ enum NativeHealGainAnalysis {
         }
     }
 
-    private static func build(pixel: (Int, Int) -> SIMD3<UInt16>, drawing: NativeMaskArchive.Raster, bounds: Bounds,
-                              source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point,
-                              zoneWeight: (Int, Int) -> UInt8) -> NativeHealGainGrid? {
-        // bounds is the intersection of the drawing, this arrow's zone box,
-        // and the image. Do not infer zones from the raw drawing's alpha.
+    static func build(pixel: (Int, Int) -> SIMD3<UInt16>, drawing: NativeMaskArchive.Raster, bounds: Bounds,
+                      source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point,
+                      zoneWeight: (Int, Int) -> UInt8) -> NativeHealGainGrid? {
+        // bounds is the intersection of the drawing's tile bounds, this
+        // arrow's zone box, and the image. The box filter sees unpainted
+        // pixels inside this region before Gray8 weights are applied.
         let width = drawing.width, height = drawing.height
         guard (1...Int(Int32.max) / 2).contains(width), (1...Int(Int32.max) / 2).contains(height),
               drawing.pixels.count == width * height,

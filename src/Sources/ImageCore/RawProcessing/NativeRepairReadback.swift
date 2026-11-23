@@ -16,11 +16,40 @@ enum NativeRepairReadback {
         let left: Int, top: Int, width: Int, height: Int
         var right: Int { left + width }
         var bottom: Int { top + height }
+        var area: Int { width * height }
 
         func contains(x: Int, y: Int) -> Bool { x >= left && x < right && y >= top && y < bottom }
 
         func bitmapRect(rawHeight: Int) -> CGRect {
             CGRect(x: left, y: rawHeight - bottom, width: width, height: height)
+        }
+
+        func intersecting(_ other: Self) -> Self? {
+            let x = max(left, other.left), y = max(top, other.top)
+            let w = min(right, other.right) - x, h = min(bottom, other.bottom) - y
+            guard w > 0, h > 0 else { return nil }
+            return .init(left: x, top: y, width: w, height: h)
+        }
+
+        func expandingToDrawingTiles(width: Int, height: Int) -> Self {
+            // BoundRectScaled(1) at 0x124d698 starts with CDrawBuf's
+            // occupied 64x64 Gray8 tile bounds, not the last painted pixel.
+            let x = (left / 64) * 64, y = (top / 64) * 64
+            let r = min(width, (right + 63) / 64 * 64), b = min(height, (bottom + 63) / 64 * 64)
+            return .init(left: x, top: y, width: r - x, height: b - y)
+        }
+
+        static func coverage(of raster: NativeMaskArchive.Raster) -> Self? {
+            guard (1...Int(Int32.max) / 2).contains(raster.width), (1...Int(Int32.max) / 2).contains(raster.height),
+                  raster.pixels.count == raster.width * raster.height else { return nil }
+            var left = raster.width, top = raster.height, right = 0, bottom = 0
+            for (i, value) in raster.pixels.enumerated() where value != 0 {
+                let x = i % raster.width, y = i / raster.width
+                left = min(left, x); right = max(right, x + 1)
+                top = min(top, y); bottom = max(bottom, y + 1)
+            }
+            guard right > left, bottom > top, (right - left) * (bottom - top) <= maximumPatchPixels else { return nil }
+            return .init(left: left, top: top, width: right - left, height: bottom - top)
         }
 
         func reflected(dx: Int32, dy: Int32, width: Int, height: Int) -> Self? {

@@ -2,15 +2,22 @@ import CoreGraphics
 import CoreImage
 import Foundation
 
-/// Composites a supported Cover on the unscaled RAW grid before geometry.
-final class NativeSingleRepairRenderOperation: ImageOperation {
+/// Dispatches supported Cover operations on the unscaled RAW grid.
+final class NativeCoverRenderOperation: ImageOperation {
     func execute(input: CIImage, settings: IC_ProcessSettings,
                  parameters: SImageOperationAllParameters) -> CIImage {
-        guard let analysisSource = parameters.nativeRepairSource, let repair = settings.simpleNativeRepair else { return input }
-        return Self.apply(input: input, repair: repair.input, opacity: repair.opacity,
-                          analysisSource: analysisSource) ?? input
+        guard let analysisSource = parameters.nativeRepairSource, let repair = settings.nativeRepairLayer else { return input }
+        if case let .zonedHeal(zoned) = repair.input {
+            return NativeZonedHealRenderOperation.apply(input: input, repair: zoned, opacity: repair.opacity,
+                                                      analysisSource: analysisSource) ?? input
+        }
+        guard let single = repair.input.single else { return input }
+        return NativeSingleRepairRenderOperation.apply(input: input, repair: single, opacity: repair.opacity,
+                                                       analysisSource: analysisSource) ?? input
     }
+}
 
+enum NativeSingleRepairRenderOperation {
     static func apply(input: CIImage, repair: NativeSingleRepairInput, opacity: Float,
                       analysisSource: CIImage? = nil) -> CIImage? {
         let imageWidth = repair.raster.width, imageHeight = repair.raster.height
@@ -22,11 +29,11 @@ final class NativeSingleRepairRenderOperation: ImageOperation {
         let gain: NativeHealGainGrid?
         if let zone = repair.zone {
             let zoneBox = zone.bounds
-            let x = max(box.left, zoneBox.x), y = max(box.top, zoneBox.y)
-            let width = min(box.right, zoneBox.x + zoneBox.width) - x
-            let height = min(box.bottom, zoneBox.y + zoneBox.height) - y
-            guard width > 0, height > 0 else { return input }
-            let bounds = NativeHealGainAnalysis.Bounds(x: x, y: y, width: width, height: height)
+            let tileBounds = box.expandingToDrawingTiles(width: imageWidth, height: imageHeight)
+            guard let intersection = tileBounds.intersecting(.init(left: zoneBox.x, top: zoneBox.y,
+                width: zoneBox.width, height: zoneBox.height)) else { return input }
+            let bounds = NativeHealGainAnalysis.Bounds(x: intersection.left, y: intersection.top,
+                width: intersection.width, height: intersection.height)
             // Saved Cover/Data survives persistence, but can be stale for
             // this source. Always fit against the verified neutral RAW.
             guard let analysisSource,

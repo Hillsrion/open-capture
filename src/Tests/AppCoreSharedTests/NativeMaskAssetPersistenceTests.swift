@@ -67,10 +67,11 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         try verifySingleNativeRepairReopens(type: 2)
     }
 
-    private func analysedHealFixture() throws -> NativeMaskAsset {
+    private func analysedHealFixture(_ name: String = "analysed-heal") throws -> NativeMaskAsset {
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("ImageCoreTests/Fixtures/NativeHealArchive/analysed-heal.comask")
-        return try NativeMaskAsset(archive: NativeMaskArchive(data: Data(contentsOf: fixture)), id: root)
+            .appendingPathComponent("ImageCoreTests/Fixtures/NativeHealArchive/\(name).comask")
+        let archive = try NativeMaskArchive(data: Data(contentsOf: fixture))
+        return try NativeMaskAsset(archive: archive, id: XCTUnwrap(archive.masks.first?.id))
     }
 
     func testAnalysedNativeHealReopensWithStoredZonesAndNoLegacyMask() throws {
@@ -122,6 +123,42 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         let after = try Data(contentsOf: maskURL)
         history.undo(for: variant)
         XCTAssertEqual(try savedLayer().nativeMaskAsset?.data, original.data)
+        XCTAssertFalse(history.stack(for: variant).canUndo)
+        history.redo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset?.data, moved.data)
+        XCTAssertEqual(try Data(contentsOf: maskURL), after)
+    }
+
+    func testReopeningAndMovingWeightedMultiHealKeepsOneRenderableLayer() throws {
+        layer.setNativeMaskAsset(try analysedHealFixture("overlapping-heal"))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let installed = try XCTUnwrap(layer.nativeMaskAsset)
+        let before = try Data(contentsOf: maskURL)
+        DataCoreManager.shared.closeDatabase()
+        try DataCoreManager.shared.openDatabase(at: databaseURL)
+        variant = try XCTUnwrap(try images().first?.primaryVariant)
+        layer = try XCTUnwrap(variant.layers.first { $0.type == .heal })
+        variant.activeLayerIndex = try XCTUnwrap(variant.layers.firstIndex { $0 === layer })
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        XCTAssertEqual(layer.nativeMaskAsset?.data, installed.data)
+        XCTAssertNil(layer.maskLoadingError)
+        let original = try XCTUnwrap(VariantProcessSettingsBuilder.makeSettings(for: variant).localAdjustments.first)
+        guard case .zonedHeal? = original.nativeRepair else { return XCTFail("Expected the weighted repair") }
+        XCTAssertNil(original.maskData)
+        XCTAssertTrue(original.repairArrows.isEmpty)
+
+        let drag = try NativeCoverArrowSourceSession(variant: variant, layer: layer, index: 1)
+        try drag.updateSource(.init(x: 238, y: 46))
+        XCTAssertEqual(drag.previewArrows.map(\.options), [20, 16])
+        XCTAssertEqual(try Data(contentsOf: maskURL), before)
+        XCTAssertTrue(try drag.commitSource())
+        let moved = try XCTUnwrap(try savedLayer().nativeMaskAsset)
+        XCTAssertEqual(moved.coverMetadata?.arrows.map(\.sourceX), [32, 238])
+        XCTAssertTrue(moved.nativeRepair?.isRenderable == true)
+        let after = try Data(contentsOf: maskURL)
+        let history = COUndoRedoManager.shared
+        history.undo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset?.data, installed.data)
         XCTAssertFalse(history.stack(for: variant).canUndo)
         history.redo(for: variant)
         XCTAssertEqual(try savedLayer().nativeMaskAsset?.data, moved.data)

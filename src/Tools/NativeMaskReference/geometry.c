@@ -1020,13 +1020,19 @@ static void runMultiHealDNG(BitmapAPI api, const char *path, const unsigned char
     require(api.updateCover(handle, file) == 0, "analyse both Heal vectors");
     captureMask(api, stem, edge, handle);
     require(renderFixture(api, path, seed, edge, handle, 1, frame) == 0, "two-arrow native render");
+    unsigned char *control = malloc(dngWidth * dngHeight * 4);
+    require(control && renderFixture(api, path, seed, edge, 0, 0, control) == 0, "unmasked native control");
     const Point samples[] = {{145, 140}, {177, 145}, {192, 151}, secondDestination, {255, 144}, {256, 144}};
     printf("{\"case\":\"%s\",\"edge\":%d,\"firstOptions\":%u,\"secondOptions\":%u,\"samples\":[",
            stem, edge, records[0].options, records[1].options);
     for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); ++i) {
         const int px = (int)samples[i].x, py = (int)samples[i].y;
         const unsigned char *argb = frame + (py * dngWidth + px) * 4;
-        printf("%s[%d,%d,\"%02x%02x%02x%02x\"]", i ? "," : "", px, py, argb[0], argb[1], argb[2], argb[3]);
+        const unsigned char *before = control + (py * dngWidth + px) * 4;
+        int32_t gray = -1;
+        require(api.sampleMask(handle, px, py, &gray) == 0 && gray >= 0 && gray <= 255, "multi-Heal sample");
+        printf("%s[%d,%d,\"%02x%02x%02x%02x\",\"%02x%02x%02x%02x\",%d]", i ? "," : "", px, py,
+               before[0], before[1], before[2], before[3], argb[0], argb[1], argb[2], argb[3], gray);
     }
     printf("]}\n");
     if (overlaps) {
@@ -1047,6 +1053,7 @@ static void runMultiHealDNG(BitmapAPI api, const char *path, const unsigned char
             require(api.freeMask(moved) == 0, "release moved multi-Heal mask");
         }
     }
+    free(control);
     free(frame);
     api.releaseSource(file);
     releaseHandles(api, handles, 3);

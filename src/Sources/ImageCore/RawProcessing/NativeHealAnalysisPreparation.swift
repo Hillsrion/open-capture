@@ -12,6 +12,14 @@ enum NativeHealAnalysisPreparation {
     static func analyze(image: CIImage, drawing: NativeMaskArchive.Raster, zone: NativeRepairSimpleZone,
                         bounds: NativeHealGainAnalysis.Bounds,
                         source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point) -> Result? {
+        guard zone.width == drawing.width, zone.height == drawing.height else { return nil }
+        return analyze(image: image, drawing: drawing, bounds: bounds, source: source,
+                       destination: destination, zoneWeight: zone.analysisWeight)
+    }
+
+    static func analyze(image: CIImage, drawing: NativeMaskArchive.Raster, bounds: NativeHealGainAnalysis.Bounds,
+                        source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point,
+                        zoneWeight: (Int, Int) -> UInt8) -> Result? {
         let width = drawing.width, height = drawing.height
         let box = NativeRepairReadback.RawRect(left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height)
         guard let dx = NativeHealGainAnalysis.offset(source.x, destination.x),
@@ -21,7 +29,8 @@ enum NativeHealAnalysisPreparation {
               let src = read(image, shifted, width: width, height: height) else { return nil }
         let gain = NativeHealGainAnalysis.build(pixel: { x, y in
             box.contains(x: x, y: y) ? dest.sample(x, y) : src.sample(x, y)
-        }, drawing: drawing, zone: zone, bounds: bounds, source: source, destination: destination)
+        }, drawing: drawing, bounds: bounds, source: source, destination: destination,
+           zoneWeight: zoneWeight)
         return Result(gain: gain)
     }
 

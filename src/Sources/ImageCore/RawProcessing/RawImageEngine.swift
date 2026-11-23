@@ -36,11 +36,11 @@ public class RawImageEngine {
                              viewport: CGRect? = nil,
                              quality requestedQuality: IC_ProcessQuality? = nil) -> CIImage? {
         let quality = requestedQuality ?? (isLiveDrag ? .display : .render)
-        if let repair = settings.simpleNativeRepair,
+        if let repair = settings.nativeRepairLayer, let raster = repair.input.raster,
            let version = SourceVersion(at: url),
            let pipeline = fullSourcePipeline(at: url, version: version, settings: settings, requiresRAW: true,
-                                             requiresHealCoverBasis: repair.input.kind == .heal),
-           pipeline.sourceImage.extent.size == CGSize(width: repair.input.raster.width, height: repair.input.raster.height),
+                                             requiresHealCoverBasis: repair.input.requiresHealBasis),
+           pipeline.sourceImage.extent.size == CGSize(width: raster.width, height: raster.height),
            SourceVersion(at: url) == version {
             return pipeline.process(settings: settings, quality: quality, isLiveDrag: isLiveDrag,
                                     viewport: viewport)
@@ -115,9 +115,9 @@ public class RawImageEngine {
                                                       rotation: orientation?.rotation ?? 0,
                                                       flip: orientation?.flip ?? .none),
               let version = SourceVersion(at: url) else { return nil }
-        let repairPipeline = settings.simpleNativeRepair.flatMap { repair in
+        let repairPipeline = settings.nativeRepairLayer.flatMap { repair in
             fullSourcePipeline(at: url, version: version, settings: settings, requiresRAW: true,
-                               requiresHealCoverBasis: repair.input.kind == .heal)
+                               requiresHealCoverBasis: repair.input.requiresHealBasis)
         }
         guard let pipeline = repairPipeline ?? fullSourcePipeline(at: url, version: version, settings: settings,
                                                                   requiresRAW: false),
@@ -312,9 +312,8 @@ public class RawImageEngine {
         }
 
         private func canRenderNativeRepair(_ settings: IC_ProcessSettings) -> Bool {
-            guard hasFullRawSource, let repair = settings.simpleNativeRepair else { return false }
-            guard repair.input.kind != .heal || hasHealCoverBasis else { return false }
-            let raster = repair.input.raster
+            guard hasFullRawSource, let repair = settings.nativeRepairLayer, let raster = repair.input.raster else { return false }
+            guard !repair.input.requiresHealBasis || hasHealCoverBasis else { return false }
             return sourceImage.extent == CGRect(x: 0, y: 0, width: raster.width, height: raster.height)
         }
 
@@ -1258,7 +1257,7 @@ internal final class OperationChainBuilder {
     private let noiseReduction = NoiseReductionOperation()
     private let sharpen = SharpenOperation()
     private let repairs = RepairOperation()
-    private let nativeRepair = NativeSingleRepairRenderOperation()
+    private let nativeRepair = NativeCoverRenderOperation()
     private let localAdjustments = LocalAdjustmentsOperation()
     private let iccOutput = ICCOutputOperation()
     private let softProofing = SoftProofingOperation()
@@ -1271,7 +1270,7 @@ internal final class OperationChainBuilder {
         if !isGuide, parameters.nativeRepairSource != nil {
             // Raw BuildChain 0x1523ac0..3acc, 0x1525774..5788 and 0x1529d18:
             // apply repair after linear RAW preparation, before finishing.
-            if settings.simpleNativeRepair?.input.kind == .heal {
+            if settings.nativeRepairLayer?.input.requiresHealBasis == true {
                 // Original RAW WB is a diagonal gain and commutes with Heal
                 // in the same sensor basis. Core Image's adaptation mixes
                 // channels, so keep the neutral-basis Heal ahead of it.

@@ -1,0 +1,144 @@
+import CoreGraphics
+import CoreImage
+import Foundation
+
+package struct NativeZonedHealInput {
+    struct Arrow {
+        let box, analysisBox: NativeRepairReadback.RawRect
+        let source, destination: NativeCoverArrow.Point
+        let dx, dy: Int32
+    }
+
+    let raster: NativeMaskArchive.Raster
+    let map: NativeRepairStoredZone
+    let drawingBox: NativeRepairReadback.RawRect
+    let arrows: [Arrow?]
+
+    init?(cover: NativeMaskArchive.CoverMetadata, raster: NativeMaskArchive.Raster, map: NativeRepairStoredZone) {
+        guard cover.type == 2, cover.hasZoneMap, cover.arrows.count == map.boxes.count,
+              map.width == raster.width, map.height == raster.height,
+              let drawingBox = NativeRepairReadback.RawRect.coverage(of: raster),
+              map.tiles.allSatisfy({ $0?.cells.allSatisfy({ $0.ids[0] == 0 }) ?? true }) else { return nil }
+        var arrows: [Arrow?] = []
+        let tileBounds = drawingBox.expandingToDrawingTiles(width: raster.width, height: raster.height)
+        for (arrow, box) in zip(cover.arrows, map.boxes) {
+            // TODO(native parity): the mode-1 0x04 bit needs the native
+            // preview priority coefficient. Committed position uses mode 0.
+            guard arrow.rawType == 2, arrow.options & ~0x10 == 0,
+                  let dx = NativeSimpleClone.shift(from: arrow.sourceX, to: arrow.destinationX, scale: 1),
+                  let dy = NativeSimpleClone.shift(from: arrow.sourceY, to: arrow.destinationY, scale: 1)
+            else { return nil }
+            let region = NativeRepairReadback.RawRect(left: Int(box[0]), top: Int(box[2]),
+                width: Int(box[1] - box[0]), height: Int(box[3] - box[2]))
+            guard let box = drawingBox.intersecting(region),
+                  let analysisBox = tileBounds.intersecting(region) else { arrows.append(nil); continue }
+            arrows.append(Arrow(box: box, analysisBox: analysisBox,
+                source: .init(xBits: arrow.sourceXBits, yBits: arrow.sourceYBits),
+                destination: .init(xBits: arrow.destinationXBits, yBits: arrow.destinationYBits), dx: dx, dy: dy))
+        }
+        guard arrows.contains(where: { $0 != nil }) else { return nil }
+        self.raster = raster
+        self.map = map
+        self.drawingBox = drawingBox
+        self.arrows = arrows
+    }
+
+    func analyze(_ image: CIImage, ordinal: Int, arrow: Arrow) -> NativeHealAnalysisPreparation.Result? {
+        let box = arrow.analysisBox
+        return NativeHealAnalysisPreparation.analyze(image: image, drawing: raster,
+            bounds: .init(x: box.left, y: box.top, width: box.width, height: box.height),
+            source: arrow.source, destination: arrow.destination,
+            zoneWeight: { map.analysisWeight(ordinal: ordinal, x: $0, y: $1) })
+    }
+}
+
+/// Unit-scale ApplyZoneMap. Reduce the central cell's ordered candidates
+/// against one immutable source; never apply Gray8 once per arrow.
+enum NativeZonedHealRenderOperation {
+    private struct SourcePatch {
+        let box: NativeRepairReadback.RawRect
+        let xs, ys: [Int]
+        let width: Int
+        let rgba: [Float]
+        let gain: NativeHealGainGrid?
+
+        func corrected(atX x: Int, y: Int) -> SIMD3<Float>? {
+            guard box.contains(x: x, y: y) else { return nil }
+            let offset = (ys[y - box.top] * width + xs[x - box.left]) * 4
+            let g = gain?.gain(atRawPixel: .init(Float(x), Float(y))) ?? .init(repeating: 1)
+            return SIMD3(rgba[offset], rgba[offset + 1], rgba[offset + 2]) * g
+        }
+    }
+
+    static func apply(input: CIImage, repair: NativeZonedHealInput, opacity: Float, analysisSource: CIImage) -> CIImage? {
+        let w = repair.raster.width, h = repair.raster.height
+        let extent = CGRect(x: 0, y: 0, width: w, height: h)
+        guard input.extent == extent, (0...1).contains(opacity) else { return nil }
+        guard opacity > 0 else { return input }
+
+        var patches: [SourcePatch?] = []
+        var remainingBudget = NativeRepairReadback.maximumPatchPixels
+        for (i, value) in repair.arrows.enumerated() {
+            guard let arrow = value else { patches.append(nil); continue }
+            let box = arrow.box
+            let xs = (box.left..<box.right).map { NativeSimpleClone.reflected(Int32($0) &+ arrow.dx, limit: w - 1) }
+            let ys = (box.top..<box.bottom).map { NativeSimpleClone.reflected(Int32($0) &+ arrow.dy, limit: h - 1) }
+            guard let x = xs.min(), let y = ys.min(), let right = xs.max(), let bottom = ys.max() else { return nil }
+            let source = NativeRepairReadback.RawRect(left: x, top: y, width: right - x + 1, height: bottom - y + 1)
+            // Bound the total resident source patches, not just each arrow.
+            guard source.area <= remainingBudget,
+                  let prepared = repair.analyze(analysisSource, ordinal: i, arrow: arrow),
+                  let rgba = NativeRepairReadback.read(input, rawRect: source, width: w, height: h) else { return nil }
+            remainingBudget -= source.area
+            patches.append(SourcePatch(box: box, xs: xs.map { $0 - x }, ys: ys.map { $0 - y },
+                                       width: source.width, rgba: rgba, gain: prepared.gain))
+        }
+        let box = repair.drawingBox
+        guard var pixels = NativeRepairReadback.read(input, rawRect: box, width: w, height: h) else { return nil }
+        let opacityPerByte = opacity / 255
+        for y in box.top..<box.bottom {
+            for x in box.left..<box.right {
+                let coverage = repair.raster.pixels[y * w + x]
+                guard coverage != 0 else { continue }
+                let offset = ((y - box.top) * box.width + x - box.left) * 4
+                let previous = SIMD3(pixels[offset], pixels[offset + 1], pixels[offset + 2])
+                guard let fill = fillColor(map: repair.map, x: x, y: y, background: previous,
+                    source: { patches[$0]?.corrected(atX: x, y: y) }) else { continue }
+                let alpha = opacityPerByte * Float(coverage)
+                let mixed = previous * (1 - alpha) + fill * alpha
+                pixels[offset] = mixed[0]; pixels[offset + 1] = mixed[1]; pixels[offset + 2] = mixed[2]
+            }
+        }
+        let rect = box.bitmapRect(rawHeight: h)
+        let bytes = pixels.withUnsafeBytes { Data($0) }
+        let patch = CIImage(bitmapData: bytes, bytesPerRow: box.width * 16, size: rect.size,
+                            format: .RGBAf, colorSpace: NativeRepairReadback.colorSpace).transformed(by: .init(
+                                translationX: rect.minX, y: rect.minY))
+        return patch.composited(over: input).cropped(to: extent)
+    }
+
+    static func fillColor(map: NativeRepairStoredZone, x: Int, y: Int, background: SIMD3<Float>,
+                          source: (Int) -> SIMD3<Float>?) -> SIMD3<Float>? {
+        let col = x / 4, row = y / 4
+        let ids = map.cell(x: col, y: row).ids
+        if ids == .zero { return nil }
+        let base = UInt16(NativeRepairStoredZone.idBase)
+        if ids[1] >= base, map.hasFullNeighborhood(id: ids[1], x: col, y: row) {
+            return source(Int(ids[1] - base))
+        }
+        var sum = SIMD3<Float>.zero, weightSum: Float = 0
+        for slot in 1...3 {
+            let id = ids[slot]
+            if (slot >= 2 && id == ids[1]) || (slot == 3 && id == ids[2]) { continue }
+            let weight = map.renderWeight(id: id, x: x, y: y)
+            guard weight > 0 else { continue }
+            // Only IDs in the central cell are candidates; adding
+            // 255 - sum(Heal) would invent a background vote at an edge.
+            guard let color = id < base ? background : source(Int(id - base)) else { continue }
+            sum += color * weight
+            weightSum += weight
+        }
+        guard weightSum > 0 else { return nil }
+        return sum * (1 / weightSum)
+    }
+}
