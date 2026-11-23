@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import CoreImage
 
 /// Reconstructed Low-level types for RAW Processing (IMG-001).
 /// Based on ImageProcessing.framework v16.7 headers.
@@ -404,8 +405,9 @@ public struct SImageOperationAllParameters {
     public var viewport: CGRect?
     public var fullSize: CGSize?
     public var tileRect: CGRect?
-    // Set only by full-resolution RAW decode, never by a proxy or mask guide.
-    var allowsNativeClone = false
+    // Neutral full-resolution decode before user WB/exposure. No proxy/guide
+    // can supply this prepass or enter the native repair branch.
+    var nativeRepairSource: CIImage?
 
     public init(settings: IC_ProcessSettings,
                 quality: IC_ProcessQuality,

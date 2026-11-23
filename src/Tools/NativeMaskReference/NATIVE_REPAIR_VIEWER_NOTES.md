@@ -224,8 +224,9 @@ subset. Exact camera active-area, proxy mapping, lens/keystone, source
 analysis, native layer creation and original overlay appearance remain to
 be reconstructed. The source handle changes native metadata, and the
 [repair pixel route](NATIVE_REPAIR_RENDER_NOTES.md) uses it for the supported
-single Clone on matching RAW data. Heal remains metadata-only; owned Cover
-roots never fall back to the legacy normalized circle renderer.
+single Clone on matching RAW data and single Heal on a verified DNG
+sensor basis. Other Heal sources are still metadata-only. Owned Cover roots
+never fall back to the legacy normalized circle renderer.
 The [brush coverage port](COVER_BRUSH_NOTES.md) now accepts the Viewer
 gesture on a matching native grid. After Option-click, a plain stroke
 consumes that source, keeps the destination at mouse-down, and publishes

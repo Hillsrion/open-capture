@@ -17,6 +17,7 @@ final class NativeHealRAWTests: XCTestCase {
         let url = try writeTexturedDNG()
         let decoded = try FullResolutionImageSource.loadWithMetadata(from: url)
         XCTAssertTrue(decoded.isRAW)
+        XCTAssertTrue(decoded.hasLinearSRGBCoverBasis)
         let zone = try XCTUnwrap(NativeRepairSimpleZone(drawing: drawing))
         let prepared = try XCTUnwrap(NativeHealAnalysisPreparation.analyze(image: decoded.image,
             drawing: drawing, zone: zone, bounds: zone.bounds, source: source, destination: destination))
@@ -33,8 +34,88 @@ final class NativeHealRAWTests: XCTestCase {
         }
     }
 
-    private func writeTexturedDNG() throws -> URL {
-        let data = try Data(contentsOf: reference.appendingPathComponent("heal-cover-textured.dng.deflate"))
+    func testSingleHealMatchesTheOriginalCorrectionInViewerAndCroppedExport() throws {
+        let url = try writeTexturedDNG()
+        let engine = RawImageEngine.shared
+        let rawSize = CGSize(width: drawing.width, height: drawing.height)
+        var settings = IC_ProcessSettings()
+        settings.toneCurveID = "Linear"
+        settings.sharpening.amount = 0
+        settings.noiseReduction.luminance = 0
+        settings.noiseReduction.color = 0
+        settings.noiseReduction.singlePixel = 0
+        func viewer(_ settings: IC_ProcessSettings) throws -> RawImageEngine.NativeViewerFrame {
+            try XCTUnwrap(engine.developNativeViewerFrame(at: url, expectedRawSize: rawSize, with: settings))
+        }
+        let before = try viewer(settings)
+        let heal = try healCover()
+        settings.localAdjustments[0].nativeRepair = .heal(heal)
+        let after = try viewer(settings)
+        let clone = try XCTUnwrap(NativeCloneRenderOperationTests.makeClone(width: drawing.width, height: drawing.height,
+            pixels: drawing.pixels, source: source, destination: destination))
+        var cloneSettings = settings
+        cloneSettings.localAdjustments[0].nativeRepair = .clone(clone)
+        let cloneFrame = try viewer(cloneSettings)
+
+        let outputSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = CIContext(options: [.workingColorSpace: NativeRepairReadback.colorSpace, .workingFormat: CIFormat.RGBAf])
+        func channels(_ image: CIImage, x: CGFloat, y: CGFloat) -> [Int] {
+            var rgba = [UInt8](repeating: 0, count: 4)
+            rgba.withUnsafeMutableBytes {
+                context.render(image, toBitmap: $0.baseAddress!, rowBytes: 4, bounds: CGRect(x: x, y: y, width: 1, height: 1),
+                    format: .RGBA8, colorSpace: outputSpace)
+            }
+            return rgba.map(Int.init)
+        }
+        let point = CGPoint(x: 156, y: drawing.height - 1 - 140)
+        let healed = channels(after.image, x: point.x, y: point.y)
+        let cloned = channels(cloneFrame.image, x: point.x, y: point.y)
+        // Native sampled [117,117,117] before analysis and [120,125,130]
+        // after. Compare the Heal contribution, not the baseline tone curves.
+        for c in 0..<3 {
+            let delta = healed[c] - cloned[c]
+            XCTAssertEqual(Double(delta), [3.0, 8.0, 13.0][c], accuracy: 3, "Heal \(healed), Clone \(cloned)")
+        }
+        XCTAssertEqual(healed[3], 255)
+        XCTAssertEqual(channels(after.image, x: 127, y: point.y), channels(before.image, x: 127, y: point.y))
+
+        settings.geometry.cropRect = CGRect(x: 0.35, y: 0.25, width: 0.45, height: 0.5)
+        let cropped = try viewer(settings)
+        XCTAssertFalse(cropped.cropPixelRect.contains(CGPoint(x: 32, y: drawing.height - 1 - 112)))
+        XCTAssertTrue(cropped.cropPixelRect.contains(point))
+        let exported = try XCTUnwrap(engine.developImage(at: url, with: settings, quality: .export))
+        XCTAssertEqual(exported.extent, cropped.image.extent)
+        XCTAssertEqual(channels(exported, x: point.x - cropped.cropPixelRect.minX,
+            y: point.y - cropped.cropPixelRect.minY), healed)
+    }
+
+    func testCameraProfileMismatchDoesNotSubstituteDevelopedRGBForSensorSpace() throws {
+        let url = try writeTexturedDNG(differentProfile: true)
+        let loaded = try FullResolutionImageSource.loadWithMetadata(from: url)
+        XCTAssertTrue(loaded.isRAW)
+        XCTAssertFalse(loaded.hasLinearSRGBCoverBasis)
+        let engine = RawImageEngine.shared
+        let size = CGSize(width: drawing.width, height: drawing.height)
+        var settings = IC_ProcessSettings()
+        let before = try XCTUnwrap(engine.developNativeViewerFrame(at: url, expectedRawSize: size, with: settings))
+        settings.localAdjustments[0].nativeRepair = .heal(try healCover())
+        let guarded = try XCTUnwrap(engine.developNativeViewerFrame(at: url, expectedRawSize: size, with: settings))
+        let rect = NativeRepairReadback.RawRect(left: 156, top: 140, width: 1, height: 1)
+        XCTAssertEqual(try XCTUnwrap(NativeRepairReadback.read(guarded.image, rawRect: rect,
+            width: drawing.width, height: drawing.height)), try XCTUnwrap(NativeRepairReadback.read(before.image,
+            rawRect: rect, width: drawing.width, height: drawing.height)))
+    }
+
+    private func healCover() throws -> NativeSingleRepairInput {
+        let arrow = NativeCoverArrow(rawType: 2, sourceXBits: source.xBits, sourceYBits: source.yBits,
+            destinationXBits: destination.xBits, destinationYBits: destination.yBits, options: 16)
+        return try XCTUnwrap(NativeSingleRepairInput(cover: .init(maskIndex: 0, type: 2, arrowCount: 1, arrows: [arrow]),
+            raster: drawing))
+    }
+
+    private func writeTexturedDNG(differentProfile: Bool = false) throws -> URL {
+        let name = differentProfile ? "heal-cover-textured-profile.dng.deflate" : "heal-cover-textured.dng.deflate"
+        let data = try Data(contentsOf: reference.appendingPathComponent(name))
         var bytes = [UInt8](repeating: 0, count: 164534)
         let count = bytes.withUnsafeMutableBufferPointer { output in
             data.withUnsafeBytes { input in

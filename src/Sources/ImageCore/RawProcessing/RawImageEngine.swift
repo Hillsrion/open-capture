@@ -36,15 +36,16 @@ public class RawImageEngine {
                              viewport: CGRect? = nil,
                              quality requestedQuality: IC_ProcessQuality? = nil) -> CIImage? {
         let quality = requestedQuality ?? (isLiveDrag ? .display : .render)
-        if let clone = settings.simpleNativeClone,
+        if let repair = settings.simpleNativeRepair,
            let version = SourceVersion(at: url),
-           let pipeline = fullSourcePipeline(at: url, version: version, settings: settings, requiresRAW: true),
-           pipeline.sourceImage.extent.size == CGSize(width: clone.input.raster.width, height: clone.input.raster.height),
+           let pipeline = fullSourcePipeline(at: url, version: version, settings: settings, requiresRAW: true,
+                                             requiresHealCoverBasis: repair.input.kind == .heal),
+           pipeline.sourceImage.extent.size == CGSize(width: repair.input.raster.width, height: repair.input.raster.height),
            SourceVersion(at: url) == version {
             return pipeline.process(settings: settings, quality: quality, isLiveDrag: isLiveDrag,
                                     viewport: viewport)
         }
-        // A scaled or oriented proxy must never receive raw-grid Clone points.
+        // A scaled or oriented proxy must never receive raw-grid repair points.
         let sourceKey = ProxyCache.Key(url: url, usesRawAxes: settings.geometry.nativeCanvasOrientation != nil)
         guard let resolvedPipeline = proxyCache.pipeline(for: sourceKey, context: context, loader: { [weak self] in
             guard let self = self else { return nil }
@@ -114,9 +115,11 @@ public class RawImageEngine {
                                                       rotation: orientation?.rotation ?? 0,
                                                       flip: orientation?.flip ?? .none),
               let version = SourceVersion(at: url) else { return nil }
-        let clonePipeline = settings.simpleNativeClone == nil ? nil
-            : fullSourcePipeline(at: url, version: version, settings: settings, requiresRAW: true)
-        guard let pipeline = clonePipeline ?? fullSourcePipeline(at: url, version: version, settings: settings,
+        let repairPipeline = settings.simpleNativeRepair.flatMap { repair in
+            fullSourcePipeline(at: url, version: version, settings: settings, requiresRAW: true,
+                               requiresHealCoverBasis: repair.input.kind == .heal)
+        }
+        guard let pipeline = repairPipeline ?? fullSourcePipeline(at: url, version: version, settings: settings,
                                                                   requiresRAW: false),
             pipeline.sourceImage.extent == CGRect(origin: .zero, size: expectedRawSize),
             let frame = pipeline.processNativeViewerFrame(settings: settings),
@@ -128,13 +131,14 @@ public class RawImageEngine {
     }
 
     private func fullSourcePipeline(at url: URL, version: SourceVersion, settings: IC_ProcessSettings,
-                                    requiresRAW: Bool) -> RenderPipeline? {
+                                    requiresRAW: Bool, requiresHealCoverBasis: Bool = false) -> RenderPipeline? {
         let key = ProxyCache.Key(url: url, usesRawAxes: true, fullSourceVersion: version,
                                  requiresUprightEXIF: settings.geometry.nativeCanvasOrientation == nil,
-                                 requiresRAW: requiresRAW)
+                                 requiresRAW: requiresRAW, requiresHealCoverBasis: requiresHealCoverBasis)
         return proxyCache.pipeline(for: key, context: context, loader: {
             guard let source = try? FullResolutionImageSource.loadWithMetadata(from: url),
                   !key.requiresRAW || source.isRAW,
+                  !key.requiresHealCoverBasis || source.hasLinearSRGBCoverBasis,
                   !key.requiresUprightEXIF || source.exifOrientation == .up else { return nil }
             return source.image
         })
@@ -152,6 +156,7 @@ public class RawImageEngine {
         let sourceImage: CIImage
         private let context: CIContext
         private let hasFullRawSource: Bool
+        private let hasHealCoverBasis: Bool
         private let processQueue = DispatchQueue(label: "ImageCore.RenderPipeline.process")
         private let displayChainBuilder = OperationChainBuilder()
         private let renderChainBuilder = OperationChainBuilder()
@@ -160,10 +165,11 @@ public class RawImageEngine {
         private var lastRenderImage: CIImage?
         private var displayBaseCache: (scale: CGFloat, sourceID: ObjectIdentifier, image: CIImage)?
         
-        init(sourceImage: CIImage, context: CIContext, hasFullRawSource: Bool = false) {
+        init(sourceImage: CIImage, context: CIContext, hasFullRawSource: Bool = false, hasHealCoverBasis: Bool = false) {
             self.sourceImage = sourceImage
             self.context = context
             self.hasFullRawSource = hasFullRawSource
+            self.hasHealCoverBasis = hasHealCoverBasis
             self.displayExecutor = TileGPUExecutor(context: context)
             self.renderExecutor = TileGPUExecutor(context: context)
         }
@@ -173,7 +179,7 @@ public class RawImageEngine {
                 let extent = sourceImage.extent
                 var parameters = SImageOperationAllParameters(settings: settings, quality: .render,
                     isInteractive: false, viewport: nil, fullSize: extent.size, destination: .normal)
-                parameters.allowsNativeClone = canRenderNativeClone(settings)
+                parameters.nativeRepairSource = canRenderNativeRepair(settings) ? sourceImage : nil
                 let chain = renderChainBuilder.buildChain(parameters)
                 var current = sourceImage
                 var crop = extent
@@ -207,8 +213,8 @@ public class RawImageEngine {
                 // single fixed-profile conversion, outside this operation chain.
                 let settings = destination.isMaskGuide
                     ? MaskRefineGuideRenderer.guideSettings(from: settings) : settings
-                let nativeClone = !destination.isMaskGuide && canRenderNativeClone(settings)
-                let displayScale = isLiveDrag && !nativeClone ? displayScaleFactor(for: viewport) : 1
+                let nativeRepair = !destination.isMaskGuide && canRenderNativeRepair(settings)
+                let displayScale = isLiveDrag && !nativeRepair ? displayScaleFactor(for: viewport) : 1
                 let canTile = canTileProcess(settings: settings, quality: quality)
                 let chainBuilder = isLiveDrag ? displayChainBuilder : renderChainBuilder
                 // Input for the tiling pipeline (already scaled for display if needed)
@@ -225,7 +231,7 @@ public class RawImageEngine {
                                                               viewport: viewport,
                                                               fullSize: extent.size,
                                                               destination: destination)
-                parameters.allowsNativeClone = nativeClone
+                parameters.nativeRepairSource = nativeRepair ? sourceImage : nil
                 let chain = chainBuilder.buildChain(parameters)
                 let operationKey = operationSignature(for: chain, destination: destination)
                 
@@ -253,8 +259,8 @@ public class RawImageEngine {
                     return current
                 }
 
-                if isLiveDrag || quality == .render || nativeClone {
-                    // The current export tile stages do not carry Clone's full
+                if isLiveDrag || quality == .render || nativeRepair {
+                    // The current export tile stages do not carry the repair's full
                     // raw source. Keep it on the full-grid graph, just like Viewer.
                     return applyChain(sourceForTiles)
                 }
@@ -305,9 +311,10 @@ public class RawImageEngine {
             }
         }
 
-        private func canRenderNativeClone(_ settings: IC_ProcessSettings) -> Bool {
-            guard hasFullRawSource, let clone = settings.simpleNativeClone else { return false }
-            let raster = clone.input.raster
+        private func canRenderNativeRepair(_ settings: IC_ProcessSettings) -> Bool {
+            guard hasFullRawSource, let repair = settings.simpleNativeRepair else { return false }
+            guard repair.input.kind != .heal || hasHealCoverBasis else { return false }
+            let raster = repair.input.raster
             return sourceImage.extent == CGRect(x: 0, y: 0, width: raster.width, height: raster.height)
         }
 
@@ -1251,7 +1258,7 @@ internal final class OperationChainBuilder {
     private let noiseReduction = NoiseReductionOperation()
     private let sharpen = SharpenOperation()
     private let repairs = RepairOperation()
-    private let nativeClone = NativeCloneRenderOperation()
+    private let nativeRepair = NativeSingleRepairRenderOperation()
     private let localAdjustments = LocalAdjustmentsOperation()
     private let iccOutput = ICCOutputOperation()
     private let softProofing = SoftProofingOperation()
@@ -1261,11 +1268,19 @@ internal final class OperationChainBuilder {
         let settings = isGuide ? MaskRefineGuideRenderer.guideSettings(from: parameters.settings) : parameters.settings
         var chain: [ImageOperation] = []
         
-        if !isGuide, parameters.allowsNativeClone {
+        if !isGuide, parameters.nativeRepairSource != nil {
             // Raw BuildChain 0x1523ac0..3acc, 0x1525774..5788 and 0x1529d18:
-            // clone after linear RAW preparation, before the finishing chain.
-            if shouldApplyWhiteBalance(settings) { chain.append(whiteBalance) }
-            chain.append(nativeClone)
+            // apply repair after linear RAW preparation, before finishing.
+            if settings.simpleNativeRepair?.input.kind == .heal {
+                // Original RAW WB is a diagonal gain and commutes with Heal
+                // in the same sensor basis. Core Image's adaptation mixes
+                // channels, so keep the neutral-basis Heal ahead of it.
+                chain.append(nativeRepair)
+                if shouldApplyWhiteBalance(settings) { chain.append(whiteBalance) }
+            } else {
+                if shouldApplyWhiteBalance(settings) { chain.append(whiteBalance) }
+                chain.append(nativeRepair)
+            }
             if shouldApplyExposure(settings) { chain.append(exposure) }
         } else {
             if shouldApplyExposure(settings) { chain.append(exposure) }

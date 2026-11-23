@@ -60,8 +60,16 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
     }
 
     func testOriginalSingleCloneReopensWithNativeRenderInputAndSavedOpacity() throws {
+        try verifySingleNativeRepairReopens(type: 1)
+    }
+
+    func testOriginalSingleHealReopensWithNativeRenderInputAndSavedOpacity() throws {
+        try verifySingleNativeRepairReopens(type: 2)
+    }
+
+    private func verifySingleNativeRepairReopens(type: Int) throws {
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("ImageCoreTests/Fixtures/NativeCoverInsert/cover-1-1.comask")
+            .deletingLastPathComponent().appendingPathComponent("ImageCoreTests/Fixtures/NativeCoverInsert/cover-\(type)-1.comask")
         let archive = try NativeMaskArchive(data: Data(contentsOf: fixture))
         layer.setNativeMaskAsset(try NativeMaskAsset(archive: archive, id: XCTUnwrap(archive.masks.first?.id)))
         layer.opacity = 0.65
@@ -71,7 +79,10 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         try DataCoreManager.shared.openDatabase(at: databaseURL)
         let reopened = try XCTUnwrap(try images().first?.primaryVariant)
         let local = try XCTUnwrap(VariantProcessSettingsBuilder.makeSettings(for: reopened).localAdjustments.first)
-        guard case .clone? = local.nativeRepair else { return XCTFail("Expected a typed Clone render input") }
+        switch (type, local.nativeRepair) {
+        case (1, .clone?), (2, .heal?): break
+        default: XCTFail("Expected a typed native repair input for Cover \(type)")
+        }
         XCTAssertEqual(local.opacity, 0.65)
         XCTAssertNil(local.maskData)
         XCTAssertTrue(local.repairArrows.isEmpty)

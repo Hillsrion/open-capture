@@ -36,7 +36,8 @@ enum NativeHealAnalysisPreparation {
 
     private static func read(_ image: CIImage, _ rect: NativeRepairReadback.RawRect, width: Int, height: Int) -> RGB16Tile? {
         guard let rgba = NativeRepairReadback.read(image, rawRect: rect, width: width, height: height) else { return nil }
-        func quantize(_ v: Float) -> UInt16 { UInt16((min(max(v, 0), 1) * 65535).rounded(.toNearestOrAwayFromZero)) }
+        // Native Convert32fTo16 (0x13c2194) truncates saturated sensor units.
+        func quantize(_ v: Float) -> UInt16 { UInt16(min(max(v, 0), 1) * 65535) }
         let values: [SIMD3<UInt16>] = stride(from: 0, to: rgba.count, by: 4).map {
             .init(quantize(rgba[$0]), quantize(rgba[$0 + 1]), quantize(rgba[$0 + 2]))
         }

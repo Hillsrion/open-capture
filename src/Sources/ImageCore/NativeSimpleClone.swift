@@ -48,11 +48,9 @@ enum NativeSimpleClone {
                     let gain = healGain?.gain(atRawPixel: .init(Float(x), Float(y))) ?? .init(repeating: 1)
                     // ApplyZoneMap averages source and background in Float32,
                     // THEN blends that result with the per-layer drawing.
-                    let background = 255 - weight
-                    let reciprocal = Float(1) / (weight + background)
                     for channel in 0..<3 {
                         let corrected = base[src + channel] * gain[channel]
-                        let average = (corrected * weight + base[dst + channel] * background) * reciprocal
+                        let average = NativeRepairSimpleZone.average(source: corrected, background: base[dst + channel], repairWeight: weight)
                         output[dst + channel] = base[dst + channel] * remainder + average * alpha
                     }
                 } else if let healGain {

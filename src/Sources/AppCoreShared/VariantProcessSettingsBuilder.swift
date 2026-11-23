@@ -217,7 +217,10 @@ public enum VariantProcessSettingsBuilder {
             // representation and must not leak an invented repair into export.
             config.maskData = nil; config.maskWidth = 0; config.maskHeight = 0
             config.repairArrows = []
-            config.nativeRepair = layer.type == .clone ? asset.nativeRepair : .unsupported
+            switch (layer.type, asset.nativeRepair) {
+            case (.clone, .clone?), (.heal, .heal?): config.nativeRepair = asset.nativeRepair
+            default: config.nativeRepair = .unsupported
+            }
         }
         config.settings.exposure = source.float("ZEXPOSURE")
         config.settings.contrast = source.float("ZCONTRAST")

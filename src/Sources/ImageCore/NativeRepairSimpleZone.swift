@@ -60,6 +60,12 @@ struct NativeRepairSimpleZone {
         return true
     }
 
+    static func average(source: Float, background: Float, repairWeight: Float) -> Float {
+        let backgroundWeight = 255 - repairWeight
+        let reciprocal = Float(1) / (repairWeight + backgroundWeight)
+        return (source * repairWeight + background * backgroundWeight) * reciprocal
+    }
+
     private func interpolated(_ x: Int, _ y: Int, minX: Int, minY: Int, maxX: Int, maxY: Int, zeroHalo: Bool) -> Int {
         // A half-grid sample occupies two pixels. The center-aligned lookup
         // x*0.5-0.25 has exactly 1/4 or 3/4 as its fractional coordinate.

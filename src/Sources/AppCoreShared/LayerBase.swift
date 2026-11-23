@@ -200,9 +200,9 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
             case 2: type = .heal
             default: type = .adjustment // Unsupported role, not a renderable adjustment.
             }
-            // Loaded simple Clone is rendered only if the source/stack also
+            // A supported Cover is rendered only if the source/stack also
             // meets the RAW-grid contract. Other Covers are preserved.
-            if case .clone? = asset.nativeRepair {
+            if asset.nativeRepair?.isRenderable == true {
                 maskLoadingError = nil
             } else {
                 maskLoadingError = "Native Cover type \(cover.type) preserved; this repair is not rendered."

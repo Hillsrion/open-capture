@@ -18,6 +18,7 @@ public enum FullResolutionImageSource {
         public let image: CIImage
         public let exifOrientation: CGImagePropertyOrientation
         let isRAW: Bool
+        let hasLinearSRGBCoverBasis: Bool
         public var pixelSize: CGSize { image.extent.size }
     }
 
@@ -91,7 +92,7 @@ public enum FullResolutionImageSource {
         // intermediate 8-bit CG bitmap, NSImage or display-color-space render.
         return LoadedSource(
             image: try zeroOriginSource(CIImage(cgImage: image), url: url),
-            exifOrientation: orientation, isRAW: false
+            exifOrientation: orientation, isRAW: false, hasLinearSRGBCoverBasis: false
         )
     }
 
@@ -145,8 +146,9 @@ public enum FullResolutionImageSource {
         // Some installed DNG decoders also accept containers containing ONLY
         // a JPEG IFD. Verify a non-reduced CFA/LinearRaw IFD exists independently
         // of decoder availability; never publish that JPEG as full-resolution RAW.
+        let container: RawTIFFMetadata.DNGInfo
         do {
-            let container = try RawTIFFMetadata.inspectDNG(at: url)
+            container = try RawTIFFMetadata.inspectDNG(at: url)
             guard !container.isDNG || container.hasFullResolutionImage else {
                 throw LoadError.decodingFailed(url)
             }
@@ -194,7 +196,8 @@ public enum FullResolutionImageSource {
               image.extent.size == nativeSize else {
             throw LoadError.invalidDimensions(url)
         }
-        return LoadedSource(image: try zeroOriginSource(image, url: url), exifOrientation: orientation, isRAW: true)
+        return LoadedSource(image: try zeroOriginSource(image, url: url), exifOrientation: orientation, isRAW: true,
+                            hasLinearSRGBCoverBasis: container.hasLinearSRGBCoverBasis)
     }
 
     private static func zeroOriginSource(_ image: CIImage, url: URL) throws -> CIImage {

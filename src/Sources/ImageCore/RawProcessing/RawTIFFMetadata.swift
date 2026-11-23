@@ -5,6 +5,7 @@ enum RawTIFFMetadata {
     struct DNGInfo {
         var isDNG = false
         var hasFullResolutionImage = false
+        var hasLinearSRGBCoverBasis = false
     }
 
     enum Failure: Error { case malformed, resourceLimit }
@@ -39,6 +40,7 @@ enum RawTIFFMetadata {
             guard count <= 65535 else { throw Failure.resourceLimit }
             let entries = try reader.read(offset: directory + UInt64(countBytes), count: Int(count) * entryBytes + offsetBytes)
             var subfileType: UInt64 = 0, photometric: UInt64 = 0, width: UInt64 = 0, height: UInt64 = 0
+            var coverBasis = CoverBasis()
             for index in 0..<Int(count) {
                 let offset = index * entryBytes
                 let tag = try reader.integer(entries, at: offset, bytes: 2)
@@ -46,6 +48,10 @@ enum RawTIFFMetadata {
                 let values = try reader.integer(entries, at: offset + 4, bytes: big ? 8 : 4)
                 let valueOffset = offset + (big ? 12 : 8)
                 if directory == root, tag == 50706, type == 1, values == 4 { result.isDNG = true }
+                if directory == root {
+                    coverBasis.observe(tag: tag, type: type, count: values, entries: entries,
+                                       offset: valueOffset, offsetBytes: offsetBytes, reader: reader)
+                }
                 guard [254, 256, 257, 262, 330].contains(tag) else { continue }
                 let size: Int
                 switch type {
@@ -84,9 +90,80 @@ enum RawTIFFMetadata {
             }
             if directory == root, !result.isDNG { return result }
             let next = try reader.integer(entries, at: Int(count) * entryBytes, bytes: offsetBytes)
+            if directory == root {
+                result.hasLinearSRGBCoverBasis = result.isDNG && photometric == 32803 && subfileType == 0 && width > 0 && height > 0
+                    && next == 0 && pending.isEmpty && coverBasis.isLinear
+            }
             if next != 0 { pending.append(next) }
         }
         return result
+    }
+
+    private struct CoverBasis {
+        // Output 21 is sensor RGB at unit WB. Apple's decoder already
+        // applied the camera calibration before even its linear filter.
+        // Until a general sensor-space prepass exists, prove a single,
+        // neutral linear-sRGB camera basis; not just a DNG extension.
+        private var seen = Set<UInt64>()
+        private var compatible = true
+        private var matrix = false, neutral = false, rgb = false, d65 = false, bayerSize = false, bayerPattern = false
+        private static let simpleDNGTags: Set<UInt64> = [
+            50706, 50707, 50708, 50709, 50710, 50711, 50712, 50713, 50714, 50715, 50716, 50717,
+            50718, 50719, 50720, 50721, 50728, 50730, 50731, 50732, 50733, 50734,
+            50736, 50737, 50738, 50739, 50778, 50780, 50781, 50829, 50830
+        ]
+
+        var isLinear: Bool { compatible && matrix && neutral && rgb && d65 && bayerSize && bayerPattern }
+
+        mutating func observe(tag: UInt64, type: UInt64, count: UInt64, entries: Data,
+                              offset: Int, offsetBytes: Int, reader: Reader) {
+            guard compatible else { return }
+            if (tag >= 50706 && !Self.simpleDNGTags.contains(tag)) || [301, 318, 319, 330, 34675].contains(tag) {
+                compatible = false
+                return
+            }
+            guard [33421, 33422, 50710, 50721, 50728, 50778].contains(tag) else { return }
+            guard seen.insert(tag).inserted else { compatible = false; return }
+            let size: Int
+            switch (tag, type, count) {
+            case (33421, 3, 2), (33422, 1, 4): size = 4
+            case (50710, 1, 3): size = 3
+            case (50721, 10, 9): size = 72
+            case (50728, 5, 3): size = 24
+            case (50778, 3, 1): size = 2
+            default: compatible = false; return
+            }
+            let bytes: Data?
+            if size <= offsetBytes {
+                bytes = entries.subdata(in: offset..<(offset + size))
+            } else if let address = try? reader.integer(entries, at: offset, bytes: offsetBytes) {
+                bytes = try? reader.read(offset: address, count: size)
+            } else {
+                bytes = nil
+            }
+            guard let bytes else { compatible = false; return }
+            func word(_ position: Int, _ n: Int = 4) -> UInt64 {
+                (try? reader.integer(bytes, at: position, bytes: n)) ?? 0
+            }
+            switch tag {
+            case 33421: bayerSize = word(0, 2) == 2 && word(2, 2) == 2
+            case 33422:
+                bayerPattern = [[0, 1, 1, 2], [1, 0, 2, 1], [1, 2, 0, 1], [2, 1, 1, 0]].contains(Array(bytes))
+            case 50710: rgb = bytes == Data([0, 1, 2])
+            case 50721:
+                let xyzToLinearSRGB = [3.240454, -1.537139, -0.498531,
+                                       -0.969266, 1.876011, 0.041556,
+                                       0.055643, -0.204026, 1.057225]
+                matrix = xyzToLinearSRGB.enumerated().allSatisfy { i, expected in
+                    let numerator = Double(Int32(bitPattern: UInt32(word(i * 8))))
+                    let denominator = Double(Int32(bitPattern: UInt32(word(i * 8 + 4))))
+                    return denominator > 0 && abs(numerator / denominator - expected) < 1e-5
+                }
+            case 50728: neutral = (0..<3).allSatisfy { word($0 * 8) > 0 && word($0 * 8) == word($0 * 8 + 4) }
+            case 50778: d65 = word(0, 2) == 21
+            default: break
+            }
+        }
     }
 
     private final class Reader {

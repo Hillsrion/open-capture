@@ -32,7 +32,7 @@ final class NativeCloneRenderOperationTests: XCTestCase {
         let destination = NativeCoverArrow.Point(x: 0, y: 0)
         let clone = try XCTUnwrap(Self.makeClone(width: width, height: height, pixels: mask,
                                                 source: source, destination: destination))
-        let rendered = try XCTUnwrap(NativeCloneRenderOperation.apply(input: image, clone: clone, opacity: 0.75))
+        let rendered = try XCTUnwrap(NativeSingleRepairRenderOperation.apply(input: image, repair: clone, opacity: 0.75))
         let expected = try XCTUnwrap(NativeSimpleClone.apply(base: original, coverage: mask, width: width,
             height: height, rgbRowStride: width * 3, maskRowStride: width, source: source,
             destination: destination, scale: 1, opacity: 0.75))
@@ -52,23 +52,23 @@ final class NativeCloneRenderOperationTests: XCTestCase {
         let clone = try XCTUnwrap(Self.makeClone(width: 2, height: 2, pixels: [0, 255, 0, 0],
             source: .init(x: 0, y: 0), destination: .init(x: 1, y: 0)))
         let proxy = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1))
-        XCTAssertNil(NativeCloneRenderOperation.apply(input: proxy, clone: clone, opacity: 1))
+        XCTAssertNil(NativeSingleRepairRenderOperation.apply(input: proxy, repair: clone, opacity: 1))
         var settings = IC_ProcessSettings()
         settings.localAdjustments[0].nativeRepair = .clone(clone)
-        XCTAssertNotNil(settings.simpleNativeClone)
+        XCTAssertNotNil(settings.simpleNativeRepair)
         settings.localAdjustments[1].nativeRepair = .unsupported
-        XCTAssertNil(settings.simpleNativeClone)
+        XCTAssertNil(settings.simpleNativeRepair)
         settings.localAdjustments[1].isVisible = false
-        XCTAssertNotNil(settings.simpleNativeClone)
+        XCTAssertNotNil(settings.simpleNativeRepair)
         settings.localAdjustments[0].opacity = 0
-        XCTAssertNil(settings.simpleNativeClone)
+        XCTAssertNil(settings.simpleNativeRepair)
     }
 
     static func makeClone(width: Int, height: Int, pixels: [UInt8],
-                          source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point) -> NativeCloneRenderInput? {
+                          source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point) -> NativeSingleRepairInput? {
         let arrow = NativeCoverArrow(rawType: 1, sourceXBits: source.xBits, sourceYBits: source.yBits,
             destinationXBits: destination.xBits, destinationYBits: destination.yBits, options: 16)
-        return NativeCloneRenderInput(cover: .init(maskIndex: 0, type: 1, arrowCount: 1, arrows: [arrow]),
+        return NativeSingleRepairInput(cover: .init(maskIndex: 0, type: 1, arrowCount: 1, arrows: [arrow]),
                                       raster: .init(width: width, height: height, pixels: pixels))
     }
 

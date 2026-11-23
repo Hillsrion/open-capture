@@ -320,9 +320,32 @@ sRGB differs from original output 21 by mean absolute normalized
 Across all 27 gain components, 16-bit quantization of that app input
 differs by at most 0.00188 in gain, versus 0.01412 for linear P3 and 0.11486
 for display-encoded sRGB. The tested adapter reads only the analysis
-destination and its independently reflected source rectangle. This
-supports a linear neutral adapter with the app decoder; it is not a
-claim of camera ICC/demosaic equality across all RAW formats.
+destination and its independently reflected source rectangle. It supports
+the matching DNG basis only; it is not camera ICC/demosaic equality.
+
+### Output-21 Camera Basis
+
+- `ProcessHighresImage` applies reduced camera defaults and sets the
+  three WB gains to one at0x113a31c..0x113a32c. The Bayer DNG path uses
+  Stage 2 mosaic (0x1cfe7c..0x1cfe90), `BayerC1v2012_1`, then
+  `SubtractBlackOffset_RGB32F`, then `BayerC1v2012_2` and
+  `BayerC1v2012_3` (0x1521270..0x1521284, 0x1521e48..0x1521f44,
+  0x1523b8c..0x1523df8). The black offset in this DNG is 64 in sensor
+  units and is not subtracted twice by both SDK and ImageCore.
+- `AlignToBayer` and `Convert32fTo16` end this path
+  (0x15242b0..0x15245d4), before ICC, film curve, geometry or rendering.
+  The converter at0x13c2194 saturates and truncates **already scaled**
+  sensor RGB; it neither applies gamma nor multiplies by 65535. The
+  reconstructed adapter restores sensor units from normalized floats.
+- `heal-gain-profile-dng` changes the matrix and the as-shot neutral of
+  the same pixels. The original returns byte-identical output 21 and
+  gain data for both, but CIRAWFilter's linear output differs by mean
+  absolute normalized 0.07001/0.00075/0.03258. Its `linearSpaceFilter`
+  also sees already calibrated colors. Do not infer sensor-space
+  provenance merely from a linear color space or a RAW file extension.
+  The second fixture `heal-cover-textured-profile.dng.deflate` has
+  uncompressed SHA-256
+  `067e28978ba6728a8d27c7e188b9e3ec35817dcc05798756cc504778621be897`.
 
 ### Single-Arrow Simple Zone
 
@@ -357,9 +380,20 @@ grid is now rendered for Viewer and export. Gray8 stays separate from the
 legacy adjustment and circle paths. The native patch reads the immutable
 source and destination rectangles as linear Float32 RGB, applies the
 measured reflection, alpha and opacity, then hands the result to finishing.
-The Swift synthetic RAW test verifies the copied pixel with a source
-outside the export crop. The patch test checks each pixel against the
-working-buffer formula including negative Y, a reflected edge, and fractional
-coverage. Apple RAW decoding and extended linear sRGB are not established
-as bit-identical to the original CFA/ICC chain. Proxies, mixed repair stacks,
-Heal, large scattered masks and zone-mapped/multi-arrow Covers remain out.
+For a type-2 Cover/type-2 Vec without saved zones, the same path creates
+the simple zone and derives Heal gains from the neutral RAW decode before
+app adjustments. It admits only a single-profile Bayer DNG whose metadata
+establishes that the linear-sRGB axes coincide with the unit-WB sensor
+axes. Rendering applies the gain in that basis before the app's
+temperature/tint transform. An insufficient-confidence analysis uses
+the original zone blend without photometric gain; analysis readback
+failure does not silently fall back to Clone.
+
+Swift tests exercise both Viewer and cropped export with a source outside
+the crop, session reopening for both roles, and the profile-mismatched
+DNG without a repair. The Heal witness compares the change against
+unanalysed Clone, not absolute bitmap equality: the app's display tone
+and color pipeline differs. TODO: recover an uncalibrated Bayer prepass
+and apply gains on the camera axes for general RAW; extend to stored
+zones/multiple arrows and large scattered patches. Proxies and mixed
+repair stacks remain outside the full-grid branch.
