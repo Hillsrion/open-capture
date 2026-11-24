@@ -26,8 +26,8 @@ package struct NativeSingleRepairInput {
             kind = .heal
             self.zone = zone
         } else {
-            // TODO(native parity): obtain a saved zoned Clone render
-            // reference before using the Heal blending branch for it.
+            // A Clone with a stored map uses the zone compositor, even if
+            // only one arrow survives a deletion.
             guard storedZone == nil else { return nil }
             kind = .clone
             zone = nil
@@ -55,7 +55,8 @@ package struct NativeSingleRepairInput {
 package enum NativeRepairRenderInput {
     case clone(NativeSingleRepairInput)
     case heal(NativeSingleRepairInput)
-    case zonedHeal(NativeZonedHealInput)
+    case zonedClone(NativeZonedRepairInput)
+    case zonedHeal(NativeZonedRepairInput)
     case unsupported
 
     var single: NativeSingleRepairInput? {
@@ -67,8 +68,10 @@ package enum NativeRepairRenderInput {
     }
 
     var raster: NativeMaskArchive.Raster? {
-        if case let .zonedHeal(input) = self { return input.raster }
-        return single?.raster
+        switch self {
+        case let .zonedClone(input), let .zonedHeal(input): return input.raster
+        default: return single?.raster
+        }
     }
 
     var requiresHealBasis: Bool {

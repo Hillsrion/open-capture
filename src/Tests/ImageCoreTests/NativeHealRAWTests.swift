@@ -129,6 +129,83 @@ final class NativeHealRAWTests: XCTestCase {
             rawRect: rect, width: drawing.width, height: drawing.height)))
     }
 
+    func testWeightedCloneRendersOriginalColorChangesInViewerAndCroppedExport() throws {
+        let url = try writeTexturedDNG()
+        let size = CGSize(width: drawing.width, height: drawing.height)
+        let engine = RawImageEngine.shared
+        var settings = IC_ProcessSettings()
+        settings.toneCurveID = "Linear"
+        settings.sharpening.amount = 0
+        settings.noiseReduction.luminance = 0
+        settings.noiseReduction.color = 0
+        settings.noiseReduction.singlePixel = 0
+        func frame(_ settings: IC_ProcessSettings) throws -> RawImageEngine.NativeViewerFrame {
+            try XCTUnwrap(engine.developNativeViewerFrame(at: url, expectedRawSize: size, with: settings))
+        }
+        let unmasked = try frame(settings)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = CIContext(options: [.workingColorSpace: NativeRepairReadback.colorSpace, .workingFormat: CIFormat.RGBAf])
+        func rgb(_ image: CIImage, _ point: CGPoint) -> [Int] {
+            var rgba = [UInt8](repeating: 0, count: 4)
+            rgba.withUnsafeMutableBytes {
+                context.render(image, toBitmap: $0.baseAddress!, rowBytes: 4,
+                    bounds: CGRect(origin: point, size: CGSize(width: 1, height: 1)), format: .RGBA8, colorSpace: space)
+            }
+            return rgba.prefix(3).map(Int.init)
+        }
+        func argb(_ value: Any) throws -> [Int] {
+            let word = try XCTUnwrap(UInt32(try XCTUnwrap(value as? String), radix: 16))
+            return [16, 8, 0].map { Int(word >> $0 & 255) }
+        }
+        let single = try NativeZonedCloneArchiveTests.read("single-clone-updated")
+        let id = try XCTUnwrap(single.masks.first?.id)
+        var singleSettings = settings
+        singleSettings.localAdjustments[0].nativeRepair = try NativeMaskAsset(archive: single, id: id).nativeRepair
+        let singleFrame = try frame(singleSettings)
+        let golden = try String(contentsOf: reference.appendingPathComponent("zoned-clone-dng-golden.ndjson"), encoding: .utf8)
+        for line in golden.split(separator: "\n").dropFirst() {
+            let row = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+            guard row["edge"] as? Int == 0 else { continue }
+            let name = try XCTUnwrap(row["case"] as? String)
+            let archive = try NativeZonedCloneArchiveTests.read(name)
+            let asset = try NativeMaskAsset(archive: archive, id: id)
+            guard case .zonedClone? = asset.nativeRepair else { return XCTFail("Expected weighted Clone") }
+            XCTAssertEqual(asset.nativeRepair?.requiresHealBasis, false)
+            var edited = settings
+            edited.localAdjustments[0].nativeRepair = asset.nativeRepair
+            let weighted = try frame(edited)
+            for sample in try XCTUnwrap(row["samples"] as? [[Any]]) {
+                let x = try XCTUnwrap(sample[0] as? Int), y = try XCTUnwrap(sample[1] as? Int)
+                let point = CGPoint(x: x, y: drawing.height - 1 - y)
+                XCTAssertEqual(Int(asset.raster.pixels[y * drawing.width + x]), sample[2] as? Int)
+                let before = rgb(unmasked.image, point), after = rgb(weighted.image, point)
+                let singlePixel = rgb(singleFrame.image, point)
+                let nativeBefore = try argb(sample[3]), nativeSingle = try argb(sample[5]), nativeAfter = try argb(sample[6])
+                for c in 0..<3 {
+                    // Compare the filter's contribution: Apple and Capture
+                    // One demosaic and develop this RAW differently.
+                    XCTAssertEqual(Double(after[c] - before[c]), Double(nativeAfter[c] - nativeBefore[c]),
+                                   accuracy: 5, "\(name) \(x),\(y)")
+                    XCTAssertEqual(Double(after[c] - singlePixel[c]), Double(nativeAfter[c] - nativeSingle[c]),
+                                   accuracy: 5, "\(name) relative to single Clone at \(x),\(y)")
+                }
+            }
+            if name == "overlapping-clone" {
+                let point = CGPoint(x: 177, y: drawing.height - 1 - 145)
+                let expected = rgb(weighted.image, point)
+                XCTAssertNotEqual(expected, rgb(singleFrame.image, point))
+                edited.geometry.cropRect = CGRect(x: 0.4, y: 0.3, width: 0.35, height: 0.45)
+                let crop = try frame(edited)
+                let exported = try XCTUnwrap(engine.developImage(at: url, with: edited, quality: .export))
+                XCTAssertFalse(crop.cropPixelRect.contains(CGPoint(x: 32, y: drawing.height - 1 - 112)))
+                XCTAssertTrue(crop.cropPixelRect.contains(point))
+                XCTAssertEqual(exported.extent, crop.image.extent)
+                XCTAssertEqual(rgb(exported, CGPoint(x: point.x - crop.cropPixelRect.minX,
+                                                     y: point.y - crop.cropPixelRect.minY)), expected)
+            }
+        }
+    }
+
     func testSavedMultipleHealArrowsRenderAgainstNativeControlsInViewerAndExport() throws {
         let url = try writeTexturedDNG()
         let engine = RawImageEngine.shared

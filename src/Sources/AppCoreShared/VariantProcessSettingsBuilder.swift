@@ -219,7 +219,8 @@ public enum VariantProcessSettingsBuilder {
             config.repairArrows = []
             config.nativeRepairOwner = asset.id
             switch (layer.type, asset.nativeRepair) {
-            case (.clone, .clone?), (.heal, .heal?), (.heal, .zonedHeal?): config.nativeRepair = asset.nativeRepair
+            case (.clone, .clone?), (.clone, .zonedClone?), (.heal, .heal?), (.heal, .zonedHeal?):
+                config.nativeRepair = asset.nativeRepair
             // A cleared or fully removed repair is not an unsupported
             // active layer that should suppress another repair in the stack.
             case (.clone, nil) where cover.type == 1: break

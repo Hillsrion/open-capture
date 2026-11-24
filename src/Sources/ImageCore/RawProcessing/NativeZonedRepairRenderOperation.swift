@@ -2,20 +2,21 @@ import CoreGraphics
 import CoreImage
 import Foundation
 
-package struct NativeZonedHealInput {
+package struct NativeZonedRepairInput {
     struct Arrow {
         let box, analysisBox: NativeRepairReadback.RawRect
         let source, destination: NativeCoverArrow.Point
         let dx, dy: Int32
     }
 
+    let kind: NativeSingleRepairInput.Kind
     let raster: NativeMaskArchive.Raster
     let map: NativeRepairStoredZone
     let drawingBox: NativeRepairReadback.RawRect
     let arrows: [Arrow?]
 
     init?(cover: NativeMaskArchive.CoverMetadata, raster: NativeMaskArchive.Raster, map: NativeRepairStoredZone) {
-        guard cover.type == 2, cover.hasZoneMap, cover.arrows.count == map.boxes.count,
+        guard cover.type == 1 || cover.type == 2, cover.hasZoneMap, cover.arrows.count == map.boxes.count,
               map.width == raster.width, map.height == raster.height,
               let drawingBox = NativeRepairReadback.RawRect.coverage(of: raster),
               map.tiles.allSatisfy({ $0?.cells.allSatisfy({ $0.ids[0] == 0 }) ?? true }) else { return nil }
@@ -23,7 +24,7 @@ package struct NativeZonedHealInput {
         let tileBounds = drawingBox.expandingToDrawingTiles(width: raster.width, height: raster.height)
         for (arrow, box) in zip(cover.arrows, map.boxes) {
             // Persisted repairs must not masquerade as Viewer-only previews.
-            guard arrow.rawType == 2, arrow.options & ~0x10 == 0,
+            guard arrow.rawType == cover.type, arrow.options & ~0x10 == 0,
                   let dx = NativeSimpleClone.shift(from: arrow.sourceX, to: arrow.destinationX, scale: 1),
                   let dy = NativeSimpleClone.shift(from: arrow.sourceY, to: arrow.destinationY, scale: 1)
             else { return nil }
@@ -36,6 +37,7 @@ package struct NativeZonedHealInput {
                 destination: .init(xBits: arrow.destinationXBits, yBits: arrow.destinationYBits), dx: dx, dy: dy))
         }
         guard arrows.contains(where: { $0 != nil }) else { return nil }
+        kind = cover.type == 2 ? .heal : .clone
         self.raster = raster
         self.map = map
         self.drawingBox = drawingBox
@@ -53,11 +55,12 @@ package struct NativeZonedHealInput {
     }
 
     private init(copying input: Self, arrows: [Arrow?]) {
-        raster = input.raster; map = input.map; drawingBox = input.drawingBox
+        kind = input.kind; raster = input.raster; map = input.map; drawingBox = input.drawingBox
         self.arrows = arrows
     }
 
     func analyze(_ image: CIImage, ordinal: Int, arrow: Arrow) -> NativeHealAnalysisPreparation.Result? {
+        guard kind == .heal else { return nil }
         let box = arrow.analysisBox
         return NativeHealAnalysisPreparation.analyze(image: image, drawing: raster,
             bounds: .init(x: box.left, y: box.top, width: box.width, height: box.height),
@@ -68,7 +71,7 @@ package struct NativeZonedHealInput {
 
 /// Unit-scale ApplyZoneMap. Reduce the central cell's ordered candidates
 /// against one immutable source; never apply Gray8 once per arrow.
-enum NativeZonedHealRenderOperation {
+enum NativeZonedRepairRenderOperation {
     private struct SourcePatch {
         let box: NativeRepairReadback.RawRect
         let xs, ys: [Int]
@@ -84,7 +87,7 @@ enum NativeZonedHealRenderOperation {
         }
     }
 
-    static func apply(input: CIImage, repair: NativeZonedHealInput, opacity: Float, analysisSource: CIImage,
+    static func apply(input: CIImage, repair: NativeZonedRepairInput, opacity: Float, analysisSource: CIImage,
                       previewPriorities: [Float]? = nil) -> CIImage? {
         let w = repair.raster.width, h = repair.raster.height
         let extent = CGRect(x: 0, y: 0, width: w, height: h)
@@ -106,12 +109,12 @@ enum NativeZonedHealRenderOperation {
             guard source.area <= remainingBudget,
                   let rgba = NativeRepairReadback.read(input, rawRect: source, width: w, height: h) else { return nil }
             let gain: NativeHealGainGrid?
-            if previewPriorities == nil {
+            if repair.kind == .heal, previewPriorities == nil {
                 guard let prepared = repair.analyze(analysisSource, ordinal: i, arrow: arrow) else { return nil }
                 gain = prepared.gain
             } else {
-                // Placement clears all prior gain grids. The immediate
-                // preview is the native pre-analysis compositor.
+                // Type 1 uses the shifted RGB directly. Heal placement
+                // preview runs the same compositor before gain fitting.
                 gain = nil
             }
             remainingBudget -= source.area
@@ -165,7 +168,7 @@ enum NativeZonedHealRenderOperation {
             let weight = map.renderWeight(id: id, x: x, y: y)
             guard weight > 0 else { continue }
             // Only IDs in the central cell are candidates; adding
-            // 255 - sum(Heal) would invent a background vote at an edge.
+            // 255 - sum(repair) would invent a background vote at an edge.
             guard let color = id < base ? background : source(Int(id - base)) else { continue }
             sum += color * weight
             weightSum += weight

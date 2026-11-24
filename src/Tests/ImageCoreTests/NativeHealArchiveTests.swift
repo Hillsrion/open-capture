@@ -216,7 +216,7 @@ final class NativeHealArchiveTests: XCTestCase {
         XCTAssertEqual(zone.renderWeight(id: 10000, x: 3, y: 1), 75)
         XCTAssertEqual(zone.renderWeight(id: 10003, x: 3, y: 1), 63.75)
         var used: [Int] = []
-        let fill = try XCTUnwrap(NativeZonedHealRenderOperation.fillColor(map: zone, x: 3, y: 1,
+        let fill = try XCTUnwrap(NativeZonedRepairRenderOperation.fillColor(map: zone, x: 3, y: 1,
             background: .init(repeating: 10), source: { ordinal in
                 used.append(ordinal)
                 var channel = SIMD3<Float>.zero

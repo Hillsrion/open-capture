@@ -23,7 +23,12 @@ samples: no repair, single before CoverUpdate, single after it, and
 two-arrow Clone. The render changes in the weighted overlap at
 (177,145) and stays unchanged outside the drawing at (15,15).
 
-These are reference captures and archive validation, not a production
-weighted Clone renderer yet. The normalized color equation, preview
-options and actual brush transaction should be checked against them
-separately.
+`CloneBlend::Run` routes any layer with a zone map to `ApplyZoneMap`
+(0x139832c, 0x13983fc). It takes the same ordered slots, weights,
+background RGB, and once-applied Gray8 opacity as Heal. The parameter
+setup at 0x1393d1c..0x1393da4 only supplies a gain grid for Vec type 2.
+The reconstructed Viewer and export use that weighted path for Clone
+without requiring a Heal analysis source. DNG tests compare the RGB
+change against both captured controls and check that a crop does not
+restrict the raw source patch. This checks the repair contribution, not
+identical absolute RGB across the two RAW decoders.
