@@ -32,6 +32,41 @@ package struct NativeCoverBrushDab: Sendable {
         _ dabs: [Self], to raster: NativeMaskArchive.Raster, seed: UInt32,
         maximumPixels: Int, maximumWorkPixels: Int = 256 * 1024 * 1024
     ) throws -> NativeMaskArchive.Raster {
+        let scratch = try deposits(dabs, on: raster, replay8: false, maximumPixels: maximumPixels,
+                                   maximumWorkPixels: maximumWorkPixels)
+        let edge = TileOrigin.side, width = raster.width, height = raster.height
+        // EndPathLocked hashes each 64x64 tile separately. The dither
+        // advances even on zero/full pixels, starting at the clipped tile's
+        // top-left, not at the first nonzero deposit. Blend once per tile.
+        var pixels = raster.pixels
+        for (origin, tile) in scratch {
+            let tileWidth = min(edge, width - origin.x)
+            var blend = DrawBlend(seed: seed, tileX: origin.x, tileY: origin.y)
+            for row in 0..<min(edge, height - origin.y) {
+                let offset = (origin.y + row) * width + origin.x
+                for column in 0..<tileWidth {
+                    let index = offset + column
+                    let old = pixels[index]
+                    let value = blend.draw(old: old, deposit: Int(tile[row * tileWidth + column]))
+                    if old != value { pixels[index] = value }
+                }
+            }
+        }
+        return .init(width: width, height: height, pixels: pixels)
+    }
+
+    /// GetPreviousStroke replays the same path into a separate, zeroed
+    /// Gray8 buffer. This is NOT a quantized copy of the Q8 scratch tiles.
+    static func zoneReplay(_ dabs: [Self], on raster: NativeMaskArchive.Raster,
+                           maximumPixels: Int) throws -> ZoneReplay {
+        let tiles = try deposits(dabs, on: raster, replay8: true, maximumPixels: maximumPixels,
+                                 maximumWorkPixels: 256 * 1024 * 1024)
+        return ZoneReplay(width: raster.width, height: raster.height,
+            tiles: tiles.filter { $0.value.contains(where: { $0 != 0 }) }.mapValues { $0.map(UInt8.init) })
+    }
+
+    private static func deposits(_ dabs: [Self], on raster: NativeMaskArchive.Raster, replay8: Bool,
+                                 maximumPixels: Int, maximumWorkPixels: Int) throws -> [TileOrigin: [UInt16]] {
         typealias Failure = NativeMaskArchive.RasterError
         let width = raster.width, height = raster.height
         let count = width.multipliedReportingOverflow(by: height)
@@ -41,7 +76,7 @@ package struct NativeCoverBrushDab: Sendable {
             throw Failure.pixelLimitExceeded
         }
 
-        let edge = 64
+        let edge = TileOrigin.side
         var remainingWork = maximumWorkPixels
         var scratch = [TileOrigin: [UInt16]]()
         var profile: Profile?
@@ -64,7 +99,7 @@ package struct NativeCoverBrushDab: Sendable {
 
             // 0x124ef00..28, 0x124f23c..284, 0x124f7ac..800. Only the
             // remaining difference to the target receives the current deposit.
-            let target = Int(((Float(65_280) * 0.01) * min(100, max(0, dab.opacity))) + 0.5)
+            let target = Int(((Float(replay8 ? 255 : 65_280) * 0.01) * min(100, max(0, dab.opacity))) + 0.5)
             let rate = Int(((min(100, max(0, dab.flow)) * 1024) * 0.01) + 0.5)
             for tileY in stride(from: top / edge * edge, to: bottom, by: edge) {
                 let tileHeight = min(edge, height - tileY)
@@ -86,8 +121,10 @@ package struct NativeCoverBrushDab: Sendable {
                                 let current = Int(tile[index])
                                 let distance = dx + dy
                                 guard current < target, distance < 1_048_576 else { continue }
-                                let weight = profile.weight(at: distance)
-                                let delta = (weight * (target - current)) >> 12
+                                let weight = profile.weightQ20(at: distance)
+                                let delta = replay8
+                                    ? (weight * (target - current)) >> 20   // 0x124f700..0x124f704
+                                    : ((weight >> 8) * (target - current)) >> 12
                                 tile[index] = UInt16(current + ((delta * rate + 512) >> 10))
                             }
                         }
@@ -97,29 +134,25 @@ package struct NativeCoverBrushDab: Sendable {
             }
         }
 
-        // EndPathLocked hashes each 64x64 tile separately. The dither
-        // advances even on zero/full pixels, starting at the clipped tile's
-        // top-left, not at the first nonzero deposit. Blend once per tile.
-        var pixels = raster.pixels
-        for (origin, tile) in scratch {
-            let tileWidth = min(edge, width - origin.x)
-            var blend = DrawBlend(seed: seed, tileX: origin.x, tileY: origin.y)
-            for row in 0..<min(edge, height - origin.y) {
-                let offset = (origin.y + row) * width + origin.x
-                for column in 0..<tileWidth {
-                    let index = offset + column
-                    let old = pixels[index]
-                    let value = blend.draw(old: old, deposit: Int(tile[row * tileWidth + column]))
-                    if old != value { pixels[index] = value }
-                }
-            }
-        }
-        return .init(width: width, height: height, pixels: pixels)
+        return scratch
     }
 
-    private struct TileOrigin: Hashable {
+    struct TileOrigin: Hashable {
+        static let side = 64
         let x: Int
         let y: Int
+    }
+
+    struct ZoneReplay {
+        let width, height: Int
+        let tiles: [TileOrigin: [UInt8]]
+
+        func pixel(x: Int, y: Int) -> UInt8 {
+            guard x >= 0, y >= 0, x < width, y < height else { return 0 }
+            let side = TileOrigin.side
+            let origin = TileOrigin(x: x / side * side, y: y / side * side)
+            return tiles[origin]?[(y - origin.y) * min(side, width - origin.x) + x - origin.x] ?? 0
+        }
     }
 
     private struct Profile {
@@ -148,9 +181,9 @@ package struct NativeCoverBrushDab: Sendable {
             return Int(min(1_048_576, (d * d) * distanceScale))
         }
 
-        func weight(at distance: Int) -> Int {
+        func weightQ20(at distance: Int) -> Int {
             let index = distance >> 10, fraction = distance & 1023
-            return (lut[index] * (1024 - fraction) + lut[index + 1] * fraction) >> 8
+            return lut[index] * (1024 - fraction) + lut[index + 1] * fraction
         }
     }
 

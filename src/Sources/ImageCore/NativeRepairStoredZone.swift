@@ -26,7 +26,7 @@ struct NativeRepairStoredZone {
         }
     }
 
-    struct Tile {
+    struct Tile: Equatable {
         let columns: Int
         let cells: [Cell]
     }
@@ -112,7 +112,11 @@ struct NativeRepairStoredZone {
     /// Mirrors CalculateZoneBoundingBoxes: whole 4x4 cells and a zero box
     /// for a Vec with no weighted cells. Rounding only clips at render time.
     func matchesStoredBoxes() -> Bool {
-        var occupied = [SIMD4<Int32>](repeating: .zero, count: boxes.count)
+        computedBoxes(arrowCount: boxes.count) == boxes
+    }
+
+    func computedBoxes(arrowCount: Int) -> [SIMD4<Int32>] {
+        var occupied = [SIMD4<Int32>](repeating: .zero, count: arrowCount)
         for (i, tile) in tiles.enumerated() {
             guard let tile else { continue }
             let left = (i % tileColumns) * Self.tileSide, top = (i / tileColumns) * Self.tileSide
@@ -129,7 +133,7 @@ struct NativeRepairStoredZone {
                 }
             }
         }
-        return occupied == boxes
+        return occupied
     }
 
     /// CPackedZoneBlock::unpack, 0x12995c4. IDs persist across rows and
