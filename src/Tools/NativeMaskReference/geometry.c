@@ -984,6 +984,90 @@ static void captureMask(BitmapAPI api, const char *kind, int edge, uint32_t hand
     require(api.freeSavedMask(bytes) == 0, "release synthetic archive");
 }
 
+static void depositZoneDab(BitmapAPI api, uint32_t handle, int32_t arrow, int edge,
+                           Point destination, const float brush[4]) {
+    Guard parameters = guarded(8, edge);
+    integer(parameters.data, 0, 0);
+    integer(parameters.data, 4, arrow);
+    protect(&parameters, 0);
+    const int32_t x = (int32_t)destination.x, y = (int32_t)destination.y, time = 100;
+    int32_t redraw = 0;
+    require(api.beginPath(handle, 102, NULL, parameters.data, NULL, 0) == 0 &&
+            api.drawPath(handle, 3, 1, brush, &x, &y, &time, &redraw) == 0 &&
+            api.endPath(handle) == 0 && redraw, "deposit native weighted stroke");
+    release(&parameters);
+}
+
+static void recordIntermediateStroke(BitmapAPI api, uint32_t handle, const char *label, int edge) {
+    uint64_t length = 0;
+    void *bytes = NULL;
+    const int32_t status = api.saveMask(&length, &bytes, handle, 0);
+    printf("{\"case\":\"%s\",\"edge\":%d,\"saveStatus\":%d}\n", label, edge, status);
+    if (!status) {
+        require(bytes && length > 0 && length < 131072, "bounded intermediate stroke");
+        captureArchive(label, edge, bytes, (size_t)length);
+    }
+    if (bytes) require(api.freeSavedMask(bytes) == 0, "release intermediate stroke bytes");
+}
+
+static void runHealStrokeZonesDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge) {
+    const Point origin = {32, 112}, destination = {160, 144};
+    const Point source = {250, 46}, overlap = {184, 156};
+    const float appendBrush[4] = {22, 25, 100, 100}, extendBrush[4] = {9, 50, 67, 100};
+    const uint32_t base = createRepairMaskWithCoverage(api, NULL, origin, destination, 32, 2);
+    unsigned char *frame = malloc(dngWidth * dngHeight * 4);
+    require(frame && renderFixture(api, path, seed, edge, base, 1, frame) == 0, "stroke control");
+    free(frame);
+    ICImageFile *file = api.createSource(path, NULL);
+    require(file && api.updateCover(base, file) == 0 &&
+            api.setMaskData(base, 0, 36, "66666666-6666-4666-8666-666666666666") == 0, "analysed stroke base");
+    captureMask(api, "stroke-heal-base", edge, base);
+
+    uint32_t appended = 0;
+    int32_t newID = 0;
+    require(api.insertArrow(base, &appended, 2, source, overlap, &newID) == 0 &&
+            appended && appended != base && newID > 0, "insert arrow before native overlap stroke");
+    recordIntermediateStroke(api, appended, "stroke-heal-insert", edge);
+    depositZoneDab(api, appended, newID, edge, overlap, appendBrush);
+    recordIntermediateStroke(api, appended, "stroke-heal-append", edge);
+    require(api.updateCover(appended, file) == 0, "regenerate gains after append");
+    captureMask(api, "stroke-heal-append-fitted", edge, appended);
+    Arrow arrows[2] = {0};
+    uint32_t count = 0;
+    require(api.getArrow(appended, 2, arrows, &count) == 0 && count == 2 && arrows[0].id > 0,
+            "existing first arrow ID");
+    depositZoneDab(api, appended, arrows[0].id, edge, (Point){178, 149}, extendBrush);
+    recordIntermediateStroke(api, appended, "stroke-heal-extend", edge);
+    require(api.updateCover(appended, file) == 0, "regenerate gains after extension");
+    captureMask(api, "stroke-heal-extend-fitted", edge, appended);
+    require(api.freeMask(appended) == 0 && api.freeMask(base) == 0, "release weighted stroke controls");
+
+    ICBitmap *empty = api.createBitmap(bitmapWidth, bitmapHeight, gray8);
+    require(empty != NULL, "empty drawing bitmap");
+    int32_t stride = 0;
+    unsigned char *pixels = bitmapPixels(api, empty, gray8, 1, &stride);
+    for (int y = 0; y < bitmapHeight; ++y) memset(pixels + y * stride, 0, bitmapWidth);
+    uint32_t fresh[4] = {0};
+    require(api.createMask(empty, &fresh[0]) == 0 && fresh[0], "empty drawing handle");
+    api.releaseBitmap(empty);
+    require(api.setCover(fresh[0], &fresh[1], 2) == 0 && fresh[1] && fresh[1] != fresh[0] &&
+            api.setMaskData(fresh[1], 0, 36, "77777777-7777-4777-8777-777777777777") == 0, "fresh Heal layer");
+    captureMask(api, "stroke-heal-fresh", edge, fresh[1]);
+    int32_t firstID = 0;
+    require(api.insertArrow(fresh[1], &fresh[2], 2, origin, destination, &firstID) == 0 &&
+            fresh[2] && fresh[2] != fresh[1] && firstID > 0, "first brush arrow");
+    depositZoneDab(api, fresh[2], firstID, edge, destination, appendBrush);
+    recordIntermediateStroke(api, fresh[2], "stroke-heal-first", edge);
+    require(api.insertArrow(fresh[2], &fresh[3], 2, source, overlap, &newID) == 0 &&
+            fresh[3] && fresh[3] != fresh[2] && newID > 0, "second brush arrow without analysis");
+    depositZoneDab(api, fresh[3], newID, edge, overlap, appendBrush);
+    recordIntermediateStroke(api, fresh[3], "stroke-heal-second", edge);
+    require(api.updateCover(fresh[3], file) == 0, "regenerate gains after fresh pair");
+    captureMask(api, "stroke-heal-second-fitted", edge, fresh[3]);
+    api.releaseSource(file);
+    releaseHandles(api, fresh, 4);
+}
+
 static void runHealPreviewDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge,
                               ICImageFile *file, uint32_t mask, int32_t arrowID, Point destination) {
     const Point sources[] = {{238, 46}, {202, 144}, {160, 144}};
@@ -1223,7 +1307,8 @@ int main(int argc, char **argv) {
     const int healProfileDNG = argc == 3 && !strcmp(argv[2], "heal-gain-profile-dng");
     const int healArchivesDNG = argc == 3 && !strcmp(argv[2], "heal-cover-archive-dng");
     const int healPreviewDNG = argc == 3 && !strcmp(argv[2], "heal-preview-dng");
-    const int multiHealDNG = healPreviewDNG || (argc == 3 && !strcmp(argv[2], "multi-heal-dng"));
+    const int healStrokeZonesDNG = argc == 3 && !strcmp(argv[2], "heal-stroke-zones-dng");
+    const int multiHealDNG = healPreviewDNG || healStrokeZonesDNG || (argc == 3 && !strcmp(argv[2], "multi-heal-dng"));
     const int healGainDNG = healProfileDNG || healArchivesDNG || multiHealDNG || (argc == 3 && !strcmp(argv[2], "heal-gain-dng"));
     const int withRepairDNG = healGainDNG || repairDiagonal || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng"));
     const int brushSweep = argc == 3 && !strcmp(argv[2], "cover-brush-sweep");
@@ -1236,6 +1321,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore "
                         "[crop-limit|bitmap-control|clone-bitmap|clone-bitmap-dng|clone-bitmap-dng-diagonal|heal-bitmap-dng|"
                         "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|multi-heal-dng|heal-preview-dng|"
+                        "heal-stroke-zones-dng|"
                         "cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone]\n");
         return 2;
@@ -1271,6 +1357,7 @@ int main(int argc, char **argv) {
             for (size_t i = 0; i < sizeof(pathCases) / sizeof(pathCases[0]); ++i)
                 runCoverBrush(api.bitmap, edge, &pathCases[i].capture, 1, 0, &pathCases[i], cloneBrushPath ? 103 : 102);
         } else if (brushControl) runCoverBrush(api.bitmap, edge, &baseBrush, 0, 0, NULL, 102);
+        else if (healStrokeZonesDNG) runHealStrokeZonesDNG(api.bitmap, fixture, seed, edge);
         else if (multiHealDNG) {
             if (!healPreviewDNG) runMultiHealDNG(api.bitmap, fixture, seed, edge, 0, 0);
             runMultiHealDNG(api.bitmap, fixture, seed, edge, 1, healPreviewDNG);

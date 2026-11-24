@@ -1,0 +1,11 @@
+{"uuid":"DFACE8CC-189A-3559-BF5B-A7A652FFCBBB","settingsSize":76528,"settingsAlignment":8,"defaultPoisonComparison":true}
+{"case":"stroke-heal-insert","edge":0,"saveStatus":60}
+{"case":"stroke-heal-append","edge":0,"saveStatus":60}
+{"case":"stroke-heal-extend","edge":0,"saveStatus":0}
+{"case":"stroke-heal-first","edge":0,"saveStatus":0}
+{"case":"stroke-heal-second","edge":0,"saveStatus":0}
+{"case":"stroke-heal-insert","edge":1,"saveStatus":60}
+{"case":"stroke-heal-append","edge":1,"saveStatus":60}
+{"case":"stroke-heal-extend","edge":1,"saveStatus":0}
+{"case":"stroke-heal-first","edge":1,"saveStatus":0}
+{"case":"stroke-heal-second","edge":1,"saveStatus":0}
