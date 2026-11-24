@@ -15,3 +15,8 @@
 - **Usage:** Approximately 641k additional tokens in the goal counter, including subagent contexts. Tool prompts were on the order of 15k tokens and displayed tool output on the order of 50k tokens; the counter does not report an exact split.
 - **Context:** Three bounded disassembly audits; output narrowed to named functions and filtered test totals. Native probes ran only on synthetic DNGs in temporary directories.
 - **Outcome:** Decoded stored weighted zones, verified source moves, and validated the joint Heal compositor. An independent probe distinguished the painted pixel rectangle from the 64x64 drawing tile bounds used during gain analysis.
+
+## Sessions 2026-11-23/24 (Heal source preview)
+- **Usage:** Approximately 532k additional tokens in the goal counter, including a subagent context. Tool prompts were on the order of 15k tokens and displayed tool output on the order of 35k tokens; exact per-tool totals are not exposed.
+- **Context:** A bounded Viewer ownership audit and synthetic source-placement captures. Native samples were frozen before attaching the preview renderer and its publication tests.
+- **Outcome:** The Viewer renders mode-1 source moves with the measured overlap attenuation, independently of committed render settings, and drops superseded samples.

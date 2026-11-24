@@ -148,12 +148,21 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         XCTAssertTrue(original.repairArrows.isEmpty)
 
         let drag = try NativeCoverArrowSourceSession(variant: variant, layer: layer, index: 1)
-        try drag.updateSource(.init(x: 238, y: 46))
+        XCTAssertNil(drag.renderPreview)
+        try drag.updateSource(.init(x: 202, y: 144))
         XCTAssertEqual(drag.previewArrows.map(\.options), [20, 16])
+        XCTAssertNotNil(drag.renderPreview)
+        XCTAssertEqual(layer.nativeMaskAsset?.data, installed.data)
+        XCTAssertEqual(layer.nativeMaskAsset?.coverMetadata?.arrows.map(\.options), [16, 16])
+        XCTAssertEqual(VariantProcessSettingsBuilder.makeSettings(for: variant).localAdjustments.first?.nativeRepairOwner,
+                       installed.id)
+        XCTAssertFalse(COUndoRedoManager.shared.stack(for: variant).canUndo)
         XCTAssertEqual(try Data(contentsOf: maskURL), before)
-        XCTAssertTrue(try drag.commitSource())
+        XCTAssertTrue(try drag.commitSource(.init(x: 238, y: 46)))
+        XCTAssertNil(drag.renderPreview)
         let moved = try XCTUnwrap(try savedLayer().nativeMaskAsset)
         XCTAssertEqual(moved.coverMetadata?.arrows.map(\.sourceX), [32, 238])
+        XCTAssertEqual(moved.coverMetadata?.arrows.map(\.options), [16, 16])
         XCTAssertTrue(moved.nativeRepair?.isRenderable == true)
         let after = try Data(contentsOf: maskURL)
         let history = COUndoRedoManager.shared

@@ -103,8 +103,9 @@ The key-up call uses **zero** view delta on the current transient source and
 isFinal true at0x100f112a4..0x100f112b8, then commits the temporal group with
 the label `Move Mask Selection Point` (0x100f112e4..0x100f11310).
 The reconstructed focused Viewer (macOS 14+) now shares the source
-transaction with pointer drags. A key-down and repeats update only the
-overlay in mode 1. The arrow-key release reprojects the transient source with
+transaction with pointer drags. A key-down and repeats update the
+overlay and, for renderable repairs, the transient image in mode 1.
+The arrow-key release reprojects the transient source with
 zero delta and commits in mode 0 as one named history item. An unfocused
 Viewer or an invalid selection does not capture arrows. Focus loss or an
 invalidated frame cancels rather than handing the release to a new target.
@@ -186,8 +187,10 @@ remain refused. This command is independent of viewer arrow editing.
 ## Current Session And Remaining Work
 
 `NativeCoverArrowSourceSession` prepares one explicit frozen ordinal. It exposes
-mode1 preview records without changing the layer asset/SQL/files/history, then
-publishes mode0 at the final release point through NativeCoverArrowTransaction.
+mode1 preview records and a render-only source-placement input without
+changing the layer asset/SQL/files/history. The [preview renderer](NATIVE_REPAIR_PREVIEW_NOTES.md)
+never replaces committed frame provenance. Mode0 publishes the final
+release point through NativeCoverArrowTransaction.
 Cancel discards previews. A selection-only interaction produces no edit. Failed
 or changed contexts refuse publication, retain the original descriptor and
 close the session. File/SQL ownership and sibling conflicts are checked again

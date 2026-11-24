@@ -5,7 +5,7 @@ import ImageCore
 /// One source-handle interaction on a frozen native vector ordinal. Original
 /// VariantMaskSelectionLayer uses mode1 during drag and mode0 on release.
 /// Preview metadata is transient: it never replaces layer ownership or writes
-/// SQL/history/files. Native repair rendering is a separate capability.
+/// SQL/history/files. The Viewer may request pixels from those same records.
 public final class NativeCoverArrowSourceSession: ObservableObject {
     public enum State: Equatable { case active, committed, cancelled, failed }
 
@@ -14,6 +14,16 @@ public final class NativeCoverArrowSourceSession: ObservableObject {
     public let objectWillChange = ObservableObjectPublisher()
     public private(set) var previewArrows: [NativeCoverArrow]
     public private(set) var state: State = .active
+    package var renderPreview: NativeRepairSourcePreview? {
+        guard state == .active, !isCommitting, lastPoint != nil else { return nil }
+        return source.sourcePreview(arrows: previewArrows, selected: index)
+    }
+
+    package func canPresentPreview() -> Bool {
+        guard state == .active, !isCommitting, lastPoint != nil else { return false }
+        do { try transaction.validateContext(); return true }
+        catch { return false }
+    }
     private let transaction: NativeCoverArrowTransaction
     private let originalArrows: [NativeCoverArrow]
     private var lastPoint: NativeCoverArrow.Point?
@@ -84,6 +94,7 @@ public final class NativeCoverArrowSourceSession: ObservableObject {
     }
 
     private func arrows(at point: NativeCoverArrow.Point, mode: NativeCoverArrowPlacementMode) throws -> [NativeCoverArrow] {
+        if mode == .mode1, let placed = source.mode1SourcePlacement(index: index, source: point) { return placed }
         let result = try source.archive.editingCoverArrows(for: source.id,
             .sourcePlacement(index: index, source: point, mode: mode))
         guard let arrows = try result.coverMetadata(for: source.id)?.arrows else { throw Self.failure() }

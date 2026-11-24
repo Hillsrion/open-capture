@@ -21,6 +21,7 @@ public struct COViewerView: View {
     @ObservedObject var commands = AppCommandCenter.shared
     @ObservedObject var beforeAfter = COBeforeAfterToolController.shared
     @StateObject private var renderCoalescer = RenderCoalescer()
+    @StateObject private var nativeRepairPreview = NativeRepairPreviewPresenter()
     @StateObject private var legacyRetouch = CORetouchBrushController()
     
     @State private var renderedImage: NSImage?
@@ -37,6 +38,8 @@ public struct COViewerView: View {
         let layer: ObjectIdentifier
         let documentGeneration: UUID
         let pose: GradientMaskViewportState
+        let asset: NativeMaskAsset
+        let settings: IC_ProcessSettings
     }
     @State private var publishedNativeFrame: PublishedNativeFrame?
     @State private var nativeRepairSelection: NativeRepairArrowSelection?
@@ -216,14 +219,17 @@ public struct COViewerView: View {
     
     @ViewBuilder
     private func mainRenderingArea(size: CGSize) -> some View {
+        let preview = beforeAfter.isEnabled || beforeAfter.isLongPressingBefore ? nil : nativeRepairPreview.image
+        let displayCI = preview == nil ? renderedCIImage : preview?.coreImage
+        let displayNS = preview == nil ? renderedImage : preview?.bitmap
         ZStack {
             CaptureOneTheme.Colors.applicationBackground.ignoresSafeArea()
             
             if let sourceImage {
-                imageContent(sourceNS: sourceImage, renderedNS: renderedImage, renderedCI: renderedCIImage, size: size)
+                imageContent(sourceNS: sourceImage, renderedNS: displayNS, renderedCI: displayCI, size: size)
                 overlays(size: size)
             } else if publishedNativeFrame != nil && !beforeAfter.isLongPressingBefore && !beforeAfter.isEnabled {
-                viewerImageView(nsImage: renderedImage, ciImage: renderedCIImage, size: size)
+                viewerImageView(nsImage: displayNS, ciImage: displayCI, size: size)
                 overlays(size: size)
             } else {
                 COViewerEmptyStateView()
@@ -804,6 +810,7 @@ public struct COViewerView: View {
               let display = publishedNativeFrame, display.generation == renderGeneration,
               display.image == ObjectIdentifier(image), display.variant == ObjectIdentifier(variant),
               display.layer == ObjectIdentifier(layer),
+              display.asset == asset,
               display.documentGeneration == DataCoreManager.shared.databaseGeneration,
               renderedCIImage == nil || renderPublication.isPresented,
               display.frame.sourceURL.path == image.path, display.frame.isCurrentSource() else { return nil }
@@ -921,15 +928,22 @@ public struct COViewerView: View {
         }
         do {
             if ending {
+                nativeRepairPreview.cancel()
                 nativeRepairDrag = nil
                 if try drag.finish(at: gesture.location), let asset = context.layer.nativeMaskAsset {
                     selectNativeRepairArrow(drag.session.index, variant: context.variant, layer: context.layer, asset: asset)
                 }
             } else {
+                let before = drag.session.previewArrows
                 try drag.advance(to: gesture.location)
                 nativeRepairDrag = drag.session.state == .active ? drag : nil
+                if nativeRepairDrag == nil { nativeRepairPreview.cancel() }
+                else if drag.session.previewArrows != before {
+                    requestNativeRepairPreview(drag.session, context: context, size: size)
+                }
             }
         } catch {
+            nativeRepairPreview.cancel()
             drag.session.cancel()
             nativeRepairDrag = nil
         }
@@ -983,8 +997,11 @@ public struct COViewerView: View {
             nativeRepairBrushGesture = nil
             brush.cancel()
         }
-        nativeRepairDrag?.session.cancel()
-        if nativeRepairDrag != nil { nativeRepairDrag = nil }
+        if let drag = nativeRepairDrag {
+            nativeRepairPreview.cancel()
+            nativeRepairDrag = nil
+            drag.session.cancel()
+        }
     }
 
     @available(macOS 14.0, *)
@@ -1027,14 +1044,21 @@ public struct COViewerView: View {
         }
         do {
             if press.phase == .up {
+                nativeRepairPreview.cancel()
                 nativeRepairNudge = nil
                 if try nudge.finish(), let asset = context.layer.nativeMaskAsset {
                     selectNativeRepairArrow(nudge.session.index, variant: context.variant, layer: context.layer, asset: asset)
                 }
             } else {
+                let before = nudge.previewArrows
                 nativeRepairNudge = try nudge.advance(direction, shift: press.modifiers.contains(.shift)) ? nudge : nil
+                if nativeRepairNudge == nil { nativeRepairPreview.cancel() }
+                else if nudge.previewArrows != before {
+                    requestNativeRepairPreview(nudge.session, context: context, size: size)
+                }
             }
         } catch {
+            nativeRepairPreview.cancel()
             nudge.session.cancel()
             nativeRepairNudge = nil
         }
@@ -1043,6 +1067,7 @@ public struct COViewerView: View {
 
     private func cancelNativeRepairNudge() {
         guard let nudge = nativeRepairNudge else { return }
+        nativeRepairPreview.cancel()
         nativeRepairNudge = nil
         nudge.session.cancel()
     }
@@ -1063,6 +1088,27 @@ public struct COViewerView: View {
         cancelNativeRepairDrag()
         cancelNativeRepairNudge()
         renderPublication.invalidatePresentation()
+    }
+
+    private func requestNativeRepairPreview(_ session: NativeCoverArrowSourceSession,
+                                            context: NativeRepairContext, size: CGSize) {
+        guard let preview = session.renderPreview else { nativeRepairPreview.cancel(); return }
+        let base = context.frame.frame, generation = context.frame.generation
+        let settings = context.frame.settings, viewport = context.viewport
+        let useMetal = COMTRView.supportsMetal
+        nativeRepairPreview.submit(render: {
+            let engine = RawImageEngine.shared
+            guard let result = engine.developNativeRepairPreview(preview, from: base, with: settings) else { return nil }
+            if useMetal { return .coreImage(result.image) }
+            guard let bitmap = engine.makeCGImage(from: result.image) else { return nil }
+            return .bitmap(NSImage(cgImage: bitmap, size: result.image.extent.size))
+        }, isCurrent: { [weak session, self] in
+            guard let session, session.canPresentPreview(),
+                  nativeRepairDrag?.session === session || nativeRepairNudge?.session === session,
+                  let current = nativeRepairContext(size: size), !current.variant.isReadOnly else { return false }
+            return current.frame.generation == generation && current.frame.frame.image === base.image
+                && current.viewport == viewport && current.asset == session.source
+        })
     }
 
     private func nativeRepairOverlay(context: NativeRepairContext) -> some View {
@@ -1123,6 +1169,7 @@ public struct COViewerView: View {
         let viewport = adjustmentController.viewportRect
         let variant = adjustmentController.currentVariant
         let nativeLayer = nativeRepairLayer
+        let nativeAsset = nativeLayer?.nativeMaskAsset
         let nativeSize = nativeLayer == nil ? nil : image.size
         var settings = adjustmentController.toProcessSettings()
         if commands.selectedCursorToolID == "Crop" {
@@ -1140,6 +1187,7 @@ public struct COViewerView: View {
                                image: image,
                                variant: variant,
                                nativeLayer: nativeLayer.map(ObjectIdentifier.init),
+                               nativeAsset: nativeAsset,
                                nativeSize: nativeSize,
                                settings: settings,
                                quality: quality,
@@ -1162,6 +1210,7 @@ public struct COViewerView: View {
                                image: ImageBase,
                                variant: VariantBase?,
                                nativeLayer: ObjectIdentifier?,
+                               nativeAsset: NativeMaskAsset?,
                                nativeSize: CGSize?,
                                settings: IC_ProcessSettings,
                                quality: IC_ProcessQuality,
@@ -1202,11 +1251,12 @@ public struct COViewerView: View {
                 renderedCIImage = nil
                 published = nsImage != nil
             }
-            if published, let native, let variant, let nativeLayer {
+            if published, let native, let variant, let nativeLayer, let nativeAsset {
                 publishedNativeFrame = PublishedNativeFrame(frame: native, generation: generation,
                     image: ObjectIdentifier(image), variant: ObjectIdentifier(variant), layer: nativeLayer,
                     documentGeneration: documentGeneration,
-                    pose: nativeRenderPose(settings: settings, sourceSize: native.rawCanvas.rawSize))
+                    pose: nativeRenderPose(settings: settings, sourceSize: native.rawCanvas.rawSize),
+                    asset: nativeAsset, settings: settings)
             }
         }
         guard isCurrent() else { return }
@@ -1242,7 +1292,8 @@ public struct COViewerView: View {
         
         Group {
             if let ciImage = ciImage, COMTRView.supportsMetal {
-                COMTRView(image: ciImage, didPresent: publishedNativeFrame == nil ? nil : noteMetalPresentation)
+                COMTRView(image: ciImage, didPresent: publishedNativeFrame != nil && ciImage === renderedCIImage
+                    ? noteMetalPresentation : nil)
             } else if let nsImage = nsImage {
                 Image(nsImage: nsImage).resizable().aspectRatio(contentMode: .fit)
             } else if let ciImage = ciImage, let fallback = ciImage.toNSImage() {

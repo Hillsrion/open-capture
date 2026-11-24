@@ -15,8 +15,11 @@ fidelity but not used in lieu of fitting the current image. Overlapping
 arrows contribute to one normalized color per pixel before layer opacity;
 the renderer does not stack independently blended edits.
 
-Source dragging previews the native arrow options without writing the
-sidecar or session. On commit it preserves the drawing and zones, drops
+Source dragging and keyboard nudging preview the native arrow options and,
+for supported repairs, the changed pixels without writing the sidecar or
+session. During the gesture the renderer uses the new source with no
+stale gain and attenuates other Heal arrows where they overlap its source.
+On commit it preserves the drawing and zones, drops
 the old gains, and records one durable history item. Undo restores the old
 asset, including its gain data. A session reopen can bind saved multi-Heal
 assets without converting them to synthetic circles or adjustment masks.
@@ -24,5 +27,5 @@ assets without converting them to synthetic circles or adjustment masks.
 See [native zone archives](../Tools/NativeMaskReference/NATIVE_REPAIR_ZONE_ARCHIVE_NOTES.md)
 and [native rendering](../Tools/NativeMaskReference/NATIVE_REPAIR_RENDER_NOTES.md)
 for binary evidence, reference captures and explicit limits. General RAW
-camera axes, live priority attenuation, fresh weighted zone generation,
+camera axes, fresh weighted zone generation, zoned Clone,
 and inter-layer repair ordering remain separate work.
