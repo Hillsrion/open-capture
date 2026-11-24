@@ -1,3 +1,5 @@
+import Foundation
+
 /// The supported single-Vec native Cover. Gray8 is its drawing, not an
 /// adjustment mask or a synthetic repair circle.
 package struct NativeSingleRepairInput {
@@ -36,6 +38,18 @@ package struct NativeSingleRepairInput {
         destination = .init(xBits: arrow.destinationXBits, yBits: arrow.destinationYBits)
         shiftX = x; shiftY = y
     }
+
+    func placingSource(_ point: NativeCoverArrow.Point) -> Self? {
+        guard let dx = NativeSimpleClone.shift(from: point.x, to: destination.x, scale: 1),
+              let dy = NativeSimpleClone.shift(from: point.y, to: destination.y, scale: 1) else { return nil }
+        return Self(copying: self, source: point, dx: dx, dy: dy)
+    }
+
+    private init(copying input: Self, source: NativeCoverArrow.Point, dx: Int32, dy: Int32) {
+        kind = input.kind; raster = input.raster; coveredPixels = input.coveredPixels
+        destination = input.destination; zone = input.zone
+        self.source = source; shiftX = dx; shiftY = dy
+    }
 }
 
 package enum NativeRepairRenderInput {
@@ -68,15 +82,15 @@ package enum NativeRepairRenderInput {
 }
 
 extension IC_ProcessSettings {
-    var nativeRepairLayer: (input: NativeRepairRenderInput, opacity: Float)? {
-        var repair: (NativeRepairRenderInput, Float)?
+    var nativeRepairLayer: (input: NativeRepairRenderInput, opacity: Float, owner: UUID?)? {
+        var repair: (NativeRepairRenderInput, Float, UUID?)?
         for layer in localAdjustments where layer.isVisible && layer.opacity > 0 {
             // Inter-layer ordering (including legacy circles) is a separate
             // contract from the weighted candidates within one native Cover.
             if !layer.repairArrows.isEmpty { return nil }
             guard let native = layer.nativeRepair else { continue }
             guard native.isRenderable, repair == nil, layer.opacity <= 1 else { return nil }
-            repair = (native, layer.opacity)
+            repair = (native, layer.opacity, layer.nativeRepairOwner)
         }
         return repair
     }

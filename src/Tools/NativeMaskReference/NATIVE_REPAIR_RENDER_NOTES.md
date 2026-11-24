@@ -376,8 +376,7 @@ the matching DNG basis only; it is not camera ICC/demosaic equality.
   bytes of a cropped mask with an internal hole. Reproduce with the
   `zone` argument to `heal-solve` and compare with
   `heal-zone-golden.ndjson`. Unit-scale zone blending is covered by the
-  working-buffer tests. Priority attenuation and non-unit zone sampling
-  still need separate ports.
+  working-buffer tests. Non-unit zone sampling still needs a separate port.
 
 ## Runtime Binding
 
@@ -420,7 +419,7 @@ Swift compares original and recomputed per-Vec gains and the RGB change
 against the unmasked control, then checks cache-free reopen and cropped
 export. This is not absolute bitmap parity. TODO(native parity): general
 camera-space RAW; generate/update weighted zones for fresh strokes and
-destination edits; render mode-1 priority, zoned Clone and mixed/multiple
+destination edits; render zoned Clone and mixed/multiple
 Cover layers; tile large sparse repair stacks. Proxies do not receive
 unscaled repair coordinates.
 
@@ -430,6 +429,5 @@ attenuated Vec and the first other Vec without it. It compares the former
 destination box with the latter source ROI independently on each axis,
 takes the minimum of the two smoothed overlaps, then interpolates that
 candidate's corrected RGB toward the unshifted destination **without
-removing the candidate's weight**. The saved mode-1 archive is tested for
-metadata fidelity only; a native pixel reference for this attenuation
-is still needed before binding it to the viewer.
+removing the candidate's weight**. The immediate mode-1 render, before
+the gain fit, is covered by the [source-placement preview oracle](NATIVE_REPAIR_PREVIEW_NOTES.md).

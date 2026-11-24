@@ -217,6 +217,7 @@ public enum VariantProcessSettingsBuilder {
             // representation and must not leak an invented repair into export.
             config.maskData = nil; config.maskWidth = 0; config.maskHeight = 0
             config.repairArrows = []
+            config.nativeRepairOwner = asset.id
             switch (layer.type, asset.nativeRepair) {
             case (.clone, .clone?), (.heal, .heal?), (.heal, .zonedHeal?): config.nativeRepair = asset.nativeRepair
             default: config.nativeRepair = .unsupported

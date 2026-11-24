@@ -7,19 +7,24 @@ final class NativeCoverRenderOperation: ImageOperation {
     func execute(input: CIImage, settings: IC_ProcessSettings,
                  parameters: SImageOperationAllParameters) -> CIImage {
         guard let analysisSource = parameters.nativeRepairSource, let repair = settings.nativeRepairLayer else { return input }
-        if case let .zonedHeal(zoned) = repair.input {
-            return NativeZonedHealRenderOperation.apply(input: input, repair: zoned, opacity: repair.opacity,
-                                                      analysisSource: analysisSource) ?? input
+        return Self.apply(input: input, repair: repair.input, opacity: repair.opacity, analysisSource: analysisSource) ?? input
+    }
+
+    static func apply(input: CIImage, repair: NativeRepairRenderInput, opacity: Float, analysisSource: CIImage,
+                      previewPriorities: [Float]? = nil) -> CIImage? {
+        if case let .zonedHeal(zoned) = repair {
+            return NativeZonedHealRenderOperation.apply(input: input, repair: zoned, opacity: opacity,
+                analysisSource: analysisSource, previewPriorities: previewPriorities)
         }
-        guard let single = repair.input.single else { return input }
-        return NativeSingleRepairRenderOperation.apply(input: input, repair: single, opacity: repair.opacity,
-                                                       analysisSource: analysisSource) ?? input
+        guard let single = repair.single else { return nil }
+        return NativeSingleRepairRenderOperation.apply(input: input, repair: single, opacity: opacity,
+            analysisSource: analysisSource, unanalysedPreview: previewPriorities != nil)
     }
 }
 
 enum NativeSingleRepairRenderOperation {
     static func apply(input: CIImage, repair: NativeSingleRepairInput, opacity: Float,
-                      analysisSource: CIImage? = nil) -> CIImage? {
+                      analysisSource: CIImage? = nil, unanalysedPreview: Bool = false) -> CIImage? {
         let imageWidth = repair.raster.width, imageHeight = repair.raster.height
         let extent = CGRect(x: 0, y: 0, width: imageWidth, height: imageHeight)
         guard input.extent == extent, opacity.isFinite, (0...1).contains(opacity) else { return nil }
@@ -27,7 +32,7 @@ enum NativeSingleRepairRenderOperation {
 
         let box = repair.coveredPixels
         let gain: NativeHealGainGrid?
-        if let zone = repair.zone {
+        if let zone = repair.zone, !unanalysedPreview {
             let zoneBox = zone.bounds
             let tileBounds = box.expandingToDrawingTiles(width: imageWidth, height: imageHeight)
             guard let intersection = tileBounds.intersecting(.init(left: zoneBox.x, top: zoneBox.y,

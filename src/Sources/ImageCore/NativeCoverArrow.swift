@@ -37,6 +37,24 @@ public struct NativeCoverArrow: Equatable {
     public var destinationX: Float { Float(bitPattern: destinationXBits) }
     public var destinationY: Float { Float(bitPattern: destinationYBits) }
 
+    static func placing(_ index: Int, in arrows: [Self], source: Point, destination: Point,
+                        mode: NativeCoverArrowPlacementMode) -> [Self] {
+        arrows.enumerated().map { ordinal, arrow in
+            let selected = ordinal == index
+            return Self(rawType: arrow.rawType,
+                sourceXBits: selected ? source.xBits : arrow.sourceXBits,
+                sourceYBits: selected ? source.yBits : arrow.sourceYBits,
+                destinationXBits: selected ? destination.xBits : arrow.destinationXBits,
+                destinationYBits: selected ? destination.yBits : arrow.destinationYBits,
+                options: arrow.placementOptions(selected: selected, mode: mode))
+        }
+    }
+
+    func placementOptions(selected: Bool, mode: NativeCoverArrowPlacementMode) -> UInt32 {
+        if selected { return (options | 0x10) & ~UInt32(4) }
+        return mode == .mode1 ? options | 4 : options & ~UInt32(4)
+    }
+
     // Keep even unknown numeric values/NaN payloads as opaque metadata. Actual
     // point editing/rendering needs finite coordinates and proven type/options
     // semantics; preservation alone never grants that capability.

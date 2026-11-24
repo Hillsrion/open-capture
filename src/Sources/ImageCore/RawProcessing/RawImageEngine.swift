@@ -100,6 +100,23 @@ public class RawImageEngine {
     /// a display thumbnail, placeholder or secondary image to a native grid.
     public func developNativeViewerFrame(at url: URL, expectedRawSize: CGSize,
                                          with settings: IC_ProcessSettings) -> NativeViewerFrame? {
+        developNativeViewerFrame(at: url, expectedRawSize: expectedRawSize, with: settings, preview: nil)
+    }
+
+    /// Uses the normal Viewer pose and adjustments but a transient mode-1
+    /// Cover input. Export and regular Viewer settings never carry it.
+    package func developNativeRepairPreview(_ preview: NativeRepairSourcePreview, from base: NativeViewerFrame,
+                                            with settings: IC_ProcessSettings) -> NativeViewerFrame? {
+        guard base.isCurrentSource(),
+              let rendered = developNativeViewerFrame(at: base.sourceURL, expectedRawSize: base.rawCanvas.rawSize,
+                with: settings, preview: preview),
+              rendered.sourceVersion == base.sourceVersion, rendered.rawCanvas == base.rawCanvas,
+              rendered.cropPixelRect == base.cropPixelRect, rendered.image.extent == base.image.extent else { return nil }
+        return rendered
+    }
+
+    private func developNativeViewerFrame(at url: URL, expectedRawSize: CGSize, with settings: IC_ProcessSettings,
+                                          preview: NativeRepairSourcePreview?) -> NativeViewerFrame? {
         let geometry = settings.geometry
         let orientation = geometry.nativeCanvasOrientation
         let values = [geometry.keystoneTiltX, geometry.keystoneTiltY, geometry.keystoneAmount,
@@ -119,10 +136,19 @@ public class RawImageEngine {
             fullSourcePipeline(at: url, version: version, settings: settings, requiresRAW: true,
                                requiresHealCoverBasis: repair.input.requiresHealBasis)
         }
-        guard let pipeline = repairPipeline ?? fullSourcePipeline(at: url, version: version, settings: settings,
-                                                                  requiresRAW: false),
+        let pipeline: RenderPipeline?
+        if let preview {
+            guard let original = settings.nativeRepairLayer, original.owner == preview.maskID,
+                  original.input.requiresHealBasis == preview.repair.requiresHealBasis,
+                  let repairPipeline, let raster = preview.repair.raster,
+                  CGSize(width: raster.width, height: raster.height) == expectedRawSize else { return nil }
+            pipeline = repairPipeline
+        } else {
+            pipeline = repairPipeline ?? fullSourcePipeline(at: url, version: version, settings: settings, requiresRAW: false)
+        }
+        guard let pipeline,
             pipeline.sourceImage.extent == CGRect(origin: .zero, size: expectedRawSize),
-            let frame = pipeline.processNativeViewerFrame(settings: settings),
+            let frame = pipeline.processNativeViewerFrame(settings: settings, preview: preview),
             SourceVersion(at: url) == version else { return nil }
         // TODO(original source grid): validate camera-specific active area and
         // non-unit pixel aspect rather than relying on the common unit grid.
@@ -174,30 +200,49 @@ public class RawImageEngine {
             self.renderExecutor = TileGPUExecutor(context: context)
         }
 
-        func processNativeViewerFrame(settings: IC_ProcessSettings) -> (image: CIImage, crop: CGRect)? {
-            processQueue.sync {
-                let extent = sourceImage.extent
-                var parameters = SImageOperationAllParameters(settings: settings, quality: .render,
-                    isInteractive: false, viewport: nil, fullSize: extent.size, destination: .normal)
-                parameters.nativeRepairSource = canRenderNativeRepair(settings) ? sourceImage : nil
-                let chain = renderChainBuilder.buildChain(parameters)
-                var current = sourceImage
-                var crop = extent
-                for operation in chain {
-                    if operation is GeometryOperation {
-                        // Capture the crop actually used by the renderer, once.
-                        let mapping = ICGeometryMapping(sourceSize: current.extent.size, settings: settings)
-                        current = mapping.apply(to: current)
-                        crop = mapping.cropPixelRect
-                    } else {
-                        let before = current.extent
-                        current = operation.execute(input: current, settings: settings, parameters: parameters)
-                        guard before == current.extent else { return nil }
-                    }
-                }
-                guard !crop.isEmpty, current.extent == CGRect(origin: .zero, size: crop.size) else { return nil }
-                return (current, crop)
+        func processNativeViewerFrame(settings: IC_ProcessSettings,
+                                      preview: NativeRepairSourcePreview? = nil) -> (image: CIImage, crop: CGRect)? {
+            if let preview {
+                // Reuse the immutable decode, not the final render queue,
+                // cached CIFilters or GPU tile executors.
+                guard canRenderNativeRepair(settings) else { return nil }
+                return viewerFrame(settings: settings, builder: OperationChainBuilder(), preview: preview)
             }
+            return processQueue.sync { viewerFrame(settings: settings, builder: renderChainBuilder, preview: nil) }
+        }
+
+        private func viewerFrame(settings: IC_ProcessSettings, builder: OperationChainBuilder,
+                                 preview: NativeRepairSourcePreview?) -> (image: CIImage, crop: CGRect)? {
+            let extent = sourceImage.extent
+            var parameters = SImageOperationAllParameters(settings: settings, quality: .render,
+                isInteractive: false, viewport: nil, fullSize: extent.size, destination: .normal)
+            parameters.nativeRepairSource = canRenderNativeRepair(settings) ? sourceImage : nil
+            let chain = builder.buildChain(parameters)
+            var current = sourceImage
+            var crop = extent
+            var appliedPreview = false
+            for operation in chain {
+                if operation is GeometryOperation {
+                    // Capture the crop actually used by the renderer, once.
+                    let mapping = ICGeometryMapping(sourceSize: current.extent.size, settings: settings)
+                    current = mapping.apply(to: current)
+                    crop = mapping.cropPixelRect
+                } else if operation is NativeCoverRenderOperation, let preview {
+                    guard let target = settings.nativeRepairLayer,
+                          let image = NativeCoverRenderOperation.apply(input: current, repair: preview.repair,
+                              opacity: target.opacity, analysisSource: sourceImage,
+                              previewPriorities: preview.priorities), image.extent == current.extent else { return nil }
+                    current = image
+                    appliedPreview = true
+                } else {
+                    let before = current.extent
+                    current = operation.execute(input: current, settings: settings, parameters: parameters)
+                    guard before == current.extent else { return nil }
+                }
+            }
+            guard preview == nil || appliedPreview, !crop.isEmpty,
+                  current.extent == CGRect(origin: .zero, size: crop.size) else { return nil }
+            return (current, crop)
         }
         
         func process(

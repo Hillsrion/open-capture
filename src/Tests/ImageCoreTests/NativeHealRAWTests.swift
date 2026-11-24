@@ -235,6 +235,82 @@ final class NativeHealRAWTests: XCTestCase {
         }
     }
 
+    func testTransientSourcePreviewMatchesBareNativePlacementAndKeepsFinalSettings() throws {
+        let url = try writeTexturedDNG()
+        let engine = RawImageEngine.shared
+        let size = CGSize(width: drawing.width, height: drawing.height)
+        var settings = IC_ProcessSettings()
+        settings.toneCurveID = "Linear"
+        settings.sharpening.amount = 0
+        settings.noiseReduction.luminance = 0
+        settings.noiseReduction.color = 0
+        settings.noiseReduction.singlePixel = 0
+        let control = try XCTUnwrap(engine.developNativeViewerFrame(at: url, expectedRawSize: size, with: settings))
+        let archive = try NativeHealArchiveTests.read("heal-preview-base")
+        let id = NativeHealArchiveTests.multiple
+        let asset = try NativeMaskAsset(archive: archive, id: id)
+        settings.localAdjustments[0].nativeRepair = asset.nativeRepair
+        settings.localAdjustments[0].nativeRepairOwner = id
+        let base = try XCTUnwrap(engine.developNativeViewerFrame(at: url, expectedRawSize: size, with: settings))
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = CIContext(options: [.workingColorSpace: NativeRepairReadback.colorSpace, .workingFormat: CIFormat.RGBAf])
+        func rgb(_ image: CIImage, _ x: Int, _ y: Int) -> [Int] {
+            var bytes = [UInt8](repeating: 0, count: 4)
+            bytes.withUnsafeMutableBytes {
+                context.render(image, toBitmap: $0.baseAddress!, rowBytes: 4,
+                    bounds: CGRect(x: x, y: drawing.height - 1 - y, width: 1, height: 1),
+                    format: .RGBA8, colorSpace: colorSpace)
+            }
+            return bytes.prefix(3).map(Int.init)
+        }
+        func argb(_ input: Any) throws -> [Int] {
+            let hex = try XCTUnwrap(input as? String)
+            let word = try XCTUnwrap(UInt32(hex, radix: 16))
+            return [16, 8, 0].map { Int(word >> $0 & 255) }
+        }
+        let text = try String(contentsOf: reference.appendingPathComponent("heal-preview-dng-golden.ndjson"), encoding: .utf8)
+        let rows = try text.split(separator: "\n").dropFirst().map {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])
+        }.filter { $0["edge"] as? Int == 0 }
+        XCTAssertEqual(rows.count, 3)
+        for (row, expectedPriority) in zip(rows, [Float(0), 0.45007408, 1]) {
+            let point = try XCTUnwrap(row["source"] as? [Float])
+            let placed = try archive.editingCoverArrows(for: id,
+                .sourcePlacement(index: 1, source: .init(x: point[0], y: point[1]), mode: .mode1))
+            let metadata = try XCTUnwrap(placed.coverMetadata(for: id))
+            XCTAssertEqual(asset.mode1SourcePlacement(index: 1, source: .init(x: point[0], y: point[1])),
+                           metadata.arrows)
+            let preview = try XCTUnwrap(asset.sourcePreview(arrows: metadata.arrows, selected: 1))
+            XCTAssertEqual(preview.priorities[0], expectedPriority, accuracy: 1e-6)
+            XCTAssertEqual(preview.priorities[1], 0)
+            let rendered = try XCTUnwrap(engine.developNativeRepairPreview(preview, from: base, with: settings))
+            XCTAssertEqual(rendered.rawCanvas, base.rawCanvas)
+            XCTAssertEqual(rendered.cropPixelRect, base.cropPixelRect)
+            for sample in try XCTUnwrap(row["samples"] as? [[Any]]) {
+                let x = try XCTUnwrap(sample[0] as? Int), y = try XCTUnwrap(sample[1] as? Int)
+                let nativeControl = try argb(sample[2]), nativePreview = try argb(sample[3])
+                let swControl = rgb(control.image, x, y), swPreview = rgb(rendered.image, x, y)
+                for channel in 0..<3 {
+                    XCTAssertEqual(Double(swPreview[channel] - swControl[channel]),
+                                   Double(nativePreview[channel] - nativeControl[channel]), accuracy: 5,
+                                   "source \(point), sample \(x),\(y)")
+                }
+            }
+            if expectedPriority == 1 {
+                XCTAssertEqual(rgb(rendered.image, 160, 130), rgb(control.image, 160, 130))
+                XCTAssertNotEqual(rgb(rendered.image, 177, 145), rgb(control.image, 177, 145))
+            }
+            var wrong = settings
+            wrong.localAdjustments[0].nativeRepairOwner = UUID()
+            XCTAssertNil(engine.developNativeRepairPreview(preview, from: base, with: wrong))
+            wrong = settings
+            wrong.geometry.cropRect = CGRect(x: 0.25, y: 0.3, width: 0.4, height: 0.4)
+            XCTAssertNil(engine.developNativeRepairPreview(preview, from: base, with: wrong))
+        }
+        let exported = try XCTUnwrap(engine.developImage(at: url, with: settings, quality: .export))
+        XCTAssertEqual(rgb(exported, 177, 145), rgb(base.image, 177, 145))
+    }
+
     private func healCover() throws -> NativeSingleRepairInput {
         let arrow = NativeCoverArrow(rawType: 2, sourceXBits: source.xBits, sourceYBits: source.yBits,
             destinationXBits: destination.xBits, destinationYBits: destination.yBits, options: 16)

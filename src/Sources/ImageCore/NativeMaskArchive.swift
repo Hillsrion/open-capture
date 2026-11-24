@@ -528,16 +528,7 @@ public struct NativeMaskArchive {
         case let .placement(index, source, destination, mode):
             guard arrows.indices.contains(index) else { throw RasterError.malformedRaster }
             let before = arrows[index]
-            arrows = arrows.enumerated().map { offset, arrow in
-                let selected = offset == index
-                let options = selected ? (arrow.options | 0x10) & ~UInt32(0x04)
-                    : (mode == .mode1 ? arrow.options | 0x04 : arrow.options & ~UInt32(0x04))
-                return NativeCoverArrow(rawType: arrow.rawType,
-                    sourceXBits: selected ? source.xBits : arrow.sourceXBits,
-                    sourceYBits: selected ? source.yBits : arrow.sourceYBits,
-                    destinationXBits: selected ? destination.xBits : arrow.destinationXBits,
-                    destinationYBits: selected ? destination.yBits : arrow.destinationYBits, options: options)
-            }
+            arrows = NativeCoverArrow.placing(index, in: arrows, source: source, destination: destination, mode: mode)
             if metadata.hasStoredAnalysis {
                 if arrows == metadata.arrows { return self }
                 // Native mode 0 and mode 1 leave the destination's map

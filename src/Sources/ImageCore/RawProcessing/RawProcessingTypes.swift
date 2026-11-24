@@ -343,6 +343,7 @@ public struct IC_LocalAdjustCfg {
     public var maskHeight: Int
     public var repairArrows: [IC_RepairArrow]
     package var nativeRepair: NativeRepairRenderInput? = nil
+    package var nativeRepairOwner: UUID? = nil
     
     // Compatibility for pipeline
     public var exposure: Float { settings.exposure }
