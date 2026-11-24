@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import XCTest
 @testable import ImageCore
@@ -178,6 +179,33 @@ final class NativeHealArchiveTests: XCTestCase {
         for bytes in [bad, input.dropLast(), input + Data([0])] {
             XCTAssertThrowsError(try NativeRepairStoredZone.decodeTile(bytes, columns: 2, rows: 2, arrows: 3))
         }
+    }
+
+    func testZoneEncoderReproducesOriginalFullClippedAndWeightedBlocks() throws {
+        for (name, root, expected) in [
+            ("analysed-heal", Self.first, ["3a92401e0b12a36ef312a7d3fb9281fc7b448d0dddddb9ff23f5e3d34f51a8bc", nil]),
+            ("disjoint-heal", Self.multiple, ["3a92401e0b12a36ef312a7d3fb9281fc7b448d0dddddb9ff23f5e3d34f51a8bc",
+                "4ff39ab7ab38e7c46af804f1cabb4e8ddc07a00e84fcc5ee65c54f4fa23f760e"]),
+            ("overlapping-heal", Self.multiple, ["ad201fa6bf318f7d3d6bba9b552afb7555b6a789a01c8662019110d725b992ad", nil])
+        ] as [(String, UUID, [String?])] {
+            let zone = try XCTUnwrap(Self.read(name).storedRepairZoneMap(for: root))
+            let hashes = zone.tiles.map { tile in
+                tile.flatMap(NativeRepairStoredZone.encodeTile).map {
+                    SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined()
+                }
+            }
+            XCTAssertEqual(hashes, expected, name)
+        }
+        XCTAssertNil(NativeRepairStoredZone.encodeTile(.init(columns: 3, cells: Array(repeating: .blank, count: 6))))
+    }
+
+    func testZoneEncodingClearsAFormerForegroundResidualWithoutResettingCaches() throws {
+        let data = Data([0, 0x75, 0x10, 0x27, 0x11, 0x27, 0x12, 0x27,
+                         200, 128, 10, 255, 20, 127, 100, 0,
+                         0, 4, 200, 128, 10, 255,
+                         0x14, 0, 0, 200, 128, 10, 255])
+        let tile = try NativeRepairStoredZone.decodeTile(data, columns: 2, rows: 2, arrows: 3)
+        XCTAssertEqual(NativeRepairStoredZone.encodeTile(tile), data)
     }
 
     func testZonedHealNormalizesOnlyTheCentralCellsCandidates() throws {

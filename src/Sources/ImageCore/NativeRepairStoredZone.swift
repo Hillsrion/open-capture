@@ -180,6 +180,45 @@ struct NativeRepairStoredZone {
         guard bytes.isConsumed else { throw NativeMaskArchive.RasterError.malformedRaster }
         return Tile(columns: columns, cells: cells)
     }
+
+    /// CPackedZoneBlock::pack (0x1299014..0x129923c). Slot order is
+    /// significant. ID caches persist across blank cells and row boundaries.
+    static func encodeTile(_ tile: Tile) -> Data? {
+        var bytes = Data([0])
+        bytes.reserveCapacity(1 + tile.cells.count)
+        var previous = SIMD4<UInt16>.zero
+        var hasContent = false
+        for cell in tile.cells {
+            let ids = cell.ids
+            var a = cell.first, b = cell.second
+            let cIsForeground = ids[3] != 0 && cell.third != .zero
+            if ids[0] == 0 && (ids[1] == 0 || a == .zero) && (ids[2] == 0 || b == .zero) && !cIsForeground {
+                bytes.append(0)
+                continue
+            }
+            if !cIsForeground {
+                if ids[1] == 0 { a = .zero }
+                if ids[2] == 0 { b = .zero }
+            }
+            let aMode: UInt8 = a == .zero ? 0 : (a == Cell.full ? 8 : 4)
+            let bMode: UInt8 = b == .zero ? 0 : (b == Cell.full &- a ? 2 : 1)
+            var tag = aMode | bMode
+            if ids[0] != 0 { tag |= 0x80 }
+            if a != .zero && ids[1] != previous[1] { tag |= 0x40 }
+            if b != .zero && ids[2] != previous[2] { tag |= 0x20 }
+            if a &+ b != Cell.full && ids[3] != previous[3] { tag |= 0x10 }
+            hasContent = hasContent || tag != 0
+            bytes.append(tag)
+            for i in 0..<4 where tag & (0x80 >> i) != 0 {
+                bytes.append(UInt8(truncatingIfNeeded: ids[i]))
+                bytes.append(UInt8(ids[i] >> 8))
+                previous[i] = ids[i]
+            }
+            if aMode == 4 { for i in 0..<4 { bytes.append(a[i]) } }
+            if bMode == 1 { for i in 0..<4 { bytes.append(b[i]) } }
+        }
+        return hasContent ? bytes : nil
+    }
 }
 
 struct NativeZoneBytes {
