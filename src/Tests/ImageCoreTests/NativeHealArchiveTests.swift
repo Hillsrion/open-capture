@@ -38,7 +38,6 @@ final class NativeHealArchiveTests: XCTestCase {
 
         XCTAssertEqual(try original.settingCoverArrows(cover.arrows, for: id).serialized(), original.serialized())
         XCTAssertThrowsError(try original.editingCoverArrows(for: id, .clear))
-        XCTAssertThrowsError(try original.clearingCoverDrawing(for: id))
     }
 
     func testImportAndCloneRebaseRootAndTileIndicesIndependently() throws {

@@ -6,13 +6,8 @@ enum NativeRepairZoneAuthoring {
     typealias Cell = Zone.Cell
     typealias Failure = NativeMaskArchive.RasterError
 
-    struct Result {
-        let zone: Zone
-        let keptOrdinals: [Int]
-    }
-
     static func paint(drawing: NativeMaskArchive.Raster, previous: Zone?, replay: NativeCoverBrushDab.ZoneReplay,
-                      arrowCount: Int, selected: Int) throws -> Result {
+                      arrowCount: Int, selected: Int) throws -> Zone {
         let width = drawing.width, height = drawing.height
         guard replay.width == width, replay.height == height,
               (0..<arrowCount).contains(selected), arrowCount <= 0xffff - Zone.idBase,
@@ -65,24 +60,10 @@ enum NativeRepairZoneAuthoring {
             if nonempty { tiles[i] = .init(columns: cols, cells: cells) }
         }
 
-        let expanded = Zone(width: width, height: height, boxes: [], tiles: tiles)
-        let boxes = expanded.computedBoxes(arrowCount: arrowCount)
-        let kept = boxes.indices.filter { boxes[$0] != .zero }
-        if kept.count != arrowCount {
-            var remap = [UInt16](repeating: 0, count: arrowCount)
-            for (i, previous) in kept.enumerated() { remap[previous] = UInt16(Zone.idBase + i) }
-            tiles = tiles.map { tile in
-                tile.map {
-                    Zone.Tile(columns: $0.columns, cells: $0.cells.map { cell in
-                        var ids = cell.ids
-                        for i in 1...3 where ids[i] != 0 { ids[i] = remap[Int(ids[i]) - Zone.idBase] }
-                        return .init(ids: ids, first: cell.first, second: cell.second)
-                    })
-                }
-            }
-        }
-        return Result(zone: Zone(width: width, height: height, boxes: kept.map { boxes[$0] }, tiles: tiles),
-                      keptOrdinals: kept)
+        // CoverUpdate leaves even completely overwritten Vecs in their
+        // original order, with zero BBoxes. Only the cell ownership changes.
+        let grid = Zone(width: width, height: height, boxes: [], tiles: tiles)
+        return Zone(width: width, height: height, boxes: grid.computedBoxes(arrowCount: arrowCount), tiles: tiles)
     }
 
     static func blend(_ old: Cell, into target: UInt16, amount: SIMD4<UInt16>, drawing: SIMD4<UInt16>) -> Cell {

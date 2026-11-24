@@ -174,6 +174,62 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: maskURL), after)
     }
 
+    func testHealStrokeWritesZonesAndUndoRestoresThePreviousDrawingAndGains() throws {
+        layer.setNativeMaskAsset(try analysedHealFixture("stroke-heal-base"))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        let append = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+        XCTAssertTrue(try append.commitStroke(samples: [
+            .init(x: 184, y: 156, time: 0, size: 22, hardness: 25, opacity: 100, flow: 100)
+        ], seed: 8, rawType: 2, sourcePoint: .init(x: 250, y: 46), destinationPoint: .init(x: 184, y: 156)))
+        let appended = try XCTUnwrap(savedLayer().nativeMaskAsset)
+        XCTAssertEqual(appended.raster, try analysedHealFixture("stroke-heal-append-fitted").raster)
+        guard case .zonedHeal? = appended.nativeRepair else { return XCTFail("Expected two saved Heal zones") }
+
+        let extend = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+        XCTAssertTrue(try extend.extendStroke(samples: [
+            .init(x: 178, y: 149, time: 0, size: 9, hardness: 50, opacity: 67, flow: 100)
+        ], seed: 12, index: 0))
+        let extended = try XCTUnwrap(savedLayer().nativeMaskAsset)
+        XCTAssertEqual(extended.raster, appended.raster)
+        XCTAssertEqual(extended.coverMetadata?.arrows, appended.coverMetadata?.arrows)
+        // Compare canonical roots under the SAME UUID: the database's fresh
+        // history binding must not be the only difference.
+        let rebound = try extended.archive.cloningMaskIDs(makeUUID: { appended.id }).archive
+        XCTAssertNotEqual(rebound.serialized(), appended.data)
+        history.undo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, appended)
+        history.undo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+        XCTAssertFalse(history.stack(for: variant).canUndo)
+        history.redo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, appended)
+        history.redo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, extended)
+        let bytes = try Data(contentsOf: maskURL)
+
+        DataCoreManager.shared.closeDatabase()
+        try DataCoreManager.shared.openDatabase(at: databaseURL)
+        let reopened = try XCTUnwrap(try images().first?.primaryVariant)
+        let reloaded = try XCTUnwrap(reopened.layers.first { $0.type == .heal })
+        XCTAssertEqual(reloaded.nativeMaskAsset, extended)
+        XCTAssertNil(reloaded.maskLoadingError)
+        guard case .zonedHeal? = VariantProcessSettingsBuilder.makeSettings(for: reopened).localAdjustments.first?.nativeRepair
+        else { return XCTFail("Expected weighted Heal in the reopened render settings") }
+        XCTAssertEqual(try Data(contentsOf: maskURL), bytes)
+        variant = reopened
+        layer = reloaded
+        history.clearHistory(for: variant)
+        XCTAssertTrue(try NativeCoverArrowTransaction.clearMask(on: layer, in: variant))
+        let cleared = try XCTUnwrap(savedLayer().nativeMaskAsset)
+        XCTAssertEqual(cleared.coverMetadata?.arrows, [])
+        XCTAssertTrue(cleared.raster.pixels.allSatisfy { $0 == 0 })
+        history.undo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, extended)
+    }
+
     private func verifySingleNativeRepairReopens(type: Int) throws {
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("ImageCoreTests/Fixtures/NativeCoverInsert/cover-\(type)-1.comask")

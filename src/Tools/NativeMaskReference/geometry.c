@@ -1064,6 +1064,16 @@ static void runHealStrokeZonesDNG(BitmapAPI api, const char *path, const unsigne
     recordIntermediateStroke(api, fresh[3], "stroke-heal-second", edge);
     require(api.updateCover(fresh[3], file) == 0, "regenerate gains after fresh pair");
     captureMask(api, "stroke-heal-second-fitted", edge, fresh[3]);
+    uint32_t overwritten = 0;
+    int32_t replacementID = 0;
+    const Point center = {172, 150};
+    const float replaceBrush[4] = {100, 100, 100, 100};
+    require(api.insertArrow(fresh[3], &overwritten, 2, (Point){50, 56}, center, &replacementID) == 0 &&
+            overwritten && overwritten != fresh[3] && replacementID > 0, "insert covering arrow");
+    depositZoneDab(api, overwritten, replacementID, edge, center, replaceBrush);
+    require(api.updateCover(overwritten, file) == 0, "fit after fully overwriting earlier arrows");
+    captureMask(api, "stroke-heal-overwritten", edge, overwritten);
+    require(api.freeMask(overwritten) == 0, "release overwritten stroke");
     api.releaseSource(file);
     releaseHandles(api, fresh, 4);
 }

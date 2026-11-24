@@ -181,8 +181,8 @@ the metadata backend, but no arrow-only clear-all UI caller was found in the
 inspected dumps. Do not equate that operation with original UI Clear Mask or
 silently route the reconstruction's Reset Retouching to it. Native Clear Mask
 has its own [original wrapper proof and inspector integration](COVER_CLEAR_NOTES.md)
-for the supported drawing/Hdr/Vec roots. Populated analysis and unknown forms
-remain refused. This command is independent of viewer arrow editing.
+for drawing/Hdr/Vec roots and supported weighted Heal. Unknown forms remain
+refused. This command is independent of viewer arrow editing.
 
 ## Current Session And Remaining Work
 
@@ -241,7 +241,9 @@ an axis from the initial view point (0x100f6b7dc..830), and tablet-point
 pressure multiplies size only when enabled (0x100f6b100..124,
 0x100f6b860..880). On a subsequent stroke, a still-selected arrow reuses
 its ID (0x100f6af14..28), preserving the complete Vec table while
-extending coverage. The temporary source/destination marker does not
+extending coverage. Explicit Heal also persists the [updated ownership
+map](NATIVE_REPAIR_STROKE_ZONE_NOTES.md), independently of whether any
+coverage bytes changed. The temporary source/destination marker does not
 preview image synthesis. The unsupported automatic-source Heal mode101
 does not fall through to the legacy brush.
 

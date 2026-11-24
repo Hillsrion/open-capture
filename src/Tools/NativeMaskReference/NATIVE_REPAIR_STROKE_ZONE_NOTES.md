@@ -21,7 +21,30 @@ and adds the second Vec from (250,46) without SetPlacement.
   paints in the last retained stroke. This sequence is not equivalent to
   fitting after every stroke.
 
-The eight `stroke-heal-*.comask` fixtures are first-placement originals
-and reproduce byte-for-byte in a second process. The status file records
-both guard placements. See `CreateSimpleZoneMap` / `PaintZone` calls in
+The drawing-stage `stroke-heal-*.comask` fixtures are first-placement originals.
+The status file records both guard placements. See `CalculateSimpleZoneMap` / `PaintZone` calls in
 the pinned `CMaskCover::Update`, offsets 0x127bd98 and 0x127c1a8.
+
+The retained stroke comes from `CDrawBuf::GetPreviousStroke` (0x124fa00).
+It draws directly into Gray8, not into the Q8 scratch buffer used for the
+committed drawing. Native replay bytes are saved for the append and
+extension: (160,132,52,52) and (168,140,20,20), respectively. The drawing
+revisions before BeginPath are 8, 12, 20, 23 and 28 on the first placement.
+`PaintZone` (0x128a600) compares the replay sum N against the post-EndPath
+drawing sum M in each 2x2 quadrant. The new contributor gets
+`M * (N / max(M, N, 1))`; the old contributors share the remaining
+mass according to their weights. The reducer keeps the three strongest
+contributor slots across the four quadrants; normalization assigns the
+rounding remainder to the first slot.
+
+The final size-100 hard dab fully covers both previous zones. The original
+retains both Vecs with zero BBoxes and gives the new Vec the entire covered
+area; no ordinal is compacted. The actual ImageProcessing Clear Mask
+wrapper emits the same 355-byte result from all three fitted fixtures with
+the `6666...` UUID, retaining type 2 and discarding the drawing, gains and
+zone pack. Swift checks the decoded cells and drawing bytes, exact Clear
+bytes, shared-root isolation and history across a session reopen.
+
+Swift stores the updated map without the stale gain grids. The renderer
+fits against the current image. Automatic source mode 101, zoned Clone,
+airbrush, destination edits and per-arrow deletion need their own probes.

@@ -418,10 +418,11 @@ ARGB samples, along with Gray8, on the disjoint and overlapping captures.
 Swift compares original and recomputed per-Vec gains and the RGB change
 against the unmasked control, then checks cache-free reopen and cropped
 export. This is not absolute bitmap parity. TODO(native parity): general
-camera-space RAW; generate/update weighted zones for fresh strokes and
-destination edits; render zoned Clone and mixed/multiple
+camera-space RAW; update zones for destination edits and erasing;
+render zoned Clone and mixed/multiple
 Cover layers; tile large sparse repair stacks. Proxies do not receive
-unscaled repair coordinates.
+unscaled repair coordinates. Explicit Heal strokes already write the
+[measured weighted zones](NATIVE_REPAIR_STROKE_ZONE_NOTES.md).
 
 Mode-1 priority is not a change to the stored cell weights. The original
 `SetParameters` path at0x1393dd8..0x1393fc8 uses option bit 0x04 on an

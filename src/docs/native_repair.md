@@ -24,8 +24,17 @@ the old gains, and records one durable history item. Undo restores the old
 asset, including its gain data. A session reopen can bind saved multi-Heal
 assets without converting them to synthetic circles or adjustment masks.
 
+Explicit Heal brush strokes write the drawing, arrows and zone weights
+together. Gray8 is only the coverage: a stroke over saturated pixels can
+change the ownership weights without changing a single drawing byte. Old
+gain data is invalidated on a changed stroke; a full overwrite leaves the
+earlier arrows in order with empty boxes. Undo and Redo restore whole
+assets, and Clear Mask removes the drawing, zones and arrows while keeping
+the Heal layer type.
+
 See [native zone archives](../Tools/NativeMaskReference/NATIVE_REPAIR_ZONE_ARCHIVE_NOTES.md)
-and [native rendering](../Tools/NativeMaskReference/NATIVE_REPAIR_RENDER_NOTES.md)
+and [native stroke authoring](../Tools/NativeMaskReference/NATIVE_REPAIR_STROKE_ZONE_NOTES.md)
 for binary evidence, reference captures and explicit limits. General RAW
-camera axes, fresh weighted zone generation, zoned Clone,
-and inter-layer repair ordering remain separate work.
+camera axes, zoned Clone, automatic Heal source selection, airbrush,
+destination movement, arrow deletion and inter-layer repair ordering remain
+separate work.

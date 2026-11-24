@@ -74,9 +74,12 @@ selection. A cleared nonzero Cover still owns its role/metadata, not a legacy
 circle renderer. Type0 collapses to a plain drawing only with attached native
 primitive history. An already canonical empty Cover is a no-op.
 
-Fill/Invert/Rasterize, populated Cover/Data/ZoneMap, detached primitive history
-and original repair rendering remain unsupported. The legacy Reset Retouching
-menu is not used as a substitute for this original Clear Mask command.
+An additional actual-wrapper comparison on
+[fitted Heal strokes](NATIVE_REPAIR_STROKE_ZONE_NOTES.md) verifies Clear Mask
+for the known Heal ZoneMap, including existing gain data. Fill/Invert/Rasterize
+of Cover, unknown populated analysis and detached primitive history remain
+unsupported. The legacy Reset Retouching menu is not used as a substitute for
+this original Clear Mask command.
 
 The whole-stack commit would reapply even unchanged sibling bindings, which
 can discard their transient previews. Review found this path both on Cover

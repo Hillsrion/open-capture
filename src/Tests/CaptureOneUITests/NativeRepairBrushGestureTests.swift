@@ -91,7 +91,7 @@ final class NativeRepairBrushGestureTests: XCTestCase {
         XCTAssertTrue(try gesture.finish())
         let installed = try XCTUnwrap(layer.nativeMaskAsset)
         XCTAssertNotEqual(installed.raster, before.raster)
-        XCTAssertEqual(installed.coverMetadata, before.coverMetadata)
+        XCTAssertEqual(installed.coverMetadata?.arrows, arrows)
         XCTAssertEqual(gesture.selection(in: installed), 1)
         history.undo(for: variant)
         XCTAssertEqual(variant.activeLayer?.nativeMaskAsset, before)

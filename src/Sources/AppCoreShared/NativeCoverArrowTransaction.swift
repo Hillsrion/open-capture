@@ -111,18 +111,30 @@ public final class NativeCoverArrowTransaction {
                               sourcePoint: NativeCoverArrow.Point,
                               destinationPoint: NativeCoverArrow.Point) throws -> Bool {
         try validateContext()
+        if rawType == 2, source.coverMetadata?.supportsExplicitHealStroke == true {
+            let painted = try source.archive.paintingExplicitHealStroke(for: source.id, samples: samples,
+                seed: seed, edit: .append(source: sourcePoint, destination: destinationPoint))
+            return try commit(painted, actionName: "Add Repair Stroke")
+        }
+        // TODO(native parity): use a verified zone compositor for Clone and
+        // mixed Vec roles. Preserve their existing raw-only path meanwhile.
         let coverage = try NativeCoverBrushStroke.applying(samples, to: source.raster, seed: seed)
         return try commitStroke(coverage: coverage, rawType: rawType, sourcePoint: sourcePoint,
                                 destinationPoint: destinationPoint)
     }
 
-    /// Paints into the existing Cover drawing with the selected ordinal,
-    /// retaining the entire vector table and publishing one history item.
+    /// Paints into the selected arrow, publishing one history item even when
+    /// only ownership (not Gray8 coverage) changes.
     @discardableResult
     package func extendStroke(samples: [NativeCoverBrushStroke.Sample], seed: UInt32, index: Int) throws -> Bool {
         try validateContext()
         guard source.coverMetadata?.arrows.indices.contains(index) == true else {
             throw Self.failure("The selected repair arrow does not exist.")
+        }
+        if source.coverMetadata?.supportsExplicitHealStroke == true {
+            let painted = try source.archive.paintingExplicitHealStroke(for: source.id, samples: samples,
+                seed: seed, edit: .extend(index: index))
+            return try commit(painted, actionName: "Extend Repair Stroke")
         }
         let coverage = try NativeCoverBrushStroke.applying(samples, to: source.raster, seed: seed)
         let result = try source.archive.extendingCoveredStroke(for: source.id, raster: coverage, index: index)
