@@ -421,7 +421,8 @@ export. This is not absolute bitmap parity. TODO(native parity): general
 camera-space RAW; update zones for destination edits and erasing;
 render zoned Clone and mixed/multiple
 Cover layers; tile large sparse repair stacks. Proxies do not receive
-unscaled repair coordinates. Explicit Heal strokes already write the
+unscaled repair coordinates. The [original weighted Clone controls](NATIVE_ZONED_CLONE_NOTES.md)
+separate that case from the unzoned single-Clone path. Explicit Heal strokes already write the
 [measured weighted zones](NATIVE_REPAIR_STROKE_ZONE_NOTES.md).
 
 Mode-1 priority is not a change to the stored cell weights. The original

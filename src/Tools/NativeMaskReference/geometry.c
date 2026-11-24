@@ -1182,6 +1182,63 @@ static void captureTripleHealDeletes(BitmapAPI api, ICImageFile *file, uint32_t 
     require(api.freeMask(handle) == 0, "release three-arrow control");
 }
 
+static void runZonedCloneDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge, int overlaps) {
+    const Point source = {32, 112}, destination = {160, 144};
+    const Point secondSource = {250, 46};
+    const Point secondDestination = overlaps ? (Point){184, 156} : (Point){276, 144};
+    const char *stem = overlaps ? "overlapping-clone" : "disjoint-clone";
+    const size_t frameBytes = dngWidth * dngHeight * 4;
+    uint32_t handles[2] = {createRepairMaskWithCoverage(api, NULL, source, destination, 32, 1), 0};
+    unsigned char *frames = malloc(frameBytes * 4);
+    require(frames && renderFixture(api, path, seed, edge, 0, 0, frames) == 0 &&
+            renderFixture(api, path, seed, edge, handles[0], 1, frames + frameBytes) == 0,
+            "unmasked and single unzoned Clone");
+    ICImageFile *file = api.createSource(path, NULL);
+    require(file && api.setMaskData(handles[0], 0, 36, "88888888-8888-4888-8888-888888888888") == 0 &&
+            api.updateCover(handles[0], file) == 0, "update single Clone");
+    if (!overlaps) captureMask(api, "single-clone-updated", edge, handles[0]);
+    require(renderFixture(api, path, seed, edge, handles[0], 1, frames + frameBytes * 2) == 0,
+            "single Clone after CoverUpdate");
+    require(memcmp(frames + frameBytes, frames + frameBytes * 2, frameBytes) == 0,
+            "CoverUpdate left the single Clone output identical");
+    int32_t id = 0;
+    require(api.insertArrow(handles[0], &handles[1], 1, secondSource, secondDestination, &id) == 0 &&
+            handles[1] && handles[1] != handles[0] && id > 0, "insert second Clone");
+    const float brush[4] = {22, 25, 100, 100};
+    Guard parameters = guarded(8, edge);
+    integer(parameters.data, 0, 0);
+    integer(parameters.data, 4, id);
+    protect(&parameters, 0);
+    const int32_t x = (int32_t)secondDestination.x, y = (int32_t)secondDestination.y, time = 100;
+    int32_t redraw = 0, center = 0;
+    require(api.beginPath(handles[1], 103, NULL, parameters.data, NULL, 0) == 0 &&
+            api.drawPath(handles[1], 3, 1, brush, &x, &y, &time, &redraw) == 0 &&
+            api.endPath(handles[1]) == 0 && redraw &&
+            api.sampleMask(handles[1], x, y, &center) == 0 && center == 255 &&
+            api.updateCover(handles[1], file) == 0, "paint dedicated Clone mode 103");
+    release(&parameters);
+    captureMask(api, stem, edge, handles[1]);
+    require(renderFixture(api, path, seed, edge, handles[1], 1, frames + frameBytes * 3) == 0,
+            "render weighted Clone");
+    const Point samples[] = {{15, 15}, {128, 112}, {128, 144}, {145, 140}, {177, 145},
+                             {180, 145}, {183, 145}, {192, 151}, secondDestination, {255, 144}, {256, 144}};
+    printf("{\"case\":\"%s\",\"edge\":%d,\"samples\":[", stem, edge);
+    for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); ++i) {
+        const int px = (int)samples[i].x, py = (int)samples[i].y;
+        int32_t gray = -1;
+        require(api.sampleMask(handles[1], px, py, &gray) == 0 && gray >= 0 && gray <= 255, "Clone sample");
+        printf("%s[%d,%d,%d", i ? "," : "", px, py, gray);
+        for (int j = 0; j < 4; ++j) {
+            const unsigned char *p = frames + j * frameBytes + (py * dngWidth + px) * 4;
+            printf(",\"%02x%02x%02x%02x\"", p[0], p[1], p[2], p[3]);
+        }
+        putchar(']');
+    }
+    puts("]}");
+    api.releaseSource(file);
+    releaseHandles(api, handles, 2);
+}
+
 static void runMultiHealDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge,
                            int overlaps, int previewOnly, int deletionOnly) {
     const Point source = {32, 112}, destination = {160, 144};
@@ -1383,9 +1440,10 @@ int main(int argc, char **argv) {
     const int healProfileDNG = argc == 3 && !strcmp(argv[2], "heal-gain-profile-dng");
     const int healArchivesDNG = argc == 3 && !strcmp(argv[2], "heal-cover-archive-dng");
     const int healPreviewDNG = argc == 3 && !strcmp(argv[2], "heal-preview-dng");
+    const int zonedCloneDNG = argc == 3 && !strcmp(argv[2], "zoned-clone-dng");
     const int healDeleteDNG = argc == 3 && !strcmp(argv[2], "heal-delete-dng");
     const int healStrokeZonesDNG = argc == 3 && !strcmp(argv[2], "heal-stroke-zones-dng");
-    const int multiHealDNG = healPreviewDNG || healDeleteDNG || healStrokeZonesDNG ||
+    const int multiHealDNG = healPreviewDNG || healDeleteDNG || healStrokeZonesDNG || zonedCloneDNG ||
                              (argc == 3 && !strcmp(argv[2], "multi-heal-dng"));
     const int healGainDNG = healProfileDNG || healArchivesDNG || multiHealDNG || (argc == 3 && !strcmp(argv[2], "heal-gain-dng"));
     const int withRepairDNG = healGainDNG || repairDiagonal || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng"));
@@ -1399,7 +1457,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore "
                         "[crop-limit|bitmap-control|clone-bitmap|clone-bitmap-dng|clone-bitmap-dng-diagonal|heal-bitmap-dng|"
                         "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|multi-heal-dng|heal-preview-dng|"
-                        "heal-stroke-zones-dng|heal-delete-dng|"
+                        "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|"
                         "cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone]\n");
         return 2;
@@ -1436,7 +1494,10 @@ int main(int argc, char **argv) {
                 runCoverBrush(api.bitmap, edge, &pathCases[i].capture, 1, 0, &pathCases[i], cloneBrushPath ? 103 : 102);
         } else if (brushControl) runCoverBrush(api.bitmap, edge, &baseBrush, 0, 0, NULL, 102);
         else if (healStrokeZonesDNG) runHealStrokeZonesDNG(api.bitmap, fixture, seed, edge);
-        else if (multiHealDNG) {
+        else if (zonedCloneDNG) {
+            runZonedCloneDNG(api.bitmap, fixture, seed, edge, 0);
+            runZonedCloneDNG(api.bitmap, fixture, seed, edge, 1);
+        } else if (multiHealDNG) {
             if (!healPreviewDNG) runMultiHealDNG(api.bitmap, fixture, seed, edge, 0, 0, healDeleteDNG);
             runMultiHealDNG(api.bitmap, fixture, seed, edge, 1, healPreviewDNG, healDeleteDNG);
         } else if (healGainDNG) runHealGainDNG(api.bitmap, fixture, seed, edge, healArchivesDNG);

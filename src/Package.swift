@@ -83,7 +83,8 @@ let package = Package(
             name: "ImageCoreTests",
             dependencies: ["ImageCore", "AppCoreShared"],
             path: "Tests/ImageCoreTests",
-            resources: [.copy("Fixtures/NativeCoverInsert"), .copy("Fixtures/NativeHealArchive")]
+            resources: [.copy("Fixtures/NativeCoverInsert"), .copy("Fixtures/NativeHealArchive"),
+                        .copy("Fixtures/NativeCloneArchive")]
         ),
         .testTarget(
             name: "CaptureOneUITests",
