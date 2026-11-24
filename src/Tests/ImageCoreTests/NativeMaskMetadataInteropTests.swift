@@ -104,6 +104,34 @@ final class NativeMaskMetadataInteropTests: XCTestCase {
         }
     }
 
+    func testOriginalReloadsAuthoredAndDeletedHealZonesWithoutLosingWeights() throws {
+        try withOracle { oracle in
+            let base = try NativeHealArchiveTests.read("stroke-heal-base")
+            let id = try XCTUnwrap(base.masks.first?.id)
+            let appended = try base.paintingExplicitHealStroke(for: id, samples: [
+                .init(x: 184, y: 156, time: 0, size: 22, hardness: 25, opacity: 100, flow: 100)
+            ], seed: 8, edit: .append(source: .init(x: 250, y: 46), destination: .init(x: 184, y: 156)))
+            let triple = try NativeHealArchiveTests.read("delete-heal-triple-base")
+            let deleted = try triple.editingCoverArrows(for: NativeHealArchiveTests.multiple, .delete(index: 0))
+            let overwritten = try NativeHealArchiveTests.read("stroke-heal-overwritten")
+            let overwrittenID = try XCTUnwrap(overwritten.masks.first?.id)
+            let empty = try overwritten.editingCoverArrows(for: overwrittenID, .delete(index: 2))
+            for input in [appended, deleted, empty] {
+                let root = try XCTUnwrap(input.masks.first?.id)
+                let owned = try NativeMaskAsset(archive: input, id: root)
+                // No AI metadata is present: this command uses the real
+                // loader and serializer without requesting any drawing edit.
+                let output = try oracle.run("remove", input: owned.archive).archive
+                XCTAssertEqual(try output.coverMetadata(for: root), owned.coverMetadata)
+                XCTAssertTrue(try output.coveredDrawingRaster(for: root) == owned.raster)
+                let before = try XCTUnwrap(owned.archive.storedRepairZoneMap(for: root))
+                let after = try XCTUnwrap(output.storedRepairZoneMap(for: root))
+                XCTAssertEqual(after.boxes, before.boxes)
+                XCTAssertTrue(after.tiles == before.tiles)
+            }
+        }
+    }
+
     private func drawing(name: Data) throws -> NativeMaskArchive {
         try NativeMaskArchive.drawingMasks([.init(id: id, raster: .init(width: 8, height: 8, pixels: Array(repeating: 0, count: 64)), nameData: name)])
     }

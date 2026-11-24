@@ -27,7 +27,12 @@ public struct NativeMaskAsset: Equatable {
             kind = .cover(cover)
             raster = try isolated.coveredDrawingRaster(for: id, maximumPixels: maximumPixels)
             let map = try isolated.storedRepairZoneMap(for: id)
-            if let repair = NativeSingleRepairInput(cover: cover, raster: raster, storedZone: map?.simpleZone) {
+            if ((cover.type == 1 || cover.type == 2) && cover.arrows.isEmpty)
+                || (cover.type == 2 && map?.tiles.allSatisfy { $0 == nil } == true) {
+                // Clear or Delete can leave an owned repair layer without
+                // any contributors, even when its drawing contains residue.
+                nativeRepair = nil
+            } else if let repair = NativeSingleRepairInput(cover: cover, raster: raster, storedZone: map?.simpleZone) {
                 nativeRepair = repair.kind == .clone ? .clone(repair) : .heal(repair)
             } else if let map, let repair = NativeZonedHealInput(cover: cover, raster: raster, map: map) {
                 nativeRepair = .zonedHeal(repair)

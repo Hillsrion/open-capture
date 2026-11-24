@@ -493,10 +493,10 @@ public struct NativeMaskArchive {
         return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
     }
 
-    /// Independently measured Insert/Delete/Clear/SetPlacement metadata effects. Native
+    /// Independently measured Insert/Delete/Clear/SetPlacement effects. Native
     /// GetInfo IDs are not serialized: callers freeze vector order/ownership.
-    /// For stored Heal maps, only a verified source-only move may drop the
-    /// previous gains while keeping all stored zones and the drawing.
+    /// Zoned Heal deletion changes both the drawing and zone map; a
+    /// source-only move invalidates gains without that topology change.
     public func editingCoverArrows(for id: UUID, _ edit: NativeCoverArrowEdit) throws -> NativeMaskArchive {
         guard let metadata = try coverMetadata(for: id) else {
             // Proven native Clear on an already-empty ordinary drawing does
@@ -508,6 +508,9 @@ public struct NativeMaskArchive {
         switch edit {
         case .delete(let index):
             guard arrows.indices.contains(index) else { throw RasterError.malformedRaster }
+            if metadata.hasStoredAnalysis {
+                return try deletingWeightedHealArrow(index, for: id, metadata: metadata)
+            }
             arrows.remove(at: index)
         case .clear:
             arrows.removeAll()
@@ -536,8 +539,7 @@ public struct NativeMaskArchive {
                 if arrows == metadata.arrows { return self }
                 // Native mode 0 and mode 1 leave the destination's map
                 // unchanged and clear ALL gain grids in the copied Cover.
-                // TODO(native parity): destination moves and deletion may
-                // change the zone topology.
+                // TODO(native parity): destination moves may change the zone topology.
                 guard metadata.hasZoneMap, metadata.type == 2,
                       metadata.arrows.allSatisfy({ $0.rawType == 2 && $0.options & ~0x14 == 0 }),
                       before.destinationXBits == destination.xBits, before.destinationYBits == destination.yBits,
@@ -547,6 +549,24 @@ public struct NativeMaskArchive {
             }
         }
         return try settingCoverArrows(arrows, for: id)
+    }
+
+    private func deletingWeightedHealArrow(_ index: Int, for id: UUID, metadata: CoverMetadata) throws -> NativeMaskArchive {
+        guard metadata.supportsExplicitHealStroke, let stored = try storedRepairZoneMap(for: id)
+        else { throw RasterError.unsupportedRaster }
+        let oldDrawing = try coveredDrawingRaster(for: id)
+        let removed = NativeRepairZoneRemoval.remove(index, from: stored, drawing: oldDrawing)
+        var arrows = metadata.arrows
+        let tail = arrows.removeLast()
+        if index < arrows.count { arrows[index] = tail }
+        let unfitted = try replacingCoverVectors(arrows, for: id, metadata: metadata)
+        let drawing = DrawingMask(id: id, raster: removed.drawing, zeroPadEdges: true)
+        let changed = try unfitted.settingDrawingMask(drawing, copyingMetadataFrom: nil,
+                                                       maximumPixels: 64 * 1024 * 1024, coveringStroke: true) ?? unfitted
+        if let zone = removed.zone { return try changed.writingStoredRepairZone(zone, for: id) }
+        var copy = changed.root
+        try Self.settingStoredRepairZoneChunk(nil, for: id, in: &copy)
+        return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
     }
 
     /// Original ImageProcessing Clear Mask (0x4668), NOT Clear Repair Arrows.
@@ -726,6 +746,7 @@ public struct NativeMaskArchive {
     }
 
     private struct ZonePack {
+        static let empty = Self(header: Data(repeating: 0, count: 16), blocks: [])
         let header: Data
         let blocks: [Data]
     }
@@ -752,7 +773,7 @@ public struct NativeMaskArchive {
     }
 
     private func writingStoredRepairZone(_ zone: NativeRepairStoredZone, for id: UUID) throws -> NativeMaskArchive {
-        let current = try zonePack() ?? ZonePack(header: Data(repeating: 0, count: 16), blocks: [])
+        let current = try zonePack() ?? .empty
         var blocks = current.blocks
         var indices: [Data: Int] = [:]
         for (i, bytes) in blocks.enumerated() where indices[bytes] == nil { indices[bytes] = i + 1 }
@@ -771,17 +792,9 @@ public struct NativeMaskArchive {
             else { try Self.appendZoneReference(index, previous: previous, to: &refs) }
             previous = index
         }
-        var copy = root
-        let infoIndex = try copy.onlyChildIndex("MaskInfo")
-        var info = copy.children[infoIndex]
-        guard let maskIndex = try info.children.firstIndex(where: { child in
-            guard child.isNamed("MaskIndex") else { return false }
-            return try Self.maskID(child.onlyChild("UserInfo").onlyChild("Info")) == id
-        }) else { throw ArchiveError.maskNotFound(id) }
-        var mask = info.children[maskIndex]
-        let zoneIndex = mask.children.firstIndex { $0.isNamed("ZoneMap") }
+        let oldMap = try maskChunk(for: id).children.first { $0.isNamed("ZoneMap") }
         var header = Data([2, 0, 0x10, 0x27, 64, 0])
-        if let zoneIndex { header.append(try mask.children[zoneIndex].onlyChild("Hdr").payload[6..<8]) }
+        if let oldMap { header.append(try oldMap.onlyChild("Hdr").payload[6..<8]) }
         else { header.append(contentsOf: [0, 0]) }
         header.append(Self.uint32Data(UInt32(zone.boxes.count)))
         var boxes = Data()
@@ -790,10 +803,8 @@ public struct NativeMaskArchive {
         }
         let map = Self.chunk("ZoneMap", children: [Self.chunk("Hdr", header), Self.chunk("BBox", boxes),
                                                    Self.chunk("Map", refs, alignment: 0)])
-        if let zoneIndex { mask.children[zoneIndex] = map }
-        else { mask.children.insert(map, at: try mask.onlyChildIndex("Cover") + 1) }
-        info.children[maskIndex] = mask.rebuilt()
-        copy.children[infoIndex] = info.rebuilt()
+        var copy = root
+        try Self.settingStoredRepairZoneChunk(map, for: id, in: &copy)
         if let packIndex = copy.children.firstIndex(where: { $0.isNamed("ZoneBlk") }) {
             if blocks.count != current.blocks.count {
                 // Keep all earlier one-based references and their raw bytes.
@@ -804,10 +815,28 @@ public struct NativeMaskArchive {
                     .map { Self.chunk("dat", $0, alignment: 0) })
                 copy.children[packIndex] = pack.rebuilt()
             }
-        } else {
+        } else if !blocks.isEmpty {
             copy.children.append(try Self.encodingZonePack(current, blocks: blocks))
         }
         return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
+    }
+
+    private static func settingStoredRepairZoneChunk(_ replacement: Chunk?, for id: UUID, in root: inout Chunk) throws {
+        let infoIndex = try root.onlyChildIndex("MaskInfo")
+        var info = root.children[infoIndex]
+        guard let maskIndex = try info.children.firstIndex(where: { child in
+            guard child.isNamed("MaskIndex") else { return false }
+            return try Self.maskID(child.onlyChild("UserInfo").onlyChild("Info")) == id
+        }) else { throw ArchiveError.maskNotFound(id) }
+        var mask = info.children[maskIndex]
+        if let index = mask.children.firstIndex(where: { $0.isNamed("ZoneMap") }) {
+            if let replacement { mask.children[index] = replacement }
+            else { mask.children.remove(at: index) }
+        } else if let replacement {
+            mask.children.insert(replacement, at: try mask.onlyChildIndex("Cover") + 1)
+        }
+        info.children[maskIndex] = mask.rebuilt()
+        root.children[infoIndex] = info.rebuilt()
     }
 
     private struct ZoneSpec {
@@ -831,7 +860,10 @@ public struct NativeMaskArchive {
         let map = try mask.onlyChild("ZoneMap")
         guard width > 0, height > 0, width <= 64 * 1024 * 1024 / height else { throw RasterError.pixelLimitExceeded }
         let arrowCount = cover.arrows.count
-        guard let pack = try zonePack(), (1...(0xffff - NativeRepairStoredZone.idBase)).contains(arrowCount),
+        // Deleting the sole active zone can leave empty Vecs and a
+        // ZoneMap with only zero references. Native then omits ZoneBlk.
+        let pack = try zonePack() ?? .empty
+        guard (1...(0xffff - NativeRepairStoredZone.idBase)).contains(arrowCount),
               cover.type == 1 || cover.type == 2, cover.arrows.allSatisfy({ $0.rawType == cover.type }),
               map.flags == 0, map.alignment == 0x22, map.payload.isEmpty,
               map.children.count == 3 else { throw RasterError.unsupportedRaster }
@@ -989,7 +1021,7 @@ public struct NativeMaskArchive {
                 selectedIndices[bytes] = index
                 return index
             }
-            zoneBlockChunk = try Self.encodingZonePack(source, blocks: selectedBlocks)
+            if !selectedBlocks.isEmpty { zoneBlockChunk = try Self.encodingZonePack(source, blocks: selectedBlocks) }
         }
         try Self.remappingCoverIndex(in: &selected, to: 0)
         selected.payload = Self.uint32Data(0)

@@ -201,8 +201,9 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
             default: type = .adjustment // Unsupported role, not a renderable adjustment.
             }
             // A supported Cover is rendered only if the source/stack also
-            // meets the RAW-grid contract. Other Covers are preserved.
-            if asset.nativeRepair?.isRenderable == true {
+            // meets the RAW-grid contract. A nil repair input means this
+            // known Cover has no contributors, not that loading failed.
+            if asset.nativeRepair?.isRenderable != false {
                 maskLoadingError = nil
             } else {
                 maskLoadingError = "Native Cover type \(cover.type) preserved; this repair is not rendered."

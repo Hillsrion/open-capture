@@ -47,4 +47,5 @@ bytes, shared-root isolation and history across a session reopen.
 
 Swift stores the updated map without the stale gain grids. The renderer
 fits against the current image. Automatic source mode 101, zoned Clone,
-airbrush, destination edits and per-arrow deletion need their own probes.
+airbrush and destination edits need their own probes. Per-arrow deletion
+has [separate native coverage and topology rules](NATIVE_REPAIR_DELETE_NOTES.md).

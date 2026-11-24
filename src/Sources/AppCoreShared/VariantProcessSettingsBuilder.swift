@@ -211,7 +211,7 @@ public enum VariantProcessSettingsBuilder {
                 opacity: arrow.opacity
             )
         }
-        if let asset = layer.nativeMaskAsset, asset.coverMetadata != nil {
+        if let asset = layer.nativeMaskAsset, let cover = asset.coverMetadata {
             // Defensive boundary even if a legacy caller manually supplied a
             // transient preview or synthetic arrows. Owned Cover is not that
             // representation and must not leak an invented repair into export.
@@ -220,6 +220,10 @@ public enum VariantProcessSettingsBuilder {
             config.nativeRepairOwner = asset.id
             switch (layer.type, asset.nativeRepair) {
             case (.clone, .clone?), (.heal, .heal?), (.heal, .zonedHeal?): config.nativeRepair = asset.nativeRepair
+            // A cleared or fully removed repair is not an unsupported
+            // active layer that should suppress another repair in the stack.
+            case (.clone, nil) where cover.type == 1: break
+            case (.heal, nil) where cover.type == 2: break
             default: config.nativeRepair = .unsupported
             }
         }

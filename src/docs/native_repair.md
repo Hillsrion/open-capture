@@ -32,9 +32,14 @@ earlier arrows in order with empty boxes. Undo and Redo restore whole
 assets, and Clear Mask removes the drawing, zones and arrows while keeping
 the Heal layer type.
 
+Deleting a single Heal arrow subtracts its original weighted coverage,
+renormalizes the survivors and moves the last arrow into the deleted
+position. The last deletion does not clear the layer: some drawing bytes
+may remain, but they contribute no repair without an active zone. See the
+[native deletion evidence](../Tools/NativeMaskReference/NATIVE_REPAIR_DELETE_NOTES.md).
+
 See [native zone archives](../Tools/NativeMaskReference/NATIVE_REPAIR_ZONE_ARCHIVE_NOTES.md)
 and [native stroke authoring](../Tools/NativeMaskReference/NATIVE_REPAIR_STROKE_ZONE_NOTES.md)
 for binary evidence, reference captures and explicit limits. General RAW
 camera axes, zoned Clone, automatic Heal source selection, airbrush,
-destination movement, arrow deletion and inter-layer repair ordering remain
-separate work.
+destination movement and inter-layer repair ordering remain separate work.

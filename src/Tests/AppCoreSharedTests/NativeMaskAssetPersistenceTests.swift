@@ -230,6 +230,57 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         XCTAssertEqual(try savedLayer().nativeMaskAsset, extended)
     }
 
+    func testDeletingWeightedHealPersistsTheNativeResultWithOneUndo() throws {
+        layer.setNativeMaskAsset(try analysedHealFixture("delete-heal-triple-base"))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let original = try XCTUnwrap(layer.nativeMaskAsset)
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        let stale = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+        let deletion = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+        XCTAssertTrue(try deletion.apply(.delete(index: 0)))
+
+        let expected = try analysedHealFixture("delete-heal-triple-0")
+        let installed = try XCTUnwrap(savedLayer().nativeMaskAsset)
+        XCTAssertEqual(installed.coverMetadata, expected.coverMetadata)
+        XCTAssertEqual(installed.raster, expected.raster)
+        XCTAssertThrowsError(try stale.apply(.delete(index: 0)))
+        let sidecar = try Data(contentsOf: maskURL)
+        history.undo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, original)
+        XCTAssertFalse(history.stack(for: variant).canUndo)
+        history.redo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, installed)
+        XCTAssertEqual(try Data(contentsOf: maskURL), sidecar)
+
+        DataCoreManager.shared.closeDatabase()
+        try DataCoreManager.shared.openDatabase(at: databaseURL)
+        let reopened = try XCTUnwrap(try images().first?.primaryVariant)
+        XCTAssertEqual(reopened.layers.first { $0.type == .heal }?.nativeMaskAsset, installed)
+        guard case .zonedHeal? = VariantProcessSettingsBuilder.makeSettings(for: reopened).localAdjustments.first?.nativeRepair
+        else { return XCTFail("Expected remapped native Heal in the reopened image pipeline") }
+    }
+
+    func testLastDeletedHealAndEmptyZonesAreNotActiveRepairs() throws {
+        let residue = try analysedHealFixture("delete-heal-last")
+        let emptyZones = try analysedHealFixture("delete-heal-all-boxes-empty")
+        let validRepair = try analysedHealFixture("overlapping-heal")
+        layer.setNativeMaskAsset(residue)
+        let other = LayerBase(uuid: "heal-with-empty-zones", name: "Empty Heal", context: nil)
+        other.setNativeMaskAsset(emptyZones)
+        let active = LayerBase(uuid: "heal-with-coverage", name: "Heal", context: nil)
+        active.setNativeMaskAsset(validRepair)
+        variant.layers.append(contentsOf: [other, active])
+        XCTAssertTrue(residue.raster.pixels.contains { $0 != 0 })
+        XCTAssertTrue(emptyZones.raster.pixels.contains { $0 != 0 })
+        XCTAssertNil(layer.maskLoadingError)
+        XCTAssertNil(other.maskLoadingError)
+        let local = VariantProcessSettingsBuilder.makeSettings(for: variant).localAdjustments.filter { $0.nativeRepairOwner != nil }
+        XCTAssertEqual(local.count, 3)
+        XCTAssertEqual(local.compactMap(\.nativeRepair).count, 1)
+        guard case .zonedHeal? = local.last?.nativeRepair else { return XCTFail("Expected the only active repair") }
+    }
+
     private func verifySingleNativeRepairReopens(type: Int) throws {
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("ImageCoreTests/Fixtures/NativeCoverInsert/cover-\(type)-1.comask")
@@ -1020,7 +1071,7 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         layer.setNativeMaskAsset(try coverAsset())
         XCTAssertNil(layer.mask)
         XCTAssertEqual(layer.type, .heal)
-        XCTAssertNotNil(layer.maskLoadingError)
+        XCTAssertNil(layer.maskLoadingError)
         XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
         let installed = try XCTUnwrap(layer.nativeMaskAsset)
         XCTAssertEqual(installed.coverMetadata?.type, 2)
@@ -1028,12 +1079,11 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         XCTAssertEqual(reopened.type, .heal)
         XCTAssertEqual(reopened.nativeMaskAsset, installed)
         XCTAssertNil(reopened.mask)
-        XCTAssertNotNil(reopened.maskLoadingError)
+        XCTAssertNil(reopened.maskLoadingError)
         XCTAssertNil(VariantProcessSettingsBuilder.makeSettings(for: variant).localAdjustments[0].maskData)
         XCTAssertNil(VariantProcessSettingsBuilder.makeSettings(for: variant, includeMaskPreviews: true).localAdjustments[0].maskData)
         XCTAssertNil(VariantProcessSettingsBuilder.makeMaskRefineSettings(for: variant, layer: layer))
-        // Clearing a diagnostic must not turn retained Cover metadata into0.
-        layer.maskLoadingError = nil
+        // An inactive Cover still owns the original repair role on disk.
         let drawing = LayerBase(uuid: "drawing", name: "Drawing", context: nil)
         variant.layers.append(drawing)
         XCTAssertNil(VariantProcessSettingsBuilder.makeLumaRangeSettings(for: variant, layer: drawing))
@@ -1089,7 +1139,7 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
             .makeLayerCopies(context: nil, regeneratingIdentifiers: true).last)
         XCTAssertEqual(copy.nativeMaskAsset, original)
         XCTAssertNil(copy.maskUUID); XCTAssertNil(copy.databaseRowID); XCTAssertNil(copy.mask)
-        XCTAssertNotNil(copy.maskLoadingError)
+        XCTAssertEqual(copy.maskLoadingError, layer.maskLoadingError)
         variant.layers.append(copy)
         XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
         let installed = try XCTUnwrap(copy.nativeMaskAsset)

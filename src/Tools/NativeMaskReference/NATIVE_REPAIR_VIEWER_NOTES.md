@@ -83,7 +83,9 @@ character0x7f at0x100f10fa8, validates the target, deletes the selected ID at
 0x100f11008..0x100f1101c and clears selection in the common cleanup at0x100f1114c.
 The reconstructed viewer uses its focused Delete command on a valid selection;
 the selection is tied to the exact live layer/asset/order, not serialized as a
-supposed persistent GetInfo ID.
+supposed persistent GetInfo ID. For zoned Heal it publishes the
+[measured deletion residue and remapped zones](NATIVE_REPAIR_DELETE_NOTES.md)
+through the same transaction.
 
 `dragActionPoint:` at0x100f12830 constrains the pointer to canvas boundaries and
 converts it to raw at0x100f12d0c. Event type6 selects mode1 at0x100f12fb4 before
