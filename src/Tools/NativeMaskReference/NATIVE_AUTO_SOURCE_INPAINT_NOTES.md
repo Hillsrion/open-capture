@@ -341,30 +341,88 @@ the port's dilate + the faithful nine-skip scan + the always-
 horizontal walk reproduce the native's rgb and conf buffers with zero
 mismatches and the exact processed counts (5651/5654/181/267).
 
-The fifth (the overlap dab over the archived rect) is NOT yet at
-parity: its labeling is exact (the same 1774 processed pixels), but
-the conf lane inside the dab's saturated core carries near-255 values
-(as if the effective coverage were 1-2 where the dilated mask is 255)
-and the rgb blends accordingly — 362 rgb + 1301 conf bytes diverge.
-The LLDB stage probe identifies the candidate: the third Execute site
-(0x1285830) fires exactly once per group whose `margin == 4`
-(`min(4, min(groupW, groupH) >> 2)`: the wide, tall and overlap
-groups, not the tiny brushes' margin 1-2 groups) — the wide/tall
-probes show that stage's effect cancels for plain drags, so only the
-overlap's saturated-core-over-the-rect structure diverges. The
-min/max-ratio combine (0x1289038..0x12890a4) is CLOSED by negative
-evidence: its weightBase (s1, [sp+0x94]) reads 0.0 in every probe
-case, including the overlap — nullified everywhere.
+The fifth (the overlap dab over the archived rect) is DECODED end to
+end. Its margin-4 stage chain, pinned by LLDB probes against the
+binary:
+
+1. `CalculateLuma` (`MaskCover::Details::CalculateLuma` 0x12889dc via
+   execute2 ApplyOp bands 0x1284bb0): per pixel
+   `luma = (trunc(sqrt(R*65535)) + 2*trunc(sqrt(G*65535)) +
+   trunc(sqrt(B*65535))) >> 2` over the RGB16 layer (fsqrt + fcvtzu
+   per channel, uint16, 322-wide rb 672).
+2. Gauss (`FilterGauss_16u_C1R` 0x1284d30 -> the primitive
+   `ICPP_FilterGauss_Sigma_16u_C1R` 0x619704): separable, radius =
+   margin (4), sigma = 0.6*margin = 2.4, replicate edges. The
+   primitive's kernel (at 0x6199c0) computes exp(-k^2/(2 sigma^2)) in
+   double, sums in double, then f32-normalizes (inv = f32(1/sum),
+   w = f32(w*inv)) and f32-scales the plane by v0[0]. The exact
+   accumulation of the separable helper called at 0x619a98 is the
+   LAST open gap: fitting the probed smoothed-luma taps (probe-
+   stage8, 400 taps over the five shapes) scores best with plain
+   double-normalized weights + double accumulation + round-to-
+   nearest (~85% of taps exact, the rest off by one; the f32-exact-
+   weight emulation scores no better). That residue is what the
+   overlap test pins.
+3. `GetDominantDirection` (0x1284f5c..0x12851e8): over the group's
+   pixels (label == group) with dil strictly in (0,255): w =
+   128-|dil-127| (f32), s4/s5 = horizontal/vertical central
+   differences of the smoothed luma (f32), accumulated in DOUBLE:
+   d0 += f64(f32(s5*s16)), d1 += f64(f32(s7*s5)), d2 +=
+   f64(f32(s4*s7)), d3 += f64(w), with s16 = w*s5, s7 = w*s4.
+   Normalize by 1/d3, then the symmetric eigen solve (d11=0.5,
+   d12=0.25): trace/2, root = sqrt(trace^2/4 - det), lp/lm =
+   half +/- root, lo/hi = min/max of the f32'd absolute eigenvalues,
+   hi = fmaxnm(hi, 0x1E3CE508 as f32), beta = f32(1 - lo/hi); the
+   eigenvector via (lp-d0, d1) normalized by max(|lp-d0|,|d1|)
+   clamped >= 0.1; degenerate guards: beta < 0.1 -> (1,0,0) beta 0;
+   s1^2+s0^2 < 0.0625 -> (1,0,0,0). Wide/tall/tiny groups degenerate
+   to (1,0,0) beta 0 — exactly the always-horizontal law the other
+   four shapes pinned. The overlap's group fits
+   (1.0, 9.79e-06, 0.9999973): cross axis ~horizontal.
+4. The worker (0x1288d90, ForDynamic rows): per pixel
+   t = f32(dil*0x3B808081), seed = f32(beta*dil); two sampler calls
+   (0x1289100) at +/- (fx, fy) from the eigen pair. The sampler =
+   the halving walk (r=32, step=32; masked: r+=step; unmasked:
+   r-=step/2, step/=2; exit step<=1; weight = 2/r half-px) clamped
+   to [1,w-2]x[1,h-2] and BILINEAR over the layer RGB16 in exact
+   f32 order ((1-fx)*v00+fx*v10 per channel, then
+   (1-fy)*row0+fy*row1); sums[k] += w*ch, total += w. Back in the
+   worker: if total > 0, walkVal = f32(1/total)*sums; ratio = min
+   over the two pairs {R fwd/bwd, B fwd/bwd} of
+   min/max(max(v,1), max(v2,1)); conf = trunc(clamp((1-t)*255 +
+   t*f32(ratio*seed),0,255)); rgb[k] = trunc(clamp(f32((1-t)*rec[k])
+   + f32(t*walkVal[k]),0,65535)). Else conf = trunc(clamp((1-t)*255,
+   0,255)) and rgb unchanged. With beta 0 this reduces EXACTLY to
+   the always-horizontal law, which is why the other four shapes
+   never exposed the stage.
+
+LLDB gotcha for future probes: frame.FindRegister('sN'/'vN') returns
+garbage in this build — read floats from MEMORY (fp-relative slots)
+only; general registers (xN/wN) are fine. The walk's weight is 2/r
+(half-pixels; the walk test pins it).
+
+The port (`NativeAutoSourceInpaint.inpaint`) implements the full
+chain: lumaPlane, gauss16 (radius=margin, sigma=0.6*margin, plain-
+normalized weights, Float passes, final rounded), dominantDirection
+(tensor + eigen -> DirectionContext), bilinear (exact f32 order) and
+the per-group ctx blend law. Test state: all five shapes + conf-lane
++ frozen + dilate + walk pass; the overlap pins the residue envelope
+(1774 processed pixels, conf <= 3, rgb <= 78 — 26 pixels off by one
+where the exit's fractional cross position crosses an integer after
+the blend, concentrated where the gauss taps fall off by one and the
+fitted cross-axis epsilon shifts from the native 9.79e-06).
 
 ## What is still open
 
-- The overlap's margin-4 stage (the third Execute site, 0x1285830):
-  the last conf/rgb divergence. The shapes-overlap-* fixtures are
-  frozen for it.
-- `FilterGauss_16u_C1R`'s role (radius = margin, sigma = 0.6*margin
-  at 0x1284d30; fires once per group in every probe) and the other
-  Execute stages (0x12846d4/0x12869ec/0x128788c/0x128874c never fire
-  in the probes).
+- The ICPP gauss separable helper called at 0x619a98 (ctx, ?, weights
+  ptr, ?): decode its accumulation/rounding to close the last 3 conf
+  + 78 rgb bytes on the overlap. The taps for fitting are in
+  /tmp/probe-stage8.log; the mismatch histogram is -1 on ~45 taps,
+  +1 on 16 (n=4) — plain double-accumulate + round is the best fit
+  so far; trunc, f32-step, int-intermediate, hv/vh orders and the
+  f32-normalized weights all score worse or equal.
+- The other Execute stages (0x12846d4/0x12869ec/0x128788c/0x128874c
+  never fire in the probes).
 - The small-blob path (groups under 5x5) and the band seed
   0x32AAABA7: never reached by the probes.
 - buf2 consumption: CLOSED by negative evidence — none.
@@ -375,4 +433,5 @@ case, including the overlap — nullified everywhere.
 The port lives in ImageCore next to NativeAutoSourceSearch.swift
 (`NativeAutoSourceInpaint.inpaint`), feeding `search` the inpainted
 layer instead of the raw pipeline image, with byte-parity tests over
-the frozen probe fixtures and the four shapes.
+the frozen probe fixtures and the five shapes (the overlap pinned at
+the gauss-precision residue).

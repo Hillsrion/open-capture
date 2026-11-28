@@ -92,8 +92,8 @@ public enum NativeAutoSourceInpaint {
     /// `1/radius` into the per-pixel flag, which equals the reciprocal of the
     /// pixel distance because the radius counts half-pixels.
     struct Walk {
-        var exitX: Int
-        var exitY: Int
+        var exitX: Float
+        var exitY: Float
         var weight: Float
     }
 
@@ -107,8 +107,9 @@ public enum NativeAutoSourceInpaint {
         var r: Float = 64
         var a: Float = 64
         while true {
-            // fx, fy are +-0.5 and r stays even, so the read position is
-            // integral; the native rounds (fcvtas) before the mask load.
+            // fcvtas rounds before the mask load; the dominant-axis offset is
+            // always integral (fx = +-0.5, r even) and the cross-axis part is
+            // a sub-pixel epsilon, so truncation matches the rounding here.
             let px = originX + Int(fx * r)
             let py = originY + Int(fy * r)
             let rx = min(max(px, 0), dil.width - 1)
@@ -124,11 +125,194 @@ public enum NativeAutoSourceInpaint {
                 break
             }
         }
-        let dx = Int(fx * r)
-        let dy = Int(fy * r)
-        let distance = abs(dx) + abs(dy)
-        return Walk(exitX: originX + dx, exitY: originY + dy,
-                    weight: 1 / Float(distance))
+        // The radius counts half pixels and the weight is `1/radiusPixels`,
+        // i.e. `1/(r/2)`.
+        return Walk(exitX: Float(originX) + fx * r,
+                    exitY: Float(originY) + fy * r,
+                    weight: 2 / r)
+    }
+
+    // MARK: - The dominant direction fit
+
+    /// `MaskCover::Details::CalculateLuma` (0x12889dc): the sqrt-weighted
+    /// luma of the RGB16 layer,
+    /// `(trunc(sqrt(R*65535)) + 2*trunc(sqrt(G*65535)) + trunc(sqrt(B*65535)) >> 2`.
+    static func lumaPlane(
+        layer: NativeAutoSourceSearch.RGB16Plane
+    ) -> NativeAutoSourceSearch.Grey16Plane {
+        let width = layer.width
+        let height = layer.height
+        var plane = NativeAutoSourceSearch.Grey16Plane(width: width, height: height)
+        let scale: Float = 65535
+        for y in 0..<height {
+            for x in 0..<width {
+                let base = (y * width + x) * 3
+                func sample(_ index: Int) -> Int {
+                    Int(sqrt(Float(layer.data[base + index]) * scale))
+                }
+                let r = sample(0)
+                let g = sample(1)
+                let b = sample(2)
+                plane.data[y * plane.stride + x] = UInt16((r + 2 * g + b) >> 2)
+            }
+        }
+        return plane
+    }
+
+    /// `Parallel::ICPP::FilterGauss_16u_C1R(plane, region, margin, 0.6*margin)`:
+    /// the separable gaussian with radius `margin` and sigma `0.6*margin`,
+    /// replicate edge handling.
+    static func gauss16(
+        plane: NativeAutoSourceSearch.Grey16Plane,
+        margin: Int
+    ) -> NativeAutoSourceSearch.Grey16Plane {
+        let width = plane.width
+        let height = plane.height
+        let sigma = Float(margin) * 0.6
+        var weights = [Float](repeating: 0, count: 2 * margin + 1)
+        var total: Float = 0
+        for i in -margin...margin {
+            let w = exp(-Float(i * i) / (2 * sigma * sigma))
+            weights[i + margin] = w
+            total += w
+        }
+        for i in weights.indices { weights[i] /= total }
+        var pass = [Float](repeating: 0, count: plane.data.count)
+        for y in 0..<height {
+            for x in 0..<width {
+                var acc: Float = 0
+                for k in -margin...margin {
+                    let xx = min(max(x + k, 0), width - 1)
+                    acc += weights[k + margin] * Float(plane.data[y * plane.stride + xx])
+                }
+                pass[y * plane.stride + x] = acc
+            }
+        }
+        var out = NativeAutoSourceSearch.Grey16Plane(width: width, height: height)
+        for y in 0..<height {
+            for x in 0..<width {
+                var acc: Float = 0
+                for k in -margin...margin {
+                    let yy = min(max(y + k, 0), height - 1)
+                    acc += weights[k + margin] * pass[yy * plane.stride + x]
+                }
+                out.data[y * out.stride + x] = UInt16(Int(acc.rounded()))
+            }
+        }
+        return out
+    }
+
+    /// The per-group structure tensor and its eigen decomposition
+    /// (`GetDominantDirection`, 0x1284f5c..0x12851e8): over the group's
+    /// pixels whose dilated coverage is strictly between 0 and 255, the
+    /// horizontal and vertical central differences of the smoothed luma
+    /// weighted by `128 - |dil - 127|` accumulate (in Float32, widened to
+    /// Double) into the tensor; the eigenvalues then give the walk direction
+    /// and `beta = 1 - min/max|lambda|`. A degenerate fit (direction shorter
+    /// than 0.25) collapses to the horizontal default with beta 0 - which is
+    /// what every plain drag produces.
+    struct DirectionContext {
+        var fx: Float
+        var fy: Float
+        var beta: Float
+    }
+
+    static func dominantDirection(
+        smooth: NativeAutoSourceSearch.Grey16Plane,
+        dil: NativeAutoSourceSearch.Grey8Plane,
+        pixels: [(x: Int, y: Int)]
+    ) -> DirectionContext {
+        var d0: Double = 0
+        var d1: Double = 0
+        var d2: Double = 0
+        var d3: Double = 0
+        let width = smooth.width
+        let height = smooth.height
+        for pixel in pixels {
+            let x = pixel.x
+            let y = pixel.y
+            let cov = dil.data[y * dil.stride + x]
+            if cov == 0 || cov == 255 { continue }
+            let weight: Float = 128 - Float(abs(Int(cov) - 127))
+            let s4 = Float(smooth.data[y * smooth.stride + min(max(x + 1, 0), width - 1)])
+                - Float(smooth.data[y * smooth.stride + min(max(x - 1, 0), width - 1)])
+            let s5 = Float(smooth.data[min(max(y + 1, 0), height - 1) * smooth.stride + x])
+                - Float(smooth.data[min(max(y - 1, 0), height - 1) * smooth.stride + x])
+            let wS4 = weight * s4
+            let wS5 = weight * s5
+            d2 += Double(s4 * wS4)
+            d1 += Double(wS4 * s5)
+            d0 += Double(s5 * wS5)
+            d3 += Double(weight)
+        }
+        if d3 > 0 {
+            let inv = 1.0 / d3
+            d2 *= inv
+            d1 *= inv
+            d0 *= inv
+        }
+        let trace = d0 + d2
+        let half = trace * 0.5
+        let det = d0 * d2 - d1 * d1
+        let root = sqrt(trace * trace * 0.25 - det)
+        let lambdaPlus = half + root
+        let lambdaMinus = half - root
+        let absPlus = abs(Float(lambdaPlus))
+        let absMinus = abs(Float(lambdaMinus))
+        let lo = min(absMinus, absPlus)
+        var hi = max(absMinus, absPlus)
+        hi = max(hi, Float(bitPattern: 0x1E3CE508))
+        let ratio = lo / hi
+        let beta = Float(1) - ratio
+        var d0n = max(abs(lambdaPlus - d0), abs(d1))
+        d0n = max(d0n, 0.1)
+        var s1 = Float(-d1 / d0n)
+        var s0 = Float((lambdaPlus - d0) / d0n)
+        if beta < 0.1 {
+            s1 = 1
+            s0 = 0
+        }
+        let normSquare = s1 * s1 + s0 * s0
+        if normSquare < 0.0625 {
+            return DirectionContext(fx: 1, fy: 0, beta: 0)
+        }
+        return DirectionContext(fx: s1, fy: s0, beta: beta)
+    }
+
+    /// The bilinear fetch over the RGB16 layer at a fractional position,
+    /// the sampler's exact Float32 operation order (0x12892a0..0x1289398).
+    static func bilinear(
+        layer: NativeAutoSourceSearch.RGB16Plane,
+        x: Float,
+        y: Float
+    ) -> (r: Float, g: Float, b: Float) {
+        let x0 = Int(x.rounded(.down))
+        let y0 = Int(y.rounded(.down))
+        let fx = x - Float(x0)
+        let fy = y - Float(y0)
+        let width = layer.width
+        let height = layer.height
+        func tap(_ xx: Int, _ yy: Int) -> (Float, Float, Float) {
+            let cx = min(max(xx, 0), width - 1)
+            let cy = min(max(yy, 0), height - 1)
+            let base = (cy * width + cx) * 3
+            return (Float(layer.data[base]), Float(layer.data[base + 1]), Float(layer.data[base + 2]))
+        }
+        let (r00, g00, b00) = tap(x0, y0)
+        let (r10, g10, b10) = tap(x0 + 1, y0)
+        let (r01, g01, b01) = tap(x0, y0 + 1)
+        let (r11, g11, b11) = tap(x0 + 1, y0 + 1)
+        let oneMinusX = Float(1) - fx
+        let r0 = oneMinusX * r00 + fx * r10
+        let g0 = oneMinusX * g00 + fx * g10
+        let b0 = oneMinusX * b00 + fx * b10
+        let r1 = oneMinusX * r01 + fx * r11
+        let g1 = oneMinusX * g01 + fx * g11
+        let b1 = oneMinusX * b01 + fx * b11
+        let oneMinusY = Float(1) - fy
+        return (oneMinusY * r0 + fy * r1,
+                oneMinusY * g0 + fy * g1,
+                oneMinusY * b0 + fy * b1)
     }
 
     // MARK: - The connected components
@@ -294,22 +478,22 @@ public enum NativeAutoSourceInpaint {
             data: [UInt8](repeating: 0xFF, count: NativeAutoSourceSearch.roundUp32(width) * height),
             width: width, height: height)
 
+        // The luma fit runs once per group: `CalculateLuma` fills the grey
+        // plane, the gaussian (radius and sigma both `0.6 * margin`-derived)
+        // smooths it, and the structure tensor of the group's soft edge gives
+        // the walk direction plus the combine weight. Plain drags degenerate
+        // to the horizontal default with beta 0, which reduces the blend to
+        // the plain law the frozen probes pinned.
+        let luma = lumaPlane(layer: layer)
+
         for group in groups(dil: dil, region: region) {
             // The group takes the diffusion path only when
             // `right - left >= 5 && bottom - top > 4` on the record's
             // bounds (0x1284138..40).
             guard group.right - group.left >= 5, group.bottom - group.top > 4 else { continue }
 
-            // The walk is always horizontal: (fx, fy) = (+-0.5, 0) for every
-            // group. The native does compute a `width > height ? (0, 1.0) :
-            // (1.0, 0)` fcsel pair (0x128414c..54), but the heal-inpaint-
-            // shapes probes pin the taps for a WIDE group (129x46, the wide
-            // drag) on the pixel's own ROW (the row's odd-x sample values),
-            // exactly like the tall/square groups already decoded from the
-            // frozen probe - so the pair feeds some other stage (likely the
-            // banding/iteration direction), not the walk axis.
-            let fx: Float = 0.5
-            let fy: Float = 0
+            let margin = min(4, min(group.right - group.left, group.bottom - group.top) >> 2)
+            let smooth = gauss16(plane: luma, margin: margin)
 
             // The native iterates the expanded group bounds row-major with a
             // label check; the component's pixels in row-major order are the
@@ -317,6 +501,12 @@ public enum NativeAutoSourceInpaint {
             let pixels = group.pixels.sorted { a, b in
                 a.y != b.y ? a.y < b.y : a.x < b.x
             }
+            let direction = dominantDirection(smooth: smooth, dil: dil, pixels: pixels)
+            // The native's walk direction is in whole pixels; the walk's
+            // radius counts half pixels, so the fetch direction halves.
+            let fx = direction.fx * 0.5
+            let fy = direction.fy * 0.5
+
             for pixel in pixels {
                 let x = pixel.x
                 let y = pixel.y
@@ -330,36 +520,61 @@ public enum NativeAutoSourceInpaint {
                 var accG: Float = 0
                 var accB: Float = 0
                 var flag: Float = 0
+                var forwardSample: (r: Float, g: Float, b: Float)?
+                var backwardSample: (r: Float, g: Float, b: Float)?
                 for w in [forward, backward] {
-                    // The fetch: the exit is integral, so the native's
-                    // bilinear reads the exact pixel (clamped to [1, w-2]
-                    // like the binary's rect bounds).
-                    let sx = min(max(w.exitX, 1), width - 2)
-                    let sy = min(max(w.exitY, 1), height - 2)
-                    let base = (sy * width + sx) * 3
-                    accR = accR + w.weight * Float(layer.data[base])
-                    accG = accG + w.weight * Float(layer.data[base + 1])
-                    accB = accB + w.weight * Float(layer.data[base + 2])
+                    // The fetch clamps to [1, w-2] x [1, h-2] like the
+                    // binary's rect bounds and bilinearly samples the layer
+                    // (an exact tap when the direction is axis aligned).
+                    let sx = min(max(w.exitX, 1), Float(width - 2))
+                    let sy = min(max(w.exitY, 1), Float(height - 2))
+                    let s = bilinear(layer: layer, x: sx, y: sy)
+                    if forwardSample == nil {
+                        forwardSample = s
+                    } else {
+                        backwardSample = s
+                    }
+                    accR = accR + w.weight * s.r
+                    accG = accG + w.weight * s.g
+                    accB = accB + w.weight * s.b
                     flag = flag + w.weight
                 }
 
-                let beta = Float(coverage) * betaScale
-                let oneMinus = 1 - beta
-                // The Grey8 validity lane: (1-beta) * 255, fcvtzs-truncated.
-                let confValue = min(max(oneMinus * 255, 0), 255)
-                conf.data[y * conf.stride + x] = UInt8(Int(confValue))
+                let t = Float(coverage) * betaScale
+                let oneMinus = 1 - t
+                // The combine weight: `beta * coverage`, scaled by the
+                // group's fitted anisotropy.
+                let seed = direction.beta * Float(coverage)
 
-                guard flag > 0 else { continue }
-                let inv = 1 / flag
-                let sampled: [Float] = [inv * accR, inv * accG, inv * accB]
+                var confValue = oneMinus * 255
+                if flag > 0, let f = forwardSample, let b = backwardSample {
+                    // The two walks' R and B samples, each clamped to at
+                    // least 1, pair into min/max ratios; the smallest one
+                    // scales the seed before it joins the validity lane.
+                    let r1 = max(f.r, 1)
+                    let r2 = max(b.r, 1)
+                    let b1 = max(f.b, 1)
+                    let b2 = max(b.b, 1)
+                    let ratioR = min(r1, r2) / max(r1, r2)
+                    let ratioB = min(b1, b2) / max(b1, b2)
+                    let ratio = min(ratioR, ratioB)
+                    confValue = oneMinus * 255 + t * (ratio * seed)
 
-                let oldBase = (y * width + x) * 3
-                for channel in 0..<3 {
-                    let old = Float(layer.data[oldBase + channel])
-                    let value = oneMinus * old + beta * sampled[channel]
-                    let clamped = min(max(value, 0), 65535)
-                    out.data[oldBase + channel] = UInt16(Int(clamped))
+                    let inv = 1 / flag
+                    let sampled: [Float] = [inv * accR, inv * accG, inv * accB]
+
+                    let oldBase = (y * width + x) * 3
+                    for channel in 0..<3 {
+                        let old = Float(layer.data[oldBase + channel])
+                        let value = oneMinus * old + t * sampled[channel]
+                        let clamped = min(max(value, 0), 65535)
+                        out.data[oldBase + channel] = UInt16(Int(clamped))
+                    }
                 }
+                // The Grey8 validity lane: fcvtzs-truncated, clamped to
+                // [0, 255].
+                let clampedConf = min(max(confValue, 0), 255)
+                conf.data[y * conf.stride + x] = UInt8(Int(clampedConf))
             }
         }
         return (out, conf)

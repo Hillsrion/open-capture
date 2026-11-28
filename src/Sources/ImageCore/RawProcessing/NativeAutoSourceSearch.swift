@@ -123,6 +123,29 @@ public enum NativeAutoSourceSearch {
         }
     }
 
+    /// A grey 16 plane: the native's single-channel UInt16 work buffers (the
+    /// inpaint's luma scratch), with a 32-byte aligned stride.
+    public struct Grey16Plane {
+        public var data: [UInt16]
+        public var width: Int
+        public var height: Int
+        public var stride: Int
+
+        public init(data: [UInt16], width: Int, height: Int, stride: Int? = nil) {
+            self.data = data
+            self.width = width
+            self.height = height
+            self.stride = stride ?? NativeAutoSourceSearch.roundUp32(width)
+            precondition(data.count >= self.stride * (height - 1) + width)
+        }
+
+        public init(width: Int, height: Int) {
+            let stride = NativeAutoSourceSearch.roundUp32(width)
+            self.init(data: [UInt16](repeating: 0, count: stride * height),
+                      width: width, height: height, stride: stride)
+        }
+    }
+
     // MARK: - Tuning constants (decoded, see the notes)
 
     /// The ring-weight gain `_DEBUG_TEST3`, default 0.5 when the debug knob is unset.
