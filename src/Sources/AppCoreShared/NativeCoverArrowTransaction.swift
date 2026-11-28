@@ -85,7 +85,7 @@ public final class NativeCoverArrowTransaction {
         case .clear: name = "Clear Repair Arrows"
         // Standalone metadata operation; a brush uses commitStroke instead.
         case .insert: name = "Add Repair Arrow"
-        case .placement, .sourcePlacement: name = "Move Repair Arrow"
+        case .placement, .sourcePlacement, .destinationPlacement: name = "Move Repair Arrow"
         }
         return try apply(edit, actionName: name)
     }

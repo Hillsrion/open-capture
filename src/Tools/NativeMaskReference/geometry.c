@@ -1448,9 +1448,13 @@ static void runHealDestinationMoveDNG(BitmapAPI api, const char *path, const uns
             int32_t oldGray = -1, newGray = -1;
             const int32_t oldSample = api.sampleMask(committed, (int)destination.x, (int)destination.y, &oldGray);
             const int32_t newSample = api.sampleMask(committed, (int)placedDestination.x, (int)placedDestination.y, &newGray);
+            char label[52];
+            // The mode-0 placement BEFORE re-analysis: the byte-parity state
+            // (Vec bits moved, zone map unchanged, gain grids cleared).
+            snprintf(label, sizeof(label), "heal-destination-move-%zu-commit-raw", i);
+            captureMask(api, label, edge, committed);
             const int32_t updateStatus = api.updateCover(committed, file);
             const int32_t renderStatus = renderFixture(api, path, seed, edge, committed, 1, frames + 2 * frameBytes);
-            char label[52];
             snprintf(label, sizeof(label), "heal-destination-move-%zu-preview", i);
             captureMask(api, label, edge, preview);
             snprintf(label, sizeof(label), "heal-destination-move-%zu-commit", i);

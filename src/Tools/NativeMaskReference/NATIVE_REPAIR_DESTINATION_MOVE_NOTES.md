@@ -62,12 +62,29 @@ where the dabs are, with the source sampling re-anchored by the new
 vector. Release commits mode 0 and re-runs the analysis, which refits
 the gains. An unpainted destination spot heals nothing.
 
-Still to measure before implementation:
+## Implementation status
 
+The archive layer implements the measured contract. The
+`destinationPlacement` edit forwards the selected Vec's existing source
+bits; the analysed-cover placement keeps the zone map and clears every
+cached gain grid, exactly like the source placement. Verified two ways:
+
+- Live oracle: the cover-arrows `dest0|dest1|dest2` mutate-pack
+  operations place the fixed destination pair with the exact existing
+  source bits; the Swift edit matches the original's saved pack
+  byte-for-byte across all fixture packs, both placement modes, chained
+  edits, imported roots and partial storage
+  (testOriginalDestinationPlacementKeepsSourceAcrossModesRootsAndPartialStorage).
+- Frozen archives: `heal-destination-base/moved/preview-{0,1}.comask`
+  (the probe's move 0, both guard edges, modes 0 and 1 captured before
+  re-analysis) reproduce through the Swift edit
+  (testMovingOnlyAnalysedHealDestinationMatchesNativeInBothModes).
+
+Still open:
+
+- The Viewer drag gesture and its transient mode-1 pixel preview are
+  not wired yet; the drag's preview rendering needs its own measurement.
 - The Clone cover's destination placement (the probe is Heal-only; the
   zoned-clone fixture needs the equivalent probe).
 - Out-of-image and clamped destinations (the probe's four moves stay
   in-image).
-- The exact disassembly path inside 0x11da9e8 that writes the
-  destination bits (the byte offsets above localize the Vec record;
-  the write sequence is not yet traced).

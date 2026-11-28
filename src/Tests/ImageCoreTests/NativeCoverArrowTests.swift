@@ -282,6 +282,66 @@ final class NativeCoverArrowTests: XCTestCase {
         XCTAssertEqual(try source.coverMetadata(for: id)?.arrows, records)
     }
 
+    func testDestinationPlacementPreservesSourceBitsTypesAndUnselectedPoints() throws {
+        let original = try NativeMaskArchive(data: NativeCoverArrowFixture.three)
+        let special = NativeCoverArrow(rawType: .max, sourceXBits: 0x80000000, sourceYBits: 0x7fc01234,
+            destinationXBits: 0x80000000, destinationYBits: 0x7fa01234, options: 0xdeadbeef)
+        var records = try XCTUnwrap(original.coverMetadata(for: id)).arrows
+        records[1] = special
+        let source = try original.settingCoverArrows(records, for: id)
+        for mode in [NativeCoverArrowPlacementMode.mode0, .mode1, .mode2] {
+            let edited = try source.editingCoverArrows(for: id,
+                .destinationPlacement(index: 1, destination: .init(xBits: 0x80000000, yBits: 0x3f700000), mode: mode))
+            let result = try XCTUnwrap(edited.coverMetadata(for: id)).arrows
+            for index in records.indices {
+                XCTAssertEqual(result[index].rawType, records[index].rawType)
+                XCTAssertEqual(result[index].sourceXBits, records[index].sourceXBits)
+                XCTAssertEqual(result[index].sourceYBits, records[index].sourceYBits)
+                XCTAssertEqual(result[index].destinationXBits, index == 1 ? 0x80000000 : records[index].destinationXBits)
+                XCTAssertEqual(result[index].destinationYBits, index == 1 ? 0x3f700000 : records[index].destinationYBits)
+                let expectedOptions = index == 1 ? (records[index].options | 0x10) & ~UInt32(4)
+                    : (mode == .mode1 ? records[index].options | 4 : records[index].options & ~UInt32(4))
+                XCTAssertEqual(result[index].options, expectedOptions)
+            }
+            XCTAssertEqual(try edited.coveredDrawingRaster(for: id), try source.coveredDrawingRaster(for: id))
+        }
+        XCTAssertEqual(try source.coverMetadata(for: id)?.arrows, records)
+    }
+
+    func testOriginalDestinationPlacementKeepsSourceAcrossModesRootsAndPartialStorage() throws {
+        for (data, _, _, count, width, height, _) in NativeCoverArrowFixture.cases {
+            let source = try NativeMaskArchive(data: data)
+            for index in 0..<count {
+                for mode in [NativeCoverArrowPlacementMode.mode0, .mode1, .mode2] {
+                    try compareMutation(source, rootID: id, index: index, operation: "dest\(mode.rawValue)",
+                        edit: .destinationPlacement(index: index,
+                            destination: .init(x: 0.8125, y: 0.1875), mode: mode),
+                        width: width, height: height)
+                }
+            }
+        }
+        let target = try NativeMaskArchive(data: NativeCoverArrowFixture.one)
+        let imported = try target.importingMask(from: NativeMaskArchive(data: NativeCoverArrowFixture.zero), id: id)
+        let selected = try XCTUnwrap(imported.idMap[id])
+        var chained = imported.archive
+        for (index, mode) in [(2, NativeCoverArrowPlacementMode.mode1), (0, .mode2), (1, .mode0)] {
+            let edit = NativeCoverArrowEdit.destinationPlacement(index: index,
+                destination: .init(x: 0.8125, y: 0.1875), mode: mode)
+            try compareMutation(chained, rootID: selected, index: index, operation: "dest\(mode.rawValue)", edit: edit)
+            chained = try chained.editingCoverArrows(for: selected, edit)
+        }
+        XCTAssertEqual(try chained.coverMetadata(for: id), try imported.archive.coverMetadata(for: id))
+        var edge = try Tree(NativeMaskPatternFixture.edgeData)
+        edge["MaskInfo"]["MaskIndex"].children.append(
+            try Tree(NativeCoverArrowFixture.filled)["MaskInfo"]["MaskIndex"]["Cover"])
+        let partial = try edge.archive(), edgeID = try XCTUnwrap(partial.masks.first?.id)
+        for mode in [NativeCoverArrowPlacementMode.mode0, .mode1, .mode2] {
+            try compareMutation(partial, rootID: edgeID, index: 1, operation: "dest\(mode.rawValue)",
+                edit: .destinationPlacement(index: 1, destination: .init(x: 0.8125, y: 0.1875), mode: mode),
+                width: 65, height: 70)
+        }
+    }
+
     func testOriginalSourcePlacementKeepsDestinationAcrossModesRootsAndPartialStorage() throws {
         for (data, _, _, count, width, height, _) in NativeCoverArrowFixture.cases {
             let source = try NativeMaskArchive(data: data)

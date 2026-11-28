@@ -534,18 +534,31 @@ public struct NativeMaskArchive {
             // EXISTING destination, not a delta-translated or clamped point.
             return try editingCoverArrows(for: id, .placement(index: index, source: source,
                 destination: .init(xBits: selected.destinationXBits, yBits: selected.destinationYBits), mode: mode))
+        case let .destinationPlacement(index, destination, mode):
+            guard arrows.indices.contains(index) else { throw RasterError.malformedRaster }
+            let selected = arrows[index]
+            // The measured destination placement forwards the EXISTING source:
+            // the source never follows a destination move
+            // (NATIVE_REPAIR_DESTINATION_MOVE_NOTES.md).
+            return try editingCoverArrows(for: id, .placement(index: index,
+                source: .init(xBits: selected.sourceXBits, yBits: selected.sourceYBits),
+                destination: destination, mode: mode))
         case let .placement(index, source, destination, mode):
             guard arrows.indices.contains(index) else { throw RasterError.malformedRaster }
-            let before = arrows[index]
             arrows = NativeCoverArrow.placing(index, in: arrows, source: source, destination: destination, mode: mode)
             if metadata.hasStoredAnalysis {
                 if arrows == metadata.arrows { return self }
-                // Native mode 0 and mode 1 leave the destination's map
+                // Native mode 0 and mode 1 placements leave the zone map
                 // unchanged and clear ALL gain grids in the copied Cover.
-                // TODO(native parity): destination moves may change the zone topology.
+                // Measured for destination moves too: the commit archive
+                // differs from the base only in the Vec coordinate bits, and
+                // the re-fitted gains reappear after the next analysis
+                // (heal-destination-move-dng; TODO(native parity) only for
+                // whether a destination move can ever reshape the zone
+                // topology on strokes wider than the probe's).
                 guard metadata.hasZoneMap, metadata.supportsRepairSourcePlacement,
-                      before.destinationXBits == destination.xBits, before.destinationYBits == destination.yBits,
                       source.x.isFinite, source.y.isFinite,
+                      destination.x.isFinite, destination.y.isFinite,
                       try storedRepairZoneMap(for: id) != nil else { throw RasterError.unsupportedRaster }
                 return try replacingCoverVectors(arrows, for: id, metadata: metadata)
             }

@@ -105,10 +105,47 @@ final class NativeHealArchiveTests: XCTestCase {
         let unchanged = try original.editingCoverArrows(for: id,
             .sourcePlacement(index: 0, source: .init(x: 32, y: 112), mode: .mode0))
         XCTAssertEqual(unchanged.serialized(), original.serialized())
-        XCTAssertThrowsError(try original.editingCoverArrows(for: id,
-            .placement(index: 0, source: .init(x: 37, y: 112), destination: .init(x: 161, y: 144), mode: .mode0)))
+        // A placement that moves the destination is accepted (measured,
+        // heal-destination-move-dng): the zone map stays and the cached
+        // gains clear; no re-analysis happens inside the archive edit.
+        let moved = try original.editingCoverArrows(for: id,
+            .placement(index: 0, source: .init(x: 37, y: 112), destination: .init(x: 161, y: 144), mode: .mode0))
+        let movedCover = try NativeMaskAsset(archive: moved, id: id)
+        XCTAssertEqual(movedCover.coverMetadata?.cachedGains, [:])
+        XCTAssertEqual(try moved.storedRepairZone(for: id)?.storedBounds, [128, 192, 112, 176])
+        XCTAssertEqual(try moved.coveredDrawingRaster(for: id), expected.raster)
         XCTAssertThrowsError(try original.editingCoverArrows(for: id,
             .sourcePlacement(index: 0, source: .init(x: .infinity, y: 112), mode: .mode1)))
+        XCTAssertThrowsError(try original.editingCoverArrows(for: id,
+            .destinationPlacement(index: 0, destination: .init(x: .infinity, y: 144), mode: .mode0)))
+    }
+
+    func testMovingOnlyAnalysedHealDestinationMatchesNativeInBothModes() throws {
+        // The original's own archives from heal-destination-move-dng move 0:
+        // arrow 1 (source (250,46), destination (184,156)) moves its
+        // destination to (168,148) without re-analysis.
+        let id = Self.multiple
+        for edge in 0...1 {
+            let original = try Self.read("heal-destination-base-\(edge)")
+            for (mode, fixture): (NativeCoverArrowPlacementMode, String) in
+                [(.mode0, "heal-destination-moved-\(edge)"), (.mode1, "heal-destination-preview-\(edge)")] {
+                let moved = try original.editingCoverArrows(for: id,
+                    .destinationPlacement(index: 1, destination: .init(x: 168, y: 148), mode: mode))
+                let expected = try NativeMaskAsset(archive: Self.read(fixture), id: id)
+                let result = try NativeMaskAsset(archive: moved, id: id)
+                XCTAssertEqual(result.data, expected.data)
+                XCTAssertEqual(result.coverMetadata?.cachedGains, [:])
+                XCTAssertEqual(result.coverMetadata?.arrows.map(\.options), mode == .mode1 ? [20, 16] : [16, 16])
+                // The source never follows, and the drawing does not move.
+                XCTAssertEqual(result.coverMetadata?.arrows[1].sourceX, 250)
+                XCTAssertEqual(result.coverMetadata?.arrows[1].sourceY, 46)
+                XCTAssertEqual(result.coverMetadata?.arrows[1].destinationX, 168)
+                XCTAssertEqual(result.coverMetadata?.arrows[1].destinationY, 148)
+                XCTAssertEqual(try moved.storedRepairZoneMap(for: id)?.boxes,
+                               [.init(128, 192, 112, 176), .init(164, 208, 136, 180)])
+                XCTAssertEqual(try moved.coveredDrawingRaster(for: id), expected.raster)
+            }
+        }
     }
 
     func testNativeOverlappingAndDisjointZonesRetainIDsWeightsAndClippedTiles() throws {
