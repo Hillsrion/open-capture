@@ -571,6 +571,41 @@ final class NativeAutoSourceSearchTests: XCTestCase {
         XCTAssertNil(result.reusedArrow)
     }
 
+    // MARK: - The four-level pyramid (the giant-brush probe, nLevels = 4)
+
+    /// The `heal-auto-source-giant-dng` probe (brush 150 -> a 252x236
+    /// stroke box at (68, 0), levelCount 4, coarsest scale 8): the stroke
+    /// covers nearly the whole 320x256 image, so every spiral and
+    /// refinement candidate is out of bounds at every level. The native
+    /// still appends an arrow: the search returns the LEVEL-0 SEED
+    /// (w/4, h/4) as the pick with a FLT_MAX score, and the arrow
+    /// destination is the clipped stroke box center (194, 118) - not the
+    /// stroke point (200, 100). The golden: source (189, 177),
+    /// destination (194, 118) for the (200,100) bare case.
+    ///
+    /// The pick is pure geometry - no candidate is ever scored, so the
+    /// layer, cover and patch CONTENTS cannot influence it (verified
+    /// against the dumped buffers); synthetic zero buffers with the right
+    /// dimensions reproduce it.
+    func testGiantStrokeLandsOnTheLevelZeroSeed() throws {
+        let layer = NativeAutoSourceSearch.RGB16Plane(
+            data: [UInt16](repeating: 0, count: 320 * 256 * 3), width: 320, height: 256)
+        let cover = NativeAutoSourceSearch.Grey8Plane(width: 320, height: 256)
+        let patch = NativeAutoSourceSearch.Grey8Plane(
+            data: [UInt8](repeating: 0, count: 252 * 236), width: 252, height: 236, stride: 252)
+        let arrow = NativeAutoSourceSearch.ArrowOffset(dx: -64, dy: -24,
+                                                        zone: (28, 320, 0, 236))
+        let result = try XCTUnwrap(NativeAutoSourceSearch.search(
+            strokeX: 68, strokeY: 0, strokeWidth: 252, strokeHeight: 236,
+            layer: layer, coverMask: cover, strokeMaskPatch: patch, arrows: [arrow]))
+        XCTAssertEqual(result.sourceX, 189, accuracy: 0.001)
+        XCTAssertEqual(result.sourceY, 177, accuracy: 0.001)
+        XCTAssertEqual(result.destinationX, 194, accuracy: 0.001)
+        XCTAssertEqual(result.destinationY, 118, accuracy: 0.001)
+        XCTAssertEqual(result.score, NativeAutoSourceSearch.floatMax, accuracy: 0)
+        XCTAssertNil(result.reusedArrow)
+    }
+
     func testSearchReturnsNilForEmptyOrOutOfBoundsStrokes() throws {
         let planes = try loadNativeRun()
         XCTAssertNil(NativeAutoSourceSearch.search(

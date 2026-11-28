@@ -10,7 +10,9 @@ final class RetouchAutoSourceTests: XCTestCase {
         let height = 40
         var rgba = solidRGBA(width: width, height: height, value: 70)
         fill(&rgba, width: width, rect: CGRect(x: 40, y: 0, width: 40, height: 40), value: 220)
-        let target = CGPoint(x: 0.45, y: 0.5)
+        // Keep the whole stroke box (12x12 at (20, 16) for this brush) on
+        // the dark side, so the destination patch is pure dark content.
+        let target = CGPoint(x: 0.3, y: 0.5)
 
         let source = try XCTUnwrap(RetouchEngine.nativeSearchSource(
             target: target,
@@ -44,10 +46,11 @@ final class RetouchAutoSourceTests: XCTestCase {
         // mismatch. On a smooth gradient the inpaint is near identity at
         // the ring and the copied patch stays a near-zero-variance match.
         var rgba = gradientRGBA(width: width, height: height)
-        // Copy the destination's 16x16 patch (top-left (32, 24)) to (70, 20)
-        // so a candidate there scores near zero against the gradient.
-        for offsetY in 0..<16 {
-            for offsetX in 0..<16 {
+        // Copy the destination's 20x20 patch (the stroke box, top-left
+        // (32, 24)) to (70, 20) so the reuse candidate there scores near
+        // zero against the gradient.
+        for offsetY in 0..<20 {
+            for offsetX in 0..<20 {
                 let destinationIndex = ((24 + offsetY) * width + 32 + offsetX) * 4
                 let matchIndex = ((20 + offsetY) * width + 70 + offsetX) * 4
                 rgba[matchIndex] = rgba[destinationIndex]
@@ -81,9 +84,11 @@ final class RetouchAutoSourceTests: XCTestCase {
         // The reuse pass scores the arrow's translation with the 0.333
         // multiplier, so the copied match beats the gradient's spiral
         // candidates (every one of which sits on different gradient
-        // content). Source center = destination center + the translation.
-        XCTAssertEqual(source.x, 78.0 / 96.0, accuracy: 0.01)
-        XCTAssertEqual(source.y, 28.0 / 64.0, accuracy: 0.01)
+        // content). The arrow destination is the clipped stroke BOX CENTER
+        // (42, 34) - not the stroke point (40, 32); the +1 max-edge law
+        // shifts the box - so the reused source center = (42 + 38, 34 - 4).
+        XCTAssertEqual(source.x, 80.0 / 96.0, accuracy: 0.01)
+        XCTAssertEqual(source.y, 30.0 / 64.0, accuracy: 0.01)
     }
 
     func testNativeSearchRejectsDegenerateInputs() {
@@ -157,10 +162,19 @@ final class RetouchAutoSourceTests: XCTestCase {
             // The big- and huge-probe corner strokes (same fixture).
             (26, 50, 300, 240, (276, 216, 44, 40)),
             (70, 50, 10, 10, (0, 0, 76, 76)),
-            // Falloff 100: outer collapses to the midpoint; the boxes the
-            // search tests' hardness-1 strokes record (radii 7.68 and 4 px).
-            (15.36, 100, 40, 32, (32, 24, 16, 16)),
-            (8, 100, 36, 20, (32, 16, 8, 8)),
+            // The giant-brush probe (brush 150, falloff 50) - the stroke
+            // boxes that exposed the +1 max-edge law.
+            (150, 50, 200, 100, (68, 0, 252, 236)),
+            (150, 50, 100, 180, (0, 48, 236, 208)),
+            (150, 50, 10, 10, (0, 0, 144, 144)),
+            (150, 50, 300, 240, (168, 108, 152, 148)),
+            (150, 50, 160, 128, (28, 0, 268, 256)),
+            // Falloff 100: outer collapses to the midpoint. These are
+            // computed, not observed (the search tests' hardness-1
+            // strokes); the +1 max edge makes them wider than the
+            // falloff-50 law of the same sizes.
+            (15.36, 100, 40, 32, (32, 24, 20, 20)),
+            (8, 100, 36, 20, (32, 16, 12, 12)),
         ]
         for testCase in cases {
             let box = RetouchEngine.strokeBox(

@@ -486,7 +486,11 @@ public enum NativeAutoSourceSearch {
 
         // Stage 2: a 4x4 refinement grid per level, from the coarsest down
         // to full resolution. The previous best converts to the level's
-        // coordinates (doubled per halving step) and its score resets.
+        // coordinates (doubled per halving step) and its score resets. The
+        // fallback best is the LEVEL'S OWN SEED (w/4, h/4) - not the parent
+        // position: the giant probe's all-out-of-bounds strokes land on
+        // the level-0 seed (189, 177), which the parent-chain drift would
+        // miss by (+1, -3).
         for level in stride(from: coarsest, through: 0, by: -1) {
             let entry = pyramid[level]
             let destinationX = min(entry.layer.width - entry.patch.width, strokeX >> level)
@@ -500,7 +504,8 @@ public enum NativeAutoSourceSearch {
                     refinement.append(Candidate(x: x, y: y))
                 }
             }
-            best = evaluate(refinement, best: (floatMax, centerX, centerY, -1),
+            best = evaluate(refinement, best: (floatMax, entry.patch.width / 4,
+                                                entry.patch.height / 4, -1),
                             maskPatch: entry.patch, coverMask: entry.cover, layer: entry.layer,
                             destinationX: destinationX, destinationY: destinationY, multiplier: 1)
         }
@@ -598,7 +603,6 @@ public enum NativeAutoSourceSearch {
                       destinationX: centerX, destinationY: centerY,
                       score: best.score, reusedArrow: reused)
     }
-
     private static func evaluate(
         _ candidates: [Candidate],
         best: (score: Float, x: Int, y: Int, extra: Int),

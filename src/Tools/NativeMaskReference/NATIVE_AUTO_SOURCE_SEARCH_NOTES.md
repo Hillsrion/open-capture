@@ -233,23 +233,26 @@ The two-level pyramid, validated end to end on the `big-dng` fixtures
   stroke masks byte-exactly (brush sizes 7, 26 and 70, falloff 50,
   opacity and flow 100), and `RetouchEngine` now synthesizes the search's
   stroke patch with it instead of the linear-disc approximation.
-- The stroke BOX the search receives is DECODED (the `heal-auto-source-box-sweep`
-  probe, 15 brush sizes/positions on the 320x256 DNG, both guard variants):
-  the stamp footprint quantized to 4-pixel grid units (the zone-map grid)
-  and clipped to the image.
+- The stroke BOX the search receives is DECODED FROM THE BINARY
+  (`CDrawBuf::GetStrokeBBox` + `GetPreviousStroke`) and confirmed by the
+  `heal-auto-source-box-sweep` and giant-brush probes. Per axis:
+  `lo = floor(c - outer)` (fcvtms), `hi = ceil(c + outer) + 1` (fcvtps +
+  1), then the 4-pixel grid quantization `[lo & ~3, (hi + 3) & ~3]`
+  (the zone-map grid), then clipped to the image.
   `outer = max(1, (midpoint*5 - core*3) * 0.5)`, `midpoint = size*0.5`,
   `core = falloff * midpoint * 0.01` (falloff 0...100; falloff 50 gives
-  `outer = 0.875 * size`, falloff 100 collapses to the midpoint),
-  `half = 4 * ceil(outer/4)`, then per axis
-  `[4*floor((c-half)/4), 4*ceil((c+half)/4))` clipped to the image
-  (size 26 @ (200,100) -> (176,76,48,48); size 70 -> 128x128; size 7 ->
-  (292,232,16,16); corners 26@(10,10) -> 36x36, 70@(10,10) -> (0,0,76,76),
-  26@(300,240) -> (276,216,44,40) after clipping). The earlier
-  `round(outer * 1.045)` fit is superseded. `RetouchEngine.strokeBox`
-  implements it and `RetouchAutoSourceTests.testStrokeBoxMatchesNativeSweep`
-  freezes the full table; the search, the zone union and the inpaint
-  region now all use the decoded box. The probe's stdout merged with the
-  LLDB-observed bboxes is frozen as
+  `outer = 0.875 * size`; the stroke node stores the falloff negated -
+  the `fadd` computes the difference). The `+1` on the max edge was the
+  missing piece: the earlier `half = 4*ceil(outer/4)` law fit every
+  falloff-50 bbox (the +1 is absorbed by the ceil when ceil(c+outer) is
+  not grid-aligned) but failed the giant brush (150 at (200,100):
+  bbox (68,0,252,236) - the old law gave h=232) and the unclipped
+  planes (26@(5,7): plane [-20,32) x [-16,32) - the old law gave
+  y=[-20,32)). `RetouchEngine.strokeBox` implements the corrected law;
+  `RetouchAutoSourceTests.testStrokeBoxMatchesNativeSweep` freezes the
+  24-case table (15 sweep + big/huge corners + 5 giant + 2 falloff-100);
+  the search, the zone union and the inpaint region all use it. The
+  sweep's stdout merged with the LLDB-observed bboxes is frozen as
   `heal-auto-source-box-sweep-golden.ndjson` (31 lines, both edges).
 - The stroke MASK plane the box windows into is the UNCLIPPED quantized box:
   the dump of every sweep case shows the `SStroke.mask` plane larger than
@@ -261,15 +264,40 @@ The two-level pyramid, validated end to end on the `big-dng` fixtures
   size 3 and the two corner windows are frozen as the
   `boxsweep3/70corner/26corner-rawmask` fixtures
   (`NativeCoverBrushDabTests.testStrokeMaskStampReproducesTheBoxSweepWindows`).
-- Multi-level pyramid beyond the second halving: strokes with
-  min(w,h) >= 180 (nLevels 4, ResizeSuper scale 8) have no fixture - the
-  port assumes the same NxN box law at scale 8 and the clamped edge for
-  odd dimensions. TODO(native parity). The second halving is fully
-  decoded (see Pyramid): layers cascade, cover and patch resample from
-  full resolution at the level's scale. The huge probe
-  (`heal-auto-source-huge-dng-golden.ndjson`, brush size 70) validates
-  the three-level pipeline end to end - the port reproduces the (200,100)
-  bare case's source (132, 100).
+- Multi-level pyramid, FOURTH level decoded structurally (the
+  `heal-auto-source-giant-dng` probe, brush 150, golden frozen): levelCount
+  4 fires for min(w,h) >= ~208 (case (100,180): coarsest A = 30x26 =
+  ceil(w/8) x ceil(h/8) - the levelCount formula and the RGB16 layer
+  cascade extend to level 3, both byte-verified: the level-3 layer is the
+  third resizeSuperHalf cascade, 0/3840 mismatches, and the level-2 patch
+  law `blur5x5(super4(rawmask))` holds on the giant's mask window, 0/3068).
+  REMAINING TODO(native parity): the level-3 GREY8 resample (the cover and
+  the patch at scale 8) is NOT the NxN box - the huge-probe box law fails
+  1280/1280 (cover) and 494/780 (patch). `_ICPP_ResizeSuper_8u_C1R` routes
+  scale-2 to a dedicated `DownSampleX2` kernel but scale 8 to the generic
+  two-pass float `Resize::Details::Super::Super_C1R_BASE` (horizontal pass
+  into a 32-bit temp, vertical pass, float weights) - that kernel must be
+  decoded and ported. The giant golden's case (100,180) pick (177, 156) is
+  the frozen target (its level-3 spiral scores real candidates); the
+  (200,100)/(160,128) cases append DEGENERATE arrows (below).
+- The arrow appended for an ALL-OUT-OF-BOUNDS stroke: the native does NOT
+  reject the FLT_MAX-seeded best. Two decoded parts:
+  - The refinement at each level resets its fallback best to the LEVEL'S
+    OWN SEED (patch_w/4, patch_h/4), not the parent position - the
+    giant's (200,100) golden lands exactly on the level-0 seed
+    (63, 59) -> source (189, 177), which the parent-chain drift would
+    miss by (+1, -3). The port's refinement fallback now uses the level
+    seed (`NativeAutoSourceSearchTests.testGiantStrokeLandsOnTheLevelZeroSeed`).
+  - `RetouchEngine.nativeSearchSource` no longer rejects FLT_MAX-scored
+    results: the native appends the arrow, so the app path returns the
+    pick (the guard's "not a real pick" comment was wrong).
+- The arrow DESTINATION is the clipped stroke BOX CENTER, not the stroke
+  point (the giant: (194, 118) for the (200,100) stroke, (162, 128) for
+  (160,128), (118, 152) for (100,180) - all box centers; the centered
+  big/huge probes coincide, so this was invisible until the giant).
+  The three-level pipeline remains validated end to end on the huge probe
+  (`heal-auto-source-huge-dng-golden.ndjson`, brush 70: the port
+  reproduces the (200,100) bare case's source (132, 100)).
 - The other big-probe goldens are now all validated end to end: the
   per-case level-0 ComparePatch buffers (A/B/C) are frozen as the
   `bigcase0..9-*` fixtures and the port reproduces all ten picks,

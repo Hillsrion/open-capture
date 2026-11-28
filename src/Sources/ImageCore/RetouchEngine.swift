@@ -210,29 +210,31 @@ public final class RetouchEngine {
             strokeMaskPatch: strokeMask,
             arrows: arrowOffsets
         ) else { return nil }
-        // Every candidate rejected (score FLT_MAX) leaves the seeded best
-        // (w/4, h/4); that is not a real pick.
-        guard result.score < NativeAutoSourceSearch.floatMax else { return nil }
+        // A stroke whose every candidate is out of bounds (a near-full-image
+        // box, as in the giant-brush probe) still appends an arrow: the
+        // native returns the seeded best (w/4, h/4) as a real pick, so the
+        // FLT_MAX score is NOT rejected here.
         return CGPoint(
             x: CGFloat(result.sourceX) / CGFloat(width),
             y: CGFloat(result.sourceY) / CGFloat(height)
         )
     }
 
-    /// The stroke box the native records for a dab, decoded from the
-    /// `heal-auto-source-box-sweep` probe (15 brush sizes/positions, both
-    /// guard variants - every observation fits, including the corner and
-    /// big-stroke outliers): the stamp footprint quantized to 4-pixel grid
-    /// units (the zone-map grid) and clipped to the image. The native's mask
-    /// plane is the unclipped box; the box returned here is the clipped
-    /// window into it, which is also the patch window the stamp reproduces.
+    /// The stroke box the native records for a dab, decoded from
+    /// `CDrawBuf::GetStrokeBBox` + `GetPreviousStroke` and confirmed by the
+    /// `heal-auto-source-box-sweep` and giant-brush probes: the stamp
+    /// footprint `[floor(c - outer), ceil(c + outer) + 1]` per axis
+    /// (fcvtms / fcvtps + 1), quantized to the 4-pixel grid
+    /// `[lo & ~3, (hi + 3) & ~3]`, then clipped to the image. The mask plane
+    /// is the unclipped box; the box returned here is the clipped window
+    /// into it (the patch window the stamp reproduces). The `+1` on the max
+    /// edge only shows on unclipped planes / big strokes - the giant probe
+    /// exposed it (26@(5,7): plane [-20,32)x[-16,32); brush 150 at
+    /// (200,100): plane [68,336)x[-32,236)).
     ///
     /// - `outer = max(1, (midpoint * 5 - core * 3) * 0.5)` with
     ///   `midpoint = size * 0.5` and `core = falloff * midpoint * 0.01`
     ///   (falloff in 0...100; falloff 50 gives `outer = 0.875 * size`).
-    /// - `half = 4 * ceil(outer / 4)`.
-    /// - Per axis: `[4 * floor((center - half) / 4), 4 * ceil((center + half) / 4))`,
-    ///   clipped to the image.
     static func strokeBox(
         centerX: Float,
         centerY: Float,
@@ -248,13 +250,16 @@ public final class RetouchEngine {
         let midpoint = size * 0.5
         let core = Double(falloff) * midpoint * 0.01
         let outer = max(1.0, (midpoint * 5 - core * 3) * 0.5)
-        let half = 4 * ceil(outer / 4)
-        let x0 = max(0, 4 * Int(floor((Double(centerX) - half) / 4)))
-        let x1 = min(width, 4 * Int(ceil((Double(centerX) + half) / 4)))
-        let y0 = max(0, 4 * Int(floor((Double(centerY) - half) / 4)))
-        let y1 = min(height, 4 * Int(ceil((Double(centerY) + half) / 4)))
-        guard x1 > x0, y1 > y0 else { return nil }
-        return (x0, y0, x1 - x0, y1 - y0)
+        let x0 = Int(floor(Double(centerX) - outer)) & ~3
+        let x1 = (Int(ceil(Double(centerX) + outer)) + 1 + 3) & ~3
+        let y0 = Int(floor(Double(centerY) - outer)) & ~3
+        let y1 = (Int(ceil(Double(centerY) + outer)) + 1 + 3) & ~3
+        let clippedX0 = max(0, x0)
+        let clippedX1 = min(width, x1)
+        let clippedY0 = max(0, y0)
+        let clippedY1 = min(height, y1)
+        guard clippedX1 > clippedX0, clippedY1 > clippedY0 else { return nil }
+        return (clippedX0, clippedY0, clippedX1 - clippedX0, clippedY1 - clippedY0)
     }
 
     /// Rasterizes a soft-edged disc, max-combining into `data`.

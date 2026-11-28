@@ -1192,8 +1192,9 @@ static void runHealAutoSourceDNG(BitmapAPI api, const char *path, int edge, floa
         const int32_t x = strokes[variant][0], y = strokes[variant][1];
         const int32_t time = 100;
         const uint32_t handle = createRepairMaskWithCoverage(api, NULL, placed, cloneDestination, 4, 2);
-        char kind[32];
-        const char *sizeKind = brushSize >= 60 ? "huge-" : (brushSize > 10 ? "big-" : "");
+        char kind[40];
+        const char *sizeKind = brushSize >= 140 ? "giant-" :
+                                (brushSize >= 60 ? "huge-" : (brushSize > 10 ? "big-" : ""));
         snprintf(kind, sizeof(kind), "heal-auto-%s%s-%d,%d", sizeKind,
                  analysed ? "analysed" : "bare", (int)x, (int)y);
         if (analysed) require(api.updateCover(handle, file) == 0, "auto-source Heal analysis");
@@ -2032,10 +2033,12 @@ int main(int argc, char **argv) {
     const int healDNG = argc == 3 && !strcmp(argv[2], "heal-bitmap-dng");
     const int healAutoBigDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-big-dng");
     const int healAutoHugeDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-huge-dng");
+    const int healAutoGiantDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-giant-dng");
     const int healAutoBoxSweep = argc == 3 && !strcmp(argv[2], "heal-auto-source-box-sweep");
     const int healAutoDNG = argc == 3 && (!strcmp(argv[2], "heal-auto-source-dng") ||
                                           !strcmp(argv[2], "heal-auto-source-textured-dng") ||
-                                          healAutoBigDNG || healAutoHugeDNG || healAutoBoxSweep);
+                                          healAutoBigDNG || healAutoHugeDNG || healAutoGiantDNG ||
+                                          healAutoBoxSweep);
     const int healAutoTextured = healAutoDNG && !strcmp(argv[2], "heal-auto-source-textured-dng");
     const int multiLayerDNG = argc == 3 && !strcmp(argv[2], "multi-layer-dng");
     const int repairDiagonal = (healDNG || (healAutoDNG && !healAutoTextured) || multiLayerDNG) ||
@@ -2069,14 +2072,15 @@ int main(int argc, char **argv) {
                         "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|multi-heal-dng|heal-preview-dng|"
                         "heal-destination-move-dng|clone-destination-move-dng|repair-erase-dng|"
                         "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|multi-layer-dng|"
-                        "heal-auto-source-dng|heal-auto-source-big-dng|heal-auto-source-huge-dng|heal-auto-source-box-sweep|"
+                        "heal-auto-source-dng|heal-auto-source-big-dng|heal-auto-source-huge-dng|heal-auto-source-giant-dng|heal-auto-source-box-sweep|"
                         "cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone]\n");
         return 2;
     }
-    // The box sweep is observed under LLDB, whose search-entry dumps of the
-    // full RGB16/Gray8 buffers slow the 15 cases well past the plain budget.
-    isolate(healAutoBoxSweep ? 900 : 60);
+    // The box sweep and the giant brush are observed under LLDB, whose
+    // search-entry dumps of the full RGB16/Gray8 buffers slow the cases well
+    // past the plain budget.
+    isolate((healAutoBoxSweep || healAutoGiantDNG) ? 900 : 60);
     API api = load(argv[1], limitCrop, bitmapControl, brushControl || multiHealDNG || healAutoDNG);
     require(!api.init(), "IC_StaticInit failed; do not bypass or fabricate state");
     char fixture[4096] = {0};
@@ -2109,7 +2113,9 @@ int main(int argc, char **argv) {
         } else if (brushControl) runCoverBrush(api.bitmap, edge, &baseBrush, 0, 0, NULL, 102);
         else if (healAutoBoxSweep) runHealAutoBoxSweep(api.bitmap, fixture, edge);
         else if (healAutoDNG) runHealAutoSourceDNG(api.bitmap, fixture, edge,
-                                                  healAutoBigDNG ? 26.0f : (healAutoHugeDNG ? 70.0f : 7.0f));
+                                                  healAutoBigDNG ? 26.0f :
+                                                  (healAutoHugeDNG ? 70.0f :
+                                                   (healAutoGiantDNG ? 150.0f : 7.0f)));
         else if (multiLayerDNG) runMultiLayerDNG(api.bitmap, fixture, seed, edge);
         else if (healStrokeZonesDNG) runHealStrokeZonesDNG(api.bitmap, fixture, seed, edge);
         else if (zonedCloneDNG) {
