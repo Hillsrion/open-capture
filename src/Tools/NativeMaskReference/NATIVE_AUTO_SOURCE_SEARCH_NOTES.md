@@ -224,11 +224,22 @@ The two-level pyramid, validated end to end on the `big-dng` fixtures
   covered area before the search, as the native does. The remaining
   Inpaint TODOs (weightBase != 0 combine, the FilterGauss stage, the
   vertical sweep) are listed in its own notes.
-- The stroke-mask rasterizer (`RetouchEngine.fillDisc`) approximates the
-  native brush stamp; the dumped `SStroke.mask` shows the native core is
-  narrower than a hardness-50 linear falloff over radius 24 (the 255 core
-  spans only the center 12 px). The frozen fixtures bypass this by
-  carrying the exact native mask. TODO(native parity).
+- The stroke-mask rasterizer is DECODED: the `SStroke.mask` handed to the
+  search is the dab's zone-replay coverage - the ported `DrawPathStroke`
+  stamp law (three radii, Q10 falloff LUT, quadratic inside the midpoint /
+  cubic outside) quantized as `(weightQ20 * 255) >> 20` per pixel with the
+  pixel-corner distance convention, no dither and no tile blending.
+  `NativeCoverBrushDab.strokeMaskStamp` reproduces the three frozen probe
+  stroke masks byte-exactly (brush sizes 7, 26 and 70, falloff 50,
+  opacity and flow 100), and `RetouchEngine` now synthesizes the search's
+  stroke patch with it instead of the linear-disc approximation.
+- The stroke BOX the search receives is still approximated by
+  `RetouchEngine` (`2 * radius` in pixels): the native's recorded box is
+  wider (size 26 -> a 48x48 box, size 70 -> 128x128, size 7 -> 16x16).
+  The observed law fits `half = max(8, round(outer * 1.045))` with
+  `outer = ((size/2)*5 - falloff*(size/2)*3)/200` (the 1.045 spacing-band
+  factor), but it needs a probe series across sizes and fractional
+  positions to confirm. TODO(native parity).
 - Multi-level pyramid beyond the second halving: strokes with
   min(w,h) >= 180 (nLevels 4, ResizeSuper scale 8) have no fixture - the
   port assumes the same NxN box law at scale 8 and the clamped edge for
@@ -251,3 +262,8 @@ The two-level pyramid, validated end to end on the `big-dng` fixtures
   modeled yet. TODO(native parity).
 - The GetRectScaledLocked coverage rasterization includes all Vecs of the
   Cover; the port builds the mask from the layer's own coverage bitmap.
+  The frozen covers show the coverage disc is the DITHERED Gray8 blend of
+  the Q8 deposit (the 65280 target through `BlendDither16`), which differs
+  from the stroke mask's zone-replay quantization by +-1 in the falloff
+  band and depends on the drawing-revision seed the app-side allocator
+  does not share with the original process. TODO(native parity).

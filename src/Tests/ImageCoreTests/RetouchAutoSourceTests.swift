@@ -37,9 +37,15 @@ final class RetouchAutoSourceTests: XCTestCase {
     func testNativeSearchReusesAnExistingArrowTranslation() throws {
         let width = 96
         let height = 64
-        var rgba = noisyRGBA(width: width, height: height)
+        // A smooth gradient, not noise: the native stroke-mask stamp
+        // (`NativeCoverBrushDab.strokeMaskStamp`) weights the patch's
+        // falloff ring about a thousand times over its 255 core, so the
+        // reuse candidate's score is dominated by the ring's inpaint
+        // mismatch. On a smooth gradient the inpaint is near identity at
+        // the ring and the copied patch stays a near-zero-variance match.
+        var rgba = gradientRGBA(width: width, height: height)
         // Copy the destination's 16x16 patch (top-left (32, 24)) to (70, 20)
-        // so a candidate there scores zero against the nonlinear noise.
+        // so a candidate there scores near zero against the gradient.
         for offsetY in 0..<16 {
             for offsetX in 0..<16 {
                 let destinationIndex = ((24 + offsetY) * width + 32 + offsetX) * 4
@@ -73,8 +79,9 @@ final class RetouchAutoSourceTests: XCTestCase {
         ))
 
         // The reuse pass scores the arrow's translation with the 0.333
-        // multiplier, so the perfect match beats the noisy spiral candidates.
-        // Source center = destination center + the arrow's translation.
+        // multiplier, so the copied match beats the gradient's spiral
+        // candidates (every one of which sits on different gradient
+        // content). Source center = destination center + the translation.
         XCTAssertEqual(source.x, 78.0 / 96.0, accuracy: 0.01)
         XCTAssertEqual(source.y, 28.0 / 64.0, accuracy: 0.01)
     }
@@ -159,6 +166,21 @@ final class RetouchAutoSourceTests: XCTestCase {
                 result[index] = value
                 result[index + 1] = value
                 result[index + 2] = value
+            }
+        }
+        return result
+    }
+
+    /// A gentle per-channel linear gradient: any nonzero translation leaves
+    /// patch variance, but the inpaint at the stroke ring is near identity.
+    private func gradientRGBA(width: Int, height: Int) -> [UInt8] {
+        var result = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let index = (y * width + x) * 4
+                result[index] = UInt8(min(255, 30 + 2 * x))
+                result[index + 1] = UInt8(min(255, 40 + 3 * y))
+                result[index + 2] = UInt8(min(255, 20 + x + y))
             }
         }
         return result

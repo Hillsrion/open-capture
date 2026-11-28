@@ -165,6 +165,48 @@ package struct NativeCoverBrushDab: Sendable {
         }
     }
 
+    /// The zone-replay coverage of a single dab on zeroed coverage - the
+    /// exact raster the native records as a Heal stroke's `SStroke.mask`
+    /// and hands to the automatic source search: per pixel
+    /// `delta = (weightQ20 * target) >> 20` then
+    /// `(delta * rate + 512) >> 10`, with the pixel-corner distance
+    /// convention of `DrawPathStroke`. No Q8 scratch, no dither, no tile
+    /// blending.
+    ///
+    /// Verified byte-exact against the frozen probe stroke masks (the
+    /// `NativeAutoSource` fixtures `mask`, `big-mask` and `huge-rawmask`:
+    /// brush sizes 7, 26 and 70, falloff 50, opacity and flow 100 - 0
+    /// mismatched samples at sizes 7 and 26, and the Float32 falloff
+    /// resolves the remaining ulp differences at size 70).
+    package static func strokeMaskStamp(
+        size: Float, hardness: Float, opacity: Float, flow: Float,
+        width: Int, height: Int, centerX: Float, centerY: Float
+    ) -> [UInt8] {
+        let pixels = width * height
+        guard width > 0, height > 0, pixels > 0 else { return [] }
+        guard size.isFinite, size > 0,
+              (0...100).contains(min(100, max(0, hardness))),
+              min(100, max(0, opacity)) > 0, min(100, max(0, flow)) > 0 else {
+            return [UInt8](repeating: 0, count: pixels)
+        }
+        let profile = Profile(size: size, hardness: hardness)
+        let target = Int(((Float(255) * 0.01) * min(100, max(0, opacity))) + 0.5)
+        let rate = Int(((min(100, max(0, flow)) * 1024) * 0.01) + 0.5)
+        var out = [UInt8](repeating: 0, count: pixels)
+        guard target > 0, rate > 0 else { return out }
+        for y in 0..<height {
+            let dy = profile.distanceIndex(y, from: centerY)
+            for x in 0..<width {
+                let distance = dy + profile.distanceIndex(x, from: centerX)
+                guard distance < 1_048_576 else { continue }
+                let weight = profile.weightQ20(at: distance)
+                let delta = (weight * target) >> 20
+                out[y * width + x] = UInt8((delta * rate + 512) >> 10)
+            }
+        }
+        return out
+    }
+
     private struct Profile {
         let size: Float
         let hardness: Float

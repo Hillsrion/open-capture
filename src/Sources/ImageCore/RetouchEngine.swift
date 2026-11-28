@@ -122,11 +122,26 @@ public final class RetouchEngine {
         let strokeX = max(0, min(Int((centerPixelX - radius).rounded()), width - box))
         let strokeY = max(0, min(Int((centerPixelY - radius).rounded()), height - box))
 
-        var patch = [UInt8](repeating: 0, count: box * box)
-        fillDisc(into: &patch, width: box, height: box, stride: box,
-                 centerX: centerPixelX - CGFloat(strokeX),
-                 centerY: centerPixelY - CGFloat(strokeY),
-                 radius: radius, hardness: hardness, opacity: opacity)
+        // The stroke's own mask window: the native records the dab's
+        // zone-replay coverage (`SStroke.mask`) with the decoded
+        // `DrawPathStroke` stamp law - full 255 core, the Q10 quadratic /
+        // cubic falloff - not a linear disc approximation. The brush size
+        // is the slider value the Viewer halves into the relative radius,
+        // so `size = 2 * radius` in pixels.
+        // TODO(native parity): the stroke BOX here is `2 * radius`; the
+        // native's recorded box is wider (size 26 -> 48 px vs 26 px here;
+        // the observed law is `round(outer * 1.045)` half-extents with a
+        // minimum of 8, `outer = ((size/2)*5 - hardness*(size/2)*3)/200`),
+        // which needs its own probe series to confirm.
+        let patch = NativeCoverBrushDab.strokeMaskStamp(
+            size: Float(2) * Float(radius),
+            hardness: hardness * 100,
+            opacity: opacity * 100,
+            flow: 100,
+            width: box,
+            height: box,
+            centerX: Float(centerPixelX) - Float(strokeX),
+            centerY: Float(centerPixelY) - Float(strokeY))
         let strokeMask = NativeAutoSourceSearch.Grey8Plane(
             data: patch, width: box, height: box, stride: box)
 

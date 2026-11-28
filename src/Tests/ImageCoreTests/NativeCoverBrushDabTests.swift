@@ -1,3 +1,4 @@
+import Compression
 import Foundation
 import XCTest
 @testable import ImageCore
@@ -150,5 +151,73 @@ final class NativeCoverBrushDabTests: XCTestCase {
         XCTAssertThrowsError(try NativeCoverBrushDab.applying(samples.map(\.dab), to: mask, seed: 5,
                                                                maximumPixels: 256, maximumWorkPixels: 1))
         XCTAssertEqual(try NativeCoverBrushStroke.applying([], to: mask, seed: 5).pixels, mask.pixels)
+    }
+
+    // MARK: - The Heal stroke mask stamp (the zone-replay deposit)
+
+    private func inflateAutoSourceFixture(_ name: String) throws -> Data {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "bin.deflate",
+                                                  subdirectory: "NativeAutoSource"))
+        let packed = try Data(contentsOf: url)
+        var output = [UInt8](repeating: 0, count: 4 * 1024 * 1024)
+        let size = compression_decode_buffer(&output, output.count,
+                                              (packed as NSData).bytes,
+                                              packed.count, nil, COMPRESSION_ZLIB)
+        XCTAssertGreaterThan(size, 0, "inflate \(name)")
+        return Data(output[0..<size])
+    }
+
+    func testStrokeMaskStampReproducesTheFrozenHealStrokeMasks() throws {
+        // The `SStroke.mask` the native hands to the automatic Heal source
+        // search is the dab's zone-replay coverage - the decoded
+        // `DrawPathStroke` stamp at the corner distance convention, quantized
+        // as `(weightQ20 * 255) >> 20` with no dither. The three frozen probe
+        // masks (brush sizes 7, 26 and 70, falloff 50, opacity and flow 100)
+        // must reproduce byte-exactly.
+        let cases: [(fixture: String, size: Float, box: Int, stride: Int,
+                     center: (x: Float, y: Float))] = [
+            (fixture: "mask", size: 7, box: 16, stride: 32, center: (8, 8)),
+            (fixture: "big-mask", size: 26, box: 48, stride: 48, center: (24, 24)),
+            (fixture: "huge-rawmask", size: 70, box: 128, stride: 128, center: (64, 64)),
+        ]
+        for probe in cases {
+            let data = try inflateAutoSourceFixture(probe.fixture)
+            let stamp = NativeCoverBrushDab.strokeMaskStamp(
+                size: probe.size, hardness: 50, opacity: 100, flow: 100,
+                width: probe.box, height: probe.box,
+                centerX: probe.center.x, centerY: probe.center.y)
+            XCTAssertEqual(stamp.count, probe.box * probe.box)
+            var mismatched = 0
+            for y in 0..<probe.box {
+                for x in 0..<probe.box {
+                    if stamp[y * probe.box + x] != data[y * probe.stride + x] {
+                        mismatched += 1
+                    }
+                }
+            }
+            XCTAssertEqual(mismatched, 0, "\(probe.fixture) must be byte-exact")
+        }
+    }
+
+    func testStrokeMaskStampScalesWithOpacityAndFlowAndRejectsInvalidBrushes() throws {
+        // Opacity and flow follow the zone-replay deposit: the value scales
+        // with the rounded Q8 target and the rounded Q10 rate. Zero opacity
+        // or flow leaves the mask empty, as does an invalid size.
+        let full = NativeCoverBrushDab.strokeMaskStamp(
+            size: 26, hardness: 50, opacity: 100, flow: 100,
+            width: 48, height: 48, centerX: 24, centerY: 24)
+        let halfOpacity = NativeCoverBrushDab.strokeMaskStamp(
+            size: 26, hardness: 50, opacity: 50, flow: 100,
+            width: 48, height: 48, centerX: 24, centerY: 24)
+        XCTAssertEqual(full[24 * 48 + 24], 255)
+        XCTAssertEqual(halfOpacity[24 * 48 + 24], 128)  // Int(127.5 + 0.5) Q8 target
+        XCTAssertGreaterThan(halfOpacity[24 * 48 + 24], 0)
+        let empty = [UInt8](repeating: 0, count: 48 * 48)
+        XCTAssertEqual(NativeCoverBrushDab.strokeMaskStamp(
+            size: 26, hardness: 50, opacity: 0, flow: 100,
+            width: 48, height: 48, centerX: 24, centerY: 24), empty)
+        XCTAssertEqual(NativeCoverBrushDab.strokeMaskStamp(
+            size: .nan, hardness: 50, opacity: 100, flow: 100,
+            width: 48, height: 48, centerX: 24, centerY: 24), empty)
     }
 }
