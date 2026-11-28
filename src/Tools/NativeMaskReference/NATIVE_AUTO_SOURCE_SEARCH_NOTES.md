@@ -47,6 +47,19 @@ or per sample (Grey8). `resizeSuperHalf(big-rgb) == big-l1-rgb` and
 (An earlier note ruled the 2x2 box out - that was a measurement bug, the
 probe script indexed single bytes instead of UInt16 samples.)
 
+**Scale 4 (the second halving), decoded and byte-verified on the huge
+probe** (brush size 70 -> a 128x128 stroke, nLevels = 3): the RGB16
+layer pyramid CASCADES - level 2 is the half-size copy of level 1
+(`resizeHalf(resizeHalf(L0)) == the level-2 layer`, 0 of 15360 samples
+mismatch, while a direct 4x4 box of level 0 mismatches 4563+) - but the
+cover and the mask patch are resampled DIRECTLY from the full-resolution
+buffers at the level's scale, an NxN box with round-half-up
+(`(sum + n^2/2) / n^2`): `resize4(cover0) == the level-2 cover` (0 of
+5120; the cascade mismatches 145) and
+`boxBlur(resize4(rawMask)) == the level-2 patch` (0 of 1024; the cascade
+mismatches 142). At scale 2 the direct resample and the cascade agree,
+which is why the two-level probe could not separate them.
+
 For the probe brushes (16x16 stroke) nLevels == 1: no downsampling happens
 at all, and the search runs entirely at full resolution. The big-brush
 probe (48x48 stroke) has nLevels == 2 and validates the full pipeline
@@ -216,12 +229,15 @@ The two-level pyramid, validated end to end on the `big-dng` fixtures
   narrower than a hardness-50 linear falloff over radius 24 (the 255 core
   spans only the center 12 px). The frozen fixtures bypass this by
   carrying the exact native mask. TODO(native parity).
-- Multi-level pyramid beyond the first halving: strokes with
-  min(w,h) >= 132 (nLevels 3-4, ResizeSuper scale 4/8) have no fixture -
-  whether the coarser levels cascade the half-size resize or resample the
-  full-res buffers directly, and the odd-dimension edge handling of the
-  resize (the port clamps the out-of-bounds tap) are TODO(native parity).
-  The first halving is fully decoded and byte-verified (see Pyramid).
+- Multi-level pyramid beyond the second halving: strokes with
+  min(w,h) >= 180 (nLevels 4, ResizeSuper scale 8) have no fixture - the
+  port assumes the same NxN box law at scale 8 and the clamped edge for
+  odd dimensions. TODO(native parity). The second halving is fully
+  decoded (see Pyramid): layers cascade, cover and patch resample from
+  full resolution at the level's scale. The huge probe
+  (`heal-auto-source-huge-dng-golden.ndjson`, brush size 70) validates
+  the three-level pipeline end to end - the port reproduces the (200,100)
+  bare case's source (132, 100).
 - The other big-probe goldens are now all validated end to end: the
   per-case level-0 ComparePatch buffers (A/B/C) are frozen as the
   `bigcase0..9-*` fixtures and the port reproduces all ten picks,

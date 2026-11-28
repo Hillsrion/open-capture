@@ -331,8 +331,48 @@ public enum NativeAutoSourceSearch {
         return RGB16Plane(data: data, width: width, height: height)
     }
 
-    /// The Grey8 (`format 12`) `ResizeSuper` at scale 0.5 - the same decoded
-    /// 2x2 box law as the RGB16 kernel.
+    /// The Grey8 (`format 12`) `ResizeSuper` at an integer downscale - the
+    /// NxN box average with round-half-up, `out = (sum + n*n/2) / (n*n)`,
+    /// resampled from the FULL-RESOLUTION buffer (the native builds the
+    /// cover and the mask patch at each level's scale directly from
+    /// level 0; only the RGB16 layer pyramid cascades - see
+    /// `resizeSuperHalf`).
+    /// Byte-exact on the huge-brush probe at scale 4:
+    /// `resizeSuper(big-cover, 4) == the level-2 cover` and
+    /// `boxBlurInset5x5(resizeSuper(big-rawmask, 4)) == the level-2 patch`,
+    /// 0 mismatched samples each.
+    ///
+    /// TODO(native parity): scale 8 (nLevels 4, strokes with min(w,h) >=
+    /// 180) has no fixture; the odd-dimension edge handling clamps the
+    /// out-of-bounds taps to the edge.
+    static func resizeSuper(_ plane: Grey8Plane, scale: Int) -> Grey8Plane {
+        precondition(scale >= 1)
+        if scale == 1 { return plane }
+        let width = (plane.width + scale - 1) / scale
+        let height = (plane.height + scale - 1) / scale
+        let area = scale * scale
+        let half = area / 2
+        let stride = roundUp32(width)
+        var data = [UInt8](repeating: 0, count: stride * height)
+        for y in 0..<height {
+            let outputRow = y * stride
+            for x in 0..<width {
+                var sum = 0
+                for rowTap in 0..<scale {
+                    let row = min(plane.height - 1, scale * y + rowTap) * plane.stride
+                    for columnTap in 0..<scale {
+                        let column = min(plane.width - 1, scale * x + columnTap)
+                        sum &+= Int(plane.data[row + column])
+                    }
+                }
+                data[outputRow + x] = UInt8((sum + half) / area)
+            }
+        }
+        return Grey8Plane(data: data, width: width, height: height, stride: stride)
+    }
+
+    /// The Grey8 (`format 12`) `ResizeSuper` at scale 2 - the same decoded
+    /// 2x2 box law as the RGB16 kernel, as a specialization of `resizeSuper`.
     /// Byte-exact on the frozen probe: `resizeSuperHalf(big-cover) ==
     /// big-l1-cover` with 0 mismatched samples, and the coarse mask patch
     /// composes as `boxBlurInset5x5(resizeSuperHalf(big-mask)) == big-l1-mask`.
@@ -374,16 +414,17 @@ public enum NativeAutoSourceSearch {
     ///     the coarser pyramid levels.
     ///   - arrows: the existing arrows' translation offsets, in layer pixels.
     ///
-    /// The pyramid has `levelCount` levels (the 48x48 probe brush gives 2):
-    /// level 0 aliases the inputs, and each coarser level is a
-    /// `resizeSuperHalf` copy of the layer and the cover, with the mask
-    /// patch rebuilt from the raw stroke mask as
-    /// `boxBlurInset5x5(resizeSuperHalf(raw))` per halving step.
+    /// The pyramid has `levelCount` levels (the 48x48 probe brush gives 2,
+    /// the 128x48 huge brush 3): level 0 aliases the inputs, each coarser
+    /// level's RGB16 layer is a `resizeSuperHalf` copy of the previous
+    /// level, and the cover and mask patch are resampled from the
+    /// full-resolution buffers at the level's scale (an NxN box), the
+    /// patch additionally box-blurred (`boxBlurInset5x5`).
     ///
-    /// TODO(native parity): levels beyond the first halving (strokes with
-    /// min(w, h) >= 132, nLevels 3-4) are unverified - no fixture was
-    /// dumped for them; the odd-dimension edge handling of the resize is
-    /// clamped rather than decoded.
+    /// TODO(native parity): levels beyond the second halving (strokes with
+    /// min(w, h) >= 180, nLevels 4, ResizeSuper scale 8) have no fixture;
+    /// the odd-dimension edge handling of the resizes clamps the
+    /// out-of-bounds taps to the edge.
     public static func search(
         strokeX: Int,
         strokeY: Int,
@@ -410,19 +451,20 @@ public enum NativeAutoSourceSearch {
                                           arrows: arrows)
         }
 
-        // Build the pyramid. Level 0 aliases the inputs; each coarser level
-        // is a ResizeSuper half-size copy of the previous level's layer and
-        // cover, and the mask patch is the box-blurred resize of the RAW
-        // stroke mask at that level's scale.
+        // Build the pyramid. Level 0 aliases the inputs. The RGB16 layer
+        // of each coarser level is a ResizeSuper half-size copy of the
+        // PREVIOUS level (verified byte-exact on the huge-brush probe),
+        // while the cover and the mask patch are resampled from the
+        // FULL-RESOLUTION buffers at each level's scale, and the patch is
+        // box-blurred only at the coarse levels.
         var pyramid = [(layer: RGB16Plane, cover: Grey8Plane, patch: Grey8Plane)](
             repeating: (layer, coverMask, strokeMaskPatch), count: 1)
-        var unblurredMask = strokeMaskPatch
-        for _ in 1..<levels {
-            let previous = pyramid[pyramid.count - 1]
-            unblurredMask = resizeSuperHalf(unblurredMask)
+        for level in 1..<levels {
+            let previous = pyramid[level - 1]
+            let scale = 1 << level
             pyramid.append((layer: resizeSuperHalf(previous.layer),
-                            cover: resizeSuperHalf(previous.cover),
-                            patch: boxBlurInset5x5(unblurredMask)))
+                            cover: resizeSuper(coverMask, scale: scale),
+                            patch: boxBlurInset5x5(resizeSuper(strokeMaskPatch, scale: scale))))
         }
 
         // Stage 1: the spiral at the coarsest level.

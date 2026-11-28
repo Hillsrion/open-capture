@@ -453,6 +453,124 @@ final class NativeAutoSourceSearchTests: XCTestCase {
             nil, strokeX: 500, strokeY: 500, strokeWidth: 4, strokeHeight: 4))
     }
 
+    // MARK: - The three-level pyramid (the huge-brush probe, nLevels = 3)
+
+    /// The `heal-auto-source-huge-dng` probe's dumped buffers (brush size 70
+    /// -> a 128x128 stroke at (136, 36), nLevels = 3): the level-0 buffers
+    /// plus the level-2 (scale 4) ComparePatch inputs.
+    private func loadHugeRun() throws -> (mask: NativeAutoSourceSearch.Grey8Plane,
+                                          cover: NativeAutoSourceSearch.Grey8Plane,
+                                          layer: NativeAutoSourceSearch.RGB16Plane,
+                                          level2Mask: NativeAutoSourceSearch.Grey8Plane,
+                                          level2Cover: NativeAutoSourceSearch.Grey8Plane,
+                                          level2Layer: NativeAutoSourceSearch.RGB16Plane) {
+        let maskData = try inflate("huge-rawmask")
+        XCTAssertEqual(maskData.count, 128 * 128) // the raw SStroke.mask
+        let mask = NativeAutoSourceSearch.Grey8Plane(data: [UInt8](maskData), width: 128,
+                                                     height: 128, stride: 128)
+        let coverData = try inflate("huge-cover")
+        XCTAssertEqual(coverData.count, 320 * 256)
+        let cover = NativeAutoSourceSearch.Grey8Plane(data: [UInt8](coverData), width: 320,
+                                                       height: 256, stride: 320)
+        let layer = try loadRGB16("huge-rgb", width: 320, height: 256)
+        let level2MaskData = try inflate("huge-coarseA")
+        XCTAssertEqual(level2MaskData.count, 32 * 32)
+        let level2Mask = NativeAutoSourceSearch.Grey8Plane(data: [UInt8](level2MaskData),
+                                                           width: 32, height: 32, stride: 32)
+        let level2CoverData = try inflate("huge-coarseB")
+        XCTAssertEqual(level2CoverData.count, 64 * 96) // 80x64 Grey8, stride 96
+        let level2Cover = NativeAutoSourceSearch.Grey8Plane(data: [UInt8](level2CoverData),
+                                                            width: 80, height: 64, stride: 96)
+        let level2Layer = try loadRGB16("huge-coarseC", width: 80, height: 64)
+        return (mask, cover, layer, level2Mask, level2Cover, level2Layer)
+    }
+
+    private func loadRGB16(_ name: String, width: Int, height: Int) throws
+        -> NativeAutoSourceSearch.RGB16Plane {
+        let rgbData = try inflate(name)
+        XCTAssertEqual(rgbData.count, width * height * 6)
+        let samples = rgbData.withUnsafeBytes { raw -> [UInt16] in
+            var values = [UInt16](repeating: 0, count: rgbData.count / 2)
+            for index in 0..<values.count {
+                values[index] = raw.load(fromByteOffset: index * 2, as: UInt16.self)
+            }
+            return values
+        }
+        return NativeAutoSourceSearch.RGB16Plane(data: samples, width: width, height: height)
+    }
+
+    func testHugePyramidLevel2LayerCascadesTheHalving() throws {
+        // The RGB16 layer pyramid halves ITERATIVELY: level 2 is the
+        // half-size copy of level 1 (which is a half-size copy of level 0),
+        // NOT a direct scale-4 resample of level 0. Byte-exact against the
+        // level-2 layer the native handed to ComparePatch.
+        let huge = try loadHugeRun()
+        let cascaded = NativeAutoSourceSearch.resizeSuperHalf(
+            NativeAutoSourceSearch.resizeSuperHalf(huge.layer))
+        XCTAssertEqual(cascaded.width, 80)
+        XCTAssertEqual(cascaded.height, 64)
+        XCTAssertEqual(cascaded.data, huge.level2Layer.data, "level-2 layer must be byte-exact")
+    }
+
+    func testHugePyramidLevel2CoverResamplesFromFullResolution() throws {
+        // The cover is resampled from the FULL-RESOLUTION buffer at the
+        // level's scale (a 4x4 box with round-half-up here), not cascaded:
+        // the cascade mismatches 145 of 5120 samples on this fixture.
+        let huge = try loadHugeRun()
+        let resampled = NativeAutoSourceSearch.resizeSuper(huge.cover, scale: 4)
+        XCTAssertEqual(resampled.width, 80)
+        XCTAssertEqual(resampled.height, 64)
+        var mismatched = 0
+        for y in 0..<64 {
+            for x in 0..<80 {
+                if resampled.pixel(x: x, y: y) != huge.level2Cover.pixel(x: x, y: y) {
+                    mismatched += 1
+                }
+            }
+        }
+        XCTAssertEqual(mismatched, 0, "level-2 cover must be byte-exact")
+    }
+
+    func testHugePyramidLevel2PatchComposesFromFullResolution() throws {
+        // The coarse mask patch: resample the RAW stroke mask at the level's
+        // scale, then the 5x5 truncating box blur. Byte-exact against the
+        // level-2 patch the native handed to ComparePatch.
+        let huge = try loadHugeRun()
+        let composed = NativeAutoSourceSearch.boxBlurInset5x5(
+            NativeAutoSourceSearch.resizeSuper(huge.mask, scale: 4))
+        XCTAssertEqual(composed.width, 32)
+        XCTAssertEqual(composed.height, 32)
+        var mismatched = 0
+        for y in 0..<32 {
+            for x in 0..<32 {
+                if composed.pixel(x: x, y: y) != huge.level2Mask.pixel(x: x, y: y) {
+                    mismatched += 1
+                }
+            }
+        }
+        XCTAssertEqual(mismatched, 0, "level-2 mask patch must be byte-exact")
+    }
+
+    func testSearchRunsTheThreeLevelPyramidAndMatchesTheHugeGolden() throws {
+        // The huge-brush probe (stroke box (136, 36, 128, 128), nLevels =
+        // 3): the spiral runs at the 1/4-scale level, a 4x4 refinement runs
+        // per level down to full resolution, and the arrow reuse happens at
+        // full resolution. The golden: the new arrow's source is (132, 100).
+        let huge = try loadHugeRun()
+        let arrow = NativeAutoSourceSearch.ArrowOffset(
+            dx: -64, dy: -24,
+            zone: (92, 264, 36, 164))  // the clone zone grown with the stroke box
+        let result = try XCTUnwrap(NativeAutoSourceSearch.search(
+            strokeX: 136, strokeY: 36, strokeWidth: 128, strokeHeight: 128,
+            layer: huge.layer, coverMask: huge.cover, strokeMaskPatch: huge.mask,
+            arrows: [arrow]))
+        XCTAssertEqual(result.sourceX, 132)
+        XCTAssertEqual(result.sourceY, 100)
+        XCTAssertEqual(result.destinationX, 200)
+        XCTAssertEqual(result.destinationY, 100)
+        XCTAssertNil(result.reusedArrow)
+    }
+
     func testSearchReturnsNilForEmptyOrOutOfBoundsStrokes() throws {
         let planes = try loadNativeRun()
         XCTAssertNil(NativeAutoSourceSearch.search(
