@@ -150,11 +150,12 @@ LLDB trace (`/tmp/sss_trace.log` mechanics, reproduced here) on the
 
 ## Open work (TODO natively later)
 
-- `P19::MaskCover::Inpaint` (0x127?? the `CMaskCover::Update` "Inpaint"
-  step) is not yet decoded; the port runs the search on the raw pipeline
-  image. The cost ring sits on the (real) pixels around the stroke, so
-  the deviation is small, but the interior content differs until Inpaint
-  is ported. TODO(native parity).
+- `P19::MaskCover::Inpaint` is reconnoitered in
+  NATIVE_AUTO_SOURCE_INPAINT_NOTES.md (call path, wrapper contract,
+  measured stage sequence); the port runs the search on the raw
+  pipeline image. The cost ring sits on the (real) pixels around the
+  stroke, so the deviation is small, but the interior content differs
+  until Inpaint is ported. TODO(native parity).
 - Multi-level pyramid (strokes with min(w,h) >= 31) needs
   `ICPP_ResizeSuper_16u_C3R`'s exact kernel; the port currently only
   exercises nLevels == 1 (ResizeSuper is identity/alias there).

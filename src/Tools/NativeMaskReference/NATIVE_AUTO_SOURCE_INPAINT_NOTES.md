@@ -1,0 +1,176 @@
+# Native auto-Heal Inpaint (P19::MaskCover::Inpaint) — reconnaissance
+
+Not yet ported. This file records the decoded call path, the wrapper
+contract and the measured stage sequence of
+`P19::MaskCover::SimpleInpaintingLocked`, the "simple inpainting" that
+`CMaskCover::Update` runs for mode-101 (auto Heal) strokes before
+`SimpleSourceSearch` scores its candidates. The search's Swift port
+currently consumes the RAW pipeline image; the inpainted interior is
+the remaining native-parity gap recorded in
+NATIVE_AUTO_SOURCE_SEARCH_NOTES.md.
+
+## Call path
+
+`CMaskCover::Update(const CImageBuffer* image, CDrawBuf* drawBuf)`
+(0x127bc28) reads the previous stroke's brush kind via
+`CDrawBuf::GetPreviousStroke(SStroke&, int&)` and dispatches at
+0x127c000 on `SStroke+0x18`:
+
+- kind 0 (any even low mode 0/2/4/6): `PaintZonet` at 0x127c198.
+- kind 1 (any odd low mode 1/3/5/7 - the erase family):
+  skips PaintZone entirely (w23 = 0 at 0x127c184) - consistent with the
+  measured erase leaving the zone map untouched.
+- kind 101 (auto Heal): falls through to the Inpaint setup at
+  0x127c01c.
+- kinds 102/103 (explicit Heal/Clone): `PaintZonet` via 0x127c18c
+  (`sub #0x66`, valid range 0..1).
+- anything else: `ICERROR "IC_MaskCoverUpdate: Unsupported brush mode"`
+  and error 4.
+
+So the stroke kind stored by BeginPath is normalized for the low
+modes (draw/erase), while the repair modes keep their numeric values.
+The erase probe's mode 3/5/7 strokes therefore reach kind 1 and
+updateCover succeeds - matching the frozen golden.
+
+For kind 101 Update sets up two work CImageBuffers via SetFormatEx
+(`Setup work buffers` timeline stamp at 0x127c074):
+
+- buf1: RGB16 ("format 3", 6 bytes/pixel), full image dims, border 0.
+- buf2: Grey8 ("format 12"), full image dims, border 0.
+
+then calls `P19::MaskCover::Inpaint(image, buf1, buf2, drawBuf)` at
+0x127c0b4 (`CMaskCover::Update: Inpaint` stamp) and afterwards
+`SimpleSourceSearch(stroke, buf1, buf2, zoneMap, drawBuf, &out)` at
+0x127c11c.
+
+## P19::MaskCover::Inpaint wrapper (0x1283b40..0x1283ce0)
+
+`Inpaint(const CImageBuffer* image, CImageBuffer* workRGB16,
+CImageBuffer* workGrey8, CDrawBuf* drawBuf)`:
+
+1. Validates `[drawBuf] == 12` (Grey8 drawing), `image.format == 3`
+   (RGB16), `workRGB16.format == 3`, `workGrey8.format == 12`;
+   `ICERROR "P1::MaskCover::Inpaint: Unsupported mask format."` /
+   `"...Unsupported image format."` otherwise.
+2. Validates all three buffers share width/height, else
+   `ICERROR "P1::MaskCover::Inpaint: buffers must have identical
+   dimensions."`.
+3. Takes the drawBuf's shared mutex and calls
+   `CDrawBuf::IsConstantLocked(uint8_t* flag, float*)`. When it
+   reports a constant drawing (flag byte set):
+   - `CopyRect(workRGB16 <- image)` - the output is the image itself.
+   - `memset(workGrey8.data, 0xFF, workGrey8.dataSize)` - buf2 all 255.
+   - returns 0 without running the pipeline.
+4. Otherwise calls `SimpleInpaintingLocked(image, workRGB16, workGrey8,
+   drawBuf)` under the shared lock and returns its status.
+
+The IsConstantLocked fast path implies buf2 carries a per-pixel
+validity/confidence byte for the search (255 = fully valid), which the
+real pipeline must produce equivalently.
+
+## SimpleInpaintingLocked stage sequence (0x1283ce4..)
+
+Return values: 0 success; 1 for null/aliased arguments or an empty
+coverage rect (0x1283d40..54, 0x1283de8..0x1283e00); 4 on unsupported
+label formats (0x12858ac).
+
+1. Guards: image != workRGB16, no null pointers (else return 1).
+2. `ICPP::Copy(image -> workRGB16)` - the output starts as the image
+   (0x1283d68); `ICPP::Set_8u(0xFF, workGrey8)` - buf2 starts fully
+   valid (0x1283d78).
+3. Coverage rect: SRegion{0, drawBuf.width, 0, drawBuf.height} ->
+   `CDrawBuf::BoundRectScaled(1.0, in, out)` (0x1283db4); clamped
+   left = max(0, rect.x), right = min(imageW, rect.w), top =
+   max(0, rect.y), bottom = min(imageH, rect.h); empty width/height
+   -> return 1.
+4. mask = Grey8 buffer, full image dims, border 0, stride flags 0x20
+   (0x1283e04..34); `ICPP::Set_8u(0, mask)`.
+   `CDrawBuf::GetRectScaledLocked(1.0, &rect, mask, 0)` (0x1283f00)
+   rasterizes the drawing's coverage into the rect.
+5. Dilate: dil = Grey8 full image, border 2; `FillOnlyOuter(dil, 0)`
+   zeroes the 2 px outer ring (0x1283f74); `ICPP::Copy(mask -> dil)`;
+   `ICPP::FilterMax_8u_C1R(dil -> mask, 2)` (0x1283f90) - a 5x5
+   maximum filter, so the connected-component input is the coverage
+   dilated by 2 px.
+6. labels = 16-bit buffer (format 13), full image dims, border 0
+   (0x1283fc0..e0). The label type dispatches on the LABEL buffer's
+   format (0xc -> uint8_t, 0xd -> uint16_t, 0xe -> uint32_t
+   instantiation; else return 4); here `IdentifyMarkedRegions_BASE
+   <uint16_t>(mask, labels, region=coverage rect)` (0x128402c) returns
+   a vector of 20-byte `P19::MaskCover::Details::group_t` records.
+   From the per-group loop (0x12840f8..48): group layout is
+   `{ int areaOrId; int left; int right; int top; int bottom; }`
+   (g[1..4] at +4..+0x10), clamped to the image bounds
+   (left' = max(g[1], 0), right' = min(imageW-1, g[2]), top' =
+   max(g[3], 0), bottom' = min(imageH-1, g[4])).
+7. Per-group loop (stride 0x14, from the vector's data to its end;
+   empty vector -> return 1 at 0x1284054):
+   - width = right-left, height = bottom-top. The group takes the
+     diffusion path only when `width >= 5 && height > 4`
+     (`cmp w19,#5; ccmp w20,#4,#4,ge; b.gt` at 0x1284138..40);
+     smaller blobs skip the stage machinery and branch straight to
+     the common tail with only the direction pair computed.
+   - Direction pair (s15, s10): `width > height ? (0, 1.0) :
+     (1.0, 0)` (fcsel at 0x128414c..54) - a horizontal/vertical
+     sweep selector (wide groups sweep along x).
+   - margin = min(4, min(groupW, groupH) >> 2) (0x12841a0..b8), at
+     least 1 for surviving groups.
+   - refBuf = a CImageBuffer aliasing the image
+     (`SetReference(image, 0, 0, 0)` at 0x1284198) with its SRegion
+     (at +0x18) set to the group bbox, then expanded by margin on
+     every side (`region -= {margin, margin, -2*margin, -2*margin}`
+     via zip1 at 0x12842c8..d4), then `ValidateRegion` clips it to the
+     image; the expanded rect is snapshotted as the working rect.
+   - groupBuf = 16-bit buffer, full image dims, border 0, with its
+     region set to the same expanded clipped rect.
+   - Parallel banding for the Execute stages: chunk rows = the region
+     height clamped to `min((h+1)/2, 16)`; when the region width <= 63
+     the floor is raised to `((0x400/width) + 15) & ~15`; final chunk
+     = min(chunk, regionH) (0x12843ac..0x1284404). Thread count =
+     min(hardware_concurrency, ceil(regionH / chunk))
+     (0x1284470..84). A stage seed `0x32AAABA7` is captured
+     (0x1284450..58).
+   - Six `P18::Parallel::Details::Execute(vector<function<void(int)>>)`
+     sites: 0x12846d4, 0x1284bb0, 0x1285830, 0x12869ec, 0x128788c,
+     0x128874c. The first two sit behind inlined
+     `P1::Parallel::ICPP::ApplyOp` dimension checks
+     ("buffers must have same dimensions!"). The band lambdas capture
+     {seed, buffer pointers, band index, band row count, region}.
+   - One stage runs `ICPP::FilterGauss_16u_C1R(sp+0x3d8, groupBuf,
+     refBuf, margin, 0.6 * margin)` (0x1284d30): radius = margin,
+     sigma = Float(margin) * 0x3F19999A (= 0.6), preceded by
+     ValidateRegion-driven rect grow/shrink pairs on the involved
+     buffers.
+   - The parallel lambda `$0::operator()(int)` (0x1288d90, called
+     directly at 0x12855b0 as the sequential path) exits when
+     bandIndex >= bandCount and otherwise works in Float32 over the
+     16-bit channels with the constants 0x3B808081 (the 1/255-ish
+     reciprocal already used by NativeRepairZoneAuthoring.blend),
+     255.0 (0x437F0000) and 65535.0 (0x477FFF00), converting row/column
+     indices with ucvtf - float per-pixel math on RGB16.
+   - The common tail (0x12851fc..) recomputes the group's base pixel
+     pointers into the image ([x21+0x40] data, rowBytes at +0x38,
+     bpp from the format jump table) and into workRGB16
+     ([sp+0x58]), so both the diffusion path and the small-blob path
+     end in shared bookkeeping that writes back into the output.
+
+## What is still open
+
+- The exact kernels of the six Execute stages (the diffusion sweeps,
+  the order and number of passes, the band-seed use of 0x32AAABA7)
+  and the per-pixel update in `$0::operator()`.
+- buf2's (workGrey8) final content for the non-constant path: the
+  confidence/validity map the search consumes after Inpaint (the
+  constant path writes 255 everywhere).
+- The constant at 0x1821000+0x5a8 (loaded as d9 at 0x12840b8) and
+  the small-blob path's exact write.
+- `IdentifyMarkedRegions_BASE`'s own labeling algorithm (4- or
+  8-connectivity, label ids) and `group_t[0]`'s exact meaning.
+- Freeze fixtures: LLDB-dump the raw image at the Inpaint entry
+  (breakpoint at 0x127c0b4) for the `heal-auto-source-dng` probe; the
+  already-frozen `rgb.bin` IS the inpainted buf1 and `cover.bin` the
+  coverage mask, so the parity target is
+  Inpaint(rawImage, coverMask) == rgb.bin + the buf2 bytes.
+
+The port belongs in ImageCore next to NativeAutoSourceSearch.swift,
+feeding `search` an inpainted layer instead of the raw pipeline image.
