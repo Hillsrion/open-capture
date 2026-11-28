@@ -326,10 +326,34 @@ The two-level pyramid, validated end to end on the `big-dng` fixtures
   the port passes the zone grown with the new stroke (the un-analysed
   flow); the sealed-zone state of an analysed/archived Cover is not
   modeled yet. TODO(native parity).
-- The GetRectScaledLocked coverage rasterization includes all Vecs of the
-  Cover; the port builds the mask from the layer's own coverage bitmap.
-  The frozen covers show the coverage disc is the DITHERED Gray8 blend of
-  the Q8 deposit (the 65280 target through `BlendDither16`), which differs
-  from the stroke mask's zone-replay quantization by +-1 in the falloff
-  band and depends on the drawing-revision seed the app-side allocator
-  does not share with the original process. TODO(native parity).
+- The GetRectScaledLocked coverage is DECODED, byte-exact: it is the
+  layer's vecs drawn through the standard EndPathLocked blend - the Q8
+  deposit (target 65280, `((weight >> 8) * 65280) >> 12` per pixel)
+  blended per 64x64 tile by `BlendDither16`, row-major from the tile
+  top-left, seeded `fmix(drawingRevision, tileX, tileY)` - exactly
+  `NativeCoverBrushDab.applying` on the accumulated coverage. The cover
+  disc therefore differs from the stroke mask's zone-replay quantization
+  by +1 only in the falloff band (the blend's `65 + (second & 127)`
+  rounding picking up the deposit's sub-LSB bits; never -1, never +2).
+  The per-tile seeds of every frozen cover were solved by constraint
+  scan (each tile's `second_0` is only 16 bits) and invert to the
+  stroke's drawing revision: the big probe's ten cases sit at revisions
+  5, 17, 27, 39, 49, 61, 71, 82, 92, 104 (monotone, ~10-12 per case -
+  the probe script's drawing operations; the analysed twins are re-drawn
+  strokes, not the same raster), and the giant's brush-150 (100,180)
+  case at revision 27, whose fourteen tiles include two seeds identical
+  to the big probe's case-2 tiles (same script, same revision). The
+  giant's cover also shows the layer carries only its CURRENT vecs (the
+  clone vec plus the new stroke; the earlier probe cases' strokes are
+  gone) while the document-wide revision counter keeps their history.
+  `RetouchEngine.searchCoverRaster` synthesizes the cover this way (the
+  existing arrows' strokes first, the new stroke last, each with its
+  BeginPath revision) and `RetouchAutoSourceTests` freezes it
+  byte-exact against the big probe's bare (200,100) case (revision 5),
+  the corner (10,10) case (revision 49) and the giant's (100,180) case
+  (revision 27, clone bbox excluded). Remaining approximation: the
+  app-side layer model does not track drawing revisions yet (the
+  counter's per-operation advance in a live document is not decoded),
+  so the parity tests hardcode the probe revisions. The clone vec's
+  brush parameters (the disc at (96,48)) are still unknown - its tile
+  solves to no unique seed at falloff 50 for sizes 7..12.

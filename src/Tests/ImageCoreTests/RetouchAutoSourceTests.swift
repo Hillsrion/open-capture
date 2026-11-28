@@ -1,3 +1,4 @@
+import Compression
 import CoreGraphics
 import XCTest
 @testable import ImageCore
@@ -20,6 +21,7 @@ final class RetouchAutoSourceTests: XCTestCase {
             hardness: 1,
             opacity: 1,
             existingArrows: [],
+            drawingRevision: 0,
             rgba: rgba,
             width: width,
             height: height
@@ -76,6 +78,7 @@ final class RetouchAutoSourceTests: XCTestCase {
             hardness: 1,
             opacity: 1,
             existingArrows: [arrow],
+            drawingRevision: 0,
             rgba: rgba,
             width: width,
             height: height
@@ -99,6 +102,7 @@ final class RetouchAutoSourceTests: XCTestCase {
             hardness: 1,
             opacity: 1,
             existingArrows: [],
+            drawingRevision: 0,
             rgba: rgba,
             width: 20,
             height: 20
@@ -109,6 +113,7 @@ final class RetouchAutoSourceTests: XCTestCase {
             hardness: 1,
             opacity: 1,
             existingArrows: [],
+            drawingRevision: 0,
             rgba: rgba,
             width: 20,
             height: 20
@@ -119,6 +124,7 @@ final class RetouchAutoSourceTests: XCTestCase {
             hardness: 1,
             opacity: 1,
             existingArrows: [],
+            drawingRevision: 0,
             rgba: [UInt8](repeating: 0, count: 10),
             width: 20,
             height: 20
@@ -129,6 +135,7 @@ final class RetouchAutoSourceTests: XCTestCase {
             hardness: 1,
             opacity: 1,
             existingArrows: [],
+            drawingRevision: 0,
             rgba: [UInt8](repeating: 255, count: 8 * 8 * 4),
             width: 8,
             height: 8
@@ -202,18 +209,91 @@ final class RetouchAutoSourceTests: XCTestCase {
             width: 320, height: 256))
     }
 
-    // MARK: - The brush disc
+    // MARK: - The cover raster (the decoded EndPathLocked blend)
 
-    func testDiscCoverageFalloff() {
-        XCTAssertEqual(RetouchEngine.discCoverage(distance: 0, radius: 8, hardness: 0.5, opacity: 1), 255)
-        // Hardness 0.5: full to 4 px, linear to zero at 8 px.
-        XCTAssertEqual(RetouchEngine.discCoverage(distance: 4, radius: 8, hardness: 0.5, opacity: 1), 255)
-        XCTAssertEqual(RetouchEngine.discCoverage(distance: 6, radius: 8, hardness: 0.5, opacity: 1), 128)
-        XCTAssertEqual(RetouchEngine.discCoverage(distance: 8, radius: 8, hardness: 0.5, opacity: 1), 0)
-        XCTAssertEqual(RetouchEngine.discCoverage(distance: 3, radius: 8, hardness: 0.5, opacity: 0.5), 128)
-        // Zero opacity and zero hardness edge cases.
-        XCTAssertEqual(RetouchEngine.discCoverage(distance: 1, radius: 8, hardness: 0.5, opacity: 0), 0)
-        XCTAssertEqual(RetouchEngine.discCoverage(distance: 1, radius: 8, hardness: 0, opacity: 1), 223)
+    private func inflate(_ name: String) throws -> [UInt8] {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "bin.deflate",
+                                                  subdirectory: "NativeAutoSource"))
+        let packed = try Data(contentsOf: url)
+        var output = [UInt8](repeating: 0, count: 4 * 1024 * 1024)
+        let size = compression_decode_buffer(&output, output.count,
+                                              (packed as NSData).bytes,
+                                              packed.count, nil, COMPRESSION_ZLIB)
+        XCTAssertGreaterThan(size, 0)
+        return Array(output[0..<size])
+    }
+
+    /// The layer coverage the search scores against is the stroke drawn
+    /// through the decoded EndPathLocked blend - the dithered Q16 union with
+    /// the per-tile seeded PRNG - at the drawing revision its BeginPath
+    /// captured. The big probe's bare (200,100) case was drawn at revision 5
+    /// (recovered from the frozen cover by solving the two 64x64 tiles'
+    /// BlendDither16 seeds and inverting the tile-origin hash); the disc
+    /// footprint matches byte-for-byte, dither included.
+    func testCoverRasterMatchesBigProbeCase0() throws {
+        let cover = try inflate("bigcase0-cover")
+        XCTAssertEqual(cover.count, 320 * 256)
+        let raster = RetouchEngine.searchCoverRaster(
+            strokes: [(NativeCoverBrushDab(x: 200, y: 100, size: 26, hardness: 50,
+                                           opacity: 100, flow: 100), 5)],
+            width: 320, height: 256)
+        var mismatches = 0
+        for y in 77..<123 {
+            for x in 177..<223 where raster.pixels[y * 320 + x] != cover[y * 320 + x] {
+                mismatches += 1
+            }
+        }
+        XCTAssertEqual(mismatches, 0, "the (200,100) disc footprint must be byte-exact")
+    }
+
+    /// The corner-clipped bare (10,10) case, drawn at revision 49. The only
+    /// tile is (0,0) and the stroke box clips at the image origin.
+    func testCoverRasterMatchesBigProbeCornerCase() throws {
+        let cover = try inflate("bigcase4-cover")
+        XCTAssertEqual(cover.count, 320 * 256)
+        let raster = RetouchEngine.searchCoverRaster(
+            strokes: [(NativeCoverBrushDab(x: 10, y: 10, size: 26, hardness: 50,
+                                           opacity: 100, flow: 100), 49)],
+            width: 320, height: 256)
+        var mismatches = 0
+        for y in 0..<33 {
+            for x in 0..<33 where raster.pixels[y * 320 + x] != cover[y * 320 + x] {
+                mismatches += 1
+            }
+        }
+        XCTAssertEqual(mismatches, 0, "the (10,10) corner disc footprint must be byte-exact")
+    }
+
+    /// The giant probe's brush-150 case 2: the cover carries only the layer's
+    /// CURRENT vecs - the clone vec's disc around (96,48) plus the new
+    /// (100,180) stroke, drawn at drawing revision 27 (the probe document's
+    /// revision counter had advanced through the earlier cases' drawing
+    /// operations; their strokes were removed from the layer). The disc
+    /// spans fourteen 64x64 tiles, all of whose BlendDither16 seeds invert
+    /// to revision 27. The clone vec's brush parameters are not decoded
+    /// yet, so its disc's bbox is excluded from the comparison.
+    func testCoverRasterMatchesGiantProbeStroke() throws {
+        let cover = try inflate("giantcase2-cover")
+        XCTAssertEqual(cover.count, 320 * 256)
+        let raster = RetouchEngine.searchCoverRaster(
+            strokes: [(NativeCoverBrushDab(x: 100, y: 180, size: 150, hardness: 50,
+                                           opacity: 100, flow: 100), 27)],
+            width: 320, height: 256)
+        var mismatches = 0
+        var examples: [String] = []
+        for y in 48..<256 {
+            for x in 0..<232 {
+                if (86..<106).contains(x) && (38..<58).contains(y) { continue }
+                let index = y * 320 + x
+                if raster.pixels[index] != cover[index] {
+                    mismatches += 1
+                    if examples.count < 8 {
+                        examples.append("(\(x),\(y)) cover \(cover[index]) mine \(raster.pixels[index])")
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(mismatches, 0, "the giant stroke's cover must be byte-exact: \(examples.joined(separator: "; "))")
     }
 
     // MARK: - Fixtures

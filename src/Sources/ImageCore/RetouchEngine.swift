@@ -14,20 +14,25 @@ public final class RetouchEngine {
     /// destination joins the cover mask (the layer's rasterized coverage that
     /// candidates are penalized for overlapping), and its translation joins
     /// the arrow-reuse pass. All values use the UI's normalized coordinates.
+    /// `drawingRevision` is the drawing revision the arrow's stroke captured
+    /// at BeginPath - the seed of its dithered blend into the coverage.
     public struct ExistingArrow {
         public let source: CGPoint
         public let destination: CGPoint
         public let radius: CGFloat
         public let hardness: Float
         public let opacity: Float
+        public let drawingRevision: UInt32
 
         public init(source: CGPoint, destination: CGPoint,
-                    radius: CGFloat, hardness: Float, opacity: Float) {
+                    radius: CGFloat, hardness: Float, opacity: Float,
+                    drawingRevision: UInt32 = 0) {
             self.source = source
             self.destination = destination
             self.radius = radius
             self.hardness = hardness
             self.opacity = opacity
+            self.drawingRevision = drawingRevision
         }
     }
 
@@ -50,6 +55,10 @@ public final class RetouchEngine {
     ///   - brushRadius: the brush radius, relative to the image's longest edge
     ///     (same convention as `RepairArrow.radius`).
     ///   - existingArrows: the layer's other arrows.
+    ///   - drawingRevision: the drawing revision the new stroke's BeginPath
+    ///     captures - the seed of its dithered blend into the coverage. The
+    ///     app-side layer model does not track revisions yet; 0 stands in
+    ///     until it does (TODO(native parity)).
     /// - Returns: the picked source center, normalized 0...1.
     public func autoPickSource(
         for targetPoint: CGPoint,
@@ -57,6 +66,7 @@ public final class RetouchEngine {
         hardness: Float = 0.5,
         opacity: Float = 1,
         existingArrows: [ExistingArrow] = [],
+        drawingRevision: UInt32 = 0,
         in image: Any
     ) -> CGPoint {
         print("[RetouchEngine] Auto-picking source for target at \(targetPoint)")
@@ -68,6 +78,7 @@ public final class RetouchEngine {
                hardness: hardness,
                opacity: opacity,
                existingArrows: existingArrows,
+               drawingRevision: drawingRevision,
                rgba: raster.rgba,
                width: raster.width,
                height: raster.height
@@ -81,8 +92,7 @@ public final class RetouchEngine {
     ///
     /// TODO(native parity): the native searches the pipeline's RGB16 image
     /// at full bit depth; this wiring scales the 8-bit preview raster by 257
-    /// to 16 bits, the stroke mask is a soft disc rather than the `CDrawBuf`
-    /// brush rasterization, and the inpaint region uses rounded disc boxes
+    /// to 16 bits, and the inpaint region uses rounded disc boxes
     /// (see `nativeSearchSource`). The search and the inpaint itself are
     /// exact; the inputs are the approximation.
     static func nativeSearchSource(
@@ -91,6 +101,7 @@ public final class RetouchEngine {
         hardness: Float,
         opacity: Float,
         existingArrows: [ExistingArrow],
+        drawingRevision: UInt32,
         rgba: [UInt8],
         width: Int,
         height: Int
@@ -144,12 +155,12 @@ public final class RetouchEngine {
             data: patch, width: boxWidth, height: boxHeight, stride: boxWidth)
 
         // The cover mask: the layer's rasterized coverage. The native's
-        // drawBuf coverage includes the spot being placed, so the current
-        // destination disc joins the existing arrows' destinations.
-        var cover = NativeAutoSourceSearch.Grey8Plane(width: width, height: height)
-        fillDisc(into: &cover.data, width: width, height: height, stride: cover.stride,
-                 centerX: centerPixelX, centerY: centerPixelY,
-                 radius: radius, hardness: hardness, opacity: opacity)
+        // drawBuf coverage includes the spot being placed: the existing
+        // arrows' strokes first, then the new stroke on top of whatever they
+        // left. Every stroke goes through the decoded EndPathLocked blend -
+        // the dithered Q16 Porter-Duff union with the per-tile seeded PRNG
+        // (`NativeCoverBrushDab.applying`) - at the drawing revision its
+        // BeginPath captured. Byte-exact against the frozen probe covers.
         var arrowOffsets: [NativeAutoSourceSearch.ArrowOffset] = []
         // The zone bbox the arrow-reuse keep test runs against: the union of
         // the recorded stroke boxes including the new stroke (the un-analysed
@@ -157,15 +168,17 @@ public final class RetouchEngine {
         // share the zone.
         var zoneMinX = strokeX, zoneMaxX = strokeX + boxWidth
         var zoneMinY = strokeY, zoneMaxY = strokeY + boxHeight
+        var coverStrokes: [(dab: NativeCoverBrushDab, revision: UInt32)] = []
         for arrow in existingArrows {
-            fillDisc(into: &cover.data, width: width, height: height, stride: cover.stride,
-                     centerX: arrow.destination.x * CGFloat(width),
-                     centerY: arrow.destination.y * CGFloat(height),
-                     radius: max(1, arrow.radius * CGFloat(longestEdge)),
-                     hardness: arrow.hardness, opacity: arrow.opacity)
             let arrowRadius = max(1, arrow.radius * CGFloat(longestEdge))
             let arrowX = arrow.destination.x * CGFloat(width)
             let arrowY = arrow.destination.y * CGFloat(height)
+            coverStrokes.append((NativeCoverBrushDab(
+                x: Float(arrowX), y: Float(arrowY),
+                size: Float(2) * Float(arrowRadius),
+                hardness: arrow.hardness * 100,
+                opacity: arrow.opacity * 100,
+                flow: 100), arrow.drawingRevision))
             zoneMinX = min(zoneMinX, Int((arrowX - arrowRadius).rounded(.down)))
             zoneMaxX = max(zoneMaxX, Int((arrowX + arrowRadius).rounded(.up)))
             zoneMinY = min(zoneMinY, Int((arrowY - arrowRadius).rounded(.down)))
@@ -177,6 +190,15 @@ public final class RetouchEngine {
         for index in arrowOffsets.indices {
             arrowOffsets[index].zone = (zoneMinX, zoneMaxX, zoneMinY, zoneMaxY)
         }
+        coverStrokes.append((NativeCoverBrushDab(
+            x: Float(centerPixelX), y: Float(centerPixelY),
+            size: Float(2) * Float(radius),
+            hardness: hardness * 100,
+            opacity: opacity * 100,
+            flow: 100), drawingRevision))
+        let coverRaster = searchCoverRaster(strokes: coverStrokes, width: width, height: height)
+        let cover = NativeAutoSourceSearch.Grey8Plane(
+            data: coverRaster.pixels, width: width, height: height, stride: width)
 
         // The native pipeline inpaints the covered area before the search
         // (`CMaskCover::Update` runs `P19::MaskCover::Inpaint` and hands its
@@ -262,52 +284,28 @@ public final class RetouchEngine {
         return (clippedX0, clippedY0, clippedX1 - clippedX0, clippedY1 - clippedY0)
     }
 
-    /// Rasterizes a soft-edged disc, max-combining into `data`.
-    private static func fillDisc(
-        into data: inout [UInt8],
+    /// The layer's coverage raster the search scores against: every stroke's
+    /// dab drawn through the decoded EndPathLocked blend in stroke order,
+    /// each seeded with the drawing revision its BeginPath captured. A stroke
+    /// blends onto the coverage the earlier strokes already left (the Q16
+    /// dithered union of `NativeCoverBrushDab.applying`), which is why the
+    /// order matters. Verified byte-exact against the frozen probe covers
+    /// (`RetouchAutoSourceTests`): the big probe's brush-26 cases (the bare
+    /// (200,100) case at revision 5, the corner (10,10) case at 49) and the
+    /// giant probe's brush-150 case (revision 27).
+    static func searchCoverRaster(
+        strokes: [(dab: NativeCoverBrushDab, revision: UInt32)],
         width: Int,
-        height: Int,
-        stride: Int,
-        centerX: CGFloat,
-        centerY: CGFloat,
-        radius: CGFloat,
-        hardness: Float,
-        opacity: Float
-    ) {
-        let minX = max(0, Int((centerX - radius).rounded()))
-        let maxX = min(width - 1, Int((centerX + radius).rounded()))
-        let minY = max(0, Int((centerY - radius).rounded()))
-        let maxY = min(height - 1, Int((centerY + radius).rounded()))
-        guard minX <= maxX, minY <= maxY else { return }
-        for y in minY...maxY {
-            for x in minX...maxX {
-                let distance = hypot(CGFloat(x) + 0.5 - centerX, CGFloat(y) + 0.5 - centerY)
-                let value = discCoverage(distance: distance, radius: radius,
-                                         hardness: hardness, opacity: opacity)
-                let index = y * stride + x
-                data[index] = max(data[index], value)
-            }
+        height: Int
+    ) -> NativeMaskArchive.Raster {
+        var raster = NativeMaskArchive.Raster(
+            width: width, height: height,
+            pixels: [UInt8](repeating: 0, count: width * height))
+        for stroke in strokes {
+            guard let blended = try? stroke.dab.applying(to: raster, seed: stroke.revision) else { continue }
+            raster = blended
         }
-    }
-
-    /// A brush disc's coverage: full inside the hardness core, falling off
-    /// linearly to zero at the radius.
-    static func discCoverage(
-        distance: CGFloat,
-        radius: CGFloat,
-        hardness: Float,
-        opacity: Float
-    ) -> UInt8 {
-        guard distance < radius, opacity > 0 else { return 0 }
-        let hard = CGFloat(max(0, min(1, hardness)))
-        let value: CGFloat
-        if hard >= 1 || distance <= radius * hard {
-            value = 1
-        } else {
-            value = max(0, (1 - distance / radius) / (1 - hard))
-        }
-        let scaled = (value * CGFloat(max(0, min(1, opacity))) * 255).rounded()
-        return UInt8(max(0, min(255, scaled)))
+        return raster
     }
 
     private func raster(for provider: ICImageMetadataProvider) -> Raster? {
