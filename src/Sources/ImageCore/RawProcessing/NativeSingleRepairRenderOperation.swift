@@ -6,8 +6,38 @@ import Foundation
 final class NativeCoverRenderOperation: ImageOperation {
     func execute(input: CIImage, settings: IC_ProcessSettings,
                  parameters: SImageOperationAllParameters) -> CIImage {
-        guard let analysisSource = parameters.nativeRepairSource, let repair = settings.nativeRepairLayer else { return input }
-        return Self.apply(input: input, repair: repair.input, opacity: repair.opacity, analysisSource: analysisSource) ?? input
+        guard let analysisSource = parameters.nativeRepairSource else { return input }
+        return Self.apply(input: input, repairs: settings.nativeRepairLayers,
+                          analysisSource: analysisSource) ?? input
+    }
+
+    /// Applies the layers in original order against one shared output. Each
+    /// layer samples the immutable `analysisSource` and blends into the
+    /// accumulated `input`, matching the original CloneBlend layer loop. A
+    /// transient source-placement preview substitutes only its owned layer;
+    /// every other layer keeps its persisted input.
+    static func apply(input: CIImage,
+                      repairs: [(input: NativeRepairRenderInput, opacity: Float, owner: UUID?)],
+                      analysisSource: CIImage,
+                      preview: (id: UUID, repair: NativeRepairRenderInput, priorities: [Float])? = nil) -> CIImage? {
+        guard !repairs.isEmpty else { return nil }
+        var current = input
+        for layer in repairs {
+            let repair: NativeRepairRenderInput
+            let priorities: [Float]?
+            if let preview, preview.id == layer.owner {
+                repair = preview.repair
+                priorities = preview.priorities
+            } else {
+                repair = layer.input
+                priorities = nil
+            }
+            guard let image = Self.apply(input: current, repair: repair, opacity: layer.opacity,
+                                         analysisSource: analysisSource, previewPriorities: priorities),
+                  image.extent == current.extent else { return nil }
+            current = image
+        }
+        return current
     }
 
     static func apply(input: CIImage, repair: NativeRepairRenderInput, opacity: Float, analysisSource: CIImage,
@@ -29,6 +59,10 @@ enum NativeSingleRepairRenderOperation {
         let extent = CGRect(x: 0, y: 0, width: imageWidth, height: imageHeight)
         guard input.extent == extent, opacity.isFinite, (0...1).contains(opacity) else { return nil }
         guard opacity > 0, repair.shiftX != 0 || repair.shiftY != 0 else { return input }
+        // The original CloneBlend reads the shifted source from the immutable
+        // base, not from the layer-modified output. Without an explicit base
+        // the caller is a single-layer test where input is the base.
+        guard let sourceBase = analysisSource ?? input as CIImage?, sourceBase.extent == extent else { return nil }
 
         let box = repair.coveredPixels
         let gain: NativeHealGainGrid?
@@ -61,7 +95,7 @@ enum NativeSingleRepairRenderOperation {
         let srcWidth = srcRight - srcLeft + 1
         let sourceRect = NativeRepairReadback.RawRect(left: srcLeft, top: srcTop, width: srcWidth,
                                                      height: srcBottom - srcTop + 1)
-        guard let immutableSource = NativeRepairReadback.read(input, rawRect: sourceRect, width: imageWidth, height: imageHeight),
+        guard let immutableSource = NativeRepairReadback.read(sourceBase, rawRect: sourceRect, width: imageWidth, height: imageHeight),
               var destination = NativeRepairReadback.read(input, rawRect: box, width: imageWidth, height: imageHeight)
         else { return nil }
         let opacityPerByte = opacity / 255

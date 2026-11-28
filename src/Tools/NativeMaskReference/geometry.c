@@ -23,7 +23,10 @@ enum {
     CLIPPING = 0xebf4, LENS_GEOMETRY = 0x10140, FILM_REF = 0x11aa8,
     CROP_RELATIVE = 0x12acc, CROP_X = 0x12ad0, CROP_Y = 0x12ad4,
     CROP_W = 0x12ad8, CROP_H = 0x12adc, SCALE = 0x12ae0,
-    SCALE_VIEW = 0x12ae4, LAYER0_HANDLE = 0x264, LAYER0_OPACITY = 0x268
+    SCALE_VIEW = 0x12ae4, LAYER0_HANDLE = 0x264, LAYER0_OPACITY = 0x268,
+    // AppCoreShared fills slot i at 0x264 + i*0xca0 (handle) and 0x268 + i*0xca0
+    // (opacity), in layer order, skipping disabled layers, for at most 16 layers.
+    LAYER_STRIDE = 0xca0, LAYER_SLOTS = 16
 };
 
 // Incomplete public C POD, NOT IC_ProcessSettingsEx or a private C++ object.
@@ -814,6 +817,43 @@ static int32_t renderFixture(BitmapAPI api, const char *path, const unsigned cha
     return status;
 }
 
+// Same synchronous full-resolution render as renderFixture, with up to two
+// public layer slots filled in order. slotCount 0 renders the unmasked control.
+static int32_t renderLayeredFixture(BitmapAPI api, const char *path, const unsigned char *seed, int edge,
+                                     const uint32_t *handles, const float *opacities, int slotCount,
+                                     unsigned char *output) {
+    require(slotCount >= 0 && slotCount <= 2, "bounded public layer slot count");
+    Guard settings = guarded(SETTINGS_SIZE, edge);
+    memcpy(settings.data, seed, SETTINGS_SIZE);
+    integer(settings.data, RAW_SIZE, bitmapWidth); integer(settings.data, RAW_SIZE + 4, bitmapHeight);
+    real(settings.data, PIXEL_SIZE, 1); real(settings.data, PIXEL_SIZE + 4, 1);
+    for (int i = 0; i < slotCount; ++i) {
+        put(settings.data, LAYER0_HANDLE + (size_t)i * LAYER_STRIDE, &handles[i], sizeof(handles[i]));
+        real(settings.data, LAYER0_OPACITY + (size_t)i * LAYER_STRIDE, opacities[i]);
+    }
+    protect(&settings, 0);
+    ICImageFile *file = api.createSource(path, NULL);
+    require(file != NULL, "ICIF_Create failed");
+    const int32_t processor = api.createProcessor("synthetic TIFF oracle");
+    require(processor >= 0, "ICP_Create failed");
+    require(api.setSource(processor, file, "", 0) == 0, "ICP_SetSource failed");
+    ICBitmap *destination = api.createBitmap(bitmapWidth, bitmapHeight, argb8);
+    require(destination != NULL, "ICB_CreateAlloc failed");
+    const int32_t status = api.process(processor, (const ICSettings *)settings.data, fullResolution,
+                                       destination, 0, 0, 0);
+    if (status == 0) {
+        int32_t stride;
+        const unsigned char *pixels = bitmapPixels(api, destination, argb8, 4, &stride);
+        for (int y = 0; y < bitmapHeight; ++y)
+            memcpy(output + y * bitmapWidth * 4, pixels + y * stride, bitmapWidth * 4);
+    }
+    api.releaseBitmap(destination);
+    require(api.releaseProcessor(processor) == 0, "ICP_Release failed");
+    api.releaseSource(file);
+    release(&settings);
+    return status;
+}
+
 static void runBitmapControl(BitmapAPI api, const char *path, const unsigned char *seed, int edge, int withClone) {
     unsigned char control[bitmapWidth * bitmapHeight * 4];
     require(renderFixture(api, path, seed, edge, 0, 0, control) == 0, "unmasked TIFF render failed");
@@ -943,6 +983,145 @@ static void runRepairDNG(BitmapAPI api, const char *path, const unsigned char *s
         }
         printf("\"");
     }
+    printf("}\n");
+    free(frames);
+}
+
+// Two active native repair layers in two public settings slots. The windows
+// below are the destination-aligned 8x8 Gray8 coverage boxes (radius 4).
+//   layer A: Clone  (32,24) -> (96,48),   window [92,44,8,8]
+//   layer B: Clone  (96,48) -> (200,100), window [196,96,8,8]; B samples the
+//            exact region A paints into a disjoint destination.
+//   layer C: Clone  (40,60) -> (98,50),   window [94,46,8,8]; C's destination
+//            partially overlaps A's (6x6 at [94,46]).
+//   layer H: Heal   (24,32) -> (200,180), window [196,176,8,8], analysed.
+static void printFrameWindow(const char *name, const unsigned char *frame, int x0, int y0, int w, int h) {
+    printf(",\"%s\":\"", name);
+    for (int y = y0; y < y0 + h; ++y) for (int x = x0; x < x0 + w; ++x) {
+        const unsigned char *pixel = frame + (y * dngWidth + x) * 4;
+        for (int c = 0; c < 4; ++c) printf("%02x", (unsigned)pixel[c]);
+    }
+    printf("\"");
+}
+
+static int frameWindowDistance(const unsigned char *a, const unsigned char *b,
+                               int x0, int y0, int w, int h) {
+    int total = 0;
+    for (int y = y0; y < y0 + h; ++y) for (int x = x0; x < x0 + w; ++x) {
+        const unsigned char *pa = a + (y * dngWidth + x) * 4, *pb = b + (y * dngWidth + x) * 4;
+        for (int c = 1; c < 4; ++c) total += abs((int)pa[c] - (int)pb[c]);
+    }
+    return total;
+}
+
+static int crossFrameWindowDistance(const unsigned char *a, int x0, int y0,
+                                    const unsigned char *b, int x1, int y1, int w, int h) {
+    int total = 0;
+    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+        const unsigned char *pa = a + ((y0 + y) * dngWidth + x0 + x) * 4;
+        const unsigned char *pb = b + ((y1 + y) * dngWidth + x1 + x) * 4;
+        for (int c = 1; c < 4; ++c) total += abs((int)pa[c] - (int)pb[c]);
+    }
+    return total;
+}
+
+static int frameDifferenceCount(const unsigned char *a, const unsigned char *b) {
+    int changed = 0;
+    for (size_t i = 0; i < (size_t)dngWidth * dngHeight * 4; ++i) changed += a[i] != b[i];
+    return changed;
+}
+
+static void runMultiLayerDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge) {
+    const size_t frameBytes = dngWidth * dngHeight * 4;
+    enum { frameCount = 11 };
+    unsigned char *frames = malloc((size_t)frameCount * frameBytes);
+    require(frames != NULL, "multi-layer DNG frames");
+    unsigned char *control = frames;
+    unsigned char *aAlone = control + frameBytes;
+    unsigned char *bAlone = aAlone + frameBytes;
+    unsigned char *caseA = bAlone + frameBytes;
+    unsigned char *aHalf = caseA + frameBytes;
+    unsigned char *cHalf = aHalf + frameBytes;
+    unsigned char *orderedAC = cHalf + frameBytes;
+    unsigned char *orderedCA = orderedAC + frameBytes;
+    unsigned char *zeroC = orderedCA + frameBytes;
+    unsigned char *healAlone = zeroC + frameBytes;
+    unsigned char *cloneHeal = healAlone + frameBytes;
+    const Point sourceA = {32, 24}, destinationA = {96, 48};
+    const Point sourceB = {96, 48}, destinationB = {200, 100};
+    const Point sourceC = {40, 60}, destinationC = {98, 50};
+    const Point sourceH = {24, 32}, destinationH = {200, 180};
+    const uint32_t handleA = createRepairMaskWithCoverage(api, NULL, sourceA, destinationA, 4, 1);
+    const uint32_t handleB = createRepairMaskWithCoverage(api, NULL, sourceB, destinationB, 4, 1);
+    const uint32_t handleC = createRepairMaskWithCoverage(api, NULL, sourceC, destinationC, 4, 1);
+    const uint32_t handleH = createRepairMaskWithCoverage(api, NULL, sourceH, destinationH, 4, 2);
+    ICImageFile *analysisSource = api.createSource(path, NULL);
+    require(analysisSource != NULL && api.updateCover(handleH, analysisSource) == 0, "Heal analysis");
+    api.releaseSource(analysisSource);
+    const uint32_t ab[2] = {handleA, handleB}, a1[1] = {handleA}, b1[1] = {handleB};
+    const uint32_t ac[2] = {handleA, handleC}, ca[2] = {handleC, handleA};
+    const uint32_t c1[1] = {handleC}, az[2] = {handleA, handleC};
+    const uint32_t h1[1] = {handleH}, ah[2] = {handleA, handleH};
+    const float one[2] = {1, 1}, half[2] = {0.5f, 0.5f}, zeroSecond[2] = {1, 0};
+    require(renderLayeredFixture(api, path, seed, edge, NULL, NULL, 0, control) == 0, "unmasked control");
+    require(renderLayeredFixture(api, path, seed, edge, a1, one, 1, aAlone) == 0, "layer A alone");
+    require(renderLayeredFixture(api, path, seed, edge, b1, one, 1, bAlone) == 0, "layer B alone");
+    require(renderLayeredFixture(api, path, seed, edge, ab, one, 2, caseA) == 0, "immutable-source case");
+    require(renderLayeredFixture(api, path, seed, edge, a1, half, 1, aHalf) == 0, "layer A half alone");
+    require(renderLayeredFixture(api, path, seed, edge, c1, half, 1, cHalf) == 0, "layer C half alone");
+    require(renderLayeredFixture(api, path, seed, edge, ac, half, 2, orderedAC) == 0, "ordered A,C");
+    require(renderLayeredFixture(api, path, seed, edge, ca, half, 2, orderedCA) == 0, "ordered C,A");
+    require(renderLayeredFixture(api, path, seed, edge, az, zeroSecond, 2, zeroC) == 0, "zero-opacity C");
+    require(renderLayeredFixture(api, path, seed, edge, h1, one, 1, healAlone) == 0, "Heal alone");
+    require(renderLayeredFixture(api, path, seed, edge, ah, one, 2, cloneHeal) == 0, "Clone then Heal");
+    require(api.freeMask(handleA) == 0 && api.freeMask(handleB) == 0 &&
+            api.freeMask(handleC) == 0 && api.freeMask(handleH) == 0, "multi-layer mask release");
+    for (int i = 0; i < frameCount; ++i)
+        for (size_t o = 0; o < frameBytes; o += 4)
+            require(frames[i * frameBytes + o] == 255, "multi-layer DNG alpha");
+    // Immutable-source discrimination: does B in slot 1 read the pre-repair
+    // base at its source, or the pixels A painted in slot 0?
+    const int bVsBase = frameWindowDistance(caseA, bAlone, 196, 96, 8, 8);
+    const int bVsPainted = crossFrameWindowDistance(caseA, 196, 96, aAlone, 92, 44, 8, 8);
+    printf("{\"case\":\"multi-layer-immutable-source\",\"edge\":%d,\"layerCount\":2,"
+           "\"bDestinationVsBAlone\":%d,\"bDestinationVsAPainted\":%d,"
+           "\"bAloneChangedVsControl\":%d",
+           edge, bVsBase, bVsPainted,
+           frameWindowDistance(bAlone, control, 196, 96, 8, 8));
+    printFrameWindow("bAloneDestination", bAlone, 196, 96, 8, 8);
+    printFrameWindow("caseADestination", caseA, 196, 96, 8, 8);
+    printFrameWindow("aPaintedSource", aAlone, 92, 44, 8, 8);
+    printFrameWindow("controlDestination", control, 196, 96, 8, 8);
+    printf("}\n");
+    // Overlapping destinations at nontrivial opacity, both slot orders.
+    printf("{\"case\":\"multi-layer-overlap\",\"edge\":%d,\"overlap\":[94,46,6,6],"
+           "\"orderedVsReversedOverlap\":%d,\"orderedACVsAHalf\":%d,\"orderedACVsCHalf\":%d",
+           edge, frameWindowDistance(orderedAC, orderedCA, 94, 46, 6, 6),
+           frameWindowDistance(orderedAC, aHalf, 94, 46, 6, 6),
+           frameWindowDistance(orderedAC, cHalf, 94, 46, 6, 6));
+    printFrameWindow("orderedACOverlap", orderedAC, 94, 46, 6, 6);
+    printFrameWindow("orderedCAOverlap", orderedCA, 94, 46, 6, 6);
+    printFrameWindow("aHalfOverlap", aHalf, 94, 46, 6, 6);
+    printFrameWindow("cHalfOverlap", cHalf, 94, 46, 6, 6);
+    printf("}\n");
+    // Zero-opacity control: an enabled slot at opacity zero behind a full layer.
+    printf("{\"case\":\"multi-layer-zero-opacity\",\"edge\":%d,"
+           "\"fullFrameDiffVsAAlone\":%d,\"fullFrameDiffVsControl\":%d,"
+           "\"cWindowDiffVsControl\":%d",
+           edge, frameDifferenceCount(zeroC, aAlone), frameDifferenceCount(zeroC, control),
+           frameWindowDistance(zeroC, control, 94, 46, 8, 8));
+    printFrameWindow("zeroCWindow", zeroC, 94, 46, 8, 8);
+    printFrameWindow("aAloneWindow", aAlone, 94, 46, 8, 8);
+    printFrameWindow("controlWindow", control, 94, 46, 8, 8);
+    printf("}\n");
+    // Clone + analysed Heal in two slots.
+    printf("{\"case\":\"multi-layer-clone-heal\",\"edge\":%d,"
+           "\"healDestinationVsHealAlone\":%d,\"cloneWindowVsAAlone\":%d",
+           edge, frameWindowDistance(cloneHeal, healAlone, 196, 176, 8, 8),
+           frameWindowDistance(cloneHeal, aAlone, 92, 44, 8, 8));
+    printFrameWindow("healAloneDestination", healAlone, 196, 176, 8, 8);
+    printFrameWindow("cloneHealDestination", cloneHeal, 196, 176, 8, 8);
+    printFrameWindow("cloneHealCloneWindow", cloneHeal, 92, 44, 8, 8);
     printf("}\n");
     free(frames);
 }
@@ -1501,7 +1680,8 @@ int main(int argc, char **argv) {
     const int limitCrop = argc == 3 && !strcmp(argv[2], "crop-limit");
     const int withClone = argc == 3 && !strcmp(argv[2], "clone-bitmap");
     const int healDNG = argc == 3 && !strcmp(argv[2], "heal-bitmap-dng");
-    const int repairDiagonal = healDNG || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng-diagonal"));
+    const int multiLayerDNG = argc == 3 && !strcmp(argv[2], "multi-layer-dng");
+    const int repairDiagonal = healDNG || multiLayerDNG || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng-diagonal"));
     const int healProfileDNG = argc == 3 && !strcmp(argv[2], "heal-gain-profile-dng");
     const int healArchivesDNG = argc == 3 && !strcmp(argv[2], "heal-cover-archive-dng");
     const int healPreviewDNG = argc == 3 && !strcmp(argv[2], "heal-preview-dng");
@@ -1512,7 +1692,7 @@ int main(int argc, char **argv) {
     const int multiHealDNG = healPreviewDNG || healDeleteDNG || healStrokeZonesDNG || zonedCloneDNG ||
                              (argc == 3 && !strcmp(argv[2], "multi-heal-dng"));
     const int healGainDNG = healProfileDNG || healArchivesDNG || multiHealDNG || (argc == 3 && !strcmp(argv[2], "heal-gain-dng"));
-    const int withRepairDNG = healGainDNG || repairDiagonal || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng"));
+    const int withRepairDNG = healGainDNG || multiLayerDNG || repairDiagonal || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng"));
     const int brushSweep = argc == 3 && !strcmp(argv[2], "cover-brush-sweep");
     const int brushBlend = argc == 3 && !strcmp(argv[2], "cover-brush-blend");
     const int cloneBrushPath = argc == 3 && !strcmp(argv[2], "cover-brush-path-clone");
@@ -1523,7 +1703,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore "
                         "[crop-limit|bitmap-control|clone-bitmap|clone-bitmap-dng|clone-bitmap-dng-diagonal|heal-bitmap-dng|"
                         "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|multi-heal-dng|heal-preview-dng|"
-                        "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|"
+                        "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|multi-layer-dng|"
                         "cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone]\n");
         return 2;
@@ -1559,6 +1739,7 @@ int main(int argc, char **argv) {
             for (size_t i = 0; i < sizeof(pathCases) / sizeof(pathCases[0]); ++i)
                 runCoverBrush(api.bitmap, edge, &pathCases[i].capture, 1, 0, &pathCases[i], cloneBrushPath ? 103 : 102);
         } else if (brushControl) runCoverBrush(api.bitmap, edge, &baseBrush, 0, 0, NULL, 102);
+        else if (multiLayerDNG) runMultiLayerDNG(api.bitmap, fixture, seed, edge);
         else if (healStrokeZonesDNG) runHealStrokeZonesDNG(api.bitmap, fixture, seed, edge);
         else if (zonedCloneDNG) {
             runZonedCloneDNG(api.bitmap, fixture, seed, edge, 0, cloneEditsDNG);

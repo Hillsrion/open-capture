@@ -87,16 +87,21 @@ package enum NativeRepairRenderInput {
 }
 
 extension IC_ProcessSettings {
-    var nativeRepairLayer: (input: NativeRepairRenderInput, opacity: Float, owner: UUID?)? {
-        var repair: (NativeRepairRenderInput, Float, UUID?)?
+    /// The renderable native Covers of the visible layers, in original layer
+    /// order. The original runs one CloneBlend over all layer slots in index
+    /// order: every layer samples the immutable pre-repair source and blends
+    /// into the accumulated output. A zero-opacity or hidden layer is inert
+    /// and must not suppress the stack (measured multi-layer-dng golden).
+    package var nativeRepairLayers: [(input: NativeRepairRenderInput, opacity: Float, owner: UUID?)] {
+        var repairs: [(NativeRepairRenderInput, Float, UUID?)] = []
         for layer in localAdjustments where layer.isVisible && layer.opacity > 0 {
             // Inter-layer ordering (including legacy circles) is a separate
             // contract from the weighted candidates within one native Cover.
-            if !layer.repairArrows.isEmpty { return nil }
+            if !layer.repairArrows.isEmpty { return [] }
             guard let native = layer.nativeRepair else { continue }
-            guard native.isRenderable, repair == nil, layer.opacity <= 1 else { return nil }
-            repair = (native, layer.opacity, layer.nativeRepairOwner)
+            guard native.isRenderable, layer.opacity <= 1 else { return [] }
+            repairs.append((native, layer.opacity, layer.nativeRepairOwner))
         }
-        return repair
+        return repairs
     }
 }

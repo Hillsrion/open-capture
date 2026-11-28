@@ -55,13 +55,13 @@ final class NativeCloneRenderOperationTests: XCTestCase {
         XCTAssertNil(NativeSingleRepairRenderOperation.apply(input: proxy, repair: clone, opacity: 1))
         var settings = IC_ProcessSettings()
         settings.localAdjustments[0].nativeRepair = .clone(clone)
-        XCTAssertNotNil(settings.nativeRepairLayer)
+        XCTAssertEqual(settings.nativeRepairLayers.count, 1)
         settings.localAdjustments[1].nativeRepair = .unsupported
-        XCTAssertNil(settings.nativeRepairLayer)
+        XCTAssertTrue(settings.nativeRepairLayers.isEmpty)
         settings.localAdjustments[1].isVisible = false
-        XCTAssertNotNil(settings.nativeRepairLayer)
+        XCTAssertEqual(settings.nativeRepairLayers.count, 1)
         settings.localAdjustments[0].opacity = 0
-        XCTAssertNil(settings.nativeRepairLayer)
+        XCTAssertTrue(settings.nativeRepairLayers.isEmpty)
     }
 
     static func makeClone(width: Int, height: Int, pixels: [UInt8],

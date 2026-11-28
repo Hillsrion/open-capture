@@ -91,7 +91,7 @@ enum NativeZonedRepairRenderOperation {
                       previewPriorities: [Float]? = nil) -> CIImage? {
         let w = repair.raster.width, h = repair.raster.height
         let extent = CGRect(x: 0, y: 0, width: w, height: h)
-        guard input.extent == extent, (0...1).contains(opacity),
+        guard input.extent == extent, analysisSource.extent == extent, (0...1).contains(opacity),
               (previewPriorities?.count ?? repair.arrows.count) == repair.arrows.count else { return nil }
         guard opacity > 0 else { return input }
 
@@ -106,8 +106,10 @@ enum NativeZonedRepairRenderOperation {
             guard let x = xs.min(), let y = ys.min(), let right = xs.max(), let bottom = ys.max() else { return nil }
             let source = NativeRepairReadback.RawRect(left: x, top: y, width: right - x + 1, height: bottom - y + 1)
             // Bound the total resident source patches, not just each arrow.
+            // The original reads every candidate's source from the immutable
+            // base; only the destination follows the accumulated output.
             guard source.area <= remainingBudget,
-                  let rgba = NativeRepairReadback.read(input, rawRect: source, width: w, height: h) else { return nil }
+                  let rgba = NativeRepairReadback.read(analysisSource, rawRect: source, width: w, height: h) else { return nil }
             let gain: NativeHealGainGrid?
             if repair.kind == .heal, previewPriorities == nil {
                 guard let prepared = repair.analyze(analysisSource, ordinal: i, arrow: arrow) else { return nil }

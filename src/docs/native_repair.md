@@ -46,6 +46,11 @@ attenuation, without changing the saved weights or export settings.
 
 See [native zone archives](../Tools/NativeMaskReference/NATIVE_REPAIR_ZONE_ARCHIVE_NOTES.md)
 and [native stroke authoring](../Tools/NativeMaskReference/NATIVE_REPAIR_STROKE_ZONE_NOTES.md)
-for binary evidence, reference captures and explicit limits. General RAW
-camera axes, automatic Heal source selection, airbrush,
-destination movement and inter-layer repair ordering remain separate work.
+for binary evidence, reference captures and explicit limits. Multiple active
+repair layers render through the measured original contract: layers apply in
+slot order, each sampling the immutable pre-repair source and blending into
+the accumulated output, with inert zero-opacity layers and independent
+per-Cover Heal analysis. See the
+[multi-layer evidence](../Tools/NativeMaskReference/NATIVE_MULTI_LAYER_NOTES.md).
+General RAW camera axes, automatic Heal source selection, airbrush and
+destination movement remain separate work.
