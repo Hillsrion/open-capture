@@ -1,4 +1,4 @@
-/// Explicit mode-102 Heal stroke followed by the geometry part of CoverUpdate.
+/// Explicit mode-102 Heal or mode-103 Clone stroke, then CoverUpdate geometry.
 /// Color-dependent gain fitting stays in the renderer; this layer writes
 /// only the arrow ownership map measured on the two Gray8 buffers.
 enum NativeRepairZoneAuthoring {

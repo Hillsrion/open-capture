@@ -68,10 +68,63 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
     }
 
     private func analysedHealFixture(_ name: String = "analysed-heal") throws -> NativeMaskAsset {
+        try repairFixture(name, family: "NativeHealArchive")
+    }
+
+    private func repairFixture(_ name: String, family: String) throws -> NativeMaskAsset {
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("ImageCoreTests/Fixtures/NativeHealArchive/\(name).comask")
+            .appendingPathComponent("ImageCoreTests/Fixtures/\(family)/\(name).comask")
         let archive = try NativeMaskArchive(data: Data(contentsOf: fixture))
         return try NativeMaskAsset(archive: archive, id: XCTUnwrap(archive.masks.first?.id))
+    }
+
+    func testClonePaintDragAndDeletePublishOneSnapshotPerGestureAndReopen() throws {
+        let family = "NativeCloneArchive"
+        layer.setNativeMaskAsset(try repairFixture("single-clone-updated", family: family))
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let single = try XCTUnwrap(layer.nativeMaskAsset)
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        let stroke = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+        XCTAssertTrue(try stroke.commitStroke(samples: [
+            .init(x: 184, y: 156, time: 0, size: 22, hardness: 25, opacity: 100, flow: 100)
+        ], seed: 16, rawType: 1, sourcePoint: .init(x: 250, y: 46), destinationPoint: .init(x: 184, y: 156)))
+        let pair = try XCTUnwrap(savedLayer().nativeMaskAsset)
+        let originalPair = try repairFixture("overlapping-clone", family: family)
+        XCTAssertEqual(pair.coverMetadata, originalPair.coverMetadata)
+        XCTAssertTrue(pair.raster == originalPair.raster)
+        guard case .zonedClone? = pair.nativeRepair else { return XCTFail("Expected the new Clone zone map") }
+        let drag = try NativeCoverArrowSourceSession(variant: variant, layer: layer, index: 1)
+        try drag.updateSource(.init(x: 202, y: 144))
+        XCTAssertNotNil(drag.renderPreview)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, pair)
+        XCTAssertTrue(try drag.commitSource())
+        let moved = try XCTUnwrap(savedLayer().nativeMaskAsset)
+        XCTAssertEqual(moved.coverMetadata, try repairFixture("clone-source-commit", family: family).coverMetadata)
+
+        let delete = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+        XCTAssertTrue(try delete.apply(.delete(index: 0)))
+        let survivor = try XCTUnwrap(savedLayer().nativeMaskAsset)
+        XCTAssertEqual(survivor.coverMetadata?.arrows, moved.coverMetadata?.arrows.suffix(1).map { $0 })
+        guard case .zonedClone? = survivor.nativeRepair else { return XCTFail("Expected the surviving weighted Clone") }
+        history.undo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, moved)
+        history.undo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, pair)
+        history.undo(for: variant)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, single)
+        XCTAssertFalse(history.stack(for: variant).canUndo)
+        for _ in 0..<3 { history.redo(for: variant) }
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, survivor)
+
+        DataCoreManager.shared.closeDatabase()
+        try DataCoreManager.shared.openDatabase(at: databaseURL)
+        let reopened = try XCTUnwrap(try images().first?.primaryVariant)
+        let loaded = try XCTUnwrap(reopened.layers.first { $0.type == .clone })
+        XCTAssertEqual(loaded.nativeMaskAsset, survivor)
+        XCTAssertNil(loaded.maskLoadingError)
+        guard case .zonedClone? = VariantProcessSettingsBuilder.makeSettings(for: reopened).localAdjustments.first?.nativeRepair
+        else { return XCTFail("Expected the weighted Clone in the reopened render settings") }
     }
 
     func testAnalysedNativeHealReopensWithStoredZonesAndNoLegacyMask() throws {

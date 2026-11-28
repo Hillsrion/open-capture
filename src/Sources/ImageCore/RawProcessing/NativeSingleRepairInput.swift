@@ -67,12 +67,14 @@ package enum NativeRepairRenderInput {
         }
     }
 
-    var raster: NativeMaskArchive.Raster? {
+    var zoned: NativeZonedRepairInput? {
         switch self {
-        case let .zonedClone(input), let .zonedHeal(input): return input.raster
-        default: return single?.raster
+        case let .zonedClone(input), let .zonedHeal(input): return input
+        default: return nil
         }
     }
+
+    var raster: NativeMaskArchive.Raster? { zoned?.raster ?? single?.raster }
 
     var requiresHealBasis: Bool {
         switch self {

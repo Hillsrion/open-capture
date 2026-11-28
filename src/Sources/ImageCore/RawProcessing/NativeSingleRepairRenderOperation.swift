@@ -12,15 +12,13 @@ final class NativeCoverRenderOperation: ImageOperation {
 
     static func apply(input: CIImage, repair: NativeRepairRenderInput, opacity: Float, analysisSource: CIImage,
                       previewPriorities: [Float]? = nil) -> CIImage? {
-        switch repair {
-        case let .zonedClone(zoned), let .zonedHeal(zoned):
+        if let zoned = repair.zoned {
             return NativeZonedRepairRenderOperation.apply(input: input, repair: zoned, opacity: opacity,
                 analysisSource: analysisSource, previewPriorities: previewPriorities)
-        default:
-            guard let single = repair.single else { return nil }
-            return NativeSingleRepairRenderOperation.apply(input: input, repair: single, opacity: opacity,
-                analysisSource: analysisSource, unanalysedPreview: previewPriorities != nil)
         }
+        guard let single = repair.single else { return nil }
+        return NativeSingleRepairRenderOperation.apply(input: input, repair: single, opacity: opacity,
+            analysisSource: analysisSource, unanalysedPreview: previewPriorities != nil)
     }
 }
 

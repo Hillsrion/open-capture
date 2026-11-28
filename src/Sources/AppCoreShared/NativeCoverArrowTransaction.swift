@@ -111,13 +111,13 @@ public final class NativeCoverArrowTransaction {
                               sourcePoint: NativeCoverArrow.Point,
                               destinationPoint: NativeCoverArrow.Point) throws -> Bool {
         try validateContext()
-        if rawType == 2, source.coverMetadata?.supportsExplicitHealStroke == true {
-            let painted = try source.archive.paintingExplicitHealStroke(for: source.id, samples: samples,
+        if let cover = source.coverMetadata, cover.type == rawType, cover.supportsExplicitRepairStroke {
+            let painted = try source.archive.paintingExplicitRepairStroke(for: source.id, samples: samples,
                 seed: seed, edit: .append(source: sourcePoint, destination: destinationPoint))
             return try commit(painted, actionName: "Add Repair Stroke")
         }
-        // TODO(native parity): use a verified zone compositor for Clone and
-        // mixed Vec roles. Preserve their existing raw-only path meanwhile.
+        // TODO(native parity): mixed Vec roles retain their raw-only path
+        // until their zone composition and fitting are verified separately.
         let coverage = try NativeCoverBrushStroke.applying(samples, to: source.raster, seed: seed)
         return try commitStroke(coverage: coverage, rawType: rawType, sourcePoint: sourcePoint,
                                 destinationPoint: destinationPoint)
@@ -131,8 +131,8 @@ public final class NativeCoverArrowTransaction {
         guard source.coverMetadata?.arrows.indices.contains(index) == true else {
             throw Self.failure("The selected repair arrow does not exist.")
         }
-        if source.coverMetadata?.supportsExplicitHealStroke == true {
-            let painted = try source.archive.paintingExplicitHealStroke(for: source.id, samples: samples,
+        if source.coverMetadata?.supportsExplicitRepairStroke == true {
+            let painted = try source.archive.paintingExplicitRepairStroke(for: source.id, samples: samples,
                 seed: seed, edit: .extend(index: index))
             return try commit(painted, actionName: "Extend Repair Stroke")
         }

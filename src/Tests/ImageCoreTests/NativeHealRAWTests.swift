@@ -173,6 +173,7 @@ final class NativeHealRAWTests: XCTestCase {
             XCTAssertEqual(asset.nativeRepair?.requiresHealBasis, false)
             var edited = settings
             edited.localAdjustments[0].nativeRepair = asset.nativeRepair
+            edited.localAdjustments[0].nativeRepairOwner = id
             let weighted = try frame(edited)
             for sample in try XCTUnwrap(row["samples"] as? [[Any]]) {
                 let x = try XCTUnwrap(sample[0] as? Int), y = try XCTUnwrap(sample[1] as? Int)
@@ -191,6 +192,38 @@ final class NativeHealRAWTests: XCTestCase {
                 }
             }
             if name == "overlapping-clone" {
+                let moved = NativeCoverArrow.Point(x: 202, y: 144)
+                let arrows = try XCTUnwrap(asset.mode1SourcePlacement(index: 1, source: moved))
+                let originalPreview = try NativeZonedCloneArchiveTests.read("clone-source-preview")
+                XCTAssertEqual(arrows, try originalPreview.coverMetadata(for: id)?.arrows)
+                let preview = try XCTUnwrap(asset.sourcePreview(arrows: arrows, selected: 1))
+                XCTAssertGreaterThan(preview.priorities[0], 0)
+                XCTAssertEqual(preview.priorities[1], 0)
+                let temporary = try XCTUnwrap(engine.developNativeRepairPreview(preview, from: weighted, with: edited))
+                let originalRelease = try NativeZonedCloneArchiveTests.read("clone-source-commit")
+                var released = edited
+                released.localAdjustments[0].nativeRepair = try NativeMaskAsset(archive: originalRelease, id: id).nativeRepair
+                let releasedFrame = try frame(released)
+                let movedGolden = try String(contentsOf: reference.appendingPathComponent("zoned-clone-move-golden.ndjson"),
+                                             encoding: .utf8)
+                let first = try XCTUnwrap(movedGolden.split(separator: "\n").first)
+                let movedRow = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(first.utf8)) as? [String: Any])
+                XCTAssertEqual(movedRow["edge"] as? Int, 0)
+                for sample in try XCTUnwrap(movedRow["samples"] as? [[Any]]) {
+                    let x = try XCTUnwrap(sample[0] as? Int), y = try XCTUnwrap(sample[1] as? Int)
+                    let point = CGPoint(x: x, y: drawing.height - 1 - y)
+                    let base = rgb(weighted.image, point), final = rgb(releasedFrame.image, point)
+                    let transient = rgb(temporary.image, point)
+                    let nativeBase = try argb(sample[2]), nativeRelease = try argb(sample[3]), nativePreview = try argb(sample[4])
+                    for c in 0..<3 {
+                        XCTAssertEqual(Double(final[c] - base[c]), Double(nativeRelease[c] - nativeBase[c]),
+                                       accuracy: 5, "Released Clone at \(x),\(y)")
+                        XCTAssertEqual(Double(transient[c] - final[c]), Double(nativePreview[c] - nativeRelease[c]),
+                                       accuracy: 5, "Clone priority at \(x),\(y)")
+                    }
+                }
+                let priorityPoint = CGPoint(x: 145, y: drawing.height - 1 - 140)
+                XCTAssertNotEqual(rgb(temporary.image, priorityPoint), rgb(releasedFrame.image, priorityPoint))
                 let point = CGPoint(x: 177, y: drawing.height - 1 - 145)
                 let expected = rgb(weighted.image, point)
                 XCTAssertNotEqual(expected, rgb(singleFrame.image, point))

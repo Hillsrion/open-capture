@@ -444,8 +444,11 @@ public struct NativeMaskArchive {
         }
 
         var hasStoredAnalysis: Bool { hasZoneMap || !cachedGains.isEmpty }
-        package var supportsExplicitHealStroke: Bool {
-            type == 2 && arrows.allSatisfy { $0.rawType == 2 && $0.options & ~0x10 == 0 }
+        package var supportsExplicitRepairStroke: Bool { supportsHomogeneousRepair(options: 0x10) }
+        var supportsRepairSourcePlacement: Bool { supportsHomogeneousRepair(options: 0x14) }
+
+        private func supportsHomogeneousRepair(options: UInt32) -> Bool {
+            (type == 1 || type == 2) && arrows.allSatisfy { $0.rawType == type && $0.options & ~options == 0 }
         }
     }
 
@@ -495,7 +498,7 @@ public struct NativeMaskArchive {
 
     /// Independently measured Insert/Delete/Clear/SetPlacement effects. Native
     /// GetInfo IDs are not serialized: callers freeze vector order/ownership.
-    /// Zoned Heal deletion changes both the drawing and zone map; a
+    /// Zoned deletion changes both the drawing and zone map; a
     /// source-only move invalidates gains without that topology change.
     public func editingCoverArrows(for id: UUID, _ edit: NativeCoverArrowEdit) throws -> NativeMaskArchive {
         guard let metadata = try coverMetadata(for: id) else {
@@ -509,7 +512,7 @@ public struct NativeMaskArchive {
         case .delete(let index):
             guard arrows.indices.contains(index) else { throw RasterError.malformedRaster }
             if metadata.hasStoredAnalysis {
-                return try deletingWeightedHealArrow(index, for: id, metadata: metadata)
+                return try deletingWeightedRepairArrow(index, for: id, metadata: metadata)
             }
             arrows.remove(at: index)
         case .clear:
@@ -540,8 +543,7 @@ public struct NativeMaskArchive {
                 // Native mode 0 and mode 1 leave the destination's map
                 // unchanged and clear ALL gain grids in the copied Cover.
                 // TODO(native parity): destination moves may change the zone topology.
-                guard metadata.hasZoneMap, metadata.type == 2,
-                      metadata.arrows.allSatisfy({ $0.rawType == 2 && $0.options & ~0x14 == 0 }),
+                guard metadata.hasZoneMap, metadata.supportsRepairSourcePlacement,
                       before.destinationXBits == destination.xBits, before.destinationYBits == destination.yBits,
                       source.x.isFinite, source.y.isFinite,
                       try storedRepairZoneMap(for: id) != nil else { throw RasterError.unsupportedRaster }
@@ -551,8 +553,8 @@ public struct NativeMaskArchive {
         return try settingCoverArrows(arrows, for: id)
     }
 
-    private func deletingWeightedHealArrow(_ index: Int, for id: UUID, metadata: CoverMetadata) throws -> NativeMaskArchive {
-        guard metadata.supportsExplicitHealStroke, let stored = try storedRepairZoneMap(for: id)
+    private func deletingWeightedRepairArrow(_ index: Int, for id: UUID, metadata: CoverMetadata) throws -> NativeMaskArchive {
+        guard metadata.supportsExplicitRepairStroke, let stored = try storedRepairZoneMap(for: id)
         else { throw RasterError.unsupportedRaster }
         let oldDrawing = try coveredDrawingRaster(for: id)
         let removed = NativeRepairZoneRemoval.remove(index, from: stored, drawing: oldDrawing)
@@ -574,12 +576,12 @@ public struct NativeMaskArchive {
     /// shared drawing blocks and unrelated roots in the source remain untouched.
     public func clearingCoverDrawing(for id: UUID) throws -> NativeMaskArchive {
         guard let cover = try coverMetadata(for: id),
-              !cover.hasStoredAnalysis || (cover.hasZoneMap && cover.supportsExplicitHealStroke)
+              !cover.hasStoredAnalysis || (cover.hasZoneMap && cover.supportsExplicitRepairStroke)
         else { throw RasterError.unsupportedRaster }
         let owned = try isolatingMask(id)
         let original = try owned.maskChunk(for: id)
         // The measured Clear wrapper accepts flat drawings and the verified
-        // analysed Heal graph. Isolation validates the old zone before we
+        // zoned Clone and Heal graphs. Isolation validates the old zone before we
         // discard it. Unknown procedural or analysis forms remain refused.
         let allowed = ["UserInfo", "MaskType", "CompParam", "Map", "Cover", "ZoneMap"]
         guard original.children.allSatisfy({ child in allowed.contains(where: child.isNamed) }) else {
@@ -687,7 +689,7 @@ public struct NativeMaskArchive {
                                       maximumPixels: maximumPixels, coveringStroke: true) ?? self
     }
 
-    package enum ExplicitHealStroke {
+    package enum ExplicitRepairStroke {
         case append(source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point)
         case extend(index: Int)
     }
@@ -695,10 +697,10 @@ public struct NativeMaskArchive {
     /// Publish the drawing, Vecs and ownership map as one value. A new arrow
     /// can temporarily outnumber the map boxes in native EndPath, but that
     /// intermediate state is not a writable document.
-    package func paintingExplicitHealStroke(for id: UUID, samples: [NativeCoverBrushStroke.Sample],
-                                            seed: UInt32, edit: ExplicitHealStroke,
-                                            maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
-        guard let cover = try coverMetadata(for: id), cover.supportsExplicitHealStroke
+    package func paintingExplicitRepairStroke(for id: UUID, samples: [NativeCoverBrushStroke.Sample],
+                                              seed: UInt32, edit: ExplicitRepairStroke,
+                                              maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
+        guard let cover = try coverMetadata(for: id), cover.supportsExplicitRepairStroke
         else { throw RasterError.unsupportedRaster }
         let selected: Int
         var arrows = cover.arrows
@@ -707,7 +709,7 @@ public struct NativeMaskArchive {
             guard [source.x, source.y, destination.x, destination.y].allSatisfy(\.isFinite)
             else { throw RasterError.unsupportedRaster }
             selected = arrows.count
-            arrows.append(.init(rawType: 2, sourceXBits: source.xBits, sourceYBits: source.yBits,
+            arrows.append(.init(rawType: cover.type, sourceXBits: source.xBits, sourceYBits: source.yBits,
                                 destinationXBits: destination.xBits, destinationYBits: destination.yBits))
         case let .extend(index):
             guard arrows.indices.contains(index) else { throw RasterError.malformedRaster }

@@ -33,7 +33,7 @@ extension NativeMaskAsset {
         }
         let moved = arrows[selected]
         let point = NativeCoverArrow.Point(xBits: moved.sourceXBits, yBits: moved.sourceYBits)
-        if case let .zonedHeal(zoned) = nativeRepair {
+        if let zoned = nativeRepair.zoned {
             guard let placed = zoned.placingSource(point, at: selected), let active = placed.arrows[selected] else { return nil }
             // All other Vecs carry bit 4 in this verified mode-1 path.
             // Compare padded destination boxes to the translated source ROI,
@@ -42,7 +42,8 @@ extension NativeMaskAsset {
                 i == selected || box == .zero ? 0 : NativeRepairDragPriority.factor(
                     destination: box, activeDestination: placed.map.boxes[selected], dx: active.dx, dy: active.dy)
             }
-            return .init(maskID: id, repair: .zonedHeal(placed), priorities: priorities)
+            return .init(maskID: id, repair: zoned.kind == .heal ? .zonedHeal(placed) : .zonedClone(placed),
+                         priorities: priorities)
         }
         guard let single = nativeRepair.single?.placingSource(point) else { return nil }
         return .init(maskID: id, repair: single.kind == .heal ? .heal(single) : .clone(single), priorities: [])

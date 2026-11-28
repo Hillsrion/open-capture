@@ -6,15 +6,18 @@ Clone before adding a type-1 arrow, then paints the second arrow with
 mode 103 and calls `IC_MaskCoverUpdate`. No Capture One UI or user
 document is needed.
 
-The single Clone control has no zone map or gain data after CoverUpdate.
-Its entire developed frame is identical before and after that call.
+The single placed Clone control has no zone map or gain data after
+CoverUpdate. Its entire developed frame is identical before and after
+that call. This is a validity shortcut for the placed Clone with **no
+pending stroke** (`CMaskCover::IsValid` 0x127ba48..0x127ba94), not a rule
+against a zone map with one Vec.
 Both two-arrow controls contain a ZoneMap, with plain type-1 Vecs
 (options 16 and 0) and no gains. The original first-arrow box extends to
 the soft edge of the new stroke in both cases: with no previous map,
 CoverUpdate bootstraps ownership from the combined drawing before
 painting in the last stroke. Even the distant stroke at (276,144) has
 cells with both old and new weights. Do not substitute two independent
-simple Clone passes or invent a zone for the tested single-Clone case.
+simple Clone passes or invent a zone for that unzoned control.
 
 The three first-placement archives are bundled in
 `ImageCoreTests/Fixtures/NativeCloneArchive`. The four records in
@@ -32,3 +35,32 @@ without requiring a Heal analysis source. DNG tests compare the RGB
 change against both captured controls and check that a crop does not
 restrict the raw source patch. This checks the repair contribution, not
 identical absolute RGB across the two RAW decoders.
+
+## Editing
+
+`geometry ... zoned-clone-edits-dng` compares the same two-arrow base
+with a source-only move, deletion, and an extension of the first arrow.
+It also creates a genuinely empty Clone and draws its first brush stroke.
+
+- A pending mode-103 stroke creates a map even for the first arrow.
+  Gray8 and the independent stroke replay use the same geometry as
+  Heal's mode 102. First-placement revision seeds for the distant
+  append, overlapping append, extension and first stroke are 6, 16,
+  20 and 34. The extension reallocates weights without changing Gray8.
+- Source placement preserves Gray8 and the map in both modes. The
+  committed move sets options [16,16]; mode 1 sets [20,16].
+  `zoned-clone-move-golden.ndjson` records base, final and transient ARGB.
+  The priority term attenuates the other Clone toward the unshifted
+  color without renormalizing its weight. Swift compares the actual
+  transient Viewer and released colors to those controls.
+- Deleting either arrow retains a weighted map on the survivor.
+  Its original bytes are identical before and after CoverUpdate.
+  Clear Mask is a separate operation: the original ImageProcessing
+  wrapper returns an empty type-1 layer. Swift matches the canonical
+  clear bytes and the deleted coverage and weights.
+
+The production transactions use the same atomic drawing/vector/map
+publication for Clone and Heal. A .cosessiondb test checks paint, drag
+and Delete with a single Undo entry per edit, Redo and reopen. Mixed Vec
+roles, destination edits, repair erasing and ordering multiple active
+repair layers still require distinct original controls.

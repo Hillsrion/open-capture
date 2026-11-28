@@ -38,8 +38,14 @@ position. The last deletion does not clear the layer: some drawing bytes
 may remain, but they contribute no repair without an active zone. See the
 [native deletion evidence](../Tools/NativeMaskReference/NATIVE_REPAIR_DELETE_NOTES.md).
 
+Clone uses the same [weighted geometry](../Tools/NativeMaskReference/NATIVE_ZONED_CLONE_NOTES.md)
+without fitting exposure. A stroke can create a map even for the first
+Clone arrow, while a placed single Clone with no map keeps the simple
+render path. Moving a weighted source previews the other arrows'
+attenuation, without changing the saved weights or export settings.
+
 See [native zone archives](../Tools/NativeMaskReference/NATIVE_REPAIR_ZONE_ARCHIVE_NOTES.md)
 and [native stroke authoring](../Tools/NativeMaskReference/NATIVE_REPAIR_STROKE_ZONE_NOTES.md)
 for binary evidence, reference captures and explicit limits. General RAW
-camera axes, zoned Clone, automatic Heal source selection, airbrush,
+camera axes, automatic Heal source selection, airbrush,
 destination movement and inter-layer repair ordering remain separate work.

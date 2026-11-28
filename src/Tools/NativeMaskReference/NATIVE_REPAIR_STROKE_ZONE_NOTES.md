@@ -46,6 +46,7 @@ zone pack. Swift checks the decoded cells and drawing bytes, exact Clear
 bytes, shared-root isolation and history across a session reopen.
 
 Swift stores the updated map without the stale gain grids. The renderer
-fits against the current image. Automatic source mode 101, zoned Clone,
-airbrush and destination edits need their own probes. Per-arrow deletion
+fits against the current image. [Explicit Clone](NATIVE_ZONED_CLONE_NOTES.md)
+uses the same mode-103 geometry without gain fitting. Automatic source
+mode 101, airbrush and destination edits need their own probes. Per-arrow deletion
 has [separate native coverage and topology rules](NATIVE_REPAIR_DELETE_NOTES.md).

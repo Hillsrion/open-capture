@@ -104,11 +104,11 @@ final class NativeMaskMetadataInteropTests: XCTestCase {
         }
     }
 
-    func testOriginalReloadsAuthoredAndDeletedHealZonesWithoutLosingWeights() throws {
+    func testOriginalReloadsAuthoredAndDeletedRepairZonesWithoutLosingWeights() throws {
         try withOracle { oracle in
             let base = try NativeHealArchiveTests.read("stroke-heal-base")
             let id = try XCTUnwrap(base.masks.first?.id)
-            let appended = try base.paintingExplicitHealStroke(for: id, samples: [
+            let appended = try base.paintingExplicitRepairStroke(for: id, samples: [
                 .init(x: 184, y: 156, time: 0, size: 22, hardness: 25, opacity: 100, flow: 100)
             ], seed: 8, edit: .append(source: .init(x: 250, y: 46), destination: .init(x: 184, y: 156)))
             let triple = try NativeHealArchiveTests.read("delete-heal-triple-base")
@@ -116,7 +116,12 @@ final class NativeMaskMetadataInteropTests: XCTestCase {
             let overwritten = try NativeHealArchiveTests.read("stroke-heal-overwritten")
             let overwrittenID = try XCTUnwrap(overwritten.masks.first?.id)
             let empty = try overwritten.editingCoverArrows(for: overwrittenID, .delete(index: 2))
-            for input in [appended, deleted, empty] {
+            let clone = try NativeZonedCloneArchiveTests.read("clone-fresh")
+            let cloneID = try XCTUnwrap(clone.masks.first?.id)
+            let painted = try clone.paintingExplicitRepairStroke(for: cloneID, samples: [
+                .init(x: 160, y: 144, time: 0, size: 22, hardness: 25, opacity: 100, flow: 100)
+            ], seed: 34, edit: .append(source: .init(x: 32, y: 112), destination: .init(x: 160, y: 144)))
+            for input in [appended, deleted, empty, painted] {
                 let root = try XCTUnwrap(input.masks.first?.id)
                 let owned = try NativeMaskAsset(archive: input, id: root)
                 // No AI metadata is present: this command uses the real

@@ -39,9 +39,9 @@ final class NativeHealStrokeZoneTests: XCTestCase {
             }
             XCTAssertTrue(differences.isEmpty, "\(after): \(differences.count) differences; \(differences.prefix(4))")
 
-            let edit: NativeMaskArchive.ExplicitHealStroke = ordinal == 0
+            let edit: NativeMaskArchive.ExplicitRepairStroke = ordinal == 0
                 ? .extend(index: 0) : .append(source: .init(x: 250, y: 46), destination: .init(x: 184, y: 156))
-            let saved = try b.paintingExplicitHealStroke(for: id, samples: [
+            let saved = try b.paintingExplicitRepairStroke(for: id, samples: [
                 .init(x: Int32(x), y: Int32(y), time: 0, size: size, hardness: hardness, opacity: opacity, flow: 100)
             ], seed: seed, edit: edit)
             let reopened = try XCTUnwrap(saved.storedRepairZoneMap(for: id))
@@ -63,7 +63,7 @@ final class NativeHealStrokeZoneTests: XCTestCase {
         let siblingID = NativeHealArchiveTests.first
         let joined = try fresh.importingMask(from: base, id: baseID, makeUUID: { siblingID }).archive
         let sibling = try NativeMaskAsset(archive: joined, id: siblingID)
-        let painted = try joined.paintingExplicitHealStroke(for: freshID, samples: [
+        let painted = try joined.paintingExplicitRepairStroke(for: freshID, samples: [
             .init(x: 160, y: 144, time: 0, size: 22, hardness: 25, opacity: 100, flow: 100)
         ], seed: 20, edit: .append(source: .init(x: 32, y: 112), destination: .init(x: 160, y: 144)))
         let original = try NativeHealArchiveTests.read("stroke-heal-first")
@@ -76,7 +76,7 @@ final class NativeHealStrokeZoneTests: XCTestCase {
     func testCompletelyCoveredArrowsKeepTheirNativeOrderAndEmptyBoxes() throws {
         let before = try NativeHealArchiveTests.read("stroke-heal-second-fitted")
         let expected = try NativeHealArchiveTests.read("stroke-heal-overwritten")
-        let painted = try before.paintingExplicitHealStroke(for: freshID, samples: [
+        let painted = try before.paintingExplicitRepairStroke(for: freshID, samples: [
             .init(x: 172, y: 150, time: 0, size: 100, hardness: 100, opacity: 100, flow: 100)
         ], seed: 28, edit: .append(source: .init(x: 50, y: 56), destination: .init(x: 172, y: 150)))
         let expectedZone = try XCTUnwrap(expected.storedRepairZoneMap(for: freshID))

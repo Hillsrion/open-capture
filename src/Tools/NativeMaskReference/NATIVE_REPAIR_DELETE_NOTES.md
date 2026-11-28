@@ -41,5 +41,6 @@ checks preservation of an independent sibling root and a session reopen
 with Undo/Redo. The optional ImageProcessing oracle additionally reloads
 and resaves Swift-authored append, deletion and no-block zone archives
 without changing their decoded coverage, weights or vectors. Automatic
-source choice, destination placement and zoned Clone remain separate
-contracts.
+source choice and destination placement remain separate contracts.
+The same removal geometry applies to homogeneous Clone; see
+[the type-1 captures](NATIVE_ZONED_CLONE_NOTES.md).
