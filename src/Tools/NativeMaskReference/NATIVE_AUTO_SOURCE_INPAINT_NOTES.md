@@ -253,6 +253,30 @@ already reproduces the frozen interior to max 119/65535 per channel
 up to 631) - the algorithm family is a directional outward-walk fill
 along the group's sweep axis, blended by the coverage weight.
 
+## Live trace of the directional sample (LLDB, breakpoint 0x1289260)
+
+The fetch breakpoint (the bilinear setup, register state per hit) shows
+the walk's landing positions for the probe's first blob (the clone dab
+at (96,48), dilated rows y=42..53): for each processed pixel the four
+fetches per pixel resolve to two bilinear positions - the taps
+{101, 102} and {89, 90} on the pixel's own row, i.e. samples at x =
+rightEdge + 0.5 and x = leftEdge - 0.5 of the dilated blob. The walk
+is purely horizontal here (the y taps are integral), it converges to
+the blob's boundary at half-pixel precision, and it samples the image
+JUST OUTSIDE the dilated mask on both sides. The sample buffer's
+rowBytes register reads 352 in this trace (the group's cropped alias
+view, not the full-image 1920 stride).
+
+An offline reconstruction of that rule - walk to the dilated blob's
+left/right edge, bilinear-sample at edge +/- 0.5 px, combine the two
+samples, blend by beta = coverage/255 - reproduces the frozen
+interior to max 60/65535 per channel (0.09%), with every simple
+combine (avg/min/max/pick) equivalent on this fixture because the
+boundary samples are nearly equal. The residual differences come
+from the exact subpixel refinement, the decoded min/max-ratio
+combine, and the remaining stage passes (six Execute sites) plus the
+Gaussian - all still to be pinned for the byte-exact port.
+
 ## What is still open
 
 - The exact kernels of the six Execute stages (the diffusion sweeps,
