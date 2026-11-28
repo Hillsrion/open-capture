@@ -193,6 +193,66 @@ Measured contract on those buffers (cover.bin = the coverage mask):
 Parity target for the port:
 `Inpaint(raw.bin, cover.bin) == (rgb.bin, conf.bin)`.
 
+## The per-pixel kernel (band worker $0::operator(), 0x1288d90..0x12890b8)
+
+Each Execute stage enqueues one band function per row band; the worker
+iterates the band's pixel indices, and per pixel:
+
+1. Skips pixels whose 16-bit label (buffer at cap+0x08, rowBytes from
+   the int arg) differs from the group's label (cap+0x18), or whose
+   coverage byte (cap+0x20 pair) is zero.
+2. Reads the RGB16 pixel from the source buffer (cap+0x30 pair,
+   `data + rowBytes*row + col*3`).
+3. Evaluates the nested per-point lambda (IC_POINTF) TWICE: once with
+   the stage's direction pair (f0, f1) from cap+0x40 (`{float f0,
+   float f1, float weightBase}`) and once with both components
+   negated, then combines the two results through a min/max-ratio
+   network (fdiv/fcsel/bsl on 2-lane vectors) and scales by
+   weightBase * coverageByte.
+4. Writes the blend into the 16-bit RGB output (cap+0x60 pair) and a
+   Grey8 confidence output (cap+0x70 pair):
+
+   - `beta = coverageByte * 0x3B808081` (exactly 1/255),
+   - per channel: `out = clamp((1-beta)*old + beta*sampled, 0,
+     65535)` (w20 = 0x477FFF00 = 65535.0),
+   - the alpha lane: `out = clamp((1-beta)*255 + beta*0, 0, 255)`
+     (w28 = 0x437F0000 = 255.0) - i.e. **255 - coverageByte**.
+
+The confidence formula is CONFIRMED empirically on the frozen
+buffers: conf.bin equals 255 - dilate5(cover.bin) for every pixel the
+stages processed (the 12 exceptions are dilated pixels outside the
+groups' processed set; my Python 5x5 max differs from the native's
+FilterMax by one count on a few soft-edge pixels).
+
+## The per-point lambda (the directional sample, 0x1289100..)
+
+`operator()(IC_POINTF)` works in 1/32-subpixel units: it computes
+`x = round(f0 * 32 + originX)`, `y = round(f1 * 32 + originY)` (the
+origins are ints in the capture), rejects negatives and out-of-range
+positions, then walks outward:
+
+- per step it reads the coverage byte at the current position
+  (cap+0x20 pair) and advances the radius by +32 when the byte is
+  nonzero and -16 when it is zero (a boundary-converging ping-pong
+  in 1/32 units; positions recompute as
+  `origin + f * radius`),
+- the walk exits when the position leaves `[1, w-1] x [1, h-1]`
+  (the group rect bounds), applying a x0.1 penalty (0x3DCCCCCD) to a
+  shared float accumulator (cap+0x38),
+- then a bilinear fetch (fcvtms/frintm floor + fraction, four 16-bit
+  taps) reads the sampled value; the lambda returns two floats
+  (sampled value and quality) to the worker's combine step.
+
+The exact walk semantics (whether the sample lands at the coverage
+boundary or the rect boundary, and how the +- pair and the quality
+values combine) are the remaining static ambiguity; the plan is an
+LLDB trace of the lambda on the frozen case. Empirically, a plain
+single-direction walk-to-outside-the-blob with beta = coverage/255
+already reproduces the frozen interior to max 119/65535 per channel
+(0.18%, horizontal directions fit best; vertical/diagonal are off by
+up to 631) - the algorithm family is a directional outward-walk fill
+along the group's sweep axis, blended by the coverage weight.
+
 ## What is still open
 
 - The exact kernels of the six Execute stages (the diffusion sweeps,
@@ -205,6 +265,9 @@ Parity target for the port:
   the small-blob path's exact write.
 - `IdentifyMarkedRegions_BASE`'s own labeling algorithm (4- or
   8-connectivity, label ids) and `group_t[0]`'s exact meaning.
+- The exact walk/combine semantics of the per-point lambda (LLDB
+  trace planned), the six stages' direction constants (cap+0x40
+  values) and their pass count/order, and FilterGauss_16u's role.
 - The buf2 bookkeeping that makes 12 fully-covered pixels keep 255
   (see the frozen-buffers section).
 
