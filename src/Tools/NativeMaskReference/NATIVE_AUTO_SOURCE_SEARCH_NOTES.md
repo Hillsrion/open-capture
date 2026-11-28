@@ -233,13 +233,34 @@ The two-level pyramid, validated end to end on the `big-dng` fixtures
   stroke masks byte-exactly (brush sizes 7, 26 and 70, falloff 50,
   opacity and flow 100), and `RetouchEngine` now synthesizes the search's
   stroke patch with it instead of the linear-disc approximation.
-- The stroke BOX the search receives is still approximated by
-  `RetouchEngine` (`2 * radius` in pixels): the native's recorded box is
-  wider (size 26 -> a 48x48 box, size 70 -> 128x128, size 7 -> 16x16).
-  The observed law fits `half = max(8, round(outer * 1.045))` with
-  `outer = ((size/2)*5 - falloff*(size/2)*3)/200` (the 1.045 spacing-band
-  factor), but it needs a probe series across sizes and fractional
-  positions to confirm. TODO(native parity).
+- The stroke BOX the search receives is DECODED (the `heal-auto-source-box-sweep`
+  probe, 15 brush sizes/positions on the 320x256 DNG, both guard variants):
+  the stamp footprint quantized to 4-pixel grid units (the zone-map grid)
+  and clipped to the image.
+  `outer = max(1, (midpoint*5 - core*3) * 0.5)`, `midpoint = size*0.5`,
+  `core = falloff * midpoint * 0.01` (falloff 0...100; falloff 50 gives
+  `outer = 0.875 * size`, falloff 100 collapses to the midpoint),
+  `half = 4 * ceil(outer/4)`, then per axis
+  `[4*floor((c-half)/4), 4*ceil((c+half)/4))` clipped to the image
+  (size 26 @ (200,100) -> (176,76,48,48); size 70 -> 128x128; size 7 ->
+  (292,232,16,16); corners 26@(10,10) -> 36x36, 70@(10,10) -> (0,0,76,76),
+  26@(300,240) -> (276,216,44,40) after clipping). The earlier
+  `round(outer * 1.045)` fit is superseded. `RetouchEngine.strokeBox`
+  implements it and `RetouchAutoSourceTests.testStrokeBoxMatchesNativeSweep`
+  freezes the full table; the search, the zone union and the inpaint
+  region now all use the decoded box. The probe's stdout merged with the
+  LLDB-observed bboxes is frozen as
+  `heal-auto-source-box-sweep-golden.ndjson` (31 lines, both edges).
+- The stroke MASK plane the box windows into is the UNCLIPPED quantized box:
+  the dump of every sweep case shows the `SStroke.mask` plane larger than
+  the clipped bbox (26@(5,7): plane 52x48, window 32x32 at region (20,16);
+  70@(0,0): plane 128x128, window 64x64 at (64,64)), so corner strokes
+  exercise the stamp with the dab center at/beyond the window edge. All 30
+  dumped windows (15 cases x both guard variants, sizes 3..70, falloff 50)
+  are byte-exact against `NativeCoverBrushDab.strokeMaskStamp`; the tiny
+  size 3 and the two corner windows are frozen as the
+  `boxsweep3/70corner/26corner-rawmask` fixtures
+  (`NativeCoverBrushDabTests.testStrokeMaskStampReproducesTheBoxSweepWindows`).
 - Multi-level pyramid beyond the second halving: strokes with
   min(w,h) >= 180 (nLevels 4, ResizeSuper scale 8) have no fixture - the
   port assumes the same NxN box law at scale 8 and the clamped edge for

@@ -130,6 +130,64 @@ final class RetouchAutoSourceTests: XCTestCase {
         ))
     }
 
+    // MARK: - The stroke box
+
+    /// The recorded stroke box for a dab, frozen from the
+    /// `heal-auto-source-box-sweep` probe on the 320x256 DNG fixture
+    /// (falloff 50), plus the big/huge-probe corner strokes and the
+    /// hardness-100 boxes the search tests' strokes record.
+    func testStrokeBoxMatchesNativeSweep() {
+        let cases: [(size: Float, falloff: Float, x: Float, y: Float,
+                    box: (x: Int, y: Int, w: Int, h: Int))] = [
+            (3, 50, 200, 100, (196, 96, 8, 8)),
+            (5, 50, 200, 100, (192, 92, 16, 16)),
+            (7.5, 50, 200, 100, (192, 92, 16, 16)),
+            (10, 50, 200, 100, (188, 88, 24, 24)),
+            (14, 50, 200, 100, (184, 84, 32, 32)),
+            (20, 50, 200, 100, (180, 80, 40, 40)),
+            (26, 50, 200, 100, (176, 76, 48, 48)),
+            (40, 50, 200, 100, (164, 64, 72, 72)),
+            (52, 50, 200, 100, (152, 52, 96, 96)),
+            (70, 50, 200, 100, (136, 36, 128, 128)),
+            (26, 50, 10, 10, (0, 0, 36, 36)),
+            (40, 50, 10, 10, (0, 0, 48, 48)),
+            (7, 50, 300, 240, (292, 232, 16, 16)),
+            (70, 50, 0, 0, (0, 0, 64, 64)),
+            (26, 50, 5, 7, (0, 0, 32, 32)),
+            // The big- and huge-probe corner strokes (same fixture).
+            (26, 50, 300, 240, (276, 216, 44, 40)),
+            (70, 50, 10, 10, (0, 0, 76, 76)),
+            // Falloff 100: outer collapses to the midpoint; the boxes the
+            // search tests' hardness-1 strokes record (radii 7.68 and 4 px).
+            (15.36, 100, 40, 32, (32, 24, 16, 16)),
+            (8, 100, 36, 20, (32, 16, 8, 8)),
+        ]
+        for testCase in cases {
+            let box = RetouchEngine.strokeBox(
+                centerX: testCase.x, centerY: testCase.y,
+                brushSize: testCase.size, falloff: testCase.falloff,
+                width: 320, height: 256)
+            XCTAssertEqual(box?.x, testCase.box.x,
+                           "size \(testCase.size) falloff \(testCase.falloff)")
+            XCTAssertEqual(box?.y, testCase.box.y,
+                           "size \(testCase.size) falloff \(testCase.falloff)")
+            XCTAssertEqual(box?.w, testCase.box.w,
+                           "size \(testCase.size) falloff \(testCase.falloff)")
+            XCTAssertEqual(box?.h, testCase.box.h,
+                           "size \(testCase.size) falloff \(testCase.falloff)")
+        }
+        // Degenerate sizes and centers fully outside the image record nothing.
+        XCTAssertNil(RetouchEngine.strokeBox(
+            centerX: 160, centerY: 128, brushSize: 0, falloff: 50,
+            width: 320, height: 256))
+        XCTAssertNil(RetouchEngine.strokeBox(
+            centerX: .nan, centerY: 128, brushSize: 26, falloff: 50,
+            width: 320, height: 256))
+        XCTAssertNil(RetouchEngine.strokeBox(
+            centerX: -1000, centerY: -1000, brushSize: 7, falloff: 50,
+            width: 320, height: 256))
+    }
+
     // MARK: - The brush disc
 
     func testDiscCoverageFalloff() {

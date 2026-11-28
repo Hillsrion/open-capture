@@ -1133,6 +1133,54 @@ static void runMultiLayerDNG(BitmapAPI api, const char *path, const unsigned cha
 // automatic source?
 static void captureMask(BitmapAPI api, const char *kind, int edge, uint32_t handle);
 
+// Sweep the brush size at one sample point and print each stroke's
+// coverage count. The recorded SStroke bounding box is observed with LLDB
+// at the SimpleSourceSearch entry (one hit per size); this freezes the
+// golden's per-size coverage so the runs stay reproducible.
+static void runHealAutoBoxSweep(BitmapAPI api, const char *path, int edge) {
+    const Point placed = {32, 24};
+    const Point destination = {200, 100};
+    const float sizes[] = {3, 5, 7.5, 10, 14, 20, 26, 40, 52, 70};
+    const Point places[] = {{10, 10}, {10, 10}, {300, 240}, {0, 0}, {5, 7}};
+    const float cornerSizes[] = {26, 40, 7, 70, 26};
+    ICImageFile *file = api.createSource(path, NULL);
+    require(file != NULL, "box-sweep DNG file");
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]) + sizeof(cornerSizes) / sizeof(cornerSizes[0]); ++i) {
+        const int corner = i >= sizeof(sizes) / sizeof(sizes[0]);
+        const float brushSize = corner ? cornerSizes[i - sizeof(sizes) / sizeof(sizes[0])] : sizes[i];
+        const float brush[4] = {brushSize, 50, 100, 100};
+        const size_t cornerIndex = i - sizeof(sizes) / sizeof(sizes[0]);
+        const int32_t x = corner ? places[cornerIndex].x : destination.x;
+        const int32_t y = corner ? places[cornerIndex].y : destination.y;
+        const int32_t time = 100;
+        const uint32_t handle = createRepairMaskWithCoverage(api, NULL, placed, cloneDestination, 4, 2);
+        Guard parameters = guarded(8, edge);
+        integer(parameters.data, 0, 0);
+        integer(parameters.data, 4, 0);
+        protect(&parameters, 0);
+        int32_t redraw = 0;
+        const int32_t begin = api.beginPath(handle, 101, NULL, parameters.data, NULL, 0);
+        int32_t draw = -1, end = -1;
+        if (!begin) {
+            draw = api.drawPath(handle, 3, 1, brush, &x, &y, &time, &redraw);
+            if (!draw) end = api.endPath(handle);
+        }
+        release(&parameters);
+        const int32_t refit = api.updateCover(handle, file);
+        int changed = 0;
+        for (int row = 0; row < dngHeight; ++row) for (int col = 0; col < dngWidth; ++col) {
+            int32_t value = -1;
+            if (api.sampleMask(handle, col, row, &value) == 0 &&
+                value != initialCoverage(col, row, NULL, cloneDestination, 4)) ++changed;
+        }
+        printf("{\"case\":\"heal-auto-box-%g@%d,%d\",\"edge\":%d,\"begin\":%d,\"draw\":%d,\"end\":%d,"
+               "\"refit\":%d,\"coverageChanged\":%d}\n",
+               brushSize, x, y, edge, begin, draw, end, refit, changed);
+        require(api.freeMask(handle) == 0, "box-sweep mask release");
+    }
+    api.releaseSource(file);
+}
+
 static void runHealAutoSourceDNG(BitmapAPI api, const char *path, int edge, float brushSize) {
     const Point placed = {32, 24};
     const float brush[4] = {brushSize, 50, 100, 100};
@@ -1967,10 +2015,10 @@ static void loadBitmapConfig(BitmapAPI api, const char *imagecore) {
     require(status == 0, "IC_LoadConfigFile failed");
 }
 
-static void isolate(void) {
+static void isolate(int watchdogSeconds) {
     struct rlimit core = {0, 0}, cpu = {30, 30};
     require(!setrlimit(RLIMIT_CORE, &core) && !setrlimit(RLIMIT_CPU, &cpu), "resource limits");
-    alarm(60);
+    alarm(watchdogSeconds);
     char dir[] = "/private/tmp/capture-geometry-run.XXXXXX";
     require(mkdtemp(dir) && !chdir(dir), "synthetic working directory");
     require(!setenv("HOME", dir, 1) && !setenv("CFFIXED_USER_HOME", dir, 1) &&
@@ -1984,9 +2032,10 @@ int main(int argc, char **argv) {
     const int healDNG = argc == 3 && !strcmp(argv[2], "heal-bitmap-dng");
     const int healAutoBigDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-big-dng");
     const int healAutoHugeDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-huge-dng");
+    const int healAutoBoxSweep = argc == 3 && !strcmp(argv[2], "heal-auto-source-box-sweep");
     const int healAutoDNG = argc == 3 && (!strcmp(argv[2], "heal-auto-source-dng") ||
                                           !strcmp(argv[2], "heal-auto-source-textured-dng") ||
-                                          healAutoBigDNG || healAutoHugeDNG);
+                                          healAutoBigDNG || healAutoHugeDNG || healAutoBoxSweep);
     const int healAutoTextured = healAutoDNG && !strcmp(argv[2], "heal-auto-source-textured-dng");
     const int multiLayerDNG = argc == 3 && !strcmp(argv[2], "multi-layer-dng");
     const int repairDiagonal = (healDNG || (healAutoDNG && !healAutoTextured) || multiLayerDNG) ||
@@ -2020,12 +2069,14 @@ int main(int argc, char **argv) {
                         "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|multi-heal-dng|heal-preview-dng|"
                         "heal-destination-move-dng|clone-destination-move-dng|repair-erase-dng|"
                         "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|multi-layer-dng|"
-                        "heal-auto-source-dng|heal-auto-source-big-dng|heal-auto-source-huge-dng|"
+                        "heal-auto-source-dng|heal-auto-source-big-dng|heal-auto-source-huge-dng|heal-auto-source-box-sweep|"
                         "cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone]\n");
         return 2;
     }
-    isolate();
+    // The box sweep is observed under LLDB, whose search-entry dumps of the
+    // full RGB16/Gray8 buffers slow the 15 cases well past the plain budget.
+    isolate(healAutoBoxSweep ? 900 : 60);
     API api = load(argv[1], limitCrop, bitmapControl, brushControl || multiHealDNG || healAutoDNG);
     require(!api.init(), "IC_StaticInit failed; do not bypass or fabricate state");
     char fixture[4096] = {0};
@@ -2056,6 +2107,7 @@ int main(int argc, char **argv) {
             for (size_t i = 0; i < sizeof(pathCases) / sizeof(pathCases[0]); ++i)
                 runCoverBrush(api.bitmap, edge, &pathCases[i].capture, 1, 0, &pathCases[i], cloneBrushPath ? 103 : 102);
         } else if (brushControl) runCoverBrush(api.bitmap, edge, &baseBrush, 0, 0, NULL, 102);
+        else if (healAutoBoxSweep) runHealAutoBoxSweep(api.bitmap, fixture, edge);
         else if (healAutoDNG) runHealAutoSourceDNG(api.bitmap, fixture, edge,
                                                   healAutoBigDNG ? 26.0f : (healAutoHugeDNG ? 70.0f : 7.0f));
         else if (multiLayerDNG) runMultiLayerDNG(api.bitmap, fixture, seed, edge);

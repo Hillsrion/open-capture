@@ -199,6 +199,33 @@ final class NativeCoverBrushDabTests: XCTestCase {
         }
     }
 
+    func testStrokeMaskStampReproducesTheBoxSweepWindows() throws {
+        // The `heal-auto-source-box-sweep` probe (15 brush sizes/positions,
+        // both guard variants) dumps the raw SStroke.mask planes at the
+        // search entry. The native allocates the UNCLIPPED quantized stroke
+        // box and the clipped bbox is a window into it, so corner strokes
+        // exercise the stamp with the dab center at or beyond the window
+        // edge and planes larger than - even non-square beyond - the box
+        // (26@(5,7): plane 52x48, window 32x32). All 30 dumped windows are
+        // byte-exact against the stamp; these three freeze the tiny size
+        // (3), the 70@(0,0) corner (center on the window corner) and the
+        // non-square 26@(5,7) corner.
+        let cases: [(fixture: String, size: Float, width: Int, height: Int,
+                     center: (x: Float, y: Float))] = [
+            (fixture: "boxsweep3-rawmask", size: 3, width: 8, height: 8, center: (4, 4)),
+            (fixture: "boxsweep70corner-rawmask", size: 70, width: 64, height: 64, center: (0, 0)),
+            (fixture: "boxsweep26corner-rawmask", size: 26, width: 32, height: 32, center: (5, 7)),
+        ]
+        for probe in cases {
+            let data = try inflateAutoSourceFixture(probe.fixture)
+            let stamp = NativeCoverBrushDab.strokeMaskStamp(
+                size: probe.size, hardness: 50, opacity: 100, flow: 100,
+                width: probe.width, height: probe.height,
+                centerX: probe.center.x, centerY: probe.center.y)
+            XCTAssertEqual(data, Data(stamp), "\(probe.fixture) must be byte-exact")
+        }
+    }
+
     func testStrokeMaskStampScalesWithOpacityAndFlowAndRejectsInvalidBrushes() throws {
         // Opacity and flow follow the zone-replay deposit: the value scales
         // with the rounded Q8 target and the rounded Q10 rate. Zero opacity

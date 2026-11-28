@@ -112,38 +112,36 @@ public final class RetouchEngine {
 
         let longestEdge = max(width, height)
         let radius = max(1, brushRadius * CGFloat(longestEdge))
-        let box = 2 * Int(radius.rounded())
-        guard box >= 2, box <= width, box <= height else { return nil }
-
         let centerPixelX = target.x * CGFloat(width)
         let centerPixelY = target.y * CGFloat(height)
-        // The stroke box the native clips around the spot: the brush disc's
-        // bounding box (probe: center (200, 100), radius 8 -> (192, 92, 16, 16)).
-        let strokeX = max(0, min(Int((centerPixelX - radius).rounded()), width - box))
-        let strokeY = max(0, min(Int((centerPixelY - radius).rounded()), height - box))
+
+        // The stroke box the native records for the dab, decoded from the
+        // box sweep (15 live observations): the stamp footprint quantized
+        // to 4-pixel grid units (the zone-map grid) and clipped to the
+        // image. The brush size is the slider value the Viewer halves into
+        // the relative radius, so `size = 2 * radius` in pixels.
+        guard let strokeBox = strokeBox(
+            centerX: Float(centerPixelX), centerY: Float(centerPixelY),
+            brushSize: Float(2) * Float(radius), falloff: hardness * 100,
+            width: width, height: height) else { return nil }
+        let (strokeX, strokeY, boxWidth, boxHeight) = (strokeBox.x, strokeBox.y,
+                                                       strokeBox.w, strokeBox.h)
 
         // The stroke's own mask window: the native records the dab's
         // zone-replay coverage (`SStroke.mask`) with the decoded
         // `DrawPathStroke` stamp law - full 255 core, the Q10 quadratic /
-        // cubic falloff - not a linear disc approximation. The brush size
-        // is the slider value the Viewer halves into the relative radius,
-        // so `size = 2 * radius` in pixels.
-        // TODO(native parity): the stroke BOX here is `2 * radius`; the
-        // native's recorded box is wider (size 26 -> 48 px vs 26 px here;
-        // the observed law is `round(outer * 1.045)` half-extents with a
-        // minimum of 8, `outer = ((size/2)*5 - hardness*(size/2)*3)/200`),
-        // which needs its own probe series to confirm.
+        // cubic falloff - not a linear disc approximation.
         let patch = NativeCoverBrushDab.strokeMaskStamp(
             size: Float(2) * Float(radius),
             hardness: hardness * 100,
             opacity: opacity * 100,
             flow: 100,
-            width: box,
-            height: box,
+            width: boxWidth,
+            height: boxHeight,
             centerX: Float(centerPixelX) - Float(strokeX),
             centerY: Float(centerPixelY) - Float(strokeY))
         let strokeMask = NativeAutoSourceSearch.Grey8Plane(
-            data: patch, width: box, height: box, stride: box)
+            data: patch, width: boxWidth, height: boxHeight, stride: boxWidth)
 
         // The cover mask: the layer's rasterized coverage. The native's
         // drawBuf coverage includes the spot being placed, so the current
@@ -157,8 +155,8 @@ public final class RetouchEngine {
         // the recorded stroke boxes including the new stroke (the un-analysed
         // flow grows the zone before the search). All arrows of the cover
         // share the zone.
-        var zoneMinX = strokeX, zoneMaxX = strokeX + box
-        var zoneMinY = strokeY, zoneMaxY = strokeY + box
+        var zoneMinX = strokeX, zoneMaxX = strokeX + boxWidth
+        var zoneMinY = strokeY, zoneMaxY = strokeY + boxHeight
         for arrow in existingArrows {
             fillDisc(into: &cover.data, width: width, height: height, stride: cover.stride,
                      centerX: arrow.destination.x * CGFloat(width),
@@ -190,7 +188,7 @@ public final class RetouchEngine {
         // stroke bounds differs by a pixel on soft brush edges.
         var region = NativeAutoSourceInpaint.Region(
             minX: strokeX, minY: strokeY,
-            maxX: strokeX + box, maxY: strokeY + box)
+            maxX: strokeX + boxWidth, maxY: strokeY + boxHeight)
         for arrow in existingArrows {
             let arrowRadius = max(1, arrow.radius * CGFloat(longestEdge))
             let arrowX = arrow.destination.x * CGFloat(width)
@@ -205,8 +203,8 @@ public final class RetouchEngine {
         guard let result = NativeAutoSourceSearch.search(
             strokeX: strokeX,
             strokeY: strokeY,
-            strokeWidth: box,
-            strokeHeight: box,
+            strokeWidth: boxWidth,
+            strokeHeight: boxHeight,
             layer: inpainted.rgb,
             coverMask: cover,
             strokeMaskPatch: strokeMask,
@@ -219,6 +217,44 @@ public final class RetouchEngine {
             x: CGFloat(result.sourceX) / CGFloat(width),
             y: CGFloat(result.sourceY) / CGFloat(height)
         )
+    }
+
+    /// The stroke box the native records for a dab, decoded from the
+    /// `heal-auto-source-box-sweep` probe (15 brush sizes/positions, both
+    /// guard variants - every observation fits, including the corner and
+    /// big-stroke outliers): the stamp footprint quantized to 4-pixel grid
+    /// units (the zone-map grid) and clipped to the image. The native's mask
+    /// plane is the unclipped box; the box returned here is the clipped
+    /// window into it, which is also the patch window the stamp reproduces.
+    ///
+    /// - `outer = max(1, (midpoint * 5 - core * 3) * 0.5)` with
+    ///   `midpoint = size * 0.5` and `core = falloff * midpoint * 0.01`
+    ///   (falloff in 0...100; falloff 50 gives `outer = 0.875 * size`).
+    /// - `half = 4 * ceil(outer / 4)`.
+    /// - Per axis: `[4 * floor((center - half) / 4), 4 * ceil((center + half) / 4))`,
+    ///   clipped to the image.
+    static func strokeBox(
+        centerX: Float,
+        centerY: Float,
+        brushSize: Float,
+        falloff: Float,
+        width: Int,
+        height: Int
+    ) -> (x: Int, y: Int, w: Int, h: Int)? {
+        guard brushSize.isFinite, brushSize > 0,
+              centerX.isFinite, centerY.isFinite else { return nil }
+        let falloff = min(max(falloff, 0), 100)
+        let size = Double(brushSize)
+        let midpoint = size * 0.5
+        let core = Double(falloff) * midpoint * 0.01
+        let outer = max(1.0, (midpoint * 5 - core * 3) * 0.5)
+        let half = 4 * ceil(outer / 4)
+        let x0 = max(0, 4 * Int(floor((Double(centerX) - half) / 4)))
+        let x1 = min(width, 4 * Int(ceil((Double(centerX) + half) / 4)))
+        let y0 = max(0, 4 * Int(floor((Double(centerY) - half) / 4)))
+        let y1 = min(height, 4 * Int(ceil((Double(centerY) + half) / 4)))
+        guard x1 > x0, y1 > y0 else { return nil }
+        return (x0, y0, x1 - x0, y1 - y0)
     }
 
     /// Rasterizes a soft-edged disc, max-combining into `data`.
