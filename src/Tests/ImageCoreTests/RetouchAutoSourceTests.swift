@@ -223,77 +223,85 @@ final class RetouchAutoSourceTests: XCTestCase {
         return Array(output[0..<size])
     }
 
-    /// The layer coverage the search scores against is the stroke drawn
-    /// through the decoded EndPathLocked blend - the dithered Q16 union with
-    /// the per-tile seeded PRNG - at the drawing revision its BeginPath
-    /// captured. The big probe's bare (200,100) case was drawn at revision 5
-    /// (recovered from the frozen cover by solving the two 64x64 tiles'
-    /// BlendDither16 seeds and inverting the tile-origin hash); the disc
-    /// footprint matches byte-for-byte, dither included.
+    /// The archived clone vec's sealed rect: the stroke footprint
+    /// [floor(c - outer), ceil(c + outer)) quantized to the 4-pixel grid
+    /// (brush 8 falloff 100 at (96,48) -> [92,100) x [44,52)). Every frozen
+    /// probe cover renders this exact rect of solid 255s with clean edges.
+    private var cloneRect: (x: Int, y: Int, w: Int, h: Int) {
+        RetouchEngine.sealedRect(centerX: 96, centerY: 48, brushSize: 8, falloff: 100,
+                                 width: 320, height: 256)!
+    }
+
+    /// The layer coverage the search scores against: the analysed arrows'
+    /// sealed rects plus the new stroke drawn through the decoded
+    /// EndPathLocked blend - the dithered Q16 union with the per-tile
+    /// seeded PRNG - at the drawing revision its BeginPath captured. The big
+    /// probe's bare (200,100) case was drawn at revision 5 (recovered from
+    /// the frozen cover by solving the two 64x64 tiles' BlendDither16 seeds
+    /// and inverting the tile-origin hash). The FULL 320x256 buffer matches
+    /// byte-for-byte - the clone rect, the dithered disc and all the zeros.
     func testCoverRasterMatchesBigProbeCase0() throws {
         let cover = try inflate("bigcase0-cover")
         XCTAssertEqual(cover.count, 320 * 256)
+        let rect = cloneRect
+        XCTAssertEqual(rect.x, 92)
+        XCTAssertEqual(rect.y, 44)
+        XCTAssertEqual(rect.w, 8)
+        XCTAssertEqual(rect.h, 8)
         let raster = RetouchEngine.searchCoverRaster(
-            strokes: [(NativeCoverBrushDab(x: 200, y: 100, size: 26, hardness: 50,
-                                           opacity: 100, flow: 100), 5)],
+            sealedRects: [cloneRect],
+            stroke: (NativeCoverBrushDab(x: 200, y: 100, size: 26, hardness: 50,
+                                         opacity: 100, flow: 100), 5),
             width: 320, height: 256)
         var mismatches = 0
-        for y in 77..<123 {
-            for x in 177..<223 where raster.pixels[y * 320 + x] != cover[y * 320 + x] {
-                mismatches += 1
-            }
+        for (index, value) in cover.enumerated() where raster.pixels[index] != value {
+            mismatches += 1
         }
-        XCTAssertEqual(mismatches, 0, "the (200,100) disc footprint must be byte-exact")
+        XCTAssertEqual(mismatches, 0, "the full case-0 cover must be byte-exact")
     }
 
     /// The corner-clipped bare (10,10) case, drawn at revision 49. The only
-    /// tile is (0,0) and the stroke box clips at the image origin.
+    /// tile is (0,0) and the stroke box clips at the image origin; the full
+    /// buffer still matches byte-for-byte.
     func testCoverRasterMatchesBigProbeCornerCase() throws {
         let cover = try inflate("bigcase4-cover")
         XCTAssertEqual(cover.count, 320 * 256)
         let raster = RetouchEngine.searchCoverRaster(
-            strokes: [(NativeCoverBrushDab(x: 10, y: 10, size: 26, hardness: 50,
-                                           opacity: 100, flow: 100), 49)],
+            sealedRects: [cloneRect],
+            stroke: (NativeCoverBrushDab(x: 10, y: 10, size: 26, hardness: 50,
+                                         opacity: 100, flow: 100), 49),
             width: 320, height: 256)
         var mismatches = 0
-        for y in 0..<33 {
-            for x in 0..<33 where raster.pixels[y * 320 + x] != cover[y * 320 + x] {
-                mismatches += 1
-            }
+        for (index, value) in cover.enumerated() where raster.pixels[index] != value {
+            mismatches += 1
         }
-        XCTAssertEqual(mismatches, 0, "the (10,10) corner disc footprint must be byte-exact")
+        XCTAssertEqual(mismatches, 0, "the full case-4 cover must be byte-exact")
     }
 
-    /// The giant probe's brush-150 case 2: the cover carries only the layer's
-    /// CURRENT vecs - the clone vec's disc around (96,48) plus the new
-    /// (100,180) stroke, drawn at drawing revision 27 (the probe document's
-    /// revision counter had advanced through the earlier cases' drawing
-    /// operations; their strokes were removed from the layer). The disc
-    /// spans fourteen 64x64 tiles, all of whose BlendDither16 seeds invert
-    /// to revision 27. The clone vec's brush parameters are not decoded
-    /// yet, so its disc's bbox is excluded from the comparison.
+    /// The giant probe's brush-150 case 2: the (100,180) stroke at drawing
+    /// revision 27, whose fourteen tiles' seeds all invert to that revision
+    /// (the probe document's revision counter had advanced through the
+    /// earlier cases' drawing operations; their strokes are gone from the
+    /// layer, which carries only its current vecs - the clone rect and the
+    /// new stroke). The new disc blends ONTO the clone rect where they
+    /// overlap (rows 48..52). The FULL buffer matches byte-for-byte.
     func testCoverRasterMatchesGiantProbeStroke() throws {
         let cover = try inflate("giantcase2-cover")
         XCTAssertEqual(cover.count, 320 * 256)
         let raster = RetouchEngine.searchCoverRaster(
-            strokes: [(NativeCoverBrushDab(x: 100, y: 180, size: 150, hardness: 50,
-                                           opacity: 100, flow: 100), 27)],
+            sealedRects: [cloneRect],
+            stroke: (NativeCoverBrushDab(x: 100, y: 180, size: 150, hardness: 50,
+                                         opacity: 100, flow: 100), 27),
             width: 320, height: 256)
         var mismatches = 0
         var examples: [String] = []
-        for y in 48..<256 {
-            for x in 0..<232 {
-                if (86..<106).contains(x) && (38..<58).contains(y) { continue }
-                let index = y * 320 + x
-                if raster.pixels[index] != cover[index] {
-                    mismatches += 1
-                    if examples.count < 8 {
-                        examples.append("(\(x),\(y)) cover \(cover[index]) mine \(raster.pixels[index])")
-                    }
-                }
+        for (index, value) in cover.enumerated() where raster.pixels[index] != value {
+            mismatches += 1
+            if examples.count < 8 {
+                examples.append("(\(index % 320),\(index / 320)) cover \(value) mine \(raster.pixels[index])")
             }
         }
-        XCTAssertEqual(mismatches, 0, "the giant stroke's cover must be byte-exact: \(examples.joined(separator: "; "))")
+        XCTAssertEqual(mismatches, 0, "the full giant cover must be byte-exact: \(examples.joined(separator: "; "))")
     }
 
     // MARK: - Fixtures

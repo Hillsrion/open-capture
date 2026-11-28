@@ -324,14 +324,31 @@ The two-level pyramid, validated end to end on the `big-dng` fixtures
   and appends no new arrow; the analysed twin picks (199,161)).
   The zone-map semantics the caller must supply remain an approximation:
   the port passes the zone grown with the new stroke (the un-analysed
-  flow); the sealed-zone state of an analysed/archived Cover is not
-  modeled yet. TODO(native parity).
-- The GetRectScaledLocked coverage is DECODED, byte-exact: it is the
-  layer's vecs drawn through the standard EndPathLocked blend - the Q8
+  flow); the sealed-only zone the native hands the search when the Cover
+  is already analysed/archived (the analysed twins' zone is the clone
+  rect alone) is not reachable in the port's app flow yet. TODO(native
+  parity).
+- The ARCHIVED VEC COVERAGE is DECODED: an analysed/archived vec renders
+  NOT as its brush stamp but as its SEALED RECT - the stroke footprint
+  [floor(c - outer), ceil(c + outer)) per axis quantized to the 4-pixel
+  zone grid (the stroke-box law WITHOUT the +1 max edge), filled solid
+  255 with clean edges. The probe covers' clone vec is exactly
+  [92,100) x [44,52) of 255s around (96,48) (a +1 would give
+  [92,104)); its bounds imply brush 8, falloff 100. Whether the rect is
+  the quantized footprint itself or the grid cells the disc's falloff
+  touches is indistinguishable on that one grid-aligned sample. The zone
+  map's sealed zone IS this rect (the analysed twins' zone (92,100,
+  44,52)), so the archived vecs drive both the coverage and the zone.
+- The GetRectScaledLocked coverage is DECODED, byte-exact over the FULL
+  buffers: it is the layer's CURRENT vecs - the analysed arrows' sealed
+  rects, then the new stroke's dab drawn through the standard
+  EndPathLocked blend - the Q8
   deposit (target 65280, `((weight >> 8) * 65280) >> 12` per pixel)
   blended per 64x64 tile by `BlendDither16`, row-major from the tile
   top-left, seeded `fmix(drawingRevision, tileX, tileY)` - exactly
-  `NativeCoverBrushDab.applying` on the accumulated coverage. The cover
+  `NativeCoverBrushDab.applying` on the accumulated coverage (a live
+  stroke blends onto the rects it overlaps; the giant's disc rows
+  48..52 sit on the clone rect's 255s). The cover
   disc therefore differs from the stroke mask's zone-replay quantization
   by +1 only in the falloff band (the blend's `65 + (second & 127)`
   rounding picking up the deposit's sub-LSB bits; never -1, never +2).
@@ -344,16 +361,16 @@ The two-level pyramid, validated end to end on the `big-dng` fixtures
   case at revision 27, whose fourteen tiles include two seeds identical
   to the big probe's case-2 tiles (same script, same revision). The
   giant's cover also shows the layer carries only its CURRENT vecs (the
-  clone vec plus the new stroke; the earlier probe cases' strokes are
+  clone rect plus the new stroke; the earlier probe cases' strokes are
   gone) while the document-wide revision counter keeps their history.
   `RetouchEngine.searchCoverRaster` synthesizes the cover this way (the
-  existing arrows' strokes first, the new stroke last, each with its
-  BeginPath revision) and `RetouchAutoSourceTests` freezes it
-  byte-exact against the big probe's bare (200,100) case (revision 5),
+  arrows' sealed rects first, the new stroke's dab last, at its
+  BeginPath revision) and `RetouchAutoSourceTests` freezes the FULL
+  320x256 buffers byte-exact - the clone rect, the dithered disc and all
+  the zeros - against the big probe's bare (200,100) case (revision 5),
   the corner (10,10) case (revision 49) and the giant's (100,180) case
-  (revision 27, clone bbox excluded). Remaining approximation: the
+  (revision 27). Remaining approximation: the
   app-side layer model does not track drawing revisions yet (the
   counter's per-operation advance in a live document is not decoded),
-  so the parity tests hardcode the probe revisions. The clone vec's
-  brush parameters (the disc at (96,48)) are still unknown - its tile
-  solves to no unique seed at falloff 50 for sizes 7..12.
+  so the parity tests hardcode the probe revisions.
+

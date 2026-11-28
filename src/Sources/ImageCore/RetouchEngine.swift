@@ -14,25 +14,22 @@ public final class RetouchEngine {
     /// destination joins the cover mask (the layer's rasterized coverage that
     /// candidates are penalized for overlapping), and its translation joins
     /// the arrow-reuse pass. All values use the UI's normalized coordinates.
-    /// `drawingRevision` is the drawing revision the arrow's stroke captured
-    /// at BeginPath - the seed of its dithered blend into the coverage.
+    /// The arrows are the layer's analysed repairs: their coverage renders
+    /// as the sealed rect of the archived stroke, not a brush disc.
     public struct ExistingArrow {
         public let source: CGPoint
         public let destination: CGPoint
         public let radius: CGFloat
         public let hardness: Float
         public let opacity: Float
-        public let drawingRevision: UInt32
 
         public init(source: CGPoint, destination: CGPoint,
-                    radius: CGFloat, hardness: Float, opacity: Float,
-                    drawingRevision: UInt32 = 0) {
+                    radius: CGFloat, hardness: Float, opacity: Float) {
             self.source = source
             self.destination = destination
             self.radius = radius
             self.hardness = hardness
             self.opacity = opacity
-            self.drawingRevision = drawingRevision
         }
     }
 
@@ -155,34 +152,37 @@ public final class RetouchEngine {
             data: patch, width: boxWidth, height: boxHeight, stride: boxWidth)
 
         // The cover mask: the layer's rasterized coverage. The native's
-        // drawBuf coverage includes the spot being placed: the existing
-        // arrows' strokes first, then the new stroke on top of whatever they
-        // left. Every stroke goes through the decoded EndPathLocked blend -
-        // the dithered Q16 Porter-Duff union with the per-tile seeded PRNG
-        // (`NativeCoverBrushDab.applying`) - at the drawing revision its
-        // BeginPath captured. Byte-exact against the frozen probe covers.
+        // drawBuf coverage includes the spot being placed: the analysed
+        // arrows' sealed rects first (an archived vec renders as its stroke
+        // footprint quantized to the zone grid, filled solid - the frozen
+        // covers' clone vec is exactly that rect of 255s), then the new
+        // stroke's dab on top of whatever they left, through the decoded
+        // EndPathLocked blend - the dithered Q16 Porter-Duff union with the
+        // per-tile seeded PRNG (`NativeCoverBrushDab.applying`) - at the
+        // drawing revision its BeginPath captured. Byte-exact against the
+        // frozen probe covers.
         var arrowOffsets: [NativeAutoSourceSearch.ArrowOffset] = []
         // The zone bbox the arrow-reuse keep test runs against: the union of
-        // the recorded stroke boxes including the new stroke (the un-analysed
-        // flow grows the zone before the search). All arrows of the cover
-        // share the zone.
+        // the sealed rects and the new stroke's box (the un-analysed flow
+        // grows the zone before the search). All arrows of the cover share
+        // the zone.
         var zoneMinX = strokeX, zoneMaxX = strokeX + boxWidth
         var zoneMinY = strokeY, zoneMaxY = strokeY + boxHeight
-        var coverStrokes: [(dab: NativeCoverBrushDab, revision: UInt32)] = []
+        var sealedRects: [(x: Int, y: Int, w: Int, h: Int)] = []
         for arrow in existingArrows {
             let arrowRadius = max(1, arrow.radius * CGFloat(longestEdge))
             let arrowX = arrow.destination.x * CGFloat(width)
             let arrowY = arrow.destination.y * CGFloat(height)
-            coverStrokes.append((NativeCoverBrushDab(
-                x: Float(arrowX), y: Float(arrowY),
-                size: Float(2) * Float(arrowRadius),
-                hardness: arrow.hardness * 100,
-                opacity: arrow.opacity * 100,
-                flow: 100), arrow.drawingRevision))
-            zoneMinX = min(zoneMinX, Int((arrowX - arrowRadius).rounded(.down)))
-            zoneMaxX = max(zoneMaxX, Int((arrowX + arrowRadius).rounded(.up)))
-            zoneMinY = min(zoneMinY, Int((arrowY - arrowRadius).rounded(.down)))
-            zoneMaxY = max(zoneMaxY, Int((arrowY + arrowRadius).rounded(.up)))
+            if let rect = sealedRect(centerX: Float(arrowX), centerY: Float(arrowY),
+                                     brushSize: Float(2) * Float(arrowRadius),
+                                     falloff: arrow.hardness * 100,
+                                     width: width, height: height) {
+                sealedRects.append(rect)
+                zoneMinX = min(zoneMinX, rect.x)
+                zoneMaxX = max(zoneMaxX, rect.x + rect.w)
+                zoneMinY = min(zoneMinY, rect.y)
+                zoneMaxY = max(zoneMaxY, rect.y + rect.h)
+            }
             arrowOffsets.append(.init(
                 dx: Float((arrow.source.x - arrow.destination.x) * CGFloat(width)),
                 dy: Float((arrow.source.y - arrow.destination.y) * CGFloat(height))))
@@ -190,13 +190,15 @@ public final class RetouchEngine {
         for index in arrowOffsets.indices {
             arrowOffsets[index].zone = (zoneMinX, zoneMaxX, zoneMinY, zoneMaxY)
         }
-        coverStrokes.append((NativeCoverBrushDab(
-            x: Float(centerPixelX), y: Float(centerPixelY),
-            size: Float(2) * Float(radius),
-            hardness: hardness * 100,
-            opacity: opacity * 100,
-            flow: 100), drawingRevision))
-        let coverRaster = searchCoverRaster(strokes: coverStrokes, width: width, height: height)
+        let coverRaster = searchCoverRaster(
+            sealedRects: sealedRects,
+            stroke: (NativeCoverBrushDab(
+                x: Float(centerPixelX), y: Float(centerPixelY),
+                size: Float(2) * Float(radius),
+                hardness: hardness * 100,
+                opacity: opacity * 100,
+                flow: 100), drawingRevision),
+            width: width, height: height)
         let cover = NativeAutoSourceSearch.Grey8Plane(
             data: coverRaster.pixels, width: width, height: height, stride: width)
 
@@ -204,21 +206,16 @@ public final class RetouchEngine {
         // (`CMaskCover::Update` runs `P19::MaskCover::Inpaint` and hands its
         // RGB16 work buffer to `SimpleSourceSearch`), so the scored layer is
         // the inpainted image, not the raw one. The labeling region is the
-        // drawing's bounds: the union of the stroke boxes.
-        // TODO(native parity): the region here uses the rounded disc boxes;
-        // the native's `CDrawBuf::BoundRectScaled` rounding of the recorded
-        // stroke bounds differs by a pixel on soft brush edges.
+        // drawing's bounds: the new stroke's box union the arrows' sealed
+        // rects.
         var region = NativeAutoSourceInpaint.Region(
             minX: strokeX, minY: strokeY,
             maxX: strokeX + boxWidth, maxY: strokeY + boxHeight)
-        for arrow in existingArrows {
-            let arrowRadius = max(1, arrow.radius * CGFloat(longestEdge))
-            let arrowX = arrow.destination.x * CGFloat(width)
-            let arrowY = arrow.destination.y * CGFloat(height)
-            region.minX = min(region.minX, Int((arrowX - arrowRadius).rounded(.down)))
-            region.minY = min(region.minY, Int((arrowY - arrowRadius).rounded(.down)))
-            region.maxX = max(region.maxX, Int((arrowX + arrowRadius).rounded(.up)))
-            region.maxY = max(region.maxY, Int((arrowY + arrowRadius).rounded(.up)))
+        for rect in sealedRects {
+            region.minX = min(region.minX, rect.x)
+            region.minY = min(region.minY, rect.y)
+            region.maxX = max(region.maxX, rect.x + rect.w)
+            region.maxY = max(region.maxY, rect.y + rect.h)
         }
         let inpainted = NativeAutoSourceInpaint.inpaint(layer: layer, cover: cover, region: region)
 
@@ -284,25 +281,69 @@ public final class RetouchEngine {
         return (clippedX0, clippedY0, clippedX1 - clippedX0, clippedY1 - clippedY0)
     }
 
-    /// The layer's coverage raster the search scores against: every stroke's
-    /// dab drawn through the decoded EndPathLocked blend in stroke order,
-    /// each seeded with the drawing revision its BeginPath captured. A stroke
-    /// blends onto the coverage the earlier strokes already left (the Q16
-    /// dithered union of `NativeCoverBrushDab.applying`), which is why the
-    /// order matters. Verified byte-exact against the frozen probe covers
-    /// (`RetouchAutoSourceTests`): the big probe's brush-26 cases (the bare
-    /// (200,100) case at revision 5, the corner (10,10) case at 49) and the
-    /// giant probe's brush-150 case (revision 27).
+    /// The sealed coverage rect of an analysed/archived vec: the stroke
+    /// footprint [floor(c - outer), ceil(c + outer)) per axis, quantized to
+    /// the 4-pixel zone-map grid and clipped to the image - the stroke-box
+    /// law WITHOUT the +1 max edge. The archived clone vec in every frozen
+    /// probe cover renders exactly this rect of solid 255s (brush 8 falloff
+    /// 100 at (96,48) -> [92,100) x [44,52); the +1 would give [92,104)).
+    /// Whether the rect is the quantized footprint itself or the grid cells
+    /// the disc's falloff touches is indistinguishable on that one
+    /// grid-aligned sample.
+    static func sealedRect(
+        centerX: Float,
+        centerY: Float,
+        brushSize: Float,
+        falloff: Float,
+        width: Int,
+        height: Int
+    ) -> (x: Int, y: Int, w: Int, h: Int)? {
+        guard brushSize.isFinite, brushSize > 0,
+              centerX.isFinite, centerY.isFinite else { return nil }
+        let falloff = min(max(falloff, 0), 100)
+        let size = Double(brushSize)
+        let midpoint = size * 0.5
+        let core = Double(falloff) * midpoint * 0.01
+        let outer = max(1.0, (midpoint * 5 - core * 3) * 0.5)
+        let x0 = Int(floor(Double(centerX) - outer)) & ~3
+        let x1 = (Int(ceil(Double(centerX) + outer)) + 3) & ~3
+        let y0 = Int(floor(Double(centerY) - outer)) & ~3
+        let y1 = (Int(ceil(Double(centerY) + outer)) + 3) & ~3
+        let clippedX0 = max(0, x0)
+        let clippedX1 = min(width, x1)
+        let clippedY0 = max(0, y0)
+        let clippedY1 = min(height, y1)
+        guard clippedX1 > clippedX0, clippedY1 > clippedY0 else { return nil }
+        return (clippedX0, clippedY0, clippedX1 - clippedX0, clippedY1 - clippedY0)
+    }
+
+    /// The layer's coverage raster the search scores against: the analysed
+    /// arrows' sealed rects filled solid, then the new stroke's dab drawn
+    /// through the decoded EndPathLocked blend at the drawing revision its
+    /// BeginPath captured. A live stroke blends onto the rects it overlaps
+    /// (the Q16 dithered union of `NativeCoverBrushDab.applying`). Verified
+    /// byte-exact against the full frozen probe covers - every pixel of the
+    /// 320x256 buffers, no region excluded (`RetouchAutoSourceTests`): the
+    /// big probe's brush-26 cases (the bare (200,100) case at revision 5,
+    /// the corner (10,10) case at 49) and the giant probe's brush-150 case
+    /// (revision 27).
     static func searchCoverRaster(
-        strokes: [(dab: NativeCoverBrushDab, revision: UInt32)],
+        sealedRects: [(x: Int, y: Int, w: Int, h: Int)],
+        stroke: (dab: NativeCoverBrushDab, revision: UInt32)? = nil,
         width: Int,
         height: Int
     ) -> NativeMaskArchive.Raster {
-        var raster = NativeMaskArchive.Raster(
-            width: width, height: height,
-            pixels: [UInt8](repeating: 0, count: width * height))
-        for stroke in strokes {
-            guard let blended = try? stroke.dab.applying(to: raster, seed: stroke.revision) else { continue }
+        var pixels = [UInt8](repeating: 0, count: width * height)
+        for rect in sealedRects {
+            for y in rect.y..<(rect.y + rect.h) {
+                for x in rect.x..<(rect.x + rect.w) {
+                    pixels[y * width + x] = 255
+                }
+            }
+        }
+        var raster = NativeMaskArchive.Raster(width: width, height: height, pixels: pixels)
+        if let stroke,
+           let blended = try? stroke.dab.applying(to: raster, seed: stroke.revision) {
             raster = blended
         }
         return raster
