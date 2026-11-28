@@ -1,18 +1,22 @@
-# Native destination motion (Heal arrow placement)
+# Native destination motion (repair arrow placement)
 
-`geometry ... heal-destination-move-dng` measures what
+`geometry ... heal-destination-move-dng` and
+`geometry ... clone-destination-move-dng` measure what
 `IC_MaskCoverArrowsSetPlacement` (0x11da9e8) does when an analysed
-Heal arrow's destination changes. The fixture is the overlapping
+arrow's destination changes. The Heal fixture is the overlapping
 two-arrow Heal from `runMultiHealDNG`: arrow 1 (32,112) -> (160,144)
 with a 32 px initial coverage, arrow 2 (id 2) (250,46) -> (184,156) with
 a deposited zone dab, both analysed (`updateCover`) so zones and gain
-grids are present. Four placements leave from the same base mask:
+grids are present. The Clone fixture is `runZonedCloneDNG`'s disjoint
+two-arrow zoned Clone (arrow 2 (250,46) -> (276,144)). Five placements
+leave from the same base mask:
 
 - move 0: destination -> (168,148), inside arrow 1's coverage;
 - move 1: destination -> (255,144), outside every dab;
 - move 2: destination -> (160,144), exactly onto arrow 1's destination;
-- move 3: the whole arrow translated by (+16,+12): source (266,58),
-  destination (200,168) - the sample vector is preserved.
+- move 3: the whole arrow translated by (+16,+12) - the sample vector
+  is preserved;
+- move 4: destination -> (350,300), beyond the 320x256 fixture.
 
 Each placement runs independently as mode 1 (drag/preview) and mode 0
 (release/commit), and the commit is re-analysed with `updateCover`
@@ -53,6 +57,28 @@ the move's update). Two isolated runs produced byte-identical output.
    commit: the transient placement does not carry the cached gain
    grid, matching the source-placement preview decode
    (NATIVE_REPAIR_PREVIEW_NOTES.md).
+8. An out-of-image destination is accepted and stored VERBATIM, in
+   both modes: moving arrow 2 to (350,300) - beyond the 320x256
+   fixture - leaves the record at exactly (350,300), updateCover
+   still succeeds, and nothing clamps. There is no destination
+   containment rule in the placement.
+9. The Clone cover behaves identically
+   (clone-destination-move-dng, the disjoint two-arrow zoned Clone):
+   accepted in both modes, the source stays, the drawing and zone
+   boxes do not move, and the mode-0/mode-1 archives match the Heal
+   contract shape for shape.
+
+## Cross-session drift (do not compare archives across sessions)
+
+The saved archives and the edge-1 analysed renders carry a
+session-scale nondeterminism: two runs minutes apart are
+byte-identical, but runs across sessions drift - edge-1 render
+samples by +-1 per channel and the compressed archive bytes cascade
+(~8 bytes of effective difference). Edge-0 renders are stable. The
+drift does not touch the placement contract (arrows, options, gray
+coverage, acceptance). Byte-parity fixtures must therefore be frozen
+as same-run triples (base, moved, preview), which the tests do; the
+NDJSON goldens are point-in-time freezes of the visible samples.
 
 ## Consequences for the reconstruction
 
@@ -77,15 +103,14 @@ cached gain grid, exactly like the source placement. Verified two ways:
   (testOriginalDestinationPlacementKeepsSourceAcrossModesRootsAndPartialStorage).
 - Frozen archives: `heal-destination-base/moved/preview-{0,1}.comask`
   (the probe's move 0, both guard edges, modes 0 and 1 captured before
-  re-analysis) reproduce through the Swift edit
-  (testMovingOnlyAnalysedHealDestinationMatchesNativeInBothModes).
+  re-analysis) and `clone-destination-base/moved/preview-{0,1}.comask`
+  reproduce through the Swift edit
+  (testMovingOnlyAnalysedHealDestinationMatchesNativeInBothModes,
+  testMovingOnlyZonedCloneDestinationMatchesNativeInBothModes); the
+  out-of-image move's verbatim storage is asserted there too.
 
 Still open:
 
-- The Clone cover's destination placement (the probe is Heal-only; the
-  zoned-clone fixture needs the equivalent probe).
-- Out-of-image and clamped destinations (the probe's four moves stay
-  in-image).
 - The destination drag's transient mode-1 pixel preview renders through
   the shared source-preview pipeline (placingDestination re-anchors the
   sampling shift); its exact pixels are not yet frozen against a native

@@ -145,6 +145,48 @@ final class NativeHealArchiveTests: XCTestCase {
                                [.init(128, 192, 112, 176), .init(164, 208, 136, 180)])
                 XCTAssertEqual(try moved.coveredDrawingRaster(for: id), expected.raster)
             }
+            // The measured placement stores an out-of-image destination
+            // verbatim: (350, 300) beyond the 320x256 fixture is accepted in
+            // both modes without clamping (heal-destination-move-dng move 4).
+            let originalEdge = try Self.read("heal-destination-base-\(edge)")
+            for mode in [NativeCoverArrowPlacementMode.mode0, .mode1] {
+                let outside = try originalEdge.editingCoverArrows(for: id,
+                    .destinationPlacement(index: 1, destination: .init(x: 350, y: 300), mode: mode))
+                let arrows = try XCTUnwrap(try outside.coverMetadata(for: id)?.arrows)
+                XCTAssertEqual(arrows[1].destinationX, 350)
+                XCTAssertEqual(arrows[1].destinationY, 300)
+                XCTAssertEqual(arrows[1].sourceX, 250)
+                XCTAssertEqual(arrows[1].sourceY, 46)
+            }
+        }
+    }
+
+    func testMovingOnlyZonedCloneDestinationMatchesNativeInBothModes() throws {
+        // The original's own archives from clone-destination-move-dng move 0:
+        // the disjoint two-arrow Clone (arrow 1 source (250,46), destination
+        // (276,144)) moves its destination to (168,148) without re-analysis.
+        for edge in 0...1 {
+            let original = try Self.read("clone-destination-base-\(edge)")
+            let id = try XCTUnwrap(original.masks.first?.id)
+            let baseBoxes = try original.storedRepairZoneMap(for: id)?.boxes
+            for (mode, fixture): (NativeCoverArrowPlacementMode, String) in
+                [(.mode0, "clone-destination-moved-\(edge)"), (.mode1, "clone-destination-preview-\(edge)")] {
+                let moved = try original.editingCoverArrows(for: id,
+                    .destinationPlacement(index: 1, destination: .init(x: 168, y: 148), mode: mode))
+                let expected = try NativeMaskAsset(archive: Self.read(fixture), id: id)
+                let result = try NativeMaskAsset(archive: moved, id: id)
+                XCTAssertEqual(result.data, expected.data)
+                XCTAssertEqual(result.coverMetadata?.cachedGains, [:])
+                XCTAssertEqual(result.coverMetadata?.arrows.map(\.options), mode == .mode1 ? [20, 16] : [16, 16])
+                // The measured contract holds for Clone: the source never
+                // follows and the drawing and zone boxes do not move.
+                XCTAssertEqual(result.coverMetadata?.arrows[1].sourceX, 250)
+                XCTAssertEqual(result.coverMetadata?.arrows[1].sourceY, 46)
+                XCTAssertEqual(result.coverMetadata?.arrows[1].destinationX, 168)
+                XCTAssertEqual(result.coverMetadata?.arrows[1].destinationY, 148)
+                XCTAssertEqual(try moved.storedRepairZoneMap(for: id)?.boxes, baseBoxes)
+                XCTAssertEqual(try moved.coveredDrawingRaster(for: id), expected.raster)
+            }
         }
     }
 

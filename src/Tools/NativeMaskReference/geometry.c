@@ -1414,7 +1414,7 @@ static void runHealPreviewDNG(BitmapAPI api, const char *path, const unsigned ch
 // destination centers (does the drawn dab move?), the saved archive, and
 // rendered pixels before and after the move's re-analysis.
 static void runHealDestinationMoveDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge,
-                                      ICImageFile *file, uint32_t mask, int32_t arrowID,
+                                      const char *kind, ICImageFile *file, uint32_t mask, int32_t arrowID,
                                       Point source, Point destination) {
     const Point moves[] = {
         {168, 148},  // near, inside the first arrow's 32 px dab
@@ -1422,23 +1422,28 @@ static void runHealDestinationMoveDNG(BitmapAPI api, const char *path, const uns
         {160, 144},  // exactly onto the first arrow's destination
     };
     const Point samples[] = {{160, 144}, {168, 148}, {184, 156}, {200, 168}, {255, 144}, {32, 112}};
+    const size_t moveCount = sizeof(moves) / sizeof(moves[0]);
     const size_t frameBytes = dngWidth * dngHeight * 4;
     unsigned char *frames = malloc(3 * frameBytes);
     require(frames && renderFixture(api, path, seed, edge, 0, 0, frames) == 0, "destination-move baseline");
     require(renderFixture(api, path, seed, edge, mask, 1, frames + frameBytes) == 0,
             "destination-move analysed render");
-    captureMask(api, "heal-destination-base", edge, mask);
-    for (size_t i = 0; i < sizeof(moves) / sizeof(moves[0]) + 1; ++i) {
-        const int translated = i == sizeof(moves) / sizeof(moves[0]);
+    char baseLabel[40];
+    snprintf(baseLabel, sizeof(baseLabel), "%s-destination-base", kind);
+    captureMask(api, baseLabel, edge, mask);
+    for (size_t i = 0; i < moveCount + 2; ++i) {
+        const int translated = i == moveCount;
+        const int outside = i == moveCount + 1;
         const Point placedSource = translated ? (Point){source.x + 16, source.y + 12} : source;
-        const Point placedDestination = translated ? (Point){destination.x + 16, destination.y + 12} : moves[i];
+        const Point placedDestination = translated ? (Point){destination.x + 16, destination.y + 12}
+                                   : outside ? (Point){350, 300} : moves[i];
         uint32_t preview = 0, committed = 0;
         const int32_t previewStatus = api.placeArrow(mask, &preview, arrowID, placedSource, placedDestination, 1);
         const int32_t commitStatus = api.placeArrow(mask, &committed, arrowID, placedSource, placedDestination, 0);
-        printf("{\"case\":\"heal-destination-move\",\"edge\":%d,\"move\":%zu,\"translated\":%d,"
+        printf("{\"case\":\"%s-destination-move\",\"edge\":%d,\"move\":%zu,\"translated\":%d,\"outside\":%d,"
                "\"from\":[%g,%g],\"to\":[%g,%g],\"sourceKept\":[%g,%g],"
                "\"previewStatus\":%d,\"commitStatus\":%d",
-               edge, i, translated ? 1 : 0, destination.x, destination.y,
+               kind, edge, i, translated ? 1 : 0, outside ? 1 : 0, destination.x, destination.y,
                placedDestination.x, placedDestination.y, placedSource.x, placedSource.y,
                previewStatus, commitStatus);
         if (previewStatus == 0 && commitStatus == 0 && preview && committed && preview != committed) {
@@ -1451,13 +1456,13 @@ static void runHealDestinationMoveDNG(BitmapAPI api, const char *path, const uns
             char label[52];
             // The mode-0 placement BEFORE re-analysis: the byte-parity state
             // (Vec bits moved, zone map unchanged, gain grids cleared).
-            snprintf(label, sizeof(label), "heal-destination-move-%zu-commit-raw", i);
+            snprintf(label, sizeof(label), "%s-destination-move-%zu-commit-raw", kind, i);
             captureMask(api, label, edge, committed);
             const int32_t updateStatus = api.updateCover(committed, file);
             const int32_t renderStatus = renderFixture(api, path, seed, edge, committed, 1, frames + 2 * frameBytes);
-            snprintf(label, sizeof(label), "heal-destination-move-%zu-preview", i);
+            snprintf(label, sizeof(label), "%s-destination-move-%zu-preview", kind, i);
             captureMask(api, label, edge, preview);
-            snprintf(label, sizeof(label), "heal-destination-move-%zu-commit", i);
+            snprintf(label, sizeof(label), "%s-destination-move-%zu-commit", kind, i);
             captureMask(api, label, edge, committed);
             printf(",\"accepted\":true,\"arrowsStatus\":%d,\"count\":%u,\"arrows\":[", arrowsStatus, count);
             for (uint32_t a = 0; a < count && a < 2; ++a)
@@ -1606,7 +1611,7 @@ static void captureCloneEdits(BitmapAPI api, const char *path, const unsigned ch
 }
 
 static void runZonedCloneDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge,
-                             int overlaps, int edits) {
+                             int overlaps, int edits, int destinationMoves) {
     const Point source = {32, 112}, destination = {160, 144};
     const Point secondSource = {250, 46};
     const Point secondDestination = overlaps ? (Point){184, 156} : (Point){276, 144};
@@ -1635,6 +1640,14 @@ static void runZonedCloneDNG(BitmapAPI api, const char *path, const unsigned cha
             center == 255 &&
             api.updateCover(handles[1], file) == 0, "paint dedicated Clone mode 103");
     captureMask(api, stem, edge, handles[1]);
+    if (destinationMoves) {
+        runHealDestinationMoveDNG(api, path, seed, edge, "clone", file, handles[1], id,
+                                  secondSource, secondDestination);
+        free(frames);
+        api.releaseSource(file);
+        releaseHandles(api, handles, 2);
+        return;
+    }
     require(renderFixture(api, path, seed, edge, handles[1], 1, frames + frameBytes * 3) == 0,
             "render weighted Clone");
     const Point samples[] = {{15, 15}, {128, 112}, {128, 144}, {145, 140}, {177, 145},
@@ -1698,7 +1711,8 @@ static void runMultiHealDNG(BitmapAPI api, const char *path, const unsigned char
             captureHealDeletes(api, file, handle, records, edge, overlaps);
             if (overlaps) captureTripleHealDeletes(api, file, handle, edge);
         } else if (destinationMoveOnly) {
-            runHealDestinationMoveDNG(api, path, seed, edge, file, handle, arrowID, secondSource, secondDestination);
+            runHealDestinationMoveDNG(api, path, seed, edge, "heal", file, handle, arrowID,
+                                      secondSource, secondDestination);
         } else runHealPreviewDNG(api, path, seed, edge, file, handle, arrowID, secondDestination);
         free(frame);
         api.releaseSource(file);
@@ -1867,7 +1881,9 @@ int main(int argc, char **argv) {
     const int healPreviewDNG = argc == 3 && !strcmp(argv[2], "heal-preview-dng");
     const int healDestinationMoveDNG = argc == 3 && !strcmp(argv[2], "heal-destination-move-dng");
     const int cloneEditsDNG = argc == 3 && !strcmp(argv[2], "zoned-clone-edits-dng");
-    const int zonedCloneDNG = cloneEditsDNG || (argc == 3 && !strcmp(argv[2], "zoned-clone-dng"));
+    const int cloneDestinationMoveDNG = argc == 3 && !strcmp(argv[2], "clone-destination-move-dng");
+    const int zonedCloneDNG = cloneEditsDNG || cloneDestinationMoveDNG
+                             || (argc == 3 && !strcmp(argv[2], "zoned-clone-dng"));
     const int healDeleteDNG = argc == 3 && !strcmp(argv[2], "heal-delete-dng");
     const int healStrokeZonesDNG = argc == 3 && !strcmp(argv[2], "heal-stroke-zones-dng");
     const int multiHealDNG = healPreviewDNG || healDeleteDNG || healStrokeZonesDNG || zonedCloneDNG ||
@@ -1886,7 +1902,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore "
                         "[crop-limit|bitmap-control|clone-bitmap|clone-bitmap-dng|clone-bitmap-dng-diagonal|heal-bitmap-dng|"
                         "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|multi-heal-dng|heal-preview-dng|"
-                        "heal-destination-move-dng|"
+                        "heal-destination-move-dng|clone-destination-move-dng|"
                         "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|multi-layer-dng|"
                         "heal-auto-source-dng|"
                         "cover-brush|cover-brush-sweep|"
@@ -1928,8 +1944,8 @@ int main(int argc, char **argv) {
         else if (multiLayerDNG) runMultiLayerDNG(api.bitmap, fixture, seed, edge);
         else if (healStrokeZonesDNG) runHealStrokeZonesDNG(api.bitmap, fixture, seed, edge);
         else if (zonedCloneDNG) {
-            runZonedCloneDNG(api.bitmap, fixture, seed, edge, 0, cloneEditsDNG);
-            runZonedCloneDNG(api.bitmap, fixture, seed, edge, 1, cloneEditsDNG);
+            runZonedCloneDNG(api.bitmap, fixture, seed, edge, 0, cloneEditsDNG, cloneDestinationMoveDNG);
+            if (!cloneDestinationMoveDNG) runZonedCloneDNG(api.bitmap, fixture, seed, edge, 1, cloneEditsDNG, 0);
         } else if (multiHealDNG) {
             if (!healPreviewDNG && !healDestinationMoveDNG)
                 runMultiHealDNG(api.bitmap, fixture, seed, edge, 0, 0, healDeleteDNG, 0);
