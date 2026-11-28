@@ -1286,6 +1286,103 @@ static void recordIntermediateStroke(BitmapAPI api, uint32_t handle, const char 
     if (bytes) require(api.freeSavedMask(bytes) == 0, "release intermediate stroke bytes");
 }
 
+// Repair erasing: odd low brush modes map to CDrawBuf blend 1
+// (BlendModeFromBrushMode, NATIVE_REPAIR_ERASE_NOTES.md). Each stroke
+// starts from a freshly built analysed two-arrow Heal (zones + gains),
+// reports the accepted status trio, the surviving arrow records, the
+// Gray8 coverage at the two dab centers, the saved archive before and
+// after the stroke plus after re-analysis, and rendered pixels.
+static uint32_t buildAnalysedHealCover(BitmapAPI api, ICImageFile *file, int edge, int32_t *arrowIDOut) {
+    const Point source = {32, 112}, destination = {160, 144};
+    const Point secondSource = {250, 46}, secondDestination = {184, 156};
+    uint32_t handles[3] = {createRepairMaskWithCoverage(api, NULL, source, destination, 32, 2), 0, 0};
+    require(api.updateCover(handles[0], file) == 0, "erase fixture first analysis");
+    int32_t arrowID = 0;
+    require(api.insertArrow(handles[0], &handles[1], 2, secondSource, secondDestination, &arrowID) == 0 &&
+            handles[1] && arrowID > 0, "erase fixture second arrow");
+    require(api.placeArrow(handles[1], &handles[2], arrowID, secondSource, secondDestination, 0) == 0 &&
+            handles[2] && handles[2] != handles[1] && handles[2] != handles[0], "erase fixture placement");
+    require(api.setMaskData(handles[2], 0, 36, "55555555-5555-4555-8555-555555555555") == 0, "erase fixture UUID");
+    const float brush[4] = {22, 25, 100, 100};
+    depositZoneDab(api, handles[2], arrowID, edge, secondDestination, brush);
+    require(api.updateCover(handles[2], file) == 0, "erase fixture second analysis");
+    releaseHandles(api, handles, 2);
+    *arrowIDOut = arrowID;
+    return handles[2];
+}
+
+static void runRepairEraseDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge) {
+    struct { const char *name; int mode; Point at; float brush[4]; } strokes[] = {
+        {"partial", 3, {160, 144}, {8, 50, 100, 100}},
+        {"full-second", 3, {184, 156}, {26, 100, 100, 100}},
+        {"empty", 3, {40, 40}, {8, 50, 100, 100}},
+        {"partial-mode1", 1, {160, 144}, {8, 50, 100, 100}},
+        {"partial-mode5", 5, {160, 144}, {8, 50, 100, 100}},
+        {"partial-mode7", 7, {160, 144}, {8, 50, 100, 100}},
+    };
+    const Point samples[] = {{152, 140}, {160, 144}, {168, 148}, {184, 156}, {40, 40}};
+    const size_t frameBytes = dngWidth * dngHeight * 4;
+    unsigned char *frames = malloc(2 * frameBytes);
+    ICImageFile *file = api.createSource(path, NULL);
+    require(frames && file && renderFixture(api, path, seed, edge, 0, 0, frames) == 0, "erase baseline");
+    for (size_t i = 0; i < sizeof(strokes) / sizeof(strokes[0]); ++i) {
+        int32_t arrowID = 0;
+        uint32_t handle = buildAnalysedHealCover(api, file, edge, &arrowID);
+        int32_t before1 = -1, before2 = -1;
+        require(api.sampleMask(handle, 160, 144, &before1) == 0 &&
+                api.sampleMask(handle, 184, 156, &before2) == 0, "erase before samples");
+        char label[44];
+        snprintf(label, sizeof(label), "erase-%s-base", strokes[i].name);
+        captureMask(api, label, edge, handle);
+        Guard parameters = guarded(8, edge);
+        integer(parameters.data, 0, 0);
+        integer(parameters.data, 4, arrowID);
+        protect(&parameters, 0);
+        const int32_t x = (int32_t)strokes[i].at.x, y = (int32_t)strokes[i].at.y, time = 100;
+        int32_t redraw = 0;
+        const int32_t begin = api.beginPath(handle, (uint32_t)strokes[i].mode, NULL, parameters.data, NULL, 0);
+        int32_t draw = -1, end = -1;
+        if (!begin) draw = api.drawPath(handle, 3, 1, strokes[i].brush, &x, &y, &time, &redraw);
+        if (!draw && !begin) end = api.endPath(handle);
+        release(&parameters);
+        Arrow records[2] = {0};
+        uint32_t count = 0;
+        const int32_t arrowsStatus = api.getArrow(handle, 2, records, &count);
+        int32_t after1 = -1, after2 = -1;
+        const int32_t s1 = api.sampleMask(handle, 160, 144, &after1);
+        const int32_t s2 = api.sampleMask(handle, 184, 156, &after2);
+        snprintf(label, sizeof(label), "erase-%s-after", strokes[i].name);
+        captureMask(api, label, edge, handle);
+        const int32_t updateStatus = api.updateCover(handle, file);
+        const int32_t renderStatus = renderFixture(api, path, seed, edge, handle, 1, frames + frameBytes);
+        snprintf(label, sizeof(label), "erase-%s-updated", strokes[i].name);
+        captureMask(api, label, edge, handle);
+        printf("{\"case\":\"repair-erase\",\"edge\":%d,\"stroke\":\"%s\",\"mode\":%d,\"at\":[%g,%g],"
+               "\"begin\":%d,\"draw\":%d,\"end\":%d,\"redraw\":%d,\"arrowsStatus\":%d,\"count\":%u,\"arrows\":[",
+               edge, strokes[i].name, strokes[i].mode, strokes[i].at.x, strokes[i].at.y,
+               begin, draw, end, redraw, arrowsStatus, count);
+        for (uint32_t a = 0; a < count && a < 2; ++a)
+            printf("%s{\"id\":%d,\"options\":%u,\"source\":[%g,%g],\"destination\":[%g,%g]}",
+                   a ? "," : "", records[a].id, records[a].options,
+                   records[a].source.x, records[a].source.y, records[a].destination.x, records[a].destination.y);
+        printf("],\"gray\":{\"first\":[%d,%d,%d],\"second\":[%d,%d,%d]},\"update\":%d,\"render\":%d,\"samples\":[",
+               before1, s1, after1, before2, s2, after2, updateStatus, renderStatus);
+        for (size_t j = 0; j < sizeof(samples) / sizeof(samples[0]); ++j) {
+            const int px = (int)samples[j].x, py = (int)samples[j].y;
+            const unsigned char *base = frames + (py * dngWidth + px) * 4;
+            const unsigned char *after = frames + frameBytes + (py * dngWidth + px) * 4;
+            if (renderStatus != 0) memset((void *)(frames + frameBytes + (py * dngWidth + px) * 4), 0, 4);
+            printf("%s[%d,%d,\"%02x%02x%02x%02x\",\"%02x%02x%02x%02x\"]",
+                   j ? "," : "", px, py, base[0], base[1], base[2], base[3],
+                   after[0], after[1], after[2], after[3]);
+        }
+        puts("]}");
+        require(api.freeMask(handle) == 0, "release erase stroke cover");
+    }
+    free(frames);
+    api.releaseSource(file);
+}
+
 static void runHealStrokeZonesDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge) {
     const Point origin = {32, 112}, destination = {160, 144};
     const Point source = {250, 46}, overlap = {184, 156};
@@ -1885,9 +1982,10 @@ int main(int argc, char **argv) {
     const int zonedCloneDNG = cloneEditsDNG || cloneDestinationMoveDNG
                              || (argc == 3 && !strcmp(argv[2], "zoned-clone-dng"));
     const int healDeleteDNG = argc == 3 && !strcmp(argv[2], "heal-delete-dng");
+    const int repairEraseDNG = argc == 3 && !strcmp(argv[2], "repair-erase-dng");
     const int healStrokeZonesDNG = argc == 3 && !strcmp(argv[2], "heal-stroke-zones-dng");
     const int multiHealDNG = healPreviewDNG || healDeleteDNG || healStrokeZonesDNG || zonedCloneDNG ||
-                             healDestinationMoveDNG ||
+                             healDestinationMoveDNG || repairEraseDNG ||
                              (argc == 3 && !strcmp(argv[2], "multi-heal-dng"));
     const int healGainDNG = healProfileDNG || healArchivesDNG || multiHealDNG ||
                             healAutoTextured || (argc == 3 && !strcmp(argv[2], "heal-gain-dng"));
@@ -1902,7 +2000,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore "
                         "[crop-limit|bitmap-control|clone-bitmap|clone-bitmap-dng|clone-bitmap-dng-diagonal|heal-bitmap-dng|"
                         "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|multi-heal-dng|heal-preview-dng|"
-                        "heal-destination-move-dng|clone-destination-move-dng|"
+                        "heal-destination-move-dng|clone-destination-move-dng|repair-erase-dng|"
                         "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|multi-layer-dng|"
                         "heal-auto-source-dng|"
                         "cover-brush|cover-brush-sweep|"
@@ -1946,7 +2044,8 @@ int main(int argc, char **argv) {
         else if (zonedCloneDNG) {
             runZonedCloneDNG(api.bitmap, fixture, seed, edge, 0, cloneEditsDNG, cloneDestinationMoveDNG);
             if (!cloneDestinationMoveDNG) runZonedCloneDNG(api.bitmap, fixture, seed, edge, 1, cloneEditsDNG, 0);
-        } else if (multiHealDNG) {
+        } else if (repairEraseDNG) runRepairEraseDNG(api.bitmap, fixture, seed, edge);
+        else if (multiHealDNG) {
             if (!healPreviewDNG && !healDestinationMoveDNG)
                 runMultiHealDNG(api.bitmap, fixture, seed, edge, 0, 0, healDeleteDNG, 0);
             runMultiHealDNG(api.bitmap, fixture, seed, edge, 1, healPreviewDNG, healDeleteDNG,
