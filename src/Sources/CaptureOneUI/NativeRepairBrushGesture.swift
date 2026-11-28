@@ -9,6 +9,10 @@ final class NativeRepairBrushGesture {
     enum Target {
         case manual(source: NativeCoverArrow.Point, rawType: UInt32)
         case selected(index: Int)
+        /// The odd brush modes (1, 3, 5, 7): subtract from the Gray8
+        /// drawing and drop the fitted gains; Vecs and the ownership
+        /// map stay untouched, so the arrow selection cannot change.
+        case erasing
     }
 
     private let transaction: NativeCoverArrowTransaction
@@ -44,6 +48,8 @@ final class NativeRepairBrushGesture {
             guard projection.containsRawPixel(source) else { return nil }
         case let .selected(index):
             guard transaction.source.coverMetadata?.arrows.indices.contains(index) == true else { return nil }
+        case .erasing:
+            break
         }
         self.transaction = transaction; self.projection = projection
         self.generation = generation; self.viewport = viewport
@@ -106,6 +112,8 @@ final class NativeRepairBrushGesture {
                                                  sourcePoint: source, destinationPoint: destination)
         case let .selected(index):
             return try transaction.extendStroke(samples: samples, seed: seed, index: index)
+        case .erasing:
+            return try transaction.eraseStroke(samples: samples, seed: seed)
         }
     }
 
@@ -116,6 +124,8 @@ final class NativeRepairBrushGesture {
             return after.arrows.count == before.arrows.count + 1 ? before.arrows.count : nil
         case let .selected(index):
             return after.arrows == before.arrows ? index : nil
+        case .erasing:
+            return nil
         }
     }
 

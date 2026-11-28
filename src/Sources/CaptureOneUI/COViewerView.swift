@@ -1028,6 +1028,10 @@ public struct COViewerView: View {
     }
 
     private func nativeRepairBrushTarget(context: NativeRepairContext) -> NativeRepairBrushGesture.Target? {
+        // TODO(native parity): the original's Draw/Erase brush toggle for a
+        // repair layer is not yet measured; once its cursor-tool surface is
+        // decoded (NATIVE_REPAIR_ERASE_NOTES), route those presses through
+        // .erasing instead of the draw targets.
         if let manual = nativeRepairManualSource {
             // The Add attempt consumes the manual pick, even if the path fails.
             nativeRepairManualSource = nil

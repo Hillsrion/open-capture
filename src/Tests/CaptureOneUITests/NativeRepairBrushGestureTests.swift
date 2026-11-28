@@ -98,6 +98,44 @@ final class NativeRepairBrushGestureTests: XCTestCase {
         XCTAssertFalse(history.canUndo)
     }
 
+    func testEraseGestureSubtractsCoverageWithoutChangingArrowsOrSelection() throws {
+        let (variant, layer, original, projection, viewport) = try fixture()
+        let history = COUndoRedoManager.shared
+        defer { history.clearHistory(for: variant) }
+        var settings = BrushSettings()
+        settings.size = 3; settings.opacity = 85; settings.flow = 60
+        let source = NativeCoverArrow.Point(x: 2, y: 1), start = CGPoint(x: 0.2, y: 1.4)
+        let draw = try XCTUnwrap(NativeRepairBrushGesture(
+            transaction: try NativeCoverArrowTransaction(variant: variant, layer: layer),
+            projection: projection, generation: 7, viewport: viewport, seed: 21,
+            target: .manual(source: source, rawType: 2), start: start, time: 100,
+            settings: settings, tabletPressure: nil))
+        XCTAssertTrue(try draw.finish())
+        let drawn = try XCTUnwrap(layer.nativeMaskAsset)
+        XCTAssertEqual(try XCTUnwrap(drawn.coverMetadata?.arrows).count, 1)
+        XCTAssertNotEqual(drawn.raster, original.raster)
+
+        let erase = try XCTUnwrap(NativeRepairBrushGesture(
+            transaction: try NativeCoverArrowTransaction(variant: variant, layer: layer),
+            projection: projection, generation: 7, viewport: viewport, seed: 22,
+            target: .erasing, start: start, time: 100, settings: settings, tabletPressure: nil))
+        XCTAssertNil(erase.manualSource)
+        XCTAssertTrue(try erase.finish())
+        let erased = try XCTUnwrap(layer.nativeMaskAsset)
+        // One sample deposits one dab with the sample's brush.
+        let dab = NativeCoverBrushDab(x: 0, y: 1, size: 3, hardness: 50, opacity: 85, flow: 60)
+        let expected = try dab.erasing(from: drawn.raster, seed: 22)
+        XCTAssertEqual(erased.raster, expected)
+        XCTAssertNotEqual(erased.raster, drawn.raster)
+        XCTAssertEqual(try erased.coverMetadata?.arrows, try drawn.coverMetadata?.arrows)
+        XCTAssertNil(erase.selection(in: erased))
+        XCTAssertFalse(try erase.finish())
+        history.undo(for: variant)
+        XCTAssertEqual(variant.activeLayer?.nativeMaskAsset, drawn)
+        history.redo(for: variant)
+        XCTAssertEqual(variant.activeLayer?.nativeMaskAsset, erased)
+    }
+
     private func fixture() throws -> (VariantBase, LayerBase, NativeMaskAsset, NativeRepairViewportProjection,
                                       GradientMaskViewportState) {
         let bytes = try XCTUnwrap(Data(base64Encoded:

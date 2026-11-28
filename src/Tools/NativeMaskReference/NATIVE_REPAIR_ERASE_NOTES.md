@@ -105,6 +105,11 @@ erase cannot raise a byte.
   stored zone map are never touched.
 - `NativeCoverArrowTransaction.eraseStroke(samples:seed:)` commits the
   edit as "Erase Repair Stroke".
+- `NativeRepairBrushGesture.Target.erasing` routes a finished gesture
+  through `eraseStroke`; the arrow selection cannot change on erase.
+  The Viewer's cursor-tool surface that picks between drawing and
+  erasing is not yet measured and stays a TODO at
+  `nativeRepairBrushTarget` (COViewerView).
 - `NativeHealEraseTests` proves byte parity against the frozen pairs
   (drawing, Vecs, gains, boxes/tiles, zoned-Heal renderability) plus
   the kernel semantics. The parity seeds (13/115 partial, 30/132
@@ -114,8 +119,9 @@ erase cannot raise a byte.
 
 ## Still to port
 
-- The Viewer's Erase brush entry: which odd mode and parameter words
-  the original passes for a repair layer (the probe used [0, arrowID]
-  like the draw modes; the low-mode parameter contract for modes 2..7
-  is only partially known from COVER_BRUSH_NOTES), and how the
-  session's stroke seed/revision is surfaced to `eraseStroke`.
+- The Viewer's Draw/Erase brush toggle for a repair layer: which
+  cursor-tool state the original distinguishes (the probe used [0,
+  arrowID] parameter words like the draw modes; the low-mode parameter
+  contract for modes 2..7 is only partially known from
+  COVER_BRUSH_NOTES), and how the session's stroke seed/revision is
+  surfaced to the gesture.
