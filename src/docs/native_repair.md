@@ -44,6 +44,11 @@ Clone arrow, while a placed single Clone with no map keeps the simple
 render path. Moving a weighted source previews the other arrows'
 attenuation, without changing the saved weights or export settings.
 
+New Clone and Heal layers are created natively: they own a fresh
+zero-arrow Cover from the start, and the first stroke inserts its Vec
+through the ordinary transaction. See the
+[layer-creation evidence](../Tools/NativeMaskReference/NATIVE_REPAIR_LAYER_CREATION_NOTES.md).
+
 See [native zone archives](../Tools/NativeMaskReference/NATIVE_REPAIR_ZONE_ARCHIVE_NOTES.md)
 and [native stroke authoring](../Tools/NativeMaskReference/NATIVE_REPAIR_STROKE_ZONE_NOTES.md)
 for binary evidence, reference captures and explicit limits. Multiple active

@@ -148,10 +148,17 @@ public struct LayerInspectorView: View {
                 
                 // Footer: Add / Remove
                 HStack(spacing: 8) {
-                    Button(action: addLayer) {
+                    // The original's Add menu creates Clone and Heal layers
+                    // that own a fresh native Cover, not empty legacy circles.
+                    Menu {
+                        Button("New Layer", action: addLayer)
+                        Button("New Clone Layer") { addRepairLayer(.clone) }
+                        Button("New Heal Layer") { addRepairLayer(.heal) }
+                    } label: {
                         Image(systemName: "plus")
                             .font(.system(size: 12, weight: .bold))
                     }
+                    .fixedSize()
                     
                     Button(action: removeActiveLayer) {
                         Image(systemName: "minus")
@@ -247,6 +254,18 @@ public struct LayerInspectorView: View {
                 type: .adjustment
             )
         }
+    }
+
+    /// New Clone/Heal layers own a fresh zero-arrow native Cover in one
+    /// history item; the authoring service performs its own persistence.
+    private func addRepairLayer(_ type: LayerBase.LayerType) {
+        do {
+            _ = try NativeRepairLayerAuthoring.createLayer(of: type, in: variant)
+        } catch {
+            AppCommandCenter.shared.notice = AppNotice(title: "Layer Save Error", message: error.localizedDescription)
+        }
+        controller.refreshToolValues()
+        controller.notifyMaskUpdated()
     }
     
     private func removeActiveLayer() {

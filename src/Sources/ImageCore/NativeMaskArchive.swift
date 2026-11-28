@@ -1966,7 +1966,14 @@ public struct NativeMaskArchive {
     /// Creates a genuine native v3 drawing pack; all roots share the image dimensions.
     /// Constant tiles use Map entries; nonconstant tiles use native raw/RLE blocks.
     /// No proprietary engine is linked into this writer.
-    public static func drawingMasks(_ drawings: [DrawingMask], maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
+    public static func drawingMasks(_ drawings: [DrawingMask], maximumPixels: Int = 64 * 1024 * 1024,
+                                    coverType: UInt32? = nil) throws -> NativeMaskArchive {
+        if let coverType {
+            // A repair layer owns exactly one root. The fresh zero-arrow Cover
+            // is the measured native empty state saved before any stroke
+            // (COVER_NOTES: version 2, mask index, type, count 0).
+            guard drawings.count == 1, coverType == 1 || coverType == 2 else { throw RasterError.unsupportedRaster }
+        }
         guard let first = drawings.first, drawings.count <= Int(Int32.max) else { throw RasterError.malformedRaster }
         try validate(first.raster, maximumPixels: maximumPixels)
         var ids = Set<UUID>(), blocks: [Data] = [], roots: [Chunk] = []
@@ -1981,6 +1988,7 @@ public struct NativeMaskArchive {
             let parameters = [UInt32(1), 0x3f800000, 0, 0].reduce(into: Data()) { $0.append(uint32Data($1)) }
             var children = [user, chunk("MaskType", uint32Data(0)), chunk("CompParam", parameters)]
             if let map { children.append(chunk("Map", map, alignment: 0)) }
+            if let coverType { children.append(coverChunk(type: coverType, index: roots.count)) }
             roots.append(chunk("MaskIndex", uint32Data(UInt32(roots.count)), children: children))
         }
         let header = [UInt32(roots.count), UInt32(first.raster.width), UInt32(first.raster.height), 12, 0, 0]
@@ -2168,6 +2176,16 @@ public struct NativeMaskArchive {
                               alignment: UInt8 = 0x22, children: [Chunk] = []) -> Chunk {
         Chunk(identifier: Data(name.utf8), flags: flags, alignment: alignment,
               prefix: Data(), payload: payload, children: children, suffix: Data())
+    }
+
+    /// The native zero-arrow Cover: empty own payload, one 12-byte Hdr leaf
+    /// (version, mask index, cover type, arrow count). Flags and alignment
+    /// match the original Save64 fixtures; Vec children come only from edits.
+    private static func coverChunk(type: UInt32, index: Int) -> Chunk {
+        var header = Data([2, 0, UInt8(index & 0xff), UInt8((index >> 8) & 0xff)])
+        header.append(uint32Data(type))
+        header.append(uint32Data(0))
+        return chunk("Cover", children: [chunk("Hdr", header)])
     }
 
     /// Matches clone option 1's fresh UUID userdata; does not clear type-1 metadata.

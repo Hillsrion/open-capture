@@ -781,6 +781,23 @@ public struct COViewerView: View {
         }
     }
 
+    /// The original authors a new native repair layer when the Clone/Heal
+    /// tool starts on a layer that owns no matching Cover, instead of the
+    /// legacy circle path. Returns true when such a layer now exists.
+    private func autoCreateNativeRepairLayer() -> Bool {
+        guard let mode = legacyRetouchMode,
+              let variant = adjustmentController.currentVariant,
+              variant.isAlive, !variant.isReadOnly, variant.image != nil else { return false }
+        let type: LayerBase.LayerType = mode == .heal ? .heal : .clone
+        do {
+            _ = try NativeRepairLayerAuthoring.createLayer(of: type, in: variant)
+            return true
+        } catch {
+            AppCommandCenter.shared.notice = AppNotice(title: "Layer Save Error", message: error.localizedDescription)
+            return false
+        }
+    }
+
     private var nativeRepairLayer: LayerBase? {
         guard let image, let variant = adjustmentController.currentVariant,
               variant.image === image, variant.isAlive,
@@ -838,11 +855,18 @@ public struct COViewerView: View {
         if pointerOwner == nil {
             cancelNativeRepairNudge()
             guard !adjustmentController.directColorEditorEnabled else { pointerOwner = .other; return false }
-            guard nativeRepairLayer != nil else {
+            guard nativeRepairLayer != nil || autoCreateNativeRepairLayer() else {
                 pointerOwner = legacyRetouchMode == nil ? .other : .legacyRetouch
                 return false
             }
             pointerOwner = .nativeRepair
+            guard nativeRepairLayer != nil else {
+                // The auto-created layer owns a fresh empty Cover, but its
+                // first native stroke needs the frame published for that
+                // layer. The original paints within the same press.
+                // TODO(native parity): synchronous first-stroke frame.
+                return true
+            }
             guard !ending || pickingSource || nativeRepairManualSource != nil || nativeRepairSelection != nil else {
                 return true
             }
