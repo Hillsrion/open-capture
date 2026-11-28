@@ -132,7 +132,11 @@ public struct LayerInspectorView: View {
                     Divider().background(Color.white.opacity(0.1))
                     HStack {
                         Button(action: {
-                            print("[RetouchEngine] Auto-Pick Source triggered")
+                            // TODO: Route this to the original selectedRepairArrowID once repair
+                            // arrow selection state is reconstructed; first is the current fallback.
+                            if let arrow = variant.activeLayer?.repairArrows.first {
+                                controller.autoPickSource(for: arrow)
+                            }
                         }) {
                             Label("Auto-Pick Source", systemImage: "magicmouse")
                                 .font(.system(size: 10))

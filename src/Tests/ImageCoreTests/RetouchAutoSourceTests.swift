@@ -3,64 +3,138 @@ import XCTest
 @testable import ImageCore
 
 final class RetouchAutoSourceTests: XCTestCase {
-    func testPatchDistancePrefersMatchingPixelTexture() {
-        let width = 30
-        let height = 12
-        var rgba = solidRGBA(width: width, height: height, value: 80)
-        fill(&rgba, width: width, rect: CGRect(x: 20, y: 0, width: 10, height: 12), value: 220)
+    // MARK: - The decoded native search on the UI raster
 
-        let matching = RetouchEngine.patchDistance(
-            rgba: rgba,
-            width: width,
-            targetX: 8,
-            targetY: 6,
-            candidateX: 14,
-            candidateY: 6,
-            radius: 2
-        )
-        let different = RetouchEngine.patchDistance(
-            rgba: rgba,
-            width: width,
-            targetX: 8,
-            targetY: 6,
-            candidateX: 23,
-            candidateY: 6,
-            radius: 2
-        )
-
-        XCTAssertLessThan(matching, 0.001)
-        XCTAssertGreaterThan(different, 0.5)
-    }
-
-    func testAutoSourceStaysOnSimilarSideOfColorBoundary() throws {
+    func testNativeSearchStaysOnSameSideOfColorBoundary() throws {
         let width = 80
         let height = 40
         var rgba = solidRGBA(width: width, height: height, value: 70)
         fill(&rgba, width: width, rect: CGRect(x: 40, y: 0, width: 40, height: 40), value: 220)
         let target = CGPoint(x: 0.45, y: 0.5)
-        rgba[(20 * width + 36) * 4] = 0
-        rgba[(20 * width + 36) * 4 + 1] = 0
-        rgba[(20 * width + 36) * 4 + 2] = 0
 
-        let source = try XCTUnwrap(RetouchEngine.bestSourcePoint(
+        let source = try XCTUnwrap(RetouchEngine.nativeSearchSource(
             target: target,
+            brushRadius: 0.05,
+            hardness: 1,
+            opacity: 1,
+            existingArrows: [],
             rgba: rgba,
             width: width,
             height: height
         ))
 
+        // The dark side of the boundary matches the destination; the bright
+        // side has a huge variance cost.
         XCTAssertLessThan(source.x, 0.5)
-        XCTAssertGreaterThan(hypot(source.x - target.x, source.y - target.y), 0.04)
+        // The spiral's innermost ring is at rf * minDim, and the refinement
+        // grid never reaches the destination itself.
+        XCTAssertGreaterThan(hypot(source.x - target.x, source.y - target.y), 0.01)
     }
 
-    func testAutoSourceRejectsUnsafeEdgeTarget() {
-        XCTAssertNil(RetouchEngine.bestSourcePoint(
-            target: CGPoint(x: 0, y: 0),
-            rgba: solidRGBA(width: 20, height: 20, value: 100),
+    func testNativeSearchReusesAnExistingArrowTranslation() throws {
+        let width = 96
+        let height = 64
+        var rgba = noisyRGBA(width: width, height: height)
+        // Copy the destination's 16x16 patch (top-left (32, 24)) to (70, 20)
+        // so a candidate there scores zero against the nonlinear noise.
+        for offsetY in 0..<16 {
+            for offsetX in 0..<16 {
+                let destinationIndex = ((24 + offsetY) * width + 32 + offsetX) * 4
+                let matchIndex = ((20 + offsetY) * width + 70 + offsetX) * 4
+                rgba[matchIndex] = rgba[destinationIndex]
+                rgba[matchIndex + 1] = rgba[destinationIndex + 1]
+                rgba[matchIndex + 2] = rgba[destinationIndex + 2]
+            }
+        }
+        let target = CGPoint(x: 40.0 / 96.0, y: 32.0 / 64.0)
+        // An arrow whose translation (+38, -4 px) lands the reuse candidate
+        // exactly on the copied patch; its own destination sits far from both
+        // patches so its cover disc interferes with neither.
+        let arrow = RetouchEngine.ExistingArrow(
+            source: CGPoint(x: 58.0 / 96.0, y: 24.0 / 64.0),
+            destination: CGPoint(x: 20.0 / 96.0, y: 28.0 / 64.0),
+            radius: 0.05,
+            hardness: 1,
+            opacity: 1
+        )
+
+        let source = try XCTUnwrap(RetouchEngine.nativeSearchSource(
+            target: target,
+            brushRadius: 0.08,
+            hardness: 1,
+            opacity: 1,
+            existingArrows: [arrow],
+            rgba: rgba,
+            width: width,
+            height: height
+        ))
+
+        // The reuse pass scores the arrow's translation with the 0.333
+        // multiplier, so the perfect match beats the noisy spiral candidates.
+        // Source center = destination center + the arrow's translation.
+        XCTAssertEqual(source.x, 78.0 / 96.0, accuracy: 0.01)
+        XCTAssertEqual(source.y, 28.0 / 64.0, accuracy: 0.01)
+    }
+
+    func testNativeSearchRejectsDegenerateInputs() {
+        let rgba = solidRGBA(width: 20, height: 20, value: 100)
+        XCTAssertNil(RetouchEngine.nativeSearchSource(
+            target: CGPoint(x: -0.1, y: 0.5),
+            brushRadius: 0.05,
+            hardness: 1,
+            opacity: 1,
+            existingArrows: [],
+            rgba: rgba,
             width: 20,
             height: 20
         ))
+        XCTAssertNil(RetouchEngine.nativeSearchSource(
+            target: CGPoint(x: 0.5, y: 0.5),
+            brushRadius: 0,
+            hardness: 1,
+            opacity: 1,
+            existingArrows: [],
+            rgba: rgba,
+            width: 20,
+            height: 20
+        ))
+        XCTAssertNil(RetouchEngine.nativeSearchSource(
+            target: CGPoint(x: 0.5, y: 0.5),
+            brushRadius: 0.05,
+            hardness: 1,
+            opacity: 1,
+            existingArrows: [],
+            rgba: [UInt8](repeating: 0, count: 10),
+            width: 20,
+            height: 20
+        ))
+        XCTAssertNil(RetouchEngine.nativeSearchSource(
+            target: CGPoint(x: 0.5, y: 0.5),
+            brushRadius: 0.05,
+            hardness: 1,
+            opacity: 1,
+            existingArrows: [],
+            rgba: [UInt8](repeating: 255, count: 8 * 8 * 4),
+            width: 8,
+            height: 8
+        ))
     }
+
+    // MARK: - The brush disc
+
+    func testDiscCoverageFalloff() {
+        XCTAssertEqual(RetouchEngine.discCoverage(distance: 0, radius: 8, hardness: 0.5, opacity: 1), 255)
+        // Hardness 0.5: full to 4 px, linear to zero at 8 px.
+        XCTAssertEqual(RetouchEngine.discCoverage(distance: 4, radius: 8, hardness: 0.5, opacity: 1), 255)
+        XCTAssertEqual(RetouchEngine.discCoverage(distance: 6, radius: 8, hardness: 0.5, opacity: 1), 128)
+        XCTAssertEqual(RetouchEngine.discCoverage(distance: 8, radius: 8, hardness: 0.5, opacity: 1), 0)
+        XCTAssertEqual(RetouchEngine.discCoverage(distance: 3, radius: 8, hardness: 0.5, opacity: 0.5), 128)
+        // Zero opacity and zero hardness edge cases.
+        XCTAssertEqual(RetouchEngine.discCoverage(distance: 1, radius: 8, hardness: 0.5, opacity: 0), 0)
+        XCTAssertEqual(RetouchEngine.discCoverage(distance: 1, radius: 8, hardness: 0, opacity: 1), 223)
+    }
+
+    // MARK: - Fixtures
 
     private func solidRGBA(width: Int, height: Int, value: UInt8) -> [UInt8] {
         var result = [UInt8](repeating: 255, count: width * height * 4)
@@ -68,6 +142,21 @@ final class RetouchAutoSourceTests: XCTestCase {
             result[index * 4] = value
             result[index * 4 + 1] = value
             result[index * 4 + 2] = value
+        }
+        return result
+    }
+
+    /// Quadratic in x and y, so any nonzero translation leaves patch variance.
+    private func noisyRGBA(width: Int, height: Int) -> [UInt8] {
+        var result = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let value = UInt8((x * x * 13 + y * y * 7) % 256)
+                let index = (y * width + x) * 4
+                result[index] = value
+                result[index + 1] = value
+                result[index + 2] = value
+            }
         }
         return result
     }

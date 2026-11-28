@@ -2,8 +2,34 @@ import CoreGraphics
 import Foundation
 
 /// Pixel-based source search for Heal and Clone operations.
+///
+/// The pick itself is the decoded native algorithm: the port of
+/// `P19::MaskCover::SimpleSourceSearch` in `NativeAutoSourceSearch`, running on
+/// the preview raster the masking image provides. The fallback below only
+/// serves undecodable/offline image sources.
 public final class RetouchEngine {
     public static let shared = RetouchEngine()
+
+    /// An existing layer arrow the native search must account for: its
+    /// destination joins the cover mask (the layer's rasterized coverage that
+    /// candidates are penalized for overlapping), and its translation joins
+    /// the arrow-reuse pass. All values use the UI's normalized coordinates.
+    public struct ExistingArrow {
+        public let source: CGPoint
+        public let destination: CGPoint
+        public let radius: CGFloat
+        public let hardness: Float
+        public let opacity: Float
+
+        public init(source: CGPoint, destination: CGPoint,
+                    radius: CGFloat, hardness: Float, opacity: Float) {
+            self.source = source
+            self.destination = destination
+            self.radius = radius
+            self.hardness = hardness
+            self.opacity = opacity
+        }
+    }
 
     private struct Raster {
         let rgba: [UInt8]
@@ -16,14 +42,32 @@ public final class RetouchEngine {
 
     private init() {}
 
-    /// Finds a nearby patch with similar color and texture while avoiding another
-    /// isolated high-contrast defect at the candidate center.
-    public func autoPickSource(for targetPoint: CGPoint, in image: Any) -> CGPoint {
+    /// Finds the source the native automatic search would pick for a Heal or
+    /// Clone spot at `targetPoint`.
+    ///
+    /// - Parameters:
+    ///   - targetPoint: the spot center, normalized 0...1.
+    ///   - brushRadius: the brush radius, relative to the image's longest edge
+    ///     (same convention as `RepairArrow.radius`).
+    ///   - existingArrows: the layer's other arrows.
+    /// - Returns: the picked source center, normalized 0...1.
+    public func autoPickSource(
+        for targetPoint: CGPoint,
+        brushRadius: CGFloat = 0.02,
+        hardness: Float = 0.5,
+        opacity: Float = 1,
+        existingArrows: [ExistingArrow] = [],
+        in image: Any
+    ) -> CGPoint {
         print("[RetouchEngine] Auto-picking source for target at \(targetPoint)")
         if let provider = unwrapImageProvider(image),
            let raster = raster(for: provider),
-           let source = Self.bestSourcePoint(
+           let source = Self.nativeSearchSource(
                target: targetPoint,
+               brushRadius: brushRadius,
+               hardness: hardness,
+               opacity: opacity,
+               existingArrows: existingArrows,
                rgba: raster.rgba,
                width: raster.width,
                height: raster.height
@@ -33,8 +77,19 @@ public final class RetouchEngine {
         return fallbackSource(for: targetPoint)
     }
 
-    static func bestSourcePoint(
+    /// The decoded `SimpleSourceSearch` on an 8-bit RGBA raster.
+    ///
+    /// TODO(native parity): the native searches the pipeline's RGB16 image
+    /// (`P19::MaskCover::Inpaint` output at full bit depth); this wiring scales
+    /// the 8-bit preview raster by 257 to 16 bits, and the stroke mask is a
+    /// soft disc rather than the `CDrawBuf` brush rasterization. The search
+    /// itself is exact; the inputs are the approximation.
+    static func nativeSearchSource(
         target: CGPoint,
+        brushRadius: CGFloat,
+        hardness: Float,
+        opacity: Float,
+        existingArrows: [ExistingArrow],
         rgba: [UInt8],
         width: Int,
         height: Int
@@ -43,112 +98,121 @@ public final class RetouchEngine {
               height > 8,
               rgba.count == width * height * 4,
               (0...1).contains(target.x),
-              (0...1).contains(target.y) else { return nil }
+              (0...1).contains(target.y),
+              brushRadius > 0 else { return nil }
 
-        let targetX = min(width - 1, max(0, Int(target.x * CGFloat(width))))
-        let targetY = min(height - 1, max(0, Int(target.y * CGFloat(height))))
-        let minimumDimension = min(width, height)
-        let patchRadius = max(2, minimumDimension / 90)
-        guard targetX - patchRadius >= 0,
-              targetY - patchRadius >= 0,
-              targetX + patchRadius < width,
-              targetY + patchRadius < height else { return nil }
-        let searchRadii = [0.055, 0.09, 0.135, 0.19, 0.25].map {
-            max(patchRadius * 3, Int(CGFloat(minimumDimension) * $0))
-        }
-        var best: (x: Int, y: Int, score: Float)?
-
-        for radius in searchRadii {
-            for angleIndex in 0..<24 {
-                let angle = CGFloat(angleIndex) * 2 * .pi / 24
-                let candidateX = targetX + Int((cos(angle) * CGFloat(radius)).rounded())
-                let candidateY = targetY + Int((sin(angle) * CGFloat(radius)).rounded())
-                guard candidateX - patchRadius >= 0,
-                      candidateY - patchRadius >= 0,
-                      candidateX + patchRadius < width,
-                      candidateY + patchRadius < height else { continue }
-
-                let score = patchDistance(
-                    rgba: rgba,
-                    width: width,
-                    targetX: targetX,
-                    targetY: targetY,
-                    candidateX: candidateX,
-                    candidateY: candidateY,
-                    radius: patchRadius
-                ) + centerDefectPenalty(
-                    rgba: rgba,
-                    width: width,
-                    x: candidateX,
-                    y: candidateY,
-                    radius: patchRadius
-                )
-                if best == nil || score < best!.score {
-                    best = (candidateX, candidateY, score)
-                }
+        var rgb16 = [UInt16](repeating: 0, count: width * height * 3)
+        for pixel in 0..<(width * height) {
+            for channel in 0..<3 {
+                rgb16[pixel * 3 + channel] = UInt16(rgba[pixel * 4 + channel]) * 257
             }
         }
+        let layer = NativeAutoSourceSearch.RGB16Plane(data: rgb16, width: width, height: height)
 
-        guard let best else { return nil }
+        let longestEdge = max(width, height)
+        let radius = max(1, brushRadius * CGFloat(longestEdge))
+        let box = 2 * Int(radius.rounded())
+        guard box >= 2, box <= width, box <= height else { return nil }
+
+        let centerPixelX = target.x * CGFloat(width)
+        let centerPixelY = target.y * CGFloat(height)
+        // The stroke box the native clips around the spot: the brush disc's
+        // bounding box (probe: center (200, 100), radius 8 -> (192, 92, 16, 16)).
+        let strokeX = max(0, min(Int((centerPixelX - radius).rounded()), width - box))
+        let strokeY = max(0, min(Int((centerPixelY - radius).rounded()), height - box))
+
+        var patch = [UInt8](repeating: 0, count: box * box)
+        fillDisc(into: &patch, width: box, height: box, stride: box,
+                 centerX: centerPixelX - CGFloat(strokeX),
+                 centerY: centerPixelY - CGFloat(strokeY),
+                 radius: radius, hardness: hardness, opacity: opacity)
+        let strokeMask = NativeAutoSourceSearch.Grey8Plane(
+            data: patch, width: box, height: box, stride: box)
+
+        // The cover mask: the layer's rasterized coverage. The native's
+        // drawBuf coverage includes the spot being placed, so the current
+        // destination disc joins the existing arrows' destinations.
+        var cover = NativeAutoSourceSearch.Grey8Plane(width: width, height: height)
+        fillDisc(into: &cover.data, width: width, height: height, stride: cover.stride,
+                 centerX: centerPixelX, centerY: centerPixelY,
+                 radius: radius, hardness: hardness, opacity: opacity)
+        var arrowOffsets: [NativeAutoSourceSearch.ArrowOffset] = []
+        for arrow in existingArrows {
+            fillDisc(into: &cover.data, width: width, height: height, stride: cover.stride,
+                     centerX: arrow.destination.x * CGFloat(width),
+                     centerY: arrow.destination.y * CGFloat(height),
+                     radius: max(1, arrow.radius * CGFloat(longestEdge)),
+                     hardness: arrow.hardness, opacity: arrow.opacity)
+            arrowOffsets.append(.init(
+                dx: Float((arrow.source.x - arrow.destination.x) * CGFloat(width)),
+                dy: Float((arrow.source.y - arrow.destination.y) * CGFloat(height))))
+        }
+
+        guard let result = NativeAutoSourceSearch.search(
+            strokeX: strokeX,
+            strokeY: strokeY,
+            strokeWidth: box,
+            strokeHeight: box,
+            layer: layer,
+            coverMask: cover,
+            strokeMaskPatch: strokeMask,
+            arrows: arrowOffsets
+        ) else { return nil }
+        // Every candidate rejected (score FLT_MAX) leaves the seeded best
+        // (w/4, h/4); that is not a real pick.
+        guard result.score < NativeAutoSourceSearch.floatMax else { return nil }
         return CGPoint(
-            x: (CGFloat(best.x) + 0.5) / CGFloat(width),
-            y: (CGFloat(best.y) + 0.5) / CGFloat(height)
+            x: CGFloat(result.sourceX) / CGFloat(width),
+            y: CGFloat(result.sourceY) / CGFloat(height)
         )
     }
 
-    static func patchDistance(
-        rgba: [UInt8],
+    /// Rasterizes a soft-edged disc, max-combining into `data`.
+    private static func fillDisc(
+        into data: inout [UInt8],
         width: Int,
-        targetX: Int,
-        targetY: Int,
-        candidateX: Int,
-        candidateY: Int,
-        radius: Int
-    ) -> Float {
-        let step = max(1, radius / 3)
-        let excludedCenter = max(1, radius / 3)
-        var difference: Float = 0
-        var sampleCount: Float = 0
-        for offsetY in stride(from: -radius, through: radius, by: step) {
-            for offsetX in stride(from: -radius, through: radius, by: step) {
-                if abs(offsetX) <= excludedCenter, abs(offsetY) <= excludedCenter { continue }
-                let targetIndex = ((targetY + offsetY) * width + targetX + offsetX) * 4
-                let candidateIndex = ((candidateY + offsetY) * width + candidateX + offsetX) * 4
-                for channel in 0..<3 {
-                    difference += abs(
-                        Float(rgba[targetIndex + channel]) - Float(rgba[candidateIndex + channel])
-                    ) / 255
-                    sampleCount += 1
-                }
+        height: Int,
+        stride: Int,
+        centerX: CGFloat,
+        centerY: CGFloat,
+        radius: CGFloat,
+        hardness: Float,
+        opacity: Float
+    ) {
+        let minX = max(0, Int((centerX - radius).rounded()))
+        let maxX = min(width - 1, Int((centerX + radius).rounded()))
+        let minY = max(0, Int((centerY - radius).rounded()))
+        let maxY = min(height - 1, Int((centerY + radius).rounded()))
+        guard minX <= maxX, minY <= maxY else { return }
+        for y in minY...maxY {
+            for x in minX...maxX {
+                let distance = hypot(CGFloat(x) + 0.5 - centerX, CGFloat(y) + 0.5 - centerY)
+                let value = discCoverage(distance: distance, radius: radius,
+                                         hardness: hardness, opacity: opacity)
+                let index = y * stride + x
+                data[index] = max(data[index], value)
             }
         }
-        return sampleCount > 0 ? difference / sampleCount : .greatestFiniteMagnitude
     }
 
-    private static func centerDefectPenalty(
-        rgba: [UInt8],
-        width: Int,
-        x: Int,
-        y: Int,
-        radius: Int
-    ) -> Float {
-        let center = luma(rgba, index: (y * width + x) * 4)
-        let ringPoints = [
-            (x - radius, y), (x + radius, y),
-            (x, y - radius), (x, y + radius),
-            (x - radius, y - radius), (x + radius, y - radius),
-            (x - radius, y + radius), (x + radius, y + radius)
-        ]
-        let ringMean = ringPoints.reduce(Float.zero) {
-            $0 + luma(rgba, index: ($1.1 * width + $1.0) * 4)
-        } / Float(ringPoints.count)
-        return abs(center - ringMean) * 1.8
-    }
-
-    private static func luma(_ rgba: [UInt8], index: Int) -> Float {
-        (0.2126 * Float(rgba[index])
-            + 0.7152 * Float(rgba[index + 1])
-            + 0.0722 * Float(rgba[index + 2])) / 255
+    /// A brush disc's coverage: full inside the hardness core, falling off
+    /// linearly to zero at the radius.
+    static func discCoverage(
+        distance: CGFloat,
+        radius: CGFloat,
+        hardness: Float,
+        opacity: Float
+    ) -> UInt8 {
+        guard distance < radius, opacity > 0 else { return 0 }
+        let hard = CGFloat(max(0, min(1, hardness)))
+        let value: CGFloat
+        if hard >= 1 || distance <= radius * hard {
+            value = 1
+        } else {
+            value = max(0, (1 - distance / radius) / (1 - hard))
+        }
+        let scaled = (value * CGFloat(max(0, min(1, opacity))) * 255).rounded()
+        return UInt8(max(0, min(255, scaled)))
     }
 
     private func raster(for provider: ICImageMetadataProvider) -> Raster? {
@@ -204,9 +268,8 @@ public final class RetouchEngine {
         if (0...1).contains(targetPoint.x), (0...1).contains(targetPoint.y) {
             let horizontalOffset: CGFloat = targetPoint.x > 0.65 ? -0.12 : 0.12
             let verticalOffset: CGFloat = targetPoint.y > 0.65 ? -0.08 : 0.08
-            // TODO(original parity): C1's private CCloneSrcInfo search also excludes
-            // semantic face features and previously repaired regions. This fallback
-            // remains only for undecodable/offline image sources.
+            // Only reached for undecodable/offline image sources; the native
+            // search above is the parity path.
             return CGPoint(
                 x: max(0, min(1, targetPoint.x + horizontalOffset)),
                 y: max(0, min(1, targetPoint.y + verticalOffset))

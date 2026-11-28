@@ -1752,7 +1752,17 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             return
         }
         
-        let source = RetouchEngine.shared.autoPickSource(for: destination, in: image)
+        let clampedRadius = max(0.001, radius)
+        let clampedHardness = max(0, min(1, hardness))
+        let clampedOpacity = max(0, min(1, opacity))
+        let source = RetouchEngine.shared.autoPickSource(
+            for: destination,
+            brushRadius: clampedRadius,
+            hardness: clampedHardness,
+            opacity: clampedOpacity,
+            existingArrows: activeLayer.repairArrows.map(Self.nativeSearchArrow),
+            in: image
+        )
         COUndoRedoManager.shared.performGrouped(
             for: variant,
             actionName: type == .heal ? "Heal Retouch" : "Clone Retouch"
@@ -1761,9 +1771,9 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
                 source: source,
                 destination: destination,
                 type: type,
-                radius: max(0.001, radius),
-                hardness: max(0, min(1, hardness)),
-                opacity: max(0, min(1, opacity))
+                radius: clampedRadius,
+                hardness: clampedHardness,
+                opacity: clampedOpacity
             )
             activeLayer.repairArrows.append(arrow)
             activeLayer.objectWillChange.send()
@@ -1790,12 +1800,31 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
               let image = variant.image,
               variant.activeLayer?.nativeMaskAsset?.coverMetadata == nil,
               variant.activeLayer?.repairArrows.contains(where: { $0.id == arrow.id }) == true else { return }
+        let others = variant.activeLayer?.repairArrows.filter { $0.id != arrow.id } ?? []
         COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Auto-Pick Repair Source") {
-            arrow.sourcePoint = RetouchEngine.shared.autoPickSource(for: arrow.destinationPoint, in: image)
+            arrow.sourcePoint = RetouchEngine.shared.autoPickSource(
+                for: arrow.destinationPoint,
+                brushRadius: arrow.radius,
+                hardness: arrow.hardness,
+                opacity: arrow.opacity,
+                existingArrows: others.map(Self.nativeSearchArrow),
+                in: image
+            )
             variant.activeLayer?.objectWillChange.send()
             variant.isModified = true
         }
         NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
+    }
+
+    /// The arrow's own values for the native search's cover mask and reuse pass.
+    private static func nativeSearchArrow(_ arrow: RepairArrow) -> RetouchEngine.ExistingArrow {
+        RetouchEngine.ExistingArrow(
+            source: arrow.sourcePoint,
+            destination: arrow.destinationPoint,
+            radius: arrow.radius,
+            hardness: arrow.hardness,
+            opacity: arrow.opacity
+        )
     }
 
     public func beginRepairArrowEditing() {
