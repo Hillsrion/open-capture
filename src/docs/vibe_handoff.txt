@@ -1,0 +1,161 @@
+CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
+Checkpoint: 77ce43cb (weighted Clone editing)
+
+Prompt to use in Vibe:
+  Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
+  Capture One reconstruction from the working tree. Start with the "Next
+  ticket" below. Verify against the original and commit each coherent change.
+
+1. Objective and working rules
+
+Finish the Capture One 16.7 reconstruction as closely as the original
+binary, UI evidence and specs allow. This is a continuation, not a rewrite.
+For the user's earlier ticket-by-ticket work, use this historical baseline:
+  dac5f84b28d29ce83cb3fa734cd72d18bd8dd047
+Inspect the commits after that baseline; do not check out or reset to it.
+The latest work is Retouch/Masking. The objective is broader than retouch.
+
+Start with:
+  git rev-parse --show-toplevel
+  git status --short
+  git log -15 --oneline
+  git log --oneline dac5f84b28d29ce83cb3fa734cd72d18bd8dd047..HEAD
+
+Use the worktree and tests as the source of truth. Keep unrelated local
+changes. Make small verified commits, one ticket or coherent checkpoint per
+commit; the user permits git commit --no-verify. Do not amend, reset, push,
+or modify user sessions unless asked. For gaps, leave a concrete
+TODO(native parity) where the unsupported behavior is decided, plus the
+reason and the native control still needed. Do not substitute an
+invented result or legacy path and describe it as native parity.
+
+Read RECONSTRUCTION_GUIDELINES.md and src/docs/spec_driven_workflow.md.
+The local starting points for the wider project are src/docs/functional_specs.md,
+src/docs/feature_map_v16.md, and conductor/index.md. The original dumps are
+under RawDumps/Source/; key files here are ImageCore, AppCoreShared, and
+ImageProcessing disassembly under RawDumps/Source/Frameworks/. Prefer a
+targeted symbol/address window; do not load the full dumps. The bundled
+Capture One.app is the reference, not a production dependency. The
+yt_downloads link may resolve to local screenshots/transcripts; confirm
+availability rather than assuming it exists in a fresh checkout. Use
+local specs/fixtures if the Notion links in AGENTS.md are inaccessible.
+Never read secrets or use real user catalogs as probe inputs.
+
+2. What is verified at this checkpoint
+
+  77ce43cb  Native weighted Clone paint, extend, source move, Delete and Clear.
+  24968531  Weighted Clone color composition in Viewer and cropped export.
+  7e1b2108  Independent original single and two-arrow Clone captures.
+  33289912  Native weighted Heal deletion with residue and Vec remapping.
+  a327cfd6  Persist explicit Heal brush zones, overwrite and Clear Mask.
+  aa16e184  Separate exact path replay and weighted stroke attribution.
+
+Clone and Heal share packed zones but only Heal fits gain grids. Do not
+conflate the stored Gray8 drawing with ownership weights. A committed
+stroke uses the native dithered drawing AND a separate undithered Gray8
+replay. A stroke may change only ownership. Explicit mode 103 can create
+a map on the first Clone brush stroke; the original single placed Clone
+with no pending stroke stays unzoned. Full overwrite keeps older Vecs
+with empty boxes. Deleting a zoned Vec subtracts its old contribution,
+renormalizes survivors and swaps the last Vec into the deleted ordinal.
+Deleting the last arrow can leave noncontributing Gray8 residue. Clear
+Mask is distinct and keeps the repair layer type. Source drag preview is
+transient mode 1; release commits mode 0 without writing during the drag.
+Raw source areas are resolved before crop, not in Viewer/proxy coordinates.
+
+Relevant files:
+  src/Sources/ImageCore/NativeMaskArchive.swift
+  src/Sources/ImageCore/NativeMaskAsset.swift
+  src/Sources/ImageCore/NativeRepairStoredZone.swift
+  src/Sources/ImageCore/NativeRepairZoneAuthoring.swift
+  src/Sources/ImageCore/NativeRepairZoneRemoval.swift
+  src/Sources/ImageCore/RawProcessing/NativeZonedRepairRenderOperation.swift
+  src/Sources/ImageCore/RawProcessing/NativeRepairSourcePreview.swift
+  src/Sources/AppCoreShared/NativeCoverArrowTransaction.swift
+  src/Sources/AppCoreShared/NativeCoverArrowSourceSession.swift
+  src/Sources/AppCoreShared/MaskEditPersistence.swift
+  src/Sources/AppCoreShared/VariantProcessSettingsBuilder.swift
+  src/Sources/CaptureOneUI/COViewerView.swift
+
+Tests preserve native roots and unrelated siblings, and verify a real
+synthetic .cosessiondb save/reopen and one Undo entry per gesture. Per-cell,
+Gray8 and Vec comparisons are exact for the captured edits. DNG output
+tests compare RGB changes against native controls, not absolute RAW
+bitmap parity across different demosaicers. On the latest Clone changes:
+91 focused tests passed; the opt-in original ImageProcessing reload also
+passed for Swift-authored Clone and Heal. The last full Release run was
+at 33289912 (1,251 passed, 73 skipped, no failures), before the Clone
+production changes. Re-run full Release on the current checkpoint.
+
+3. Next ticket: multiple active native repair layers
+
+There is a functional gap: IC_ProcessSettings.nativeRepairLayer in
+src/Sources/ImageCore/RawProcessing/NativeSingleRepairInput.swift refuses
+more than one active repair. Thus a valid Clone and Heal in two different
+layers can suppress each other even though both work alone.
+
+First establish original behavior, do not guess an ordering:
+  - Trace CloneBlend::Run, ApplySimple and ApplyZoneMap in the ImageCore
+    arm64 dump, and how persisted layer rows become settings slots.
+  - Extend the synthetic geometry.c oracle with two repair slots. For
+    Case A, layer A paints a region which layer B samples into a
+    disjoint destination. This discriminates original immutable source
+    vs. a source already altered by A. For Case B, partially overlap the
+    destinations at nontrivial opacities, and reverse the order. This
+    discriminates destination accumulation and order. Include hidden and
+    zero-opacity controls; add a Clone+Heal control if their routes differ.
+  - Freeze the original results. Implement the measured contract across
+    NativeCoverRenderOperation and RawImageEngine, from full RAW input
+    before crop. Update the source-preview lookup to resolve its exact
+    owned layer; preview must not alter export or unrelated layers. Do not
+    let inactive empty Covers suppress the stack. Preserve existing
+    behavior for genuinely unsupported/legacy combinations unless separately
+    proven. Do not bypass the image-grid and camera-axis checks.
+  - Test Viewer and cropped export, order and opacity, preview isolation,
+    and session reopen. Commit after verification.
+
+After that, check native creation from a new Clone/Heal tool or layer
+(the current supported Viewer path expects an owned native Cover).
+Other explicit gaps: mode 101 automatic Heal source, destination motion,
+repair erasing/airbrush, mixed Vec roles, camera-specific RAW geometry
+and sparse patch limits. Update the broader backlog using the baseline
+and specs once this retouch slice is stable. Do not mark the whole
+reconstruction complete on these tests alone.
+
+4. Reproducible verification
+
+From the repository root on macOS arm64:
+
+  swift test --package-path src --disable-automatic-resolution \
+    --filter 'NativeZonedCloneArchiveTests|NativeHealRAWTests|NativeMaskAssetPersistenceTests|NativeRepairSourceDragTests|NativeRepairBrushGestureTests'
+  swift test --package-path src --disable-automatic-resolution -c release
+  git diff --check
+
+Evidence: src/docs/native_repair.md and the notes under
+src/Tools/NativeMaskReference/ (NATIVE_ZONED_CLONE_NOTES.md,
+NATIVE_REPAIR_RENDER_NOTES.md, NATIVE_REPAIR_VIEWER_NOTES.md,
+NATIVE_REPAIR_STROKE_ZONE_NOTES.md, NATIVE_REPAIR_DELETE_NOTES.md).
+Reference archives are in src/Tests/ImageCoreTests/Fixtures/NativeCloneArchive/
+and NativeHealArchive/. The checked-in NDJSONs include original Viewer-independent
+pixel samples. Runtime UUIDs, transient arrow IDs and dither revisions have
+different roles; do not serialize transient IDs or hardcode fixture seeds in
+production.
+
+Optional original synthetic capture, isolated from real documents and network:
+
+  fw="$PWD/Capture One.app/Contents/Frameworks"
+  tmp=$(mktemp -d /private/tmp/c1-vibe.XXXXXX)
+  xcrun clang -O2 -Wall -Wextra -Werror src/Tools/NativeMaskReference/geometry.c \
+    -Wl,-rpath,"$fw" -o "$tmp/geometry"
+  /usr/bin/sandbox-exec -f src/Tools/NativeMaskReference/geometry.sb \
+    -D FRAMEWORKS="$fw" "$tmp/geometry" \
+    "$fw/ImageCore.framework/Versions/A/ImageCore" zoned-clone-edits-dng \
+    >"$tmp/clone.ndjson" 2>"$tmp/clone.stderr"
+
+The synthetic archive directory is printed in stderr. See the reference
+README for the optional Objective-C metadata oracle and environment
+variables. The specific interop test is
+NativeMaskMetadataInteropTests/testOriginalReloadsAuthoredAndDeletedRepairZonesWithoutLosingWeights.
+Use fresh scratch directories; old /private/tmp logs are not a dependency.
+If original execution is unavailable, use the committed controls, report what
+could not be verified, and keep any new unsupported behavior explicit.

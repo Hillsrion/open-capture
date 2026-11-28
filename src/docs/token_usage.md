@@ -20,3 +20,8 @@
 - **Usage:** Approximately 532k additional tokens in the goal counter, including a subagent context. Tool prompts were on the order of 15k tokens and displayed tool output on the order of 35k tokens; exact per-tool totals are not exposed.
 - **Context:** A bounded Viewer ownership audit and synthetic source-placement captures. Native samples were frozen before attaching the preview renderer and its publication tests.
 - **Outcome:** The Viewer renders mode-1 source moves with the measured overlap attenuation, independently of committed render settings, and drops superseded samples.
+
+## Sessions 2026-11-24/28 (Weighted Clone and handoff)
+- **Usage:** About 230k additional tokens in the goal counter between the Clone checkpoint and handoff, including context and a bounded subagent audit. Tool inputs were on the order of 10k tokens and visible outputs on the order of 20k tokens; the counter does not expose an exact split.
+- **Context:** Local disassembly and isolated synthetic DNG captures; narrow output windows and focused XCTest logs. Stable references are checked in rather than passed through temporary files.
+- **Outcome:** Weighted Clone Viewer/export, exact native brush and arrow edits, and durable session history. 91 focused tests and the opt-in original reload passed. The cross-agent handoff records the remaining full-suite run and next native stack experiment.
