@@ -141,6 +141,20 @@ public final class NativeCoverArrowTransaction {
         return try commit(result, actionName: "Extend Repair Stroke")
     }
 
+    /// Erases through the odd brush modes (1, 3, 5, 7). The measured erase
+    /// subtracts from the Gray8 drawing and invalidates the fitted gains,
+    /// leaving Vecs and the ownership map untouched - including when the
+    /// stroke covers no drawing at all.
+    @discardableResult
+    package func eraseStroke(samples: [NativeCoverBrushStroke.Sample], seed: UInt32) throws -> Bool {
+        try validateContext()
+        guard source.coverMetadata?.supportsExplicitRepairStroke == true else {
+            throw Self.failure("Erasing needs a repair layer cover.")
+        }
+        let erased = try source.archive.erasingExplicitRepairStroke(for: source.id, samples: samples, seed: seed)
+        return try commit(erased, actionName: "Erase Repair Stroke")
+    }
+
     private func commit(_ result: NativeMaskArchive, actionName: String) throws -> Bool {
         try validate()
         if result.serialized() == source.data { finished = true; return true }

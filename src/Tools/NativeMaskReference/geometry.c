@@ -1353,6 +1353,20 @@ static void runRepairEraseDNG(BitmapAPI api, const char *path, const unsigned ch
         const int32_t s2 = api.sampleMask(handle, 184, 156, &after2);
         snprintf(label, sizeof(label), "erase-%s-after", strokes[i].name);
         captureMask(api, label, edge, handle);
+        // Evidence dump on stderr (not part of the golden): the erase
+        // footprint window for the partial strokes.
+        if (strokes[i].mode == 3 && !strcmp(strokes[i].name, "partial")) {
+            fprintf(stderr, "erase window edge=%d base/after at (160,144):\n", edge);
+            for (int row = -10; row <= 10; ++row) {
+                for (int col = -10; col <= 10; ++col) {
+                    int32_t before = -1, afterGray = -1;
+                    if (api.sampleMask(handle, 160 + col, 144 + row, &before) ||
+                        api.sampleMask(handle, 160 + col, 144 + row, &afterGray)) { fprintf(stderr, "?,?"); continue; }
+                    fprintf(stderr, "%3d/%-3d", before, afterGray);
+                }
+                fprintf(stderr, "\n");
+            }
+        }
         const int32_t updateStatus = api.updateCover(handle, file);
         const int32_t renderStatus = renderFixture(api, path, seed, edge, handle, 1, frames + frameBytes);
         snprintf(label, sizeof(label), "erase-%s-updated", strokes[i].name);

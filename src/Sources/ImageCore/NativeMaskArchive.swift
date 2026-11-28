@@ -752,6 +752,28 @@ public struct NativeMaskArchive {
         return try dirty.writingStoredRepairZone(zone, for: id)
     }
 
+    /// Publish an erase stroke (brush modes 1, 3, 5, 7) as one value. The
+    /// measured original subtracts the stroke from the Gray8 drawing and
+    /// invalidates every fitted gain, but leaves the Vecs and the ownership
+    /// map untouched: stale zone cells under an erased hole gate on the
+    /// drawing, and even a no-coverage stroke clears the gains.
+    package func erasingExplicitRepairStroke(for id: UUID, samples: [NativeCoverBrushStroke.Sample],
+                                             seed: UInt32, maximumPixels: Int = 64 * 1024 * 1024) throws
+                                             -> NativeMaskArchive {
+        guard let cover = try coverMetadata(for: id), cover.supportsExplicitRepairStroke
+        else { throw RasterError.unsupportedRaster }
+        guard !samples.isEmpty else { return self }
+        let before = try coveredDrawingRaster(for: id, maximumPixels: maximumPixels)
+        let dabs = try NativeCoverBrushStroke.deposits(for: samples, maximumDeposits: 65_536)
+        let drawing = try NativeCoverBrushDab.applying(dabs, to: before, seed: seed,
+                                                       maximumPixels: maximumPixels, erasing: true)
+        let unfitted = try replacingCoverVectors(cover.arrows, for: id, metadata: cover)
+        guard drawing != before else { return unfitted }
+        return try unfitted.settingDrawingMask(DrawingMask(id: id, raster: drawing, zeroPadEdges: true),
+                                               copyingMetadataFrom: nil, maximumPixels: maximumPixels,
+                                               coveringStroke: true) ?? unfitted
+    }
+
     private func drawingWithoutCover(_ id: UUID) throws -> NativeMaskArchive {
         var mask = try maskChunk(for: id)
         // This projection is for Gray8 only. Ownership still validates and

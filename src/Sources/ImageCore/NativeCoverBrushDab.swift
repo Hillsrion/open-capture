@@ -19,18 +19,26 @@ package struct NativeCoverBrushDab: Sendable {
         try Self.applying([self], to: raster, seed: seed, maximumPixels: maximumPixels)
     }
 
+    package func erasing(
+        from raster: NativeMaskArchive.Raster, seed: UInt32, maximumPixels: Int = 64 * 1024 * 1024
+    ) throws -> NativeMaskArchive.Raster {
+        try Self.applying([self], to: raster, seed: seed, maximumPixels: maximumPixels, erasing: true)
+    }
+
     var isValid: Bool {
         abs(x) < 2_147_483_648 && abs(y) < 2_147_483_648
             && size.isFinite && size < 2_147_483_648 && (0...100).contains(hardness)
             && opacity.isFinite && flow.isFinite
     }
 
-    /// Mode 102's ordered 16-bit scratch path and Gray8 Draw blend. `seed`
+    /// Mode 102's ordered 16-bit scratch path and Gray8 blend. `seed`
     /// is the revision captured at BeginPath, before hashing the tile origin.
-    /// TODO: Match native compressed tile allocation and preview separately.
+    /// Erase strokes (brush modes 1, 3, 5, 7) reuse the identical deposit
+    /// pipeline and only swap the end-of-path blend for its subtractive
+    /// branch. TODO: Match native compressed tile allocation and preview separately.
     static func applying(
         _ dabs: [Self], to raster: NativeMaskArchive.Raster, seed: UInt32,
-        maximumPixels: Int, maximumWorkPixels: Int = 256 * 1024 * 1024
+        maximumPixels: Int, maximumWorkPixels: Int = 256 * 1024 * 1024, erasing: Bool = false
     ) throws -> NativeMaskArchive.Raster {
         let scratch = try deposits(dabs, on: raster, replay8: false, maximumPixels: maximumPixels,
                                    maximumWorkPixels: maximumWorkPixels)
@@ -47,7 +55,9 @@ package struct NativeCoverBrushDab: Sendable {
                 for column in 0..<tileWidth {
                     let index = offset + column
                     let old = pixels[index]
-                    let value = blend.draw(old: old, deposit: Int(tile[row * tileWidth + column]))
+                    let deposit = Int(tile[row * tileWidth + column])
+                    let value = erasing ? blend.erase(old: old, deposit: deposit)
+                                        : blend.draw(old: old, deposit: deposit)
                     if old != value { pixels[index] = value }
                 }
             }
@@ -241,6 +251,24 @@ package struct NativeCoverBrushDab: Sendable {
             intersection += intersection << 8
             intersection += (intersection >> 16) + 0x7f80
             let union = prior + deposit - (intersection >> 16)
+            let rounding = (65..<65_280).contains(union) ? 65 + Int(second & 127) : 128
+            return UInt8((union + rounding) >> 8)
+        }
+
+        // BlendBitMapMethod::BlendDither16 Erase branch, 0x12482c8..344
+        // (blend mode 1). Same PRNG, prior and saturating intersection as
+        // the draw branch; the deposit clamps to 0xff00 and the union
+        // subtracts it instead of adding: Porter-Duff destination-out in
+        // the same Q16 fixed point, so the erased byte floors at zero.
+        mutating func erase(old: UInt8, deposit: Int) -> UInt8 {
+            first = (first & 0xffff) * 18_000 + (first >> 16)
+            second = (second & 0xffff) * 30_903 + (second >> 16)
+            var prior = Int(old) << 8
+            if old > 0, old < 255 { prior += Int(first & 127) - 63 }
+            var intersection = (prior * min(deposit, 65_280) + 128) >> 8
+            intersection += intersection << 8
+            intersection += (intersection >> 16) + 0x7f80
+            let union = prior - (intersection >> 16)
             let rounding = (65..<65_280).contains(union) ? 65 + Int(second & 127) : 128
             return UInt8((union + rounding) >> 8)
         }
