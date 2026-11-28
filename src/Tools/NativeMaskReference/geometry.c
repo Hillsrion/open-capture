@@ -686,21 +686,65 @@ typedef struct {
     int32_t xs[pathSamples], ys[pathSamples], times[pathSamples];
     float brushes[pathSamples][4];
     int32_t split;
+    // The low 32-bit BeginPath parameter word: the airbrush dab period in
+    // the timestamps' unit. Zero keeps the movement-only spacing law.
+    int32_t rate;
 } BrushPathCase;
 
 static const BrushPathCase pathCases[] = {
     {{"short-segments", {4, 50, 90, 30}, 77, 60, 100, 0},
      {70, 71, 72, 84}, {60, 60, 60, 60}, {100, 102, 104, 110},
-     {{4, 50, 90, 30}, {4, 50, 90, 30}, {4, 50, 90, 30}, {4, 50, 90, 30}}, 0},
+     {{4, 50, 90, 30}, {4, 50, 90, 30}, {4, 50, 90, 30}, {4, 50, 90, 30}}, 0, 0},
     {{"turn-and-continued-batch", {7, 25, 80, 45}, 64, 63, 100, 0},
      {53, 63, 70, 73}, {58, 60, 65, 56}, {100, 112, 124, 136},
-     {{7, 25, 80, 45}, {7, 25, 80, 45}, {7, 25, 80, 45}, {7, 25, 80, 45}}, 2},
+     {{7, 25, 80, 45}, {7, 25, 80, 45}, {7, 25, 80, 45}, {7, 25, 80, 45}}, 2, 0},
     {{"changed-tip", {3, 92, 50, 35}, 28, 31, 100, 0},
      {15, 22, 32, 40}, {28, 30, 32, 34}, {100, 115, 119, 138},
-     {{3, 92, 50, 35}, {4.5, 100, 85, 40}, {8, 15, 55, 65}, {5, 35, 100, 80}}, 1},
+     {{3, 92, 50, 35}, {4.5, 100, 85, 40}, {8, 15, 55, 65}, {5, 35, 100, 80}}, 1, 0},
     {{"backward-time-and-clipping", {6, 50, 100, 55}, 5, 5, 100, 0},
      {1, 5, 4, 13}, {1, 3, 14, 7}, {100, 110, 105, 121},
-     {{6, 50, 100, 55}, {6, 50, 100, 55}, {6, 50, 100, 55}, {6, 50, 100, 55}}, 0}
+     {{6, 50, 100, 55}, {6, 50, 100, 55}, {6, 50, 100, 55}, {6, 50, 100, 55}}, 0, 0}
+};
+
+// The airbrush clock (DrawPath 0x12524e8..0x1252688): with a nonzero rate
+// the dabs also fire on a TIME schedule - the next dab is due at the last
+// dab's time plus the period, and a sample whose timestamp has reached the
+// due time emits even when the movement spacing is not satisfied. The
+// clock jumps to the sample's time (the fit fraction is 1 for a short
+// segment), so a stationary hold emits one dab every period. The deposit
+// law per dab is unchanged: the build-up comes from repeated dabs
+// approaching the falloff-scaled target with the gain field. These cases
+// freeze that law: a stationary hold at three rates (25/60/0), and a slow
+// one-pixel-per-sample move whose spacing (2.625 px for size 7, hardness
+// 50) only the clock can satisfy, with its rate-0 control. The partial
+// opacity target (25) makes the per-dab build-up visible in the window.
+static const BrushPathCase airbrushCases[] = {
+    {{"hold-rate25", {7, 50, 25, 100}, 80, 60, 100, 0},
+     {80, 80, 80, 80}, {60, 60, 60, 60}, {100, 130, 160, 190},
+     {{7, 50, 25, 100}, {7, 50, 25, 100}, {7, 50, 25, 100}, {7, 50, 25, 100}}, 0, 25},
+    {{"hold-rate60", {7, 50, 25, 100}, 80, 60, 100, 0},
+     {80, 80, 80, 80}, {60, 60, 60, 60}, {100, 130, 160, 190},
+     {{7, 50, 25, 100}, {7, 50, 25, 100}, {7, 50, 25, 100}, {7, 50, 25, 100}}, 0, 60},
+    {{"hold-rate0", {7, 50, 25, 100}, 80, 60, 100, 0},
+     {80, 80, 80, 80}, {60, 60, 60, 60}, {100, 130, 160, 190},
+     {{7, 50, 25, 100}, {7, 50, 25, 100}, {7, 50, 25, 100}, {7, 50, 25, 100}}, 0, 0},
+    {{"slow-move-rate25", {7, 50, 25, 100}, 80, 60, 100, 0},
+     {80, 81, 82, 83}, {60, 60, 60, 60}, {100, 130, 160, 190},
+     {{7, 50, 25, 100}, {7, 50, 25, 100}, {7, 50, 25, 100}, {7, 50, 25, 100}}, 0, 25},
+    {{"slow-move-rate0", {7, 50, 25, 100}, 80, 60, 100, 0},
+     {80, 81, 82, 83}, {60, 60, 60, 60}, {100, 130, 160, 190},
+     {{7, 50, 25, 100}, {7, 50, 25, 100}, {7, 50, 25, 100}, {7, 50, 25, 100}}, 0, 0},
+    // A 10-pixel jump per sample: the movement spacing and the clock are
+    // both due, discriminating how the two fractions merge. The window
+    // centers on (85,60) so the whole path stays inside it.
+    {{"fast-move-rate25", {7, 50, 25, 100}, 85, 60, 100, 0},
+     {70, 80, 90, 100}, {60, 60, 60, 60}, {100, 130, 160, 190},
+     {{7, 50, 25, 100}, {7, 50, 25, 100}, {7, 50, 25, 100}, {7, 50, 25, 100}}, 0, 25},
+    // A 300ms segment with a 25ms period: the due-time fraction is tiny,
+    // discriminating whether the time fraction clamps against the fit.
+    {{"slow-clock-move", {7, 50, 25, 100}, 80, 60, 100, 0},
+     {80, 81, 82, 83}, {60, 60, 60, 60}, {100, 400, 700, 1000},
+     {{7, 50, 25, 100}, {7, 50, 25, 100}, {7, 50, 25, 100}, {7, 50, 25, 100}}, 0, 25}
 };
 
 static void runCoverBrush(BitmapAPI api, int edge, const BrushCase *test, int differential,
@@ -714,8 +758,11 @@ static void runCoverBrush(BitmapAPI api, int edge, const BrushCase *test, int di
             "read Cover arrow before brush");
     // The native direct path reads two 32-bit words; the second is the
     // runtime arrow ID returned by GetInfo, not a persisted Vec ordinal.
+    // The first is the airbrush rate (the dab period); zero keeps the
+    // movement-only spacing law (CDrawBuf::BeginPath 0x1250b10 stores the
+    // pair at drawBuf+0xdc; DrawPath gates the time-scheduled dabs on it).
     Guard parameters = guarded(8, edge);
-    integer(parameters.data, 0, 0);
+    integer(parameters.data, 0, path ? path->rate : 0);
     integer(parameters.data, 4, before.id);
     protect(&parameters, 0);
     const int32_t x = test->x, y = test->y, time = test->time;
@@ -773,7 +820,7 @@ static void runCoverBrush(BitmapAPI api, int edge, const BrushCase *test, int di
                edge, x, y, x - radius, y - radius, side, side, changed);
     }
     if (path) {
-        printf("\"split\":%d,\"samples\":[", path->split);
+        printf("\"split\":%d,\"rate\":%d,\"samples\":[", path->split, path->rate);
         for (int i = 0; i < pathSamples; ++i) {
             const float *brush = path->brushes[i];
             printf("%s[%d,%d,%d,%g,%g,%g,%g]", i ? "," : "", path->xs[i], path->ys[i], path->times[i],
@@ -2137,7 +2184,9 @@ int main(int argc, char **argv) {
     const int brushBlend = argc == 3 && !strcmp(argv[2], "cover-brush-blend");
     const int cloneBrushPath = argc == 3 && !strcmp(argv[2], "cover-brush-path-clone");
     const int brushPath = cloneBrushPath || (argc == 3 && !strcmp(argv[2], "cover-brush-path"));
-    const int brushControl = brushSweep || brushBlend || brushPath || (argc == 3 && !strcmp(argv[2], "cover-brush"));
+    const int brushAirbrush = argc == 3 && !strcmp(argv[2], "cover-brush-airbrush");
+    const int brushControl = brushSweep || brushBlend || brushPath || brushAirbrush ||
+                              (argc == 3 && !strcmp(argv[2], "cover-brush"));
     const int bitmapControl = withClone || withRepairDNG || (argc == 3 && !strcmp(argv[2], "bitmap-control"));
     if ((argc != 2 && !limitCrop && !bitmapControl && !brushControl) || argv[1][0] != '/') {
         fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore "
@@ -2147,7 +2196,7 @@ int main(int argc, char **argv) {
                         "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|multi-layer-dng|"
                         "heal-auto-source-dng|heal-auto-source-big-dng|heal-auto-source-huge-dng|heal-auto-source-giant-dng|heal-auto-source-box-sweep|heal-inpaint-shapes|"
                         "cover-brush|cover-brush-sweep|"
-                        "cover-brush-blend|cover-brush-path|cover-brush-path-clone]\n");
+                        "cover-brush-blend|cover-brush-path|cover-brush-path-clone|cover-brush-airbrush]\n");
         return 2;
     }
     // The box sweep and the giant brush are observed under LLDB, whose
@@ -2183,6 +2232,9 @@ int main(int argc, char **argv) {
         } else if (brushPath) {
             for (size_t i = 0; i < sizeof(pathCases) / sizeof(pathCases[0]); ++i)
                 runCoverBrush(api.bitmap, edge, &pathCases[i].capture, 1, 0, &pathCases[i], cloneBrushPath ? 103 : 102);
+        } else if (brushAirbrush) {
+            for (size_t i = 0; i < sizeof(airbrushCases) / sizeof(airbrushCases[0]); ++i)
+                runCoverBrush(api.bitmap, edge, &airbrushCases[i].capture, 1, 0, &airbrushCases[i], 102);
         } else if (brushControl) runCoverBrush(api.bitmap, edge, &baseBrush, 0, 0, NULL, 102);
         else if (healAutoBoxSweep) runHealAutoBoxSweep(api.bitmap, fixture, edge);
         else if (healInpaintShapes) runHealInpaintShapes(api.bitmap, fixture, edge);

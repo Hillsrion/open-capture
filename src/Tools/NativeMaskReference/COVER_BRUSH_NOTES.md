@@ -127,5 +127,41 @@ places Map before Cover (0x126e738..0x126e7b4).
 The Viewer now submits explicit manual-source Heal and Clone paths, with
 tablet pressure affecting size only. Its local stroke revision seeds the
 same dither but is not identical to the original process-wide cache-ID
-allocator. Still to port: preview rasterization, airbrush timing, other
-brush modes, native compressed tile allocation, and repair pixel synthesis.
+allocator. Still to port: preview rasterization, other brush modes,
+native compressed tile allocation, and repair pixel synthesis.
+
+## Airbrush Clock (DECODED and PORTED)
+
+`CDrawBuf::BeginPath` (0x1250b10) stores the 64-bit parameter word pair
+at drawBuf+0xdc: the LOW 32-bit word is the airbrush rate (the dab
+period in the timestamps' unit) and the high word is the runtime arrow
+ID. A rate >= 1 makes DrawPath REQUIRE the times array
+("timing not provided for airbrush", 0x12520c4) and arms a clock:
+
+- The period is `f32(max(rate, 0))` (0x1252138..40). The clock starts at
+  the first sample's timestamp; after every dab the clock advances to
+  the dab's time and the next dab is due at `clock + period`
+  (0x1252560..2688).
+- A sample emits a dab when the movement spacing is satisfied OR the
+  clock's dab is due within the sample's timestamp
+  (`rate > 0 && clock < due && due <= time[i]`, 0x12524e8..250c). When
+  neither holds the sample still ends with the carried segment advanced
+  (0x125223c) - only stale samples (timestamp below the clock) are
+  discarded outright.
+- When the clock's dab is due, the dab's fraction is the smaller of the
+  fitted subdivision and the due-time fraction
+  `(due - clock)/(time[i] - clock)` (0x1252560..257c). A stationary hold
+  therefore dabs once per period at the sample position (the fit is 1
+  and the clock lands on the sample), a slow move dabs at the due-time
+  positions, and a fast move keeps the spacing band (the fit is
+  smaller). The probes pin all three regimes: the frozen
+  `cover-brush-airbrush` cases hold-rate25/60/0 (4/2/1 dabs),
+  slow-move-rate25/0 (4/2), fast-move-rate25 (12 dabs at the 2.73px
+  upper band) and slow-clock-move (37 dabs at the 25/300 time fraction).
+- The deposit law per dab is UNCHANGED (the dab record carries no
+  timestamp): the build-up while holding comes from repeated dabs
+  approaching the falloff-scaled opacity target with the flow gain.
+
+The port: `NativeCoverBrushStroke.deposits(for:rate:...)` /
+`applying(..., rate:)`; rate 0 keeps the movement-only law, so all
+existing call sites are unchanged.

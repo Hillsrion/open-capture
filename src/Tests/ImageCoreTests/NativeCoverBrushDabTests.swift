@@ -17,6 +17,7 @@ final class NativeCoverBrushDabTests: XCTestCase {
         let gray8: String
         let samples: [StrokeSample]?
         let split: Int?
+        let rate: Int32?
     }
 
     private struct StrokeSample: Decodable {
@@ -68,6 +69,35 @@ final class NativeCoverBrushDabTests: XCTestCase {
                 }
                 seed += split == 0 ? 7 : 8
             }
+        }
+    }
+
+    /// The airbrush clock (a nonzero low BeginPath parameter word): a
+    /// stationary hold dabs once per period, a one-pixel-per-sample move
+    /// dabs on the clock instead of the spacing, and rate 0 keeps the
+    /// movement-only law. The hold rates 25/60/0 emit 4/2/1 dabs, the slow
+    /// move 4/2, a fast 10-pixel move 12 (the spacing band dominates, the
+    /// due fraction only schedules), and a 300ms segment at rate 25 emits
+    /// 12 clock-spaced dabs per sample - the frozen build-up proves the
+    /// deposit approaches the falloff-scaled target per dab instead of
+    /// saturating, and the due fraction merges with the fitted subdivision
+    /// by taking the smaller one.
+    func testSeededAirbrushClockDabsMatchEveryOriginalPixel() throws {
+        let expectedDabs = ["hold-rate25": 4, "hold-rate60": 2, "hold-rate0": 1,
+                            "slow-move-rate25": 4, "slow-move-rate0": 2,
+                            "fast-move-rate25": 12, "slow-clock-move": 37]
+        var seed: UInt32 = 5
+        for capture in try captures("airbrush", count: 14) {
+            let samples = try XCTUnwrap(capture.samples).map(\.sample)
+            XCTAssertEqual(samples.count, 4)
+            XCTAssertEqual(capture.split, 0)
+            let rate = try XCTUnwrap(capture.rate)
+            let dabs = try NativeCoverBrushStroke.deposits(for: samples, rate: rate, maximumDeposits: 64)
+            XCTAssertEqual(dabs.count, try XCTUnwrap(expectedDabs[capture.case]), capture.case)
+            try assertCapture(capture) {
+                try NativeCoverBrushStroke.applying(samples, to: $0, seed: seed, rate: rate)
+            }
+            seed += 7
         }
     }
 

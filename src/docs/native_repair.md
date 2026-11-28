@@ -57,5 +57,6 @@ slot order, each sampling the immutable pre-repair source and blending into
 the accumulated output, with inert zero-opacity layers and independent
 per-Cover Heal analysis. See the
 [multi-layer evidence](../Tools/NativeMaskReference/NATIVE_MULTI_LAYER_NOTES.md).
-General RAW camera axes, automatic Heal source selection, airbrush and
-destination movement remain separate work.
+General RAW camera axes remain separate work; the automatic Heal source
+selection, destination movement and the airbrush clock are decoded and
+byte-pinned.

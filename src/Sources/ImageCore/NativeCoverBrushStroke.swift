@@ -1,6 +1,7 @@
-/// A committed mode-102 or mode-103 paint path with parameter word 0 (no airbrush clock).
-/// Raw coordinates and timestamps are the signed integers passed by Viewer.
-/// TODO: Port the original preview bounds/scale and airbrush timing separately.
+/// A committed mode-102 or mode-103 paint path with parameter word 0 (no
+/// airbrush clock) or a nonzero airbrush rate (the low BeginPath parameter
+/// word, the dab period in the timestamps' unit). Raw coordinates and
+/// timestamps are the signed integers passed by Viewer.
 package enum NativeCoverBrushStroke {
     package struct Sample: Sendable {
         let dab: NativeCoverBrushDab
@@ -18,20 +19,28 @@ package enum NativeCoverBrushStroke {
     /// batch does not restart the spacing band or the final tile dither.
     package static func applying(
         _ samples: [Sample], to raster: NativeMaskArchive.Raster, seed: UInt32,
+        rate: Int32 = 0,
         maximumPixels: Int = 64 * 1024 * 1024, maximumDeposits: Int = 65_536
     ) throws -> NativeMaskArchive.Raster {
-        let dabs = try deposits(for: samples, maximumDeposits: maximumDeposits)
+        let dabs = try deposits(for: samples, rate: rate, maximumDeposits: maximumDeposits)
         return try NativeCoverBrushDab.applying(dabs, to: raster, seed: seed, maximumPixels: maximumPixels)
     }
 
-    static func deposits(for samples: [Sample], maximumDeposits: Int) throws -> [NativeCoverBrushDab] {
+    static func deposits(for samples: [Sample], rate: Int32 = 0, maximumDeposits: Int) throws -> [NativeCoverBrushDab] {
         typealias Failure = NativeMaskArchive.RasterError
         guard maximumDeposits > 0, samples.count <= 65_536 else { throw Failure.pixelLimitExceeded }
         guard let first = samples.first else { return [] }
         guard first.dab.isValid else { throw Failure.malformedRaster }
+        // 0x1252138..40: the period is the Float32 widening of the rate
+        // clamped at zero; a nonzero period arms the airbrush clock.
+        let period = Float(max(rate, 0))
         var dabs = [first.dab]
         var previous = first.dab
         var timestamp = first.timestamp
+        // The first sample always dabs (the carried segment and the spacing
+        // both start at zero), and its dab is due one period later
+        // (0x12521b0, 0x1252688).
+        var nextDue = first.timestamp + period
         var band = Spacing(size: previous.size, hardness: previous.hardness)
         var carried: Float = 0
         for sample in samples.dropFirst() {
@@ -41,9 +50,26 @@ package enum NativeCoverBrushStroke {
             let end = sample.dab
             guard end.isValid else { throw Failure.malformedRaster }
             var distance = distanceBetween(previous, end)
-            while carried + distance >= band.lower {
+            // 0x12524e8..250c: a dab fires when the movement spacing is
+            // satisfied or the airbrush schedule's next dab is due within
+            // the sample's timestamp. The sample still ends (0x125223c)
+            // with the carried segment advanced when no dab fires.
+            var clock = timestamp
+            while carried + distance >= band.lower || (period > 0 && nextDue <= sample.timestamp) {
                 guard dabs.count < maximumDeposits else { throw Failure.pixelLimitExceeded }
-                let t = band.fraction(distance: distance, carried: carried)
+                var t = band.fraction(distance: distance, carried: carried)
+                if period > 0 && nextDue <= sample.timestamp {
+                    // 0x1252560..257c: when the clock's dab is due inside
+                    // this sample, merge the due-time fraction of the
+                    // segment with the fitted subdivision - the smaller one
+                    // wins (the probes pin all three regimes: a tiny due
+                    // fraction spaces the dabs by the clock, a movement
+                    // fit smaller than the due fraction keeps the spacing
+                    // band, and a short segment's fit of 1 defers to the
+                    // clock entirely).
+                    let dueFraction = (nextDue - clock) / (sample.timestamp - clock)
+                    t = min(t, dueFraction)
+                }
                 let dab = NativeCoverBrushDab(
                     x: interpolate(previous.x, end.x, t),
                     y: interpolate(previous.y, end.y, t),
@@ -55,7 +81,9 @@ package enum NativeCoverBrushStroke {
                 guard dab.isValid else { throw Failure.malformedRaster }
                 // On extreme grids Float32 can collapse a positive step. Fail
                 // instead of painting thousands of coincident samples there.
-                guard carried != 0 || dab.x != previous.x || dab.y != previous.y else {
+                // The airbrush's time-scheduled dabs are legitimately
+                // coincident: a stationary hold keeps stamping in place.
+                guard carried != 0 || period > 0 || dab.x != previous.x || dab.y != previous.y else {
                     throw Failure.pixelLimitExceeded
                 }
                 dabs.append(dab)
@@ -63,6 +91,10 @@ package enum NativeCoverBrushStroke {
                 previous = dab
                 carried = 0
                 distance = distanceBetween(previous, end)
+                // 0x1252560..2688: the clock advances to the dab's time and
+                // the next dab is due one period later.
+                clock = interpolate(clock, sample.timestamp, t)
+                nextDue = clock + period
             }
             // The previous angle breaks here, but the remaining travel does not.
             carried += distance
