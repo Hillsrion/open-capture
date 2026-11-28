@@ -1126,6 +1126,96 @@ static void runMultiLayerDNG(BitmapAPI api, const char *path, const unsigned cha
     free(frames);
 }
 
+// Mode 101: the default Heal brush mode when no source is picked
+// (brushModeForCursorTool: 0x1012840cc..0x1012840f0 maps cursor 45 to 101 or
+// 102 by an explicit-source flag). Probe what a deferred mode-101 stroke
+// does through the public ABI: does EndPath create the Vec, and with which
+// automatic source?
+static void captureMask(BitmapAPI api, const char *kind, int edge, uint32_t handle);
+
+static void runHealAutoSourceDNG(BitmapAPI api, const char *path, int edge) {
+    const Point placed = {32, 24};
+    const float brush[4] = {7, 50, 100, 100};
+    const int32_t strokes[2][2] = {{200, 100}, {100, 180}};
+    ICImageFile *file = api.createSource(path, NULL);
+    require(file != NULL, "auto-source DNG file");
+    for (int variant = 0; variant < 2; ++variant)
+    for (int analysed = 0; analysed < 2; ++analysed) {
+        const int32_t x = strokes[variant][0], y = strokes[variant][1];
+        const int32_t time = 100;
+        const uint32_t handle = createRepairMaskWithCoverage(api, NULL, placed, cloneDestination, 4, 2);
+        char kind[32];
+        snprintf(kind, sizeof(kind), "heal-auto-%s-%d,%d", analysed ? "analysed" : "bare",
+                 (int)x, (int)y);
+        if (analysed) require(api.updateCover(handle, file) == 0, "auto-source Heal analysis");
+        Guard parameters = guarded(8, edge);
+        integer(parameters.data, 0, 0);
+        integer(parameters.data, 4, 0);
+        protect(&parameters, 0);
+        int32_t redraw = 0;
+        const int32_t begin = api.beginPath(handle, 101, NULL, parameters.data, NULL, 0);
+        int32_t draw = -1, end = -1;
+        Arrow arrows[4] = {0};
+        uint32_t count = 0;
+        int32_t info = -1;
+        if (!begin) {
+            draw = api.drawPath(handle, 3, 1, brush, &x, &y, &time, &redraw);
+            if (!draw) end = api.endPath(handle);
+            info = api.getArrow(handle, 4, arrows, &count);
+        }
+        release(&parameters);
+        printf("{\"case\":\"%s\",\"edge\":%d,\"begin\":%d,\"draw\":%d,\"end\":%d,"
+               "\"redraw\":%d,\"getArrow\":%d,\"count\":%u",
+               kind, edge, begin, draw, end, redraw, info, count);
+        if (info == 0) {
+            printf(",\"arrows\":[");
+            for (uint32_t i = 0; i < count; ++i) {
+                printf("%s{\"type\":%u,\"options\":%u,\"id\":%d,\"source\":[%g,%g],"
+                       "\"destination\":[%g,%g]}",
+                       i ? "," : "", arrows[i].type, arrows[i].options, arrows[i].id,
+                       arrows[i].source.x, arrows[i].source.y,
+                       arrows[i].destination.x, arrows[i].destination.y);
+            }
+            printf("]");
+        }
+        // Does resolving the Cover against the image afterwards create the
+        // pending arrow, or is the automatic source an app-side decision?
+        int32_t refit = -1;
+        Arrow refitArrows[4] = {0};
+        uint32_t refitCount = 0;
+        if (!begin && !draw && !end) {
+            refit = api.updateCover(handle, file);
+            refitCount = (uint32_t)-1;
+            if (refit == 0) api.getArrow(handle, 4, refitArrows, &refitCount);
+        }
+        printf(",\"refit\":%d,\"refitCount\":%u", refit, refitCount);
+        if (refit == 0 && refitCount != (uint32_t)-1 && refitCount <= 4) {
+            printf(",\"refitArrows\":[");
+            for (uint32_t i = 0; i < refitCount; ++i) {
+                printf("%s{\"type\":%u,\"options\":%u,\"id\":%d,\"source\":[%g,%g],"
+                       "\"destination\":[%g,%g]}",
+                       i ? "," : "", refitArrows[i].type, refitArrows[i].options, refitArrows[i].id,
+                       refitArrows[i].source.x, refitArrows[i].source.y,
+                       refitArrows[i].destination.x, refitArrows[i].destination.y);
+            }
+            printf("]");
+        }
+        // The deferred stroke's coverage, if any, plus the saved archive.
+        int changed = 0;
+        for (int row = 0; row < dngHeight; ++row) for (int col = 0; col < dngWidth; ++col) {
+            int32_t value = -1;
+            if (api.sampleMask(handle, col, row, &value) == 0 &&
+                value != initialCoverage(col, row, NULL, cloneDestination, 4)) ++changed;
+        }
+        printf(",\"coverageChanged\":%d", changed);
+        captureMask(api, kind, edge, handle);
+        printf("}\n");
+        require(api.freeMask(handle) == 0, "auto-source mask release");
+    }
+    api.releaseSource(file);
+}
+
+
 // This is a marker in this specific native Save64 fixture, not a general
 // XCon parser. Match both the chunk prefix and the inspected 3x3 grid header.
 enum { healGainBytes = 40 + 3 * 3 * 12 };
@@ -1680,8 +1770,10 @@ int main(int argc, char **argv) {
     const int limitCrop = argc == 3 && !strcmp(argv[2], "crop-limit");
     const int withClone = argc == 3 && !strcmp(argv[2], "clone-bitmap");
     const int healDNG = argc == 3 && !strcmp(argv[2], "heal-bitmap-dng");
+    const int healAutoDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-dng");
     const int multiLayerDNG = argc == 3 && !strcmp(argv[2], "multi-layer-dng");
-    const int repairDiagonal = healDNG || multiLayerDNG || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng-diagonal"));
+    const int repairDiagonal = healDNG || healAutoDNG || multiLayerDNG ||
+                               (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng-diagonal"));
     const int healProfileDNG = argc == 3 && !strcmp(argv[2], "heal-gain-profile-dng");
     const int healArchivesDNG = argc == 3 && !strcmp(argv[2], "heal-cover-archive-dng");
     const int healPreviewDNG = argc == 3 && !strcmp(argv[2], "heal-preview-dng");
@@ -1704,12 +1796,13 @@ int main(int argc, char **argv) {
                         "[crop-limit|bitmap-control|clone-bitmap|clone-bitmap-dng|clone-bitmap-dng-diagonal|heal-bitmap-dng|"
                         "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|multi-heal-dng|heal-preview-dng|"
                         "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|multi-layer-dng|"
+                        "heal-auto-source-dng|"
                         "cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone]\n");
         return 2;
     }
     isolate();
-    API api = load(argv[1], limitCrop, bitmapControl, brushControl || multiHealDNG);
+    API api = load(argv[1], limitCrop, bitmapControl, brushControl || multiHealDNG || healAutoDNG);
     require(!api.init(), "IC_StaticInit failed; do not bypass or fabricate state");
     char fixture[4096] = {0};
     if (bitmapControl) {
@@ -1739,6 +1832,7 @@ int main(int argc, char **argv) {
             for (size_t i = 0; i < sizeof(pathCases) / sizeof(pathCases[0]); ++i)
                 runCoverBrush(api.bitmap, edge, &pathCases[i].capture, 1, 0, &pathCases[i], cloneBrushPath ? 103 : 102);
         } else if (brushControl) runCoverBrush(api.bitmap, edge, &baseBrush, 0, 0, NULL, 102);
+        else if (healAutoDNG) runHealAutoSourceDNG(api.bitmap, fixture, edge);
         else if (multiLayerDNG) runMultiLayerDNG(api.bitmap, fixture, seed, edge);
         else if (healStrokeZonesDNG) runHealStrokeZonesDNG(api.bitmap, fixture, seed, edge);
         else if (zonedCloneDNG) {
