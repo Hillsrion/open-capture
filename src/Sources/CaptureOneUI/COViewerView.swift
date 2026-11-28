@@ -44,6 +44,7 @@ public struct COViewerView: View {
     @State private var publishedNativeFrame: PublishedNativeFrame?
     @State private var nativeRepairSelection: NativeRepairArrowSelection?
     @State private var nativeRepairDrag: NativeRepairSourceDrag?
+    @State private var nativeRepairDestinationDrag: NativeRepairDestinationDrag?
     @State private var nativeRepairNudge: NativeRepairSourceNudge?
     @State private var nativeRepairSourcePick: NativeRepairSourcePickGesture?
     @State private var nativeRepairManualSource: NativeRepairManualSource?
@@ -886,6 +887,18 @@ public struct COViewerView: View {
                 isFocused = true
                 nativeRepairDrag = NativeRepairSourceDrag(session: session, projection: context.projection,
                     generation: context.frame.generation, viewport: context.viewport, start: gesture.startLocation)
+            } else if let arrows = context.asset.coverMetadata?.arrows,
+                  let index = context.projection.firstDestinationHit(at: gesture.startLocation, arrows: arrows),
+                  let session = try? NativeCoverArrowDestinationSession(variant: context.variant,
+                                                                        layer: context.layer, index: index) {
+                // The measured destination drag moves the spot without
+                // following the source and leaves the drawing untouched.
+                nativeRepairManualSource = nil
+                selectNativeRepairArrow(index, variant: context.variant, layer: context.layer, asset: context.asset)
+                isFocused = true
+                nativeRepairDestinationDrag = NativeRepairDestinationDrag(session: session,
+                    projection: context.projection, generation: context.frame.generation,
+                    viewport: context.viewport, start: gesture.startLocation)
             } else {
                 guard context.projection.containsImagePoint(gesture.startLocation) else { return true }
                 guard let target = nativeRepairBrushTarget(context: context),
@@ -944,6 +957,41 @@ public struct COViewerView: View {
             }
             return true
         }
+        guard var destinationDrag = nativeRepairDestinationDrag else {
+            return handleNativeSourceDrag(gesture, ending: ending, size: size)
+        }
+        guard let context = nativeRepairContext(size: size), !context.variant.isReadOnly,
+              destinationDrag.retainContext(generation: context.frame.generation, viewport: context.viewport,
+                                           asset: context.asset) else {
+            cancelNativeRepairDrag()
+            return true
+        }
+        do {
+            if ending {
+                nativeRepairPreview.cancel()
+                nativeRepairDestinationDrag = nil
+                if try destinationDrag.finish(at: gesture.location), let asset = context.layer.nativeMaskAsset {
+                    selectNativeRepairArrow(destinationDrag.session.index, variant: context.variant,
+                                           layer: context.layer, asset: asset)
+                }
+            } else {
+                let before = destinationDrag.session.previewArrows
+                try destinationDrag.advance(to: gesture.location)
+                nativeRepairDestinationDrag = destinationDrag.session.state == .active ? destinationDrag : nil
+                if nativeRepairDestinationDrag == nil { nativeRepairPreview.cancel() }
+                else if destinationDrag.session.previewArrows != before {
+                    requestNativeRepairPreview(destinationDrag.session, context: context, size: size)
+                }
+            }
+        } catch {
+            nativeRepairPreview.cancel()
+            destinationDrag.session.cancel()
+            nativeRepairDestinationDrag = nil
+        }
+        return true
+    }
+
+    private func handleNativeSourceDrag(_ gesture: DragGesture.Value, ending: Bool, size: CGSize) -> Bool {
         guard var drag = nativeRepairDrag else { return true }
         guard let context = nativeRepairContext(size: size), !context.variant.isReadOnly,
               drag.retainContext(generation: context.frame.generation, viewport: context.viewport, asset: context.asset) else {
@@ -1020,6 +1068,11 @@ public struct COViewerView: View {
         if let brush = nativeRepairBrushGesture {
             nativeRepairBrushGesture = nil
             brush.cancel()
+        }
+        if let drag = nativeRepairDestinationDrag {
+            nativeRepairPreview.cancel()
+            nativeRepairDestinationDrag = nil
+            drag.session.cancel()
         }
         if let drag = nativeRepairDrag {
             nativeRepairPreview.cancel()
@@ -1104,7 +1157,7 @@ public struct COViewerView: View {
     }
 
     private var hasTransientNativeRepairInteraction: Bool {
-        nativeRepairDrag != nil || nativeRepairNudge != nil
+        nativeRepairDrag != nil || nativeRepairDestinationDrag != nil || nativeRepairNudge != nil
             || nativeRepairSourcePick != nil || nativeRepairManualSource != nil || nativeRepairBrushGesture != nil
     }
 
@@ -1114,7 +1167,7 @@ public struct COViewerView: View {
         renderPublication.invalidatePresentation()
     }
 
-    private func requestNativeRepairPreview(_ session: NativeCoverArrowSourceSession,
+    private func requestNativeRepairPreview(_ session: NativeRepairPreviewingSession,
                                             context: NativeRepairContext, size: CGSize) {
         guard let preview = session.renderPreview else { nativeRepairPreview.cancel(); return }
         let base = context.frame.frame, generation = context.frame.generation
@@ -1128,7 +1181,8 @@ public struct COViewerView: View {
             return .bitmap(NSImage(cgImage: bitmap, size: result.image.extent.size))
         }, isCurrent: { [weak session, self] in
             guard let session, session.canPresentPreview(),
-                  nativeRepairDrag?.session === session || nativeRepairNudge?.session === session,
+                  nativeRepairDrag?.session === session || nativeRepairNudge?.session === session
+                  || nativeRepairDestinationDrag?.session === session,
                   let current = nativeRepairContext(size: size), !current.variant.isReadOnly else { return false }
             return current.frame.generation == generation && current.frame.frame.image === base.image
                 && current.viewport == viewport && current.asset == session.source
@@ -1140,6 +1194,8 @@ public struct COViewerView: View {
         var arrows: [NativeCoverArrow]
         if let drag, drag.session.source == context.asset {
             arrows = drag.session.previewArrows
+        } else if let destination = nativeRepairDestinationDrag, destination.session.source == context.asset {
+            arrows = destination.session.previewArrows
         } else if let nudge = nativeRepairNudge, nudge.session.source == context.asset {
             arrows = nudge.previewArrows
         } else {

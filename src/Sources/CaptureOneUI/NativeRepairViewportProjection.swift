@@ -106,14 +106,26 @@ struct NativeRepairViewportProjection {
     /// geometry only, with no crop or viewer hit gate; original event routing and
     /// overlay visibility at those boundaries are not established by the hit rule.
     func firstSourceHit(at point: CGPoint, arrows: [NativeCoverArrow]) -> Int? {
+        firstHandleHit(at: point, arrows: arrows) { ($0.sourceX, $0.sourceY) }
+    }
+
+    /// The destination handle uses the same original 12-px transformSize
+    /// radius rule against the Vec destination points.
+    func firstDestinationHit(at point: CGPoint, arrows: [NativeCoverArrow]) -> Int? {
+        firstHandleHit(at: point, arrows: arrows) { ($0.destinationX, $0.destinationY) }
+    }
+
+    private func firstHandleHit(at point: CGPoint, arrows: [NativeCoverArrow],
+                                coordinates: (NativeCoverArrow) -> (Float, Float)) -> Int? {
         guard let raw = rawCGPoint(fromViewerPoint: point, clampToCanvas: false) else { return nil }
         let x = Double(raw.x), y = Double(raw.y)
         // VariantLABaseLayer 0x1013b2e4c..0x1013b2e7c uses the WIDTH of
         // transformSize:(12, 12), then sqrt(fma(dx, dx, dy * dy)) <= radius.
         // This subset's unit-aspect rotation and flip preserve raw-pixel lengths.
         return arrows.firstIndex { arrow in
-            let dx = x - Double(arrow.sourceX)
-            let dy = y - Double(arrow.sourceY)
+            let (hx, hy) = coordinates(arrow)
+            let dx = x - Double(hx)
+            let dy = y - Double(hy)
             guard dx.isFinite, dy.isFinite else { return false }
             return (dy * dy).addingProduct(dx, dx).squareRoot() <= sourceRadiusInRawPixels
         }

@@ -54,6 +54,19 @@ package struct NativeZonedRepairInput {
         return Self(copying: self, arrows: moved)
     }
 
+    /// The measured destination placement keeps the source; the zone boxes
+    /// come from the drawing, which does not move, so only the selected
+    /// arrow's destination and sampling shift change.
+    func placingDestination(_ point: NativeCoverArrow.Point, at index: Int) -> Self? {
+        guard arrows.indices.contains(index), let arrow = arrows[index],
+              let dx = NativeSimpleClone.shift(from: arrow.source.x, to: point.x, scale: 1),
+              let dy = NativeSimpleClone.shift(from: arrow.source.y, to: point.y, scale: 1) else { return nil }
+        var moved = arrows
+        moved[index] = Arrow(box: arrow.box, analysisBox: arrow.analysisBox,
+                             source: arrow.source, destination: point, dx: dx, dy: dy)
+        return Self(copying: self, arrows: moved)
+    }
+
     private init(copying input: Self, arrows: [Arrow?]) {
         kind = input.kind; raster = input.raster; map = input.map; drawingBox = input.drawingBox
         self.arrows = arrows

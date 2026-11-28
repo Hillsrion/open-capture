@@ -82,9 +82,13 @@ cached gain grid, exactly like the source placement. Verified two ways:
 
 Still open:
 
-- The Viewer drag gesture and its transient mode-1 pixel preview are
-  not wired yet; the drag's preview rendering needs its own measurement.
 - The Clone cover's destination placement (the probe is Heal-only; the
   zoned-clone fixture needs the equivalent probe).
 - Out-of-image and clamped destinations (the probe's four moves stay
   in-image).
+- The destination drag's transient mode-1 pixel preview renders through
+  the shared source-preview pipeline (placingDestination re-anchors the
+  sampling shift); its exact pixels are not yet frozen against a native
+  mode-1 render of a destination drag.
+- The keyboard nudge moves the source handle only; a destination nudge
+  has no measured original behavior yet.

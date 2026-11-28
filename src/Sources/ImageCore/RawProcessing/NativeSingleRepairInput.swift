@@ -45,10 +45,24 @@ package struct NativeSingleRepairInput {
         return Self(copying: self, source: point, dx: dx, dy: dy)
     }
 
+    /// The measured destination placement keeps the source bits; only the
+    /// sampling shift re-anchors (NATIVE_REPAIR_DESTINATION_MOVE_NOTES.md).
+    func placingDestination(_ point: NativeCoverArrow.Point) -> Self? {
+        guard let dx = NativeSimpleClone.shift(from: source.x, to: point.x, scale: 1),
+              let dy = NativeSimpleClone.shift(from: source.y, to: point.y, scale: 1) else { return nil }
+        return Self(copying: self, destination: point, dx: dx, dy: dy)
+    }
+
     private init(copying input: Self, source: NativeCoverArrow.Point, dx: Int32, dy: Int32) {
         kind = input.kind; raster = input.raster; coveredPixels = input.coveredPixels
         destination = input.destination; zone = input.zone
         self.source = source; shiftX = dx; shiftY = dy
+    }
+
+    private init(copying input: Self, destination: NativeCoverArrow.Point, dx: Int32, dy: Int32) {
+        kind = input.kind; raster = input.raster; coveredPixels = input.coveredPixels
+        source = input.source; zone = input.zone
+        self.destination = destination; shiftX = dx; shiftY = dy
     }
 }
 
