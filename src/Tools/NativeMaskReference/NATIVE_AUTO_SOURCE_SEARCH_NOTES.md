@@ -39,8 +39,18 @@ goldens (`heal-auto-source-dng-golden.ndjson`,
 `nLevels = clamp(frintx(log2((min(strokeW, strokeH)+1)/16)), 1, 4)`.
 Level 0 aliases the inpainted RGB16 image (SetReference); levels 1..3 are
 `ICPP_ResizeSuper_16u_C3R` half-size copies with scale factors 2, 4, 8.
+
+**ResizeSuper at scale 0.5, decoded and byte-verified**: the plain 2x2 box
+average with round-half-up - `out = (a+b+c+d+2) / 4` per channel (RGB16)
+or per sample (Grey8). `resizeSuperHalf(big-rgb) == big-l1-rgb` and
+`resizeSuperHalf(big-cover) == big-l1-cover` with 0 mismatched samples.
+(An earlier note ruled the 2x2 box out - that was a measurement bug, the
+probe script indexed single bytes instead of UInt16 samples.)
+
 For the probe brushes (16x16 stroke) nLevels == 1: no downsampling happens
-at all, and the search runs entirely at full resolution.
+at all, and the search runs entirely at full resolution. The big-brush
+probe (48x48 stroke) has nLevels == 2 and validates the full pipeline
+below end to end.
 
 ## Stage 1: spiral candidates (coarsest level)
 
@@ -77,10 +87,15 @@ mask at the level (P), C = the level's RGB16 image, p1 = the destination
 patch top-left (the stroke position clamped so the patch fits), p2 = the
 candidate top-left)`.
 
-Setup inside `SearchLayer`: Q = `ResizeSuper(stroke.mask)` at the level
-scale, then box-blurred (`ICPP_FilterBox_8u_C1R`, 5x5 kernel / radius 2) on
-the region inset by 2 with the 2 px border ring left unblurred; P =
-`ResizeSuper(drawBufGreyMask)` at the level scale.
+Setup inside `SearchLayer`: at level 0 the patch Q is the RAW
+`SStroke.mask` - no blur at all (verified live: the dumped
+`SStroke.mask` at the `SimpleSourceSearch` entry equals the frozen
+`mask`/`big-mask` fixtures byte for byte). At the coarser levels Q is
+`ResizeSuper(stroke.mask)` at the level scale, then box-blurred
+(`ICPP_FilterBox_8u_C1R`, 5x5 kernel / radius 2) on the region inset by 2
+(the 2 px border ring stays raw), with truncating division `sum / 25` -
+`boxBlurInset5x5(resizeSuperHalf(big-mask)) == big-l1-mask` byte-exactly.
+P = `ResizeSuper(drawBufGreyMask)` at the level scale.
 
 Per patch pixel (i, j), with `a = maskPatch[i,j]`,
 `b = coverMask[p2 + (i,j)]`:
@@ -106,12 +121,14 @@ app; defaults g = 0.5, clamp byte = -4 & 0xff = 252):
 ## Stage 3: pipeline
 
 1. Spiral pass at the coarsest level, initial best
-   `{FLT_MAX, strokeW/4, strokeH/4, -1}`, score multiplier 1.0.
-2. Refinement per level (from coarsest down to level 1): a 4x4 candidate
-   grid `{x-1, x, x+1, x+2} x {y-1, y, y+2}` around the previous best
-   converted to the level's coordinates; the best's score is reset to
-   FLT_MAX each level (positions carry over, the previous winner is not
-   re-evaluated); multiplier 1.0.
+   `{FLT_MAX, patchW'/4, patchH'/4, -1}` (the coarse patch dims), score
+   multiplier 1.0.
+2. Refinement per level (from coarsest down to level 0): a 4x4 candidate
+   grid `{x-1..x+2} x {y-1..y+2}` around the previous best converted to the
+   level's coordinates (the position doubles per halving step when moving
+   to a finer level); the best's score is reset to FLT_MAX each level
+   (positions carry over, the previous winner is not re-evaluated);
+   multiplier 1.0.
 3. "Look for existing arrows to reuse" (full resolution): for each arrow
    kept by the zone-bbox overlap test, candidate =
    `clampedStrokePos + round(arrow.src - arrow.dst)` (the arrow's
@@ -148,30 +165,50 @@ LLDB trace (`/tmp/sss_trace.log` mechanics, reproduced here) on the
   Swift port's candidate sequence is byte-for-byte identical to the
   native's, including the two vector-growth stores.
 
+The two-level pyramid, validated end to end on the `big-dng` fixtures
+(the (200,100) bare case, stroke box (176, 76, 48, 48)):
+
+- The raw `SStroke.mask` dumped at the `SimpleSourceSearch` entry (48x48,
+  stride 64) equals the frozen `big-mask` byte for byte, and the small
+  probe's equals `mask` - so the level-0 `ComparePatch` input is the RAW
+  stroke mask. The coarse patch composes as
+  `boxBlur(resizeSuper(raw))` == `big-l1-mask` (0 mismatches; the
+  unblurred resize mismatches 374, and resizing the blurred patch
+  mismatches 374 - the order is resize-then-blur).
+- The reimplementation of the full pipeline - spiral at level 1
+  (2565 candidates around (88, 38), best {4.62, (112, 38)}), refinement
+  at level 1 (best (111, 38)), refinement at level 0 (grid around
+  (222, 76), best {1572.98, (221, 76)}), arrow-reuse candidate (112, 52)
+  scoring 4410280 after the 1/3 multiplier - picks the source (245, 100),
+  exactly the frozen golden. The Swift port
+  (`NativeAutoSourceSearchTests.testSearchRunsTheTwoLevelPyramidAndMatchesTheBigGolden`)
+  reproduces the same position and score.
+
 ## Open work (TODO natively later)
 
-- `P19::MaskCover::Inpaint` is reconnoitered in
-  NATIVE_AUTO_SOURCE_INPAINT_NOTES.md (call path, wrapper contract,
-  measured stage sequence); the port runs the search on the raw
-  pipeline image. The cost ring sits on the (real) pixels around the
-  stroke, so the deviation is small, but the interior content differs
-  until Inpaint is ported. TODO(native parity).
-- Multi-level pyramid (strokes with min(w,h) >= 45): the
-  `heal-auto-source-big-dng` probe (brush size 26 -> a 48x48 stroke box,
-  nLevels = 2) is frozen: `heal-auto-source-big-dng-golden.ndjson` (the
-  deferred arrow resolves to (245,100) for the (200,100) bare case), and
-  the first ComparePatch inputs at BOTH levels are dumped under
-  `Fixtures/NativeAutoSource/` as `big-rgb` (the level-0 inpainted layer,
-  320x256), `big-l1-rgb` (the ResizeSuper output, 160x128),
-  `big-l1-mask`/`big-l1-cover` (the level-1 patch/cover),
-  `big-mask`/`big-cover` (the level-0 ones). The decode target:
-  `Resize::Details::Super_16u_C3R` (0x68c84c) must satisfy
-  `resizeSuper(big-rgb) == big-l1-rgb` byte-exactly. Simple candidates
-  are ruled out empirically: the 2x2 box average (round or trunc) and the
-  1-3-3-1 triangle both mismatch by >77k bytes (maxerr ~192). The kernel
-  head (0x68c84c..) computes dst dims as ceil(src*scale) with frintp and
-  dispatches on the scale factors; the resampling body is the remaining
-  static decode. TODO(native parity).
+- `P19::MaskCover::Inpaint` is ported and byte-exact
+  (`NativeAutoSourceInpaint.swift`,
+  `NATIVE_AUTO_SOURCE_INPAINT_NOTES.md`); `RetouchEngine` inpaints the
+  covered area before the search, as the native does. The remaining
+  Inpaint TODOs (weightBase != 0 combine, the FilterGauss stage, the
+  vertical sweep) are listed in its own notes.
+- The stroke-mask rasterizer (`RetouchEngine.fillDisc`) approximates the
+  native brush stamp; the dumped `SStroke.mask` shows the native core is
+  narrower than a hardness-50 linear falloff over radius 24 (the 255 core
+  spans only the center 12 px). The frozen fixtures bypass this by
+  carrying the exact native mask. TODO(native parity).
+- Multi-level pyramid beyond the first halving: strokes with
+  min(w,h) >= 132 (nLevels 3-4, ResizeSuper scale 4/8) have no fixture -
+  whether the coarser levels cascade the half-size resize or resample the
+  full-res buffers directly, and the odd-dimension edge handling of the
+  resize (the port clamps the out-of-bounds tap) are TODO(native parity).
+  The first halving is fully decoded and byte-verified (see Pyramid).
+- The other big-probe goldens (strokes at (100,180), (10,10), (300,240),
+  (160,128), and the analysed variants) are frozen in
+  `heal-auto-source-big-dng-golden.ndjson` but their input buffers were
+  not dumped; validating them needs per-case `ComparePatch` dumps
+  (the bare and analysed layers differ - the analysed cover includes the
+  clone repair's healed pixels).
 - The zone-map bbox keep-test for arrow reuse
   (keep if `arrow[0] >= strokeRight || arrow[4] > strokeX` and the same
   for y) is implemented as decoded but has no native fixture exercising

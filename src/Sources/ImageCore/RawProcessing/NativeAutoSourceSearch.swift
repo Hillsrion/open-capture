@@ -9,8 +9,9 @@ import Foundation
 /// `SearchLayer`, the spiral store and the final reduction matches this port
 /// to six significant digits on the fixtures stored under
 /// `Tests/ImageCoreTests/Fixtures/NativeAutoSource`, and the resulting source
-/// positions match the frozen goldens `heal-auto-source-dng-golden.ndjson`
-/// and `heal-auto-source-textured-dng-golden.ndjson`. See
+/// positions match the frozen goldens `heal-auto-source-dng-golden.ndjson`,
+/// `heal-auto-source-textured-dng-golden.ndjson` and, for the two-level
+/// pyramid, `heal-auto-source-big-dng-golden.ndjson`. See
 /// `src/Tools/NativeMaskReference/NATIVE_AUTO_SOURCE_SEARCH_NOTES.md`.
 public enum NativeAutoSourceSearch {
     /// One search position; `extra` is the reused arrow's index, or -1 for
@@ -248,23 +249,103 @@ public enum NativeAutoSourceSearch {
         return (1 + (overlapFactor / Float(pixelCount)) * Float(overlap)) * totalVariance
     }
 
+    // MARK: - The pyramid resample (ResizeSuper at scale 0.5)
+
+    /// The number of pyramid levels the native searches:
+    /// `clamp(frintx(log2((min(w, h) + 1) / 16)), 1, 4)`.
+    /// A 16x16 stroke stays at 1 level; the 48x48 probe brush gives 2.
+    static func levelCount(strokeWidth: Int, strokeHeight: Int) -> Int {
+        let ratio = Float(min(strokeWidth, strokeHeight) + 1) / 16
+        return max(1, min(4, Int(log2(ratio).rounded(.toNearestOrEven))))
+    }
+
+    /// `ICPP_ResizeSuper_16u_C3R` at scale 0.5, decoded: the plain 2x2 box
+    /// average with round-half-up, per channel -
+    /// `out = (a + b + c + d + 2) / 4`.
+    /// Byte-exact on the frozen probe: `resizeSuperHalf(big-rgb) == big-l1-rgb`
+    /// with 0 mismatched samples.
+    ///
+    /// The destination dims follow the kernel head's `frintp(src * 0.5)`;
+    /// odd source dims clamp the out-of-bounds tap to the edge
+    /// (TODO(native parity): no odd-dim fixture was dumped to confirm that
+    /// edge handling - the probe layers are even-sized).
+    static func resizeSuperHalf(_ plane: RGB16Plane) -> RGB16Plane {
+        let width = (plane.width + 1) / 2
+        let height = (plane.height + 1) / 2
+        var data = [UInt16](repeating: 0, count: width * height * 3)
+        var index = 0
+        for y in 0..<height {
+            let top = min(plane.height - 1, 2 * y)
+            let bottom = min(plane.height - 1, 2 * y + 1)
+            for x in 0..<width {
+                let left = min(plane.width - 1, 2 * x)
+                let right = min(plane.width - 1, 2 * x + 1)
+                for channel in 0..<3 {
+                    let sum = Int(plane.data[(top * plane.width + left) * 3 + channel])
+                        + Int(plane.data[(top * plane.width + right) * 3 + channel])
+                        + Int(plane.data[(bottom * plane.width + left) * 3 + channel])
+                        + Int(plane.data[(bottom * plane.width + right) * 3 + channel])
+                    data[index] = UInt16((sum + 2) / 4)
+                    index += 1
+                }
+            }
+        }
+        return RGB16Plane(data: data, width: width, height: height)
+    }
+
+    /// The Grey8 (`format 12`) `ResizeSuper` at scale 0.5 - the same decoded
+    /// 2x2 box law as the RGB16 kernel.
+    /// Byte-exact on the frozen probe: `resizeSuperHalf(big-cover) ==
+    /// big-l1-cover` with 0 mismatched samples, and the coarse mask patch
+    /// composes as `boxBlurInset5x5(resizeSuperHalf(big-mask)) == big-l1-mask`.
+    static func resizeSuperHalf(_ plane: Grey8Plane) -> Grey8Plane {
+        let width = (plane.width + 1) / 2
+        let height = (plane.height + 1) / 2
+        let stride = roundUp32(width)
+        var data = [UInt8](repeating: 0, count: stride * height)
+        for y in 0..<height {
+            let top = min(plane.height - 1, 2 * y)
+            let bottom = min(plane.height - 1, 2 * y + 1)
+            let outputRow = y * stride
+            for x in 0..<width {
+                let left = min(plane.width - 1, 2 * x)
+                let right = min(plane.width - 1, 2 * x + 1)
+                let sum = Int(plane.data[top * plane.stride + left])
+                    + Int(plane.data[top * plane.stride + right])
+                    + Int(plane.data[bottom * plane.stride + left])
+                    + Int(plane.data[bottom * plane.stride + right])
+                data[outputRow + x] = UInt8((sum + 2) / 4)
+            }
+        }
+        return Grey8Plane(data: data, width: width, height: height, stride: stride)
+    }
+
     // MARK: - The pipeline
 
-    /// The full search: spiral, 4x4 refinement and arrow reuse, returning the
-    /// new arrow's source and destination centers in layer pixels.
+    /// The full search: pyramid build, spiral at the coarsest level, 4x4
+    /// refinement per level down to full resolution, and arrow reuse,
+    /// returning the new arrow's source and destination centers in layer
+    /// pixels.
     ///
     /// - Parameters:
     ///   - strokeX/Y/Width/Height: the stroke bounding box in layer pixels
     ///     (clipped to the image, as the native passes it).
     ///   - strokeMaskPatch: the stroke's own coverage window at the stroke
-    ///     box, before the blur; the port applies the native's 5x5 box blur on
-    ///     the inset region, leaving the 2 px border ring unblurred.
+    ///     box - the raw `SStroke.mask`, NOT blurred. The native scores with
+    ///     it as-is at full resolution and blurs only the resized copies at
+    ///     the coarser pyramid levels.
     ///   - arrows: the existing arrows' translation offsets, in layer pixels.
     ///
-    /// TODO(native parity): the native searches a pyramid when the stroke is
-    /// larger than ~31 px (`nLevels` up to 4, `ResizeSuper_16u_C3R` half-size
-    /// levels); this port searches at full resolution only, which is exact
-    /// for the probe fixtures (nLevels == 1) and TODO for larger strokes.
+    /// The pyramid has `levelCount` levels (the 48x48 probe brush gives 2):
+    /// level 0 aliases the inputs, and each coarser level is a
+    /// `resizeSuperHalf` copy of the layer and the cover, with the mask
+    /// patch rebuilt from the raw stroke mask as
+    /// `boxBlurInset5x5(resizeSuperHalf(raw))` per halving step.
+    ///
+    /// TODO(native parity): levels beyond the first halving (strokes with
+    /// min(w, h) >= 132, nLevels 3-4) are unverified - no fixture was
+    /// dumped for them; the odd-dimension edge handling of the resize is
+    /// clamped rather than decoded.
     public static func search(
         strokeX: Int,
         strokeY: Int,
@@ -282,15 +363,98 @@ public enum NativeAutoSourceSearch {
               coverMask.width == layer.width, coverMask.height == layer.height,
               strokeMaskPatch.width == strokeWidth,
               strokeMaskPatch.height == strokeHeight else { return nil }
-        return searchWithPreparedMask(strokeX: strokeX, strokeY: strokeY,
-                                      strokeWidth: strokeWidth, strokeHeight: strokeHeight,
-                                      layer: layer, coverMask: coverMask,
-                                      maskPatch: boxBlurInset5x5(strokeMaskPatch),
-                                      arrows: arrows)
+        let levels = levelCount(strokeWidth: strokeWidth, strokeHeight: strokeHeight)
+        guard levels > 1 else {
+            return searchWithPreparedMask(strokeX: strokeX, strokeY: strokeY,
+                                          strokeWidth: strokeWidth, strokeHeight: strokeHeight,
+                                          layer: layer, coverMask: coverMask,
+                                          maskPatch: strokeMaskPatch,
+                                          arrows: arrows)
+        }
+
+        // Build the pyramid. Level 0 aliases the inputs; each coarser level
+        // is a ResizeSuper half-size copy of the previous level's layer and
+        // cover, and the mask patch is the box-blurred resize of the RAW
+        // stroke mask at that level's scale.
+        var pyramid = [(layer: RGB16Plane, cover: Grey8Plane, patch: Grey8Plane)](
+            repeating: (layer, coverMask, strokeMaskPatch), count: 1)
+        var unblurredMask = strokeMaskPatch
+        for _ in 1..<levels {
+            let previous = pyramid[pyramid.count - 1]
+            unblurredMask = resizeSuperHalf(unblurredMask)
+            pyramid.append((layer: resizeSuperHalf(previous.layer),
+                            cover: resizeSuperHalf(previous.cover),
+                            patch: boxBlurInset5x5(unblurredMask)))
+        }
+
+        // Stage 1: the spiral at the coarsest level.
+        let coarsest = pyramid.count - 1
+        let coarse = pyramid[coarsest]
+        let coarseStrokeX = strokeX >> coarsest
+        let coarseStrokeY = strokeY >> coarsest
+        let coarseDestinationX = min(coarse.layer.width - coarse.patch.width, coarseStrokeX)
+        let coarseDestinationY = min(coarse.layer.height - coarse.patch.height, coarseStrokeY)
+        var best = (score: floatMax, x: coarse.patch.width / 4, y: coarse.patch.height / 4, extra: -1)
+        let spiral = spiralCandidates(strokeX: coarseStrokeX,
+                                      strokeY: coarseStrokeY,
+                                      patchWidth: coarse.patch.width,
+                                      patchHeight: coarse.patch.height,
+                                      minDimension: min(coarse.patch.width, coarse.patch.height))
+        best = evaluate(spiral, best: best, maskPatch: coarse.patch, coverMask: coarse.cover,
+                        layer: coarse.layer, destinationX: coarseDestinationX,
+                        destinationY: coarseDestinationY, multiplier: 1)
+
+        // Stage 2: a 4x4 refinement grid per level, from the coarsest down
+        // to full resolution. The previous best converts to the level's
+        // coordinates (doubled per halving step) and its score resets.
+        for level in stride(from: coarsest, through: 0, by: -1) {
+            let entry = pyramid[level]
+            let destinationX = min(entry.layer.width - entry.patch.width, strokeX >> level)
+            let destinationY = min(entry.layer.height - entry.patch.height, strokeY >> level)
+            let centerX = level == coarsest ? best.x : best.x * 2
+            let centerY = level == coarsest ? best.y : best.y * 2
+            var refinement: [Candidate] = []
+            refinement.reserveCapacity(16)
+            for y in (centerY - 1)...(centerY + 2) {
+                for x in (centerX - 1)...(centerX + 2) {
+                    refinement.append(Candidate(x: x, y: y))
+                }
+            }
+            best = evaluate(refinement, best: (floatMax, centerX, centerY, -1),
+                            maskPatch: entry.patch, coverMask: entry.cover, layer: entry.layer,
+                            destinationX: destinationX, destinationY: destinationY, multiplier: 1)
+        }
+
+        // Stage 3: existing arrows at full resolution.
+        let destinationX = min(layer.width - strokeWidth, strokeX)
+        let destinationY = min(layer.height - strokeHeight, strokeY)
+        var reused: Int?
+        for (index, arrow) in arrows.enumerated() {
+            let x = destinationX + roundHalfAwayFromZero(arrow.dx)
+            let y = destinationY + roundHalfAwayFromZero(arrow.dy)
+            let score = candidateScore(x: x, y: y, maskPatch: strokeMaskPatch,
+                                       coverMask: coverMask, layer: layer,
+                                       destinationX: destinationX, destinationY: destinationY,
+                                       multiplier: arrowReuseMultiplier)
+            if score < best.score {
+                best = (score, x, y, index)
+                reused = index
+            }
+        }
+
+        let centerX = Float(strokeX + strokeWidth / 2)
+        let centerY = Float(strokeY + strokeHeight / 2)
+        let sourceX = centerX + Float(best.x - destinationX)
+        let sourceY = centerY + Float(best.y - destinationY)
+        return Result(sourceX: sourceX, sourceY: sourceY,
+                      destinationX: centerX, destinationY: centerY,
+                      score: best.score, reusedArrow: reused)
     }
 
-    /// The pipeline entry point that takes the already blurred mask patch
-    /// (the exact form the native's `ComparePatch` receives).
+    /// The single-level pipeline entry point (the native's `nLevels == 1`
+    /// path): it takes the mask patch in the exact form the native's
+    /// `ComparePatch` receives at full resolution - the raw `SStroke.mask`,
+    /// unblurred. Strokes large enough for a pyramid must use `search`.
     static func searchWithPreparedMask(
         strokeX: Int,
         strokeY: Int,
@@ -391,14 +555,17 @@ public enum NativeAutoSourceSearch {
         return raw * multiplier
     }
 
-    // MARK: - The stroke mask blur
+    // MARK: - The coarse mask patch blur
 
-    /// The native blurs the stroke mask with a 5x5 box (`ICPP_FilterBox_8u_C1R`
-    /// kernel radius 2) on the region inset by 2, keeping the 2 px border ring
-    /// unblurred so the kernel never reads outside the patch.
+    /// The coarse-level mask patch blur: a 5x5 box (`ICPP_FilterBox_8u_C1R`,
+    /// kernel radius 2) on the region inset by 2, keeping the 2 px border
+    /// ring unblurred, with truncating division `sum / 25`.
     ///
-    /// TODO(native parity): the exact fixed-point rounding of the ICPP box
-    /// kernel is not decoded yet; this port averages with round-to-nearest.
+    /// Byte-exact on the frozen probe: applied to
+    /// `resizeSuperHalf(big-mask)` it reproduces `big-l1-mask` with 0
+    /// mismatched samples. The full-resolution patch is NOT blurred - the
+    /// level-0 `ComparePatch` input is the raw stroke mask (`big-mask` and
+    /// the 16x16 `mask` fixtures are the raw `SStroke.mask`, verified live).
     static func boxBlurInset5x5(_ patch: Grey8Plane) -> Grey8Plane {
         guard patch.width > 4, patch.height > 4 else { return patch }
         var blurred = patch
@@ -411,7 +578,7 @@ public enum NativeAutoSourceSearch {
                         sum &+= Int(patch.data[row + x + dx])
                     }
                 }
-                blurred.data[y * blurred.stride + x] = UInt8((sum + 12) / 25)
+                blurred.data[y * blurred.stride + x] = UInt8(sum / 25)
             }
         }
         return blurred
