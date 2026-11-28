@@ -414,13 +414,42 @@ fitted cross-axis epsilon shifts from the native 9.79e-06).
 
 ## What is still open
 
-- The ICPP gauss separable helper called at 0x619a98 (ctx, ?, weights
-  ptr, ?): decode its accumulation/rounding to close the last 3 conf
-  + 78 rgb bytes on the overlap. The taps for fitting are in
-  /tmp/probe-stage8.log; the mismatch histogram is -1 on ~45 taps,
-  +1 on 16 (n=4) — plain double-accumulate + round is the best fit
-  so far; trunc, f32-step, int-intermediate, hv/vh orders and the
-  f32-normalized weights all score worse or equal.
+- The ICPP gauss REF law is now DECODED AND VALIDATED end to end
+  (probes at the primitive 0x619a98, the REF loops 0x6675e0/0x668af0,
+  the tile dumps and the tensor taps): per tap
+  `w = f32(exp(-k^2/(2 sigma^2)))` (double exp of the f64 quotient),
+  summed in Double over the widened f32 values, `inv = f32(1/sum)`,
+  `w = f32(w*inv)`; the filter runs VERTICAL FIRST then horizontal,
+  both passes accumulating in Float32 per tap (`fmul` then `fadd`),
+  clamping to [0, 65535], `frintx` (round half to even) and `fcvtzs`
+  to uint16 after EACH pass; the tile is a group-local copy whose
+  top/bottom margin rows come from the luma plane but whose left/right
+  padding is NEVER filled (the horizontal window reads ZERO rings
+  beyond the tile). Emulating this law reproduces the native's
+  smoothed-luma values EXACTLY on the frozen taps: 400/400 for the
+  overlap's band and 60/60 (center and row-above reads) for the tall.
+  Sigma is the stage's Float32 `0.6*margin`.
+- THE STRUCTURE AROUND THE GAUSS (new, pins the remaining parity):
+  the stage pipeline processes the stroke REGION in ROW BANDS, not
+  per labeled component. Each band gets its own gaussian tile (the
+  band's rect expanded by the margin on every side), its own
+  structure-tensor fit and its own worker ctx. Observed bands: the
+  tall drag's region rows 37..163 splits into 32-row tiles (rows
+  37..68, 69..100, ...); the wide drag's into ~16-row tiles; the
+  overlap's into a 15-row and a 32-row tile (55 wide = the 47-wide
+  labeled rect + 2*4). The smoothed plane is a COPY of the luma with
+  every band's rect overwritten in place BEFORE any tensor runs: the
+  tensor's +/-1 reads beyond its own band land on the raw luma where
+  no band covers them (the overlap's row-24 reads equal the raw
+  luma, pinned) and on the NEIGHBOR band's smoothed rows where they
+  do. The band decomposition law (the band heights: 32 vs 16 vs 15)
+  is the remaining decode; the current port keeps the single
+  whole-component ctx, which is why only the overlap (the one shape
+  whose cross-band structure differs) still carries a residue.
+- The old port's single-ctx model passes the plain drags because
+  their per-band ctxs coincide (uniform stroke cross-sections) and
+  the byte lanes are robust to the ctx's last digits; the overlap
+  needs the exact per-band fit.
 - The other Execute stages (0x12846d4/0x12869ec/0x128788c/0x128874c
   never fire in the probes).
 - The small-blob path (groups under 5x5) and the band seed
