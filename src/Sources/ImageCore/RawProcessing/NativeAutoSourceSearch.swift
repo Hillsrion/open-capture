@@ -331,41 +331,78 @@ public enum NativeAutoSourceSearch {
         return RGB16Plane(data: data, width: width, height: height)
     }
 
-    /// The Grey8 (`format 12`) `ResizeSuper` at an integer downscale - the
-    /// NxN box average with round-half-up, `out = (sum + n*n/2) / (n*n)`,
-    /// resampled from the FULL-RESOLUTION buffer (the native builds the
-    /// cover and the mask patch at each level's scale directly from
-    /// level 0; only the RGB16 layer pyramid cascades - see
-    /// `resizeSuperHalf`).
-    /// Byte-exact on the huge-brush probe at scale 4:
-    /// `resizeSuper(big-cover, 4) == the level-2 cover` and
-    /// `boxBlurInset5x5(resizeSuper(big-rawmask, 4)) == the level-2 patch`,
-    /// 0 mismatched samples each.
+    /// The Grey8 (`format 12`) `ResizeSuper` - the decoded generic
+    /// `Resize::Details::Super::Super_C1R_BASE` kernel (the path
+    /// `_ICPP_ResizeSuper_8u_C1R` takes for any scale other than the
+    /// dedicated 2x `DownSampleX2`): a two-pass area resample in float32.
     ///
-    /// TODO(native parity): scale 8 (nLevels 4, strokes with min(w,h) >=
-    /// 180) has no fixture; the odd-dimension edge handling clamps the
-    /// out-of-bounds taps to the edge.
+    /// - The y pass: for each output row, `temp[col]` accumulates
+    ///   `float32(src[row][col]) * rowWeight` over the rows of the span
+    ///   `[floor(y0), ceil(y1))`, `y0 = yRed * dy`, `y1 = min(yRed * (dy+1),
+    ///   srcH)`, in increasing row order. The boundary rows carry the
+    ///   partial-coverage weights (`floor(y0)+1-y0`, `y1-ceil(y1)+1`),
+    ///   interior rows 1.0.
+    /// - The x pass: each output column's accumulator starts at the
+    ///   round-half-up bias `area/2` and adds `float32(temp[col]) * overlap`
+    ///   for the columns of `[floor(x0), ceil(x1))` in increasing order,
+    ///   `overlap = min(col+1, x1) - max(col, x0)`.
+    /// - The output = `uint8(trunc(acc * (dstW/srcW * dstH/srcH)))`
+    ///   (fcvtzs), so the bias rounds half up.
+    ///
+    /// At integer scales every weight collapses to 1.0 and the spans to
+    /// exact NxN boxes, so the law degenerates to the plain box with
+    /// round-half-up - byte-exact with the previously frozen scale-2 and
+    /// scale-4 fixtures. The giant probe's level-3 patch (236x208 -> 30x26,
+    /// xRed = 7.8667) exercises the fractional weights and is byte-exact
+    /// against the frozen coarse patch.
     static func resizeSuper(_ plane: Grey8Plane, scale: Int) -> Grey8Plane {
         precondition(scale >= 1)
         if scale == 1 { return plane }
         let width = (plane.width + scale - 1) / scale
         let height = (plane.height + scale - 1) / scale
-        let area = scale * scale
-        let half = area / 2
+        let xReduction = Double(plane.width) / Double(width)
+        let yReduction = Double(plane.height) / Double(height)
+        let inverseArea = Float((Double(width) / Double(plane.width))
+                                * (Double(height) / Double(plane.height)))
+        let bias = Float(xReduction * yReduction) * 0.5
         let stride = roundUp32(width)
         var data = [UInt8](repeating: 0, count: stride * height)
-        for y in 0..<height {
-            let outputRow = y * stride
-            for x in 0..<width {
-                var sum = 0
-                for rowTap in 0..<scale {
-                    let row = min(plane.height - 1, scale * y + rowTap) * plane.stride
-                    for columnTap in 0..<scale {
-                        let column = min(plane.width - 1, scale * x + columnTap)
-                        sum &+= Int(plane.data[row + column])
+        for outputY in 0..<height {
+            let y0 = yReduction * Double(outputY)
+            let y1 = min(yReduction * Double(outputY + 1), Double(plane.height))
+            let rowFirst = Int(floor(y0))
+            let rowLast = min(plane.height - 1, Int(ceil(y1)) - 1)
+            var rowTemp = [Float](repeating: 0, count: plane.width)
+            guard rowLast >= rowFirst else { continue }
+            for row in rowFirst...rowLast {
+                let weight: Float
+                if row == rowFirst && row == rowLast {
+                    weight = Float(y1 - y0)
+                } else if row == rowFirst {
+                    weight = Float(Double(rowFirst + 1) - y0)
+                } else if row == rowLast {
+                    weight = Float(y1 - Double(rowLast))
+                } else {
+                    weight = 1
+                }
+                let base = row * plane.stride
+                for column in 0..<plane.width {
+                    rowTemp[column] += Float(plane.data[base + column]) * weight
+                }
+            }
+            for outputX in 0..<width {
+                let x0 = xReduction * Double(outputX)
+                let x1 = xReduction * Double(outputX + 1)
+                let columnFirst = Int(floor(x0))
+                let columnLast = min(plane.width - 1, Int(ceil(x1)) - 1)
+                var accumulator = bias
+                if columnLast >= columnFirst {
+                    for column in columnFirst...columnLast {
+                        let overlap = min(Double(column + 1), x1) - max(Double(column), x0)
+                        accumulator += rowTemp[column] * Float(overlap)
                     }
                 }
-                data[outputRow + x] = UInt8((sum + half) / area)
+                data[outputY * stride + outputX] = UInt8(max(0, min(255, Int(accumulator * inverseArea))))
             }
         }
         return Grey8Plane(data: data, width: width, height: height, stride: stride)

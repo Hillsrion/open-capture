@@ -606,6 +606,125 @@ final class NativeAutoSourceSearchTests: XCTestCase {
         XCTAssertNil(result.reusedArrow)
     }
 
+    /// The `heal-auto-source-giant-dng` probe's (100,180) bare case: the
+    /// stroke box (0, 48, 236, 208), levelCount 4. The level-0 buffers (the
+    /// raw SStroke mask window, the GetRectScaledLocked cover, the
+    /// inpainted RGB16 layer) plus the level-2 and level-3 (scale 8)
+    /// ComparePatch inputs.
+    private func loadGiantRun() throws -> (mask: NativeAutoSourceSearch.Grey8Plane,
+                                           cover: NativeAutoSourceSearch.Grey8Plane,
+                                           layer: NativeAutoSourceSearch.RGB16Plane,
+                                           level2Mask: NativeAutoSourceSearch.Grey8Plane,
+                                           level2Cover: NativeAutoSourceSearch.Grey8Plane,
+                                           level3Mask: NativeAutoSourceSearch.Grey8Plane,
+                                           level3Cover: NativeAutoSourceSearch.Grey8Plane) {
+        let maskData = try inflate("giantcase2-rawmask")
+        XCTAssertEqual(maskData.count, 236 * 208)
+        let mask = NativeAutoSourceSearch.Grey8Plane(data: [UInt8](maskData),
+                                                      width: 236, height: 208, stride: 236)
+        let coverData = try inflate("giantcase2-cover")
+        XCTAssertEqual(coverData.count, 320 * 256)
+        let cover = NativeAutoSourceSearch.Grey8Plane(data: [UInt8](coverData),
+                                                      width: 320, height: 256, stride: 320)
+        let layer = try loadRGB16("giantcase2-rgb", width: 320, height: 256)
+        let l2MaskData = try inflate("giantcase2-l2A")
+        XCTAssertEqual(l2MaskData.count, 64 * 52)
+        let l2Mask = NativeAutoSourceSearch.Grey8Plane(data: [UInt8](l2MaskData),
+                                                       width: 59, height: 52, stride: 64)
+        let l2CoverData = try inflate("giantcase2-l2B")
+        XCTAssertEqual(l2CoverData.count, 96 * 64)
+        let l2Cover = NativeAutoSourceSearch.Grey8Plane(data: [UInt8](l2CoverData),
+                                                        width: 80, height: 64, stride: 96)
+        let l3MaskData = try inflate("giantcase2-coarseA")
+        XCTAssertEqual(l3MaskData.count, 32 * 26)
+        let l3Mask = NativeAutoSourceSearch.Grey8Plane(data: [UInt8](l3MaskData),
+                                                        width: 30, height: 26, stride: 32)
+        let l3CoverData = try inflate("giantcase2-coarseB")
+        XCTAssertEqual(l3CoverData.count, 64 * 32)
+        let l3Cover = NativeAutoSourceSearch.Grey8Plane(data: [UInt8](l3CoverData),
+                                                        width: 40, height: 32, stride: 64)
+        return (mask, cover, layer, l2Mask, l2Cover, l3Mask, l3Cover)
+    }
+
+    func testGiantPyramidLevel2ResamplesFromFullResolution() throws {
+        // The level-2 laws on the giant's buffers (integer scale 4): the
+        // cover and the blurred patch resample directly from level 0.
+        let giant = try loadGiantRun()
+        let s = NativeAutoSourceSearch.self
+        let cover = s.resizeSuper(giant.cover, scale: 4)
+        XCTAssertEqual(cover.width, 80)
+        XCTAssertEqual(cover.height, 64)
+        var coverMismatched = 0
+        for y in 0..<64 {
+            for x in 0..<80 where cover.pixel(x: x, y: y) != giant.level2Cover.pixel(x: x, y: y) {
+                coverMismatched += 1
+            }
+        }
+        XCTAssertEqual(coverMismatched, 0, "level-2 cover must be byte-exact")
+        let patch = s.boxBlurInset5x5(s.resizeSuper(giant.mask, scale: 4))
+        XCTAssertEqual(patch.width, 59)
+        XCTAssertEqual(patch.height, 52)
+        var patchMismatched = 0
+        for y in 0..<52 {
+            for x in 0..<59 where patch.pixel(x: x, y: y) != giant.level2Mask.pixel(x: x, y: y) {
+                patchMismatched += 1
+            }
+        }
+        XCTAssertEqual(patchMismatched, 0, "level-2 mask patch must be byte-exact")
+    }
+
+    func testGiantPyramidLevel3UsesTheFractionalAreaResample() throws {
+        // The level-3 (scale 8) laws on the giant's buffers: the cover
+        // resamples at the INTEGER scale 8 (a plain box), but the mask
+        // patch resamples 236x208 -> 30x26 - xRed = 7.8667, the first
+        // non-integer scale in any probe - so the generic Super kernel's
+        // fractional area weights are active. Both byte-exact against the
+        // level-3 ComparePatch inputs.
+        let giant = try loadGiantRun()
+        let s = NativeAutoSourceSearch.self
+        let cover = s.resizeSuper(giant.cover, scale: 8)
+        XCTAssertEqual(cover.width, 40)
+        XCTAssertEqual(cover.height, 32)
+        var coverMismatched = 0
+        for y in 0..<32 {
+            for x in 0..<40 where cover.pixel(x: x, y: y) != giant.level3Cover.pixel(x: x, y: y) {
+                coverMismatched += 1
+            }
+        }
+        XCTAssertEqual(coverMismatched, 0, "level-3 cover must be byte-exact")
+        let patch = s.boxBlurInset5x5(s.resizeSuper(giant.mask, scale: 8))
+        XCTAssertEqual(patch.width, 30)
+        XCTAssertEqual(patch.height, 26)
+        var patchMismatched = 0
+        for y in 0..<26 {
+            for x in 0..<30 where patch.pixel(x: x, y: y) != giant.level3Mask.pixel(x: x, y: y) {
+                patchMismatched += 1
+            }
+        }
+        XCTAssertEqual(patchMismatched, 0, "level-3 mask patch must be byte-exact")
+    }
+
+    func testSearchRunsTheFourLevelPyramidAndMatchesTheGiantGolden() throws {
+        // The giant (100,180) bare case: the spiral runs at the 1/8-scale
+        // level (the first levelCount-4 fixture), the refinements walk down
+        // to full resolution, and the golden pick is (177, 156) with the
+        // arrow destination at the clipped box center (118, 152). Every
+        // refinement candidate at levels 1 and 0 is out of bounds, so the
+        // position rides the level-2/3 chain with a FLT_MAX score - the
+        // native still appends the arrow.
+        let giant = try loadGiantRun()
+        let arrow = NativeAutoSourceSearch.ArrowOffset(dx: -64, dy: -24,
+                                                        zone: (0, 236, 44, 256))
+        let result = try XCTUnwrap(NativeAutoSourceSearch.search(
+            strokeX: 0, strokeY: 48, strokeWidth: 236, strokeHeight: 208,
+            layer: giant.layer, coverMask: giant.cover, strokeMaskPatch: giant.mask,
+            arrows: [arrow]))
+        XCTAssertEqual(result.sourceX, 177, accuracy: 0.001)
+        XCTAssertEqual(result.sourceY, 156, accuracy: 0.001)
+        XCTAssertEqual(result.destinationX, 118, accuracy: 0.001)
+        XCTAssertEqual(result.destinationY, 152, accuracy: 0.001)
+    }
+
     func testSearchReturnsNilForEmptyOrOutOfBoundsStrokes() throws {
         let planes = try loadNativeRun()
         XCTAssertNil(NativeAutoSourceSearch.search(

@@ -264,22 +264,39 @@ The two-level pyramid, validated end to end on the `big-dng` fixtures
   size 3 and the two corner windows are frozen as the
   `boxsweep3/70corner/26corner-rawmask` fixtures
   (`NativeCoverBrushDabTests.testStrokeMaskStampReproducesTheBoxSweepWindows`).
-- Multi-level pyramid, FOURTH level decoded structurally (the
+- Multi-level pyramid, FOURTH level DECODED end to end (the
   `heal-auto-source-giant-dng` probe, brush 150, golden frozen): levelCount
   4 fires for min(w,h) >= ~208 (case (100,180): coarsest A = 30x26 =
-  ceil(w/8) x ceil(h/8) - the levelCount formula and the RGB16 layer
-  cascade extend to level 3, both byte-verified: the level-3 layer is the
-  third resizeSuperHalf cascade, 0/3840 mismatches, and the level-2 patch
-  law `blur5x5(super4(rawmask))` holds on the giant's mask window, 0/3068).
-  REMAINING TODO(native parity): the level-3 GREY8 resample (the cover and
-  the patch at scale 8) is NOT the NxN box - the huge-probe box law fails
-  1280/1280 (cover) and 494/780 (patch). `_ICPP_ResizeSuper_8u_C1R` routes
-  scale-2 to a dedicated `DownSampleX2` kernel but scale 8 to the generic
-  two-pass float `Resize::Details::Super::Super_C1R_BASE` (horizontal pass
-  into a 32-bit temp, vertical pass, float weights) - that kernel must be
-  decoded and ported. The giant golden's case (100,180) pick (177, 156) is
-  the frozen target (its level-3 spiral scores real candidates); the
-  (200,100)/(160,128) cases append DEGENERATE arrows (below).
+  ceil(w/8) x ceil(h/8)). The RGB16 layer cascade and the direct
+  from-level-0 resample laws extend to level 3, all byte-exact on the
+  giant's dumped buffers:
+  - The level-3 layer is the third resizeSuperHalf cascade (0/3840).
+  - The level-3 cover = resizeSuper(cover0, 8): the INTEGER scale 8 plain
+    box (0/1280), resampled from the level-0 GetRectScaledLocked cover
+    (dumped via a bp pair around the search's GetRectScaledLocked call -
+    the search-entry x2 is Inpaint's Grey8 output, NOT the cover).
+  - The level-3 patch = blur5x5(resizeSuper(rawmask, 8)) where 236x208 ->
+    30x26 has xRed = 7.8667 - the FIRST non-integer scale in any probe.
+    The generic `Resize::Details::Super::Super_C1R_BASE` kernel (the path
+    `_ICPP_ResizeSuper_8u_C1R` takes for everything but the dedicated
+    scale-2 DownSampleX2) is decoded: a two-pass area resample in
+    float32 - the y pass accumulates src*rowWeight into a float temp
+    (boundary rows carry the partial-coverage weights), the x pass starts
+    each accumulator at the area/2 round-half-up bias and adds
+    temp[col] * overlap([col,col+1),[x0,x1)), and the output =
+    uint8(fcvtzs(acc * dstW*dstH/(srcW*srcH))). At integer scales the
+    weights collapse to 1.0 and the law degenerates to the plain NxN box
+    with round-half-up - which is why every earlier fixture (scales 2
+    and 4, all integer) validated as the box. `resizeSuper` now
+    implements the area law directly (0/780 on the giant's fractional
+    level-3 patch, 0/3068 on its level-2 patch).
+  - The port reproduces the giant golden's (100,180) pick (177, 156)
+    with the destination at the clipped box center (118, 152) - the
+    refinements at levels 1 and 0 are fully out of bounds, so the
+    position rides the level-3/2 chain with a FLT_MAX score and the
+    native still appends the arrow. Frozen as the
+    `giantcase2-*` fixtures
+    (`testSearchRunsTheFourLevelPyramidAndMatchesTheGiantGolden`).
 - The arrow appended for an ALL-OUT-OF-BOUNDS stroke: the native does NOT
   reject the FLT_MAX-seeded best. Two decoded parts:
   - The refinement at each level resets its fallback best to the LEVEL'S
