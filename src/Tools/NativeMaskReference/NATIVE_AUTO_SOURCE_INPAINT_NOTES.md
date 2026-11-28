@@ -65,9 +65,13 @@ CImageBuffer* workGrey8, CDrawBuf* drawBuf)`:
 4. Otherwise calls `SimpleInpaintingLocked(image, workRGB16, workGrey8,
    drawBuf)` under the shared lock and returns its status.
 
-The IsConstantLocked fast path implies buf2 carries a per-pixel
-validity/confidence byte for the search (255 = fully valid), which the
-real pipeline must produce equivalently.
+The IsConstantLocked fast path memsets buf2 to 255 so the scratch is
+consistent, but buf2 has NO consumer: `SimpleSourceSearch`'s prologue
+(0x1281278) saves x0/x1/x3/x4/x5 and never reads x2 (the buf2
+argument), and `CMaskCover::Update` destroys both work buffers right
+after the search returns (the CImageBuffer destructors at 0x127c170..
+0x127c17c follow the search call at 0x127c11c). buf2 is pure scratch;
+the parity fixtures freeze it anyway.
 
 ## SimpleInpaintingLocked stage sequence (0x1283ce4..)
 
@@ -310,8 +314,10 @@ byte.
   0x1284d30) and the remaining Execute stages: none participate in the
   probe's output; other stroke geometries may reach them.
 - The small-blob path (groups under 5x5) and the band seed 0x32AAABA7.
-- The buf2 consumption inside `SimpleSourceSearch` beyond ComparePatch's
-  cover input (the validity map's role in the candidate scan).
+- buf2 consumption: CLOSED by negative evidence — none.
+  `SimpleSourceSearch` never reads its buf2 argument (x2 is dead in
+  the prologue; the first x2 use is the CTimeline call's scratch) and
+  Update destroys both work buffers immediately after the search.
 
 The port lives in ImageCore next to NativeAutoSourceSearch.swift
 (`NativeAutoSourceInpaint.inpaint`), feeding `search` the inpainted

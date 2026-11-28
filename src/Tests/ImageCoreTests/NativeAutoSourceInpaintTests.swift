@@ -11,7 +11,7 @@ import XCTest
 /// (200,100), bare, over the pre-existing clone dab), dumped with LLDB: the
 /// RGB16 analysis image (`raw`), its rasterized stroke coverage (`cover`) and
 /// the two work buffers the binary handed to `SimpleSourceSearch` (`rgb` =
-/// the inpainted layer, `conf` = the Grey8 validity). The probe's drawing
+/// the inpainted layer, `conf` = the Grey8 scratch output). The probe's drawing
 /// bounds (the labeling region) are the union of the two strokes' boxes:
 /// x 91...207, y 42...107 - the col-90 dilation halo sits outside them and
 /// stays uninpaint­ed, exactly like the binary.
@@ -123,9 +123,9 @@ final class NativeAutoSourceInpaintTests: XCTestCase {
         XCTAssertEqual(result.rgb.data, expectedRGB.data,
                        "the inpainted RGB16 layer must match the frozen buf1 byte for byte")
 
-        // The validity map: byte-identical to the binary's buf2.
+        // The Grey8 scratch output: byte-identical to the binary's buf2.
         XCTAssertEqual(result.conf.data, expectedConf.data,
-                       "the Grey8 validity must match the frozen buf2 byte for byte")
+                       "the Grey8 scratch must match the frozen buf2 byte for byte")
 
         // The processed set: exactly the 337 label-matched pixels carry a
         // validity below 255; 333 of them changed at least one RGB channel

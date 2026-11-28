@@ -20,7 +20,10 @@ import Foundation
 /// boundary in both directions, sample the image at the boundary, combine the
 /// two samples weighted by 1/distance, and blend the result over the original
 /// by the dilated coverage. The scratch Grey8 output carries
-/// `255 - coverage` as the per-pixel validity the search consumes.
+/// `255 - coverage`: the binary writes it (and hands it to
+/// SimpleSourceSearch), but the search never reads it - the third argument
+/// is dead in its prologue and Update destroys both work buffers right
+/// after the search returns. It is kept for parity and debugging.
 public enum NativeAutoSourceInpaint {
     /// The labeling region: the drawing's bounds (the native's coverage rect,
     /// `CDrawBuf::BoundRectScaled`), limiting which dilated pixels may be
@@ -190,7 +193,7 @@ public enum NativeAutoSourceInpaint {
 
     /// The full `SimpleInpaintingLocked` over an RGB16 layer and its
     /// rasterized coverage: returns the inpainted layer and the Grey8
-    /// validity map (`255 - coverage` where inpainted, 255 elsewhere).
+    /// scratch output (`255 - coverage` where inpainted, 255 elsewhere).
     ///
     /// Byte parity: `inpaint(raw.bin, cover.bin) == (rgb.bin, conf.bin)` on
     /// the frozen probe buffers. The Float32 operation order matches the
