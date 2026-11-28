@@ -1,13 +1,14 @@
-# Native auto-Heal Inpaint (P19::MaskCover::Inpaint) — reconnaissance
+# Native auto-Heal Inpaint (P19::MaskCover::Inpaint) — decoded and ported
 
-Not yet ported. This file records the decoded call path, the wrapper
-contract and the measured stage sequence of
-`P19::MaskCover::SimpleInpaintingLocked`, the "simple inpainting" that
+The pipeline is fully decoded and ported: `NativeAutoSourceInpaint.swift`
+(in ImageCore/RawProcessing) reproduces the frozen probe buffers byte for
+byte (`Inpaint(raw.bin, cover.bin) == (rgb.bin, conf.bin)`, zero mismatching
+bytes across the 337 inpainted pixels; see NativeAutoSourceInpaintTests).
+This file records the decoded call path, the wrapper contract, the complete
+per-pixel kernel and the LLDB evidence behind it, the pipeline
 `CMaskCover::Update` runs for mode-101 (auto Heal) strokes before
-`SimpleSourceSearch` scores its candidates. The search's Swift port
-currently consumes the RAW pipeline image; the inpainted interior is
-the remaining native-parity gap recorded in
-NATIVE_AUTO_SOURCE_SEARCH_NOTES.md.
+`SimpleSourceSearch` scores its candidates. The search's Swift port consumes
+the inpainted layer via RetouchEngine.nativeSearchSource.
 
 ## Call path
 
@@ -179,16 +180,16 @@ Measured contract on those buffers (cover.bin = the coverage mask):
   stroke at (200,100) (15x15, 205 px). Both exceed the 5x5 group
   floor and both are inpainted.
 - buf1 differs from raw ONLY inside the two dilated components:
-  every differing pixel lies in the dilated set (333 of 349 dilated
-  pixels differ; the remaining 16 are dilated pixels whose diffused
-  value happened to equal the original byte).
+  every differing pixel lies in the dilated set (333 of the 349
+  dilated pixels differ; 12 are the unlabeled col-90 halo and 4
+  diffused to their original value).
 - buf2 is 255 everywhere OUTSIDE the inpainted components and carries
-  small values inside (0 at fully covered pixels, rising toward the
-  soft edge). It tracks ~254 - dilate5(cover) but not exactly: 12
-  fully-dilated pixels keep 255, and the midtones deviate by a few
-  counts - the diffusion's own confidence bookkeeping, to be pinned
-  by the kernel decode. This is the validity map the search consumes
-  alongside buf1.
+  `trunc((1-beta)*255)` inside (0 at fully covered pixels, rising
+  toward the soft edge). The twelve col-90 halo pixels keep 255
+  because they sit outside the drawing's bounds and are never
+  labeled, and the midtone lanes deviate from the naive
+  `255 - dilate5(cover)` by the Float32 truncation (e.g. coverage 252
+  -> conf 2). Both effects are reproduced byte-exactly by the port.
 
 Parity target for the port:
 `Inpaint(raw.bin, cover.bin) == (rgb.bin, conf.bin)`.
@@ -202,100 +203,117 @@ iterates the band's pixel indices, and per pixel:
    the int arg) differs from the group's label (cap+0x18), or whose
    coverage byte (cap+0x20 pair) is zero.
 2. Reads the RGB16 pixel from the source buffer (cap+0x30 pair,
-   `data + rowBytes*row + col*3`).
+   `data + rowBytes*row + col*3`) — the image alias, NOT the output:
+   there is no in-place aliasing between the samples and the writes.
 3. Evaluates the nested per-point lambda (IC_POINTF) TWICE: once with
    the stage's direction pair (f0, f1) from cap+0x40 (`{float f0,
    float f1, float weightBase}`) and once with both components
-   negated, then combines the two results through a min/max-ratio
-   network (fdiv/fcsel/bsl on 2-lane vectors) and scales by
-   weightBase * coverageByte.
-4. Writes the blend into the 16-bit RGB output (cap+0x60 pair) and a
+   negated. The lambda accumulates `acc[c] += w*sample[c]` and
+   `flag += w` into the worker's stack slots (cap+0x50/0x58) per call.
+4. With `flag > 0`: `sampled[c] = (1/flag) * acc[c]` — an `fdiv` of
+   1.0 by the flag THEN an `fmul` per channel, not a direct divide —
+   then the min/max-ratio network over the two calls' returned
+   qualities, scaled by `weightBase * coverageByte` (zero for this
+   stage: the ratio term drops out entirely).
+5. Writes the blend into the 16-bit RGB output (cap+0x60 pair) and a
    Grey8 confidence output (cap+0x70 pair):
 
-   - `beta = coverageByte * 0x3B808081` (exactly 1/255),
+   - `beta = coverageByte * 0x3B808081` (0.003921568859368563, one ulp
+     above 1/255; `255*betaScale` rounds to exactly 1.0 in Float32),
    - per channel: `out = clamp((1-beta)*old + beta*sampled, 0,
-     65535)` (w20 = 0x477FFF00 = 65535.0),
-   - the alpha lane: `out = clamp((1-beta)*255 + beta*0, 0, 255)`
-     (w28 = 0x437F0000 = 255.0) - i.e. **255 - coverageByte**.
+     65535)` converted with fcvtzs (truncation),
+   - the alpha lane: `out = clamp((1-beta)*255 + beta*0, 0, 255)` —
+     i.e. `trunc((1-beta)*255)`, which for midtone coverages lands one
+     below the naive `255 - coverageByte` (e.g. coverage 252 gives
+     conf 2, not 3). CONFIRMED byte-exactly on the frozen conf.bin.
+   - when `flag <= 0` the worker takes the 0x1288e14 path: it writes
+     the OLD pixel unchanged and still writes the conf lane.
 
-The confidence formula is CONFIRMED empirically on the frozen
-buffers: conf.bin equals 255 - dilate5(cover.bin) for every pixel the
-stages processed (the 12 exceptions are dilated pixels outside the
-groups' processed set; my Python 5x5 max differs from the native's
-FilterMax by one count on a few soft-edge pixels).
+## The per-point lambda (the directional walk, 0x1289100..0x12893e0)
 
-## The per-point lambda (the directional sample, 0x1289100..)
+The lambda works in 1/2-pixel radius units. `fx, fy` are the direction
+components (+-0.5 on the sweep axis, 0 on the other); the position is
+`origin + (fx, fy) * r` with the radius `r` starting at 64 (32 pixels
+out) and the step `a` starting at 64:
 
-`operator()(IC_POINTF)` works in 1/32-subpixel units: it computes
-`x = round(f0 * 32 + originX)`, `y = round(f1 * 32 + originY)` (the
-origins are ints in the capture), rejects negatives and out-of-range
-positions, then walks outward:
+- per iteration it reads the dilated coverage at the ROUNDED position
+  (fcvtas, ties away from zero),
+- inside (byte != 0): `r += a` (the step is unchanged),
+- outside: `r -= a/2; a /= 2`,
+- the loop ends when the halved step reaches 2 (in 1/2-px units — the
+  step never halves below 2), so `r` stays even and the exit position
+  is ALWAYS an integral pixel. The fetch is therefore an exact tap of
+  the source at the exit (clamped to [1, w-2] x [1, h-2] rect bounds);
+  the four "bilinear" taps the earlier fetch trace showed are the
+  address arithmetic around an integral position.
+- the weight accumulated is `1/radius` = `1/|exit - origin|` in pixels
+  (`fdiv 1/r` at 0x1289228); positions that leave the rect bounds
+  apply a x0.1 penalty (0x3DCCCCCD) to a separate quality float
+  (cap+0x38) and still sample at the clamped position.
 
-- per step it reads the coverage byte at the current position
-  (cap+0x20 pair) and advances the radius by +32 when the byte is
-  nonzero and -16 when it is zero (a boundary-converging ping-pong
-  in 1/32 units; positions recompute as
-  `origin + f * radius`),
-- the walk exits when the position leaves `[1, w-1] x [1, h-1]`
-  (the group rect bounds), applying a x0.1 penalty (0x3DCCCCCD) to a
-  shared float accumulator (cap+0x38),
-- then a bilinear fetch (fcvtms/frintm floor + fraction, four 16-bit
-  taps) reads the sampled value; the lambda returns two floats
-  (sampled value and quality) to the worker's combine step.
+Walks traced live (LLDB, breakpoint at the mask load 0x1289198; the
+reads are the rounded positions, blob = dilated columns 90..101 of row
+42): pixel (91,42) +d reads [123,107,99,107,103,101,103] and exits at
+r=22 -> position 102.0, weight 1/11; -d reads [59,75,83,87,89] and
+exits at r=2 -> position 90.0, weight 1/1; flag = 12/11 and
+sampled = 27144.0 exactly. Pixel (92,42) -d reads [60,76,84,88,90,88]
+— the col-90 halo (dil = 255) counts as inside — and exits at r=6 ->
+position 89.0, weight 1/3. ALL 4224 reads of the probe's 674 walks and
+all fetch positions match this law exactly.
 
-The exact walk semantics (whether the sample lands at the coverage
-boundary or the rect boundary, and how the +- pair and the quality
-values combine) are the remaining static ambiguity; the plan is an
-LLDB trace of the lambda on the frozen case. Empirically, a plain
-single-direction walk-to-outside-the-blob with beta = coverage/255
-already reproduces the frozen interior to max 119/65535 per channel
-(0.18%, horizontal directions fit best; vertical/diagonal are off by
-up to 631) - the algorithm family is a directional outward-walk fill
-along the group's sweep axis, blended by the coverage weight.
+## The complete pipeline (validated byte-exact)
 
-## Live trace of the directional sample (LLDB, breakpoint 0x1289260)
+1. buf1 = Copy(image); buf2 = Set(0xFF).
+2. cover = the rasterized stroke coverage (GetRectScaledLocked 1.0).
+3. dil = FilterMax_5x5(cover) — 5x5 max, zero-padded at the image
+   edges (the border-2 scratch buffer with the outer ring zeroed). The
+   WALK tests the raw dilated byte for nonzero — the soft midtone
+   halo (values as low as 1) counts as inside.
+4. labels = the 8-connected components of dil != 0 restricted to the
+   drawing's bounds (the coverage rect from
+   `CDrawBuf::BoundRectScaled`); IdentifyMarkedRegions_BASE<uint16_t>
+   (0x1286c48) labels only within that region. The probe's region
+   starts at column 91: the twelve col-90 halo pixels (dil = 255) are
+   outside it, stay unlabeled, and are never inpainted — conf.bin
+   keeps 255 there. The region's other edges only need to cover the
+   drawing; the probe pins the left edge.
+5. Groups = the components with `width >= 5 && height > 4` (the bbox
+   test at 0x1284138); smaller blobs skip the diffusion.
+6. Direction pair: `width > height ? (0, 1.0) : (1.0, 0)` — tall or
+   square groups sweep horizontally, wide groups vertically (the
+   probe's two groups are both horizontal).
+7. Per group, row-major over the component's pixels: the two walks,
+   the weighted combine `sampled = (1/flag) * sum(w*sample)`, the
+   beta blend and the conf lane as above. The stage is parallel over
+   row bands, but rows never interact on a horizontal sweep (the
+   samples stay in the pixel's own row), so the result is
+   sequential-equivalent.
 
-The fetch breakpoint (the bilinear setup, register state per hit) shows
-the walk's landing positions for the probe's first blob (the clone dab
-at (96,48), dilated rows y=42..53): for each processed pixel the four
-fetches per pixel resolve to two bilinear positions - the taps
-{101, 102} and {89, 90} on the pixel's own row, i.e. samples at x =
-rightEdge + 0.5 and x = leftEdge - 0.5 of the dilated blob. The walk
-is purely horizontal here (the y taps are integral), it converges to
-the blob's boundary at half-pixel precision, and it samples the image
-JUST OUTSIDE the dilated mask on both sides. The sample buffer's
-rowBytes register reads 352 in this trace (the group's cropped alias
-view, not the full-image 1920 stride).
-
-An offline reconstruction of that rule - walk to the dilated blob's
-left/right edge, bilinear-sample at edge +/- 0.5 px, combine the two
-samples, blend by beta = coverage/255 - reproduces the frozen
-interior to max 60/65535 per channel (0.09%), with every simple
-combine (avg/min/max/pick) equivalent on this fixture because the
-boundary samples are nearly equal. The residual differences come
-from the exact subpixel refinement, the decoded min/max-ratio
-combine, and the remaining stage passes (six Execute sites) plus the
-Gaussian - all still to be pinned for the byte-exact port.
+The band worker's other machinery — the Gaussian stage
+(`FilterGauss_16u_C1R(refBuf, groupBuf, margin, 0.6*margin)` at
+0x1284d30), the small-blob path, the seed 0x32AAABA7 and the six
+Execute sites — did not participate in the probe's output: exactly one
+horizontal sweep per group reproduces both frozen buffers byte for
+byte.
 
 ## What is still open
 
-- The exact kernels of the six Execute stages (the diffusion sweeps,
-  the order and number of passes, the band-seed use of 0x32AAABA7)
-  and the per-pixel update in `$0::operator()`.
-- buf2's (workGrey8) final content for the non-constant path: the
-  confidence/validity map the search consumes after Inpaint (the
-  constant path writes 255 everywhere).
-- The constant at 0x1821000+0x5a8 (loaded as d9 at 0x12840b8) and
-  the small-blob path's exact write.
-- `IdentifyMarkedRegions_BASE`'s own labeling algorithm (4- or
-  8-connectivity, label ids) and `group_t[0]`'s exact meaning.
-- The exact walk/combine semantics of the per-point lambda (LLDB
-  trace planned), the six stages' direction constants (cap+0x40
-  values) and their pass count/order, and FilterGauss_16u's role.
-- The buf2 bookkeeping that makes 12 fully-covered pixels keep 255
-  (see the frozen-buffers section).
+- `IdentifyMarkedRegions_BASE`'s exact region semantics in general: the
+  probe pins the coverage rect's left edge (column 91 = the drawing's
+  bounds); `CDrawBuf::BoundRectScaled`'s rounding of the recorded stroke
+  bounds (soft brush edges) is not yet decoded. The port takes the
+  region as a parameter; RetouchEngine approximates it with rounded
+  disc boxes (TODO(native parity) there).
+- The min/max-ratio combine network's exact semantics (0x1289038..
+  0x12890a4) when `weightBase != 0` — nullified on this fixture.
+- `FilterGauss_16u_C1R`'s role (radius = margin, sigma = 0.6*margin at
+  0x1284d30) and the remaining Execute stages: none participate in the
+  probe's output; other stroke geometries may reach them.
+- The small-blob path (groups under 5x5) and the band seed 0x32AAABA7.
+- The buf2 consumption inside `SimpleSourceSearch` beyond ComparePatch's
+  cover input (the validity map's role in the candidate scan).
 
-The port belongs in ImageCore next to NativeAutoSourceSearch.swift,
-feeding `search` an inpainted layer instead of the raw pipeline image.
-The frozen buffers give the byte-parity target; the six Execute-stage
-kernels are the remaining decode.
+The port lives in ImageCore next to NativeAutoSourceSearch.swift
+(`NativeAutoSourceInpaint.inpaint`), feeding `search` the inpainted
+layer instead of the raw pipeline image, with byte-parity tests over
+the five frozen fixtures.

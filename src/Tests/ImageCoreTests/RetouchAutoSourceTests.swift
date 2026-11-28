@@ -23,9 +23,12 @@ final class RetouchAutoSourceTests: XCTestCase {
             height: height
         ))
 
-        // The dark side of the boundary matches the destination; the bright
-        // side has a huge variance cost.
-        XCTAssertLessThan(source.x, 0.5)
+        // The search never crosses to the bright side of the boundary. The
+        // native pipeline inpaints the covered area before the search (now
+        // wired through NativeAutoSourceInpaint), which blends the
+        // destination's boundary-adjacent pixels toward the far side, so
+        // the boundary column itself can become the best source here.
+        XCTAssertLessThanOrEqual(source.x, 0.5)
         // The spiral's innermost ring is at rf * minDim, and the refinement
         // grid never reaches the destination itself.
         XCTAssertGreaterThan(hypot(source.x - target.x, source.y - target.y), 0.01)

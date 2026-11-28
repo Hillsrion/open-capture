@@ -80,10 +80,11 @@ public final class RetouchEngine {
     /// The decoded `SimpleSourceSearch` on an 8-bit RGBA raster.
     ///
     /// TODO(native parity): the native searches the pipeline's RGB16 image
-    /// (`P19::MaskCover::Inpaint` output at full bit depth); this wiring scales
-    /// the 8-bit preview raster by 257 to 16 bits, and the stroke mask is a
-    /// soft disc rather than the `CDrawBuf` brush rasterization. The search
-    /// itself is exact; the inputs are the approximation.
+    /// at full bit depth; this wiring scales the 8-bit preview raster by 257
+    /// to 16 bits, the stroke mask is a soft disc rather than the `CDrawBuf`
+    /// brush rasterization, and the inpaint region uses rounded disc boxes
+    /// (see `nativeSearchSource`). The search and the inpaint itself are
+    /// exact; the inputs are the approximation.
     static func nativeSearchSource(
         target: CGPoint,
         brushRadius: CGFloat,
@@ -148,12 +149,34 @@ public final class RetouchEngine {
                 dy: Float((arrow.source.y - arrow.destination.y) * CGFloat(height))))
         }
 
+        // The native pipeline inpaints the covered area before the search
+        // (`CMaskCover::Update` runs `P19::MaskCover::Inpaint` and hands its
+        // RGB16 work buffer to `SimpleSourceSearch`), so the scored layer is
+        // the inpainted image, not the raw one. The labeling region is the
+        // drawing's bounds: the union of the stroke boxes.
+        // TODO(native parity): the region here uses the rounded disc boxes;
+        // the native's `CDrawBuf::BoundRectScaled` rounding of the recorded
+        // stroke bounds differs by a pixel on soft brush edges.
+        var region = NativeAutoSourceInpaint.Region(
+            minX: strokeX, minY: strokeY,
+            maxX: strokeX + box, maxY: strokeY + box)
+        for arrow in existingArrows {
+            let arrowRadius = max(1, arrow.radius * CGFloat(longestEdge))
+            let arrowX = arrow.destination.x * CGFloat(width)
+            let arrowY = arrow.destination.y * CGFloat(height)
+            region.minX = min(region.minX, Int((arrowX - arrowRadius).rounded(.down)))
+            region.minY = min(region.minY, Int((arrowY - arrowRadius).rounded(.down)))
+            region.maxX = max(region.maxX, Int((arrowX + arrowRadius).rounded(.up)))
+            region.maxY = max(region.maxY, Int((arrowY + arrowRadius).rounded(.up)))
+        }
+        let inpainted = NativeAutoSourceInpaint.inpaint(layer: layer, cover: cover, region: region)
+
         guard let result = NativeAutoSourceSearch.search(
             strokeX: strokeX,
             strokeY: strokeY,
             strokeWidth: box,
             strokeHeight: box,
-            layer: layer,
+            layer: inpainted.rgb,
             coverMask: cover,
             strokeMaskPatch: strokeMask,
             arrows: arrowOffsets
