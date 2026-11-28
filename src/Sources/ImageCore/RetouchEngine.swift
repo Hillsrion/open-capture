@@ -205,17 +205,23 @@ public final class RetouchEngine {
         // The native pipeline inpaints the covered area before the search
         // (`CMaskCover::Update` runs `P19::MaskCover::Inpaint` and hands its
         // RGB16 work buffer to `SimpleSourceSearch`), so the scored layer is
-        // the inpainted image, not the raw one. The labeling region is the
-        // drawing's bounds: the new stroke's box union the arrows' sealed
-        // rects.
+        // the inpainted image, not the raw one. The labeling region is
+        // `CDrawBuf::BoundRectScaled` - the union of the drawing's recorded
+        // bounds, which the heal-inpaint-shapes probes pin as: the LIVE
+        // stroke's box contributes its interior shrunk by one pixel per side
+        // (`[x+1, x+w-1] x [y+1, y+h-1]`, inclusive - the overlap probe's
+        // skip pattern lands at x=73 for the box (72,24,48,48)), and an
+        // archived vec's sealed rect contributes its edges expanded by one
+        // on the left and two on the top (`[x-1, x+w-1] x [y-2, y+h-1]` -
+        // the frozen probe's region (91,42,207,107) follows exactly).
         var region = NativeAutoSourceInpaint.Region(
-            minX: strokeX, minY: strokeY,
-            maxX: strokeX + boxWidth, maxY: strokeY + boxHeight)
+            minX: strokeX + 1, minY: strokeY + 1,
+            maxX: strokeX + boxWidth - 1, maxY: strokeY + boxHeight - 1)
         for rect in sealedRects {
-            region.minX = min(region.minX, rect.x)
-            region.minY = min(region.minY, rect.y)
-            region.maxX = max(region.maxX, rect.x + rect.w)
-            region.maxY = max(region.maxY, rect.y + rect.h)
+            region.minX = min(region.minX, rect.x - 1)
+            region.minY = min(region.minY, rect.y - 2)
+            region.maxX = max(region.maxX, rect.x + rect.w - 1)
+            region.maxY = max(region.maxY, rect.y + rect.h - 1)
         }
         let inpainted = NativeAutoSourceInpaint.inpaint(layer: layer, cover: cover, region: region)
 

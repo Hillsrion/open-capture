@@ -1181,6 +1181,77 @@ static void runHealAutoBoxSweep(BitmapAPI api, const char *path, int edge) {
     api.releaseSource(file);
 }
 
+
+// Inpaint stage geometries: the wide drag (the un-exercised vertical
+// sweep), the tall drag (the horizontal sweep over a tall group), the
+// tiny brushes (the small-blob path and the region law at an odd size),
+// and a stroke over the archived clone rect (the weightBase combine).
+// Each shape gets a fresh Cover with the placed clone dab and one
+// mode-101 stroke; updateCover runs the inpaint + search exactly as the
+// auto-source probes, so the LLDB entry dumps capture the inpainted
+// layer and the conf scratch per shape.
+static void runHealInpaintShapes(BitmapAPI api, const char *path, int edge) {
+    const Point placed = {32, 24};
+    const int32_t wideX[9] = {160, 170, 180, 190, 200, 210, 220, 230, 240};
+    const int32_t flatY[9] = {100, 100, 100, 100, 100, 100, 100, 100, 100};
+    const int32_t spineX[9] = {200, 200, 200, 200, 200, 200, 200, 200, 200};
+    const int32_t tallY[9] = {60, 70, 80, 90, 100, 110, 120, 130, 140};
+    const int32_t times[9] = {100, 200, 300, 400, 500, 600, 700, 800, 900};
+    const int32_t cloneX = 96, cloneY = 48;
+    const struct {
+        const char *name;
+        float brush[4];
+        const int32_t *xs, *ys;
+        int32_t count;
+    } shapes[] = {
+        {"wide", {26, 50, 100, 100}, wideX, flatY, 9},
+        {"tall", {26, 50, 100, 100}, spineX, tallY, 9},
+        {"tiny2", {2, 50, 100, 100}, &spineX[4], &flatY[4], 1},
+        {"tiny5", {5, 50, 100, 100}, &spineX[4], &flatY[4], 1},
+        {"overlap", {26, 50, 100, 100}, &cloneX, &cloneY, 1},
+    };
+    ICImageFile *file = api.createSource(path, NULL);
+    require(file != NULL, "inpaint-shapes DNG file");
+    for (size_t i = 0; i < sizeof(shapes) / sizeof(shapes[0]); ++i) {
+        const uint32_t handle = createRepairMaskWithCoverage(api, NULL, placed, cloneDestination, 4, 2);
+        Guard parameters = guarded(8, edge);
+        integer(parameters.data, 0, 0);
+        integer(parameters.data, 4, 0);
+        protect(&parameters, 0);
+        int32_t redraw = 0;
+        const int32_t begin = api.beginPath(handle, 101, NULL, parameters.data, NULL, 0);
+        int32_t draw = -1, end = -1;
+        if (!begin) {
+            // The deferred repair stroke replays multi-sample paths only
+            // through the segment flow: a type-3 head batch then type-2
+            // continued batches (the cover-brush-path cases' split law).
+            draw = api.drawPath(handle, 3, 1, shapes[i].brush,
+                                shapes[i].xs, shapes[i].ys, times, &redraw);
+            for (int32_t taken = 1; !draw && taken < shapes[i].count; ++taken) {
+                int32_t continued = 0;
+                draw = api.drawPath(handle, 2, 1, shapes[i].brush,
+                                    shapes[i].xs + taken, shapes[i].ys + taken, times + taken,
+                                    &continued);
+                redraw |= continued;
+            }
+            if (!draw) end = api.endPath(handle);
+        }
+        release(&parameters);
+        const int32_t refit = api.updateCover(handle, file);
+        int changed = 0;
+        for (int row = 0; row < dngHeight; ++row) for (int col = 0; col < dngWidth; ++col) {
+            int32_t value = -1;
+            if (api.sampleMask(handle, col, row, &value) == 0 &&
+                value != initialCoverage(col, row, NULL, cloneDestination, 4)) ++changed;
+        }
+        printf("{\"case\":\"heal-inpaint-%s\",\"edge\":%d,\"begin\":%d,\"draw\":%d,\"end\":%d,"
+               "\"refit\":%d,\"coverageChanged\":%d}\n",
+               shapes[i].name, edge, begin, draw, end, refit, changed);
+        require(api.freeMask(handle) == 0, "inpaint-shapes mask release");
+    }
+    api.releaseSource(file);
+}
+
 static void runHealAutoSourceDNG(BitmapAPI api, const char *path, int edge, float brushSize) {
     const Point placed = {32, 24};
     const float brush[4] = {brushSize, 50, 100, 100};
@@ -2035,10 +2106,12 @@ int main(int argc, char **argv) {
     const int healAutoHugeDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-huge-dng");
     const int healAutoGiantDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-giant-dng");
     const int healAutoBoxSweep = argc == 3 && !strcmp(argv[2], "heal-auto-source-box-sweep");
-    const int healAutoDNG = argc == 3 && (!strcmp(argv[2], "heal-auto-source-dng") ||
-                                          !strcmp(argv[2], "heal-auto-source-textured-dng") ||
-                                          healAutoBigDNG || healAutoHugeDNG || healAutoGiantDNG ||
-                                          healAutoBoxSweep);
+    const int healInpaintShapes = argc == 3 && !strcmp(argv[2], "heal-inpaint-shapes");
+    const int healAutoDNG = healInpaintShapes ||
+                           (argc == 3 && (!strcmp(argv[2], "heal-auto-source-dng") ||
+                                          !strcmp(argv[2], "heal-auto-source-textured-dng"))) ||
+                           healAutoBigDNG || healAutoHugeDNG || healAutoGiantDNG ||
+                           healAutoBoxSweep;
     const int healAutoTextured = healAutoDNG && !strcmp(argv[2], "heal-auto-source-textured-dng");
     const int multiLayerDNG = argc == 3 && !strcmp(argv[2], "multi-layer-dng");
     const int repairDiagonal = (healDNG || (healAutoDNG && !healAutoTextured) || multiLayerDNG) ||
@@ -2072,7 +2145,7 @@ int main(int argc, char **argv) {
                         "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|multi-heal-dng|heal-preview-dng|"
                         "heal-destination-move-dng|clone-destination-move-dng|repair-erase-dng|"
                         "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|multi-layer-dng|"
-                        "heal-auto-source-dng|heal-auto-source-big-dng|heal-auto-source-huge-dng|heal-auto-source-giant-dng|heal-auto-source-box-sweep|"
+                        "heal-auto-source-dng|heal-auto-source-big-dng|heal-auto-source-huge-dng|heal-auto-source-giant-dng|heal-auto-source-box-sweep|heal-inpaint-shapes|"
                         "cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone]\n");
         return 2;
@@ -2080,7 +2153,7 @@ int main(int argc, char **argv) {
     // The box sweep and the giant brush are observed under LLDB, whose
     // search-entry dumps of the full RGB16/Gray8 buffers slow the cases well
     // past the plain budget.
-    isolate((healAutoBoxSweep || healAutoGiantDNG) ? 900 : 60);
+    isolate((healAutoBoxSweep || healAutoGiantDNG || healInpaintShapes) ? 900 : 60);
     API api = load(argv[1], limitCrop, bitmapControl, brushControl || multiHealDNG || healAutoDNG);
     require(!api.init(), "IC_StaticInit failed; do not bypass or fabricate state");
     char fixture[4096] = {0};
@@ -2112,6 +2185,7 @@ int main(int argc, char **argv) {
                 runCoverBrush(api.bitmap, edge, &pathCases[i].capture, 1, 0, &pathCases[i], cloneBrushPath ? 103 : 102);
         } else if (brushControl) runCoverBrush(api.bitmap, edge, &baseBrush, 0, 0, NULL, 102);
         else if (healAutoBoxSweep) runHealAutoBoxSweep(api.bitmap, fixture, edge);
+        else if (healInpaintShapes) runHealInpaintShapes(api.bitmap, fixture, edge);
         else if (healAutoDNG) runHealAutoSourceDNG(api.bitmap, fixture, edge,
                                                   healAutoBigDNG ? 26.0f :
                                                   (healAutoHugeDNG ? 70.0f :

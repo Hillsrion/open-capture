@@ -133,58 +133,137 @@ public enum NativeAutoSourceInpaint {
 
     // MARK: - The connected components
 
-    /// One `IdentifyMarkedRegions_BASE<uint16_t>` group: the pixels of an
-    /// 8-connected component of the dilated coverage, with its bounds.
+    /// One `IdentifyMarkedRegions_BASE<uint16_t>` group: the pixels of a
+    /// component of the dilated coverage, with its bounds. The bounds are
+    /// the native record's exclusive edges (`left`, `right`, `top`,
+    /// `bottom`): the caller's size test is
+    /// `right - left >= 5 && bottom - top > 4`.
     private struct Group {
         var pixels: [(x: Int, y: Int)]
-        var minX: Int
-        var maxX: Int
-        var minY: Int
-        var maxY: Int
+        var left: Int
+        var right: Int
+        var top: Int
+        var bottom: Int
     }
 
+    /// The faithful `IdentifyMarkedRegions_BASE<uint16_t>` scan
+    /// (ImageCore 0x1286c48). Row-major over the labeling region from
+    /// `max(x, 1)`; the causal neighbors are the pixel above and the pixel
+    /// left; a union-find table resolves labels to their minimum
+    /// representative and merges the per-label bounds records.
+    ///
+    /// The binary's 8-zero fast path advances the cursor by NINE, not
+    /// eight: the `add w19, w19, #8` at 0x1286fdc falls straight through
+    /// to the loop's `add w19, w19, #1` at 0x1286fe0, so the ninth pixel
+    /// of an all-zero byte run is never examined. Its label stays 0 (the
+    /// buffer is pre-zeroed), so a nonzero mask pixel landing exactly
+    /// there is NOT inpainted - the heal-inpaint-shapes probes pin this:
+    /// the wide drag's (144,82)/(144,83)/(144,117), the tall drag's
+    /// (189,39)/(182,45)/(180,152)/(189,161) and the tiny brush's
+    /// (198,94)/(198,106) all sit at `region.x + 9k + 8` after a zero
+    /// run, and the native leaves them at conf 255. The skip's absolute
+    /// positions depend on the region's x origin, so the region law
+    /// (`CDrawBuf::BoundRectScaled`) matters to the byte level.
     private static func groups(
         dil: NativeAutoSourceSearch.Grey8Plane,
         region: Region
     ) -> [Group] {
         let width = dil.width
         let height = dil.height
-        let regionMinX = max(region.minX, 0)
-        let regionMaxX = min(region.maxX, width - 1)
-        let regionMinY = max(region.minY, 0)
-        let regionMaxY = min(region.maxY, height - 1)
-        var visited = [Bool](repeating: false, count: width * height)
-        var result: [Group] = []
-        for y in regionMinY...regionMaxY {
-            for x in regionMinX...regionMaxX {
-                guard !visited[y * width + x], dil.data[y * dil.stride + x] != 0 else { continue }
-                var stack = [(x, y)]
-                visited[y * width + x] = true
-                var pixels: [(x: Int, y: Int)] = []
-                var minX = x, maxX = x, minY = y, maxY = y
-                while let (cx, cy) = stack.popLast() {
-                    pixels.append((cx, cy))
-                    if cx < minX { minX = cx }
-                    if cx > maxX { maxX = cx }
-                    if cy < minY { minY = cy }
-                    if cy > maxY { maxY = cy }
-                    for dy in -1...1 {
-                        for dx in -1...1 {
-                            let nx = cx + dx
-                            let ny = cy + dy
-                            // The labeling never leaves the drawing's region:
-                            // pixels outside it stay unlabeled and skip the
-                            // diffusion (the probe's col-90 halo).
-                            guard nx >= regionMinX, nx <= regionMaxX,
-                                  ny >= regionMinY, ny <= regionMaxY else { continue }
-                            guard !visited[ny * width + nx], dil.data[ny * dil.stride + nx] != 0 else { continue }
-                            visited[ny * width + nx] = true
-                            stack.append((nx, ny))
-                        }
+        let stride = dil.stride
+        let regionX = max(region.minX, 1)
+        let regionY = max(region.minY, 1)
+        let right = min(region.maxX + 1, width)
+        let bottom = min(region.maxY + 1, height)
+
+        var labels = [Int](repeating: 0, count: width * height)
+        var lut = Array(0...255)
+        var records: [Int: (left: Int, right: Int, top: Int, bottom: Int)] = [:]
+        var nextID = 1
+
+        func resolve(_ label: Int) -> Int {
+            var root = label
+            while lut[root] != root {
+                root = lut[root]
+            }
+            return root
+        }
+
+        for row in regionY..<bottom {
+            var x = regionX
+            while x < right {
+                if x <= right - 8 {
+                    var allZero = true
+                    for xx in x..<(x + 8) where dil.data[row * stride + xx] != 0 {
+                        allZero = false
+                        break
+                    }
+                    if allZero {
+                        x += 9
+                        continue
                     }
                 }
-                result.append(Group(pixels: pixels, minX: minX, maxX: maxX, minY: minY, maxY: maxY))
+                let index = row * width + x
+                if dil.data[row * stride + x] != 0 {
+                    let above = row > 0 ? labels[index - width] : 0
+                    let left = x > 0 ? labels[index - 1] : 0
+                    var assigned: Int
+                    if above == 0 {
+                        nextID += 1
+                        lut[nextID] = nextID
+                        records[nextID] = (left: x, right: x + 1, top: row, bottom: row + 1)
+                        assigned = nextID
+                    } else {
+                        let resolvedAbove = resolve(above)
+                        if left == 0 || left == above {
+                            assigned = resolvedAbove
+                        } else {
+                            let resolvedLeft = resolve(left)
+                            if resolvedLeft == resolvedAbove {
+                                assigned = resolvedAbove
+                            } else {
+                                let root = min(resolvedLeft, resolvedAbove)
+                                let other = max(resolvedLeft, resolvedAbove)
+                                lut[resolvedLeft] = root
+                                lut[resolvedAbove] = root
+                                var merged = records[root]!
+                                let old = records[other]!
+                                merged.left = min(merged.left, old.left)
+                                merged.right = max(merged.right, old.right)
+                                merged.top = min(merged.top, old.top)
+                                merged.bottom = max(merged.bottom, old.bottom)
+                                records[root] = merged
+                                records[other] = nil
+                                assigned = root
+                            }
+                        }
+                    }
+                    labels[index] = assigned
+                    let root = resolve(assigned)
+                    if var record = records[root] {
+                        record.left = min(record.left, x)
+                        record.right = max(record.right, x + 1)
+                        record.top = min(record.top, row)
+                        record.bottom = max(record.bottom, row + 1)
+                        records[root] = record
+                    }
+                }
+                x += 1
             }
+        }
+
+        var result: [Group] = []
+        for (id, record) in records {
+            var pixels: [(x: Int, y: Int)] = []
+            for row in record.top..<record.bottom {
+                for x in record.left..<record.right {
+                    let index = row * width + x
+                    guard labels[index] != 0, resolve(labels[index]) == id else { continue }
+                    pixels.append((x, row))
+                }
+            }
+            result.append(Group(pixels: pixels, left: record.left, right: record.right,
+                                top: record.top, bottom: record.bottom))
         }
         return result
     }
@@ -216,18 +295,21 @@ public enum NativeAutoSourceInpaint {
             width: width, height: height)
 
         for group in groups(dil: dil, region: region) {
-            // The group takes the diffusion path only when at least 5x5
-            // (`width >= 5 && height > 4` on the component's bounds).
-            let groupWidth = group.maxX - group.minX
-            let groupHeight = group.maxY - group.minY
-            guard groupWidth >= 5, groupHeight > 4 else { continue }
+            // The group takes the diffusion path only when
+            // `right - left >= 5 && bottom - top > 4` on the record's
+            // bounds (0x1284138..40).
+            guard group.right - group.left >= 5, group.bottom - group.top > 4 else { continue }
 
-            // Wide groups sweep along y, tall or square groups along x (the
-            // stage's direction pair). The fixture exercises the horizontal
-            // pair (fx, fy) = (+-0.5, 0); the vertical pair mirrors it.
-            let horizontal = groupWidth <= groupHeight
-            let fx: Float = horizontal ? 0.5 : 0
-            let fy: Float = horizontal ? 0 : 0.5
+            // The walk is always horizontal: (fx, fy) = (+-0.5, 0) for every
+            // group. The native does compute a `width > height ? (0, 1.0) :
+            // (1.0, 0)` fcsel pair (0x128414c..54), but the heal-inpaint-
+            // shapes probes pin the taps for a WIDE group (129x46, the wide
+            // drag) on the pixel's own ROW (the row's odd-x sample values),
+            // exactly like the tall/square groups already decoded from the
+            // frozen probe - so the pair feeds some other stage (likely the
+            // banding/iteration direction), not the walk axis.
+            let fx: Float = 0.5
+            let fy: Float = 0
 
             // The native iterates the expanded group bounds row-major with a
             // label check; the component's pixels in row-major order are the

@@ -166,4 +166,105 @@ final class NativeAutoSourceInpaintTests: XCTestCase {
         let conf = try loadGrey8("conf")
         XCTAssertEqual(confSoft, Int(conf.pixel(x: 196, y: 100)))
     }
+
+    // MARK: - The heal-inpaint-shapes probes (byte parity)
+
+    /// The `heal-inpaint-shapes` scenario drove the shipped binary through
+    /// five stroke geometries over the same archived clone rect as the frozen
+    /// probe: a wide drag (9 samples (160,100)...(240,100), brush 26), a tall
+    /// drag ((200,60)...(200,140), brush 26), a brush-2 dab at (200,100), a
+    /// brush-5 dab at (200,100) and a brush-26 dab at (96,48) directly over
+    /// the archived rect. Each shape's cover, inpainted RGB16 layer and conf
+    /// scratch are frozen under `shapes-<name>-{cover,rgb,conf}`; the raw
+    /// layer is the same `raw` fixture as the frozen probe.
+    ///
+    /// The labeling regions follow `CDrawBuf::BoundRectScaled`: the archived
+    /// rect contributes its edges expanded by one on the left and two on the
+    /// top; the live stroke's box contributes its interior shrunk by one per
+    /// side. The union's x origin positions the labeling scan's nine-pixel
+    /// skip, so the regions matter to the byte level.
+    private let shapeRegions: [String: NativeAutoSourceInpaint.Region] = [
+        "wide": .init(minX: 91, minY: 42, maxX: 263, maxY: 123),
+        "tall": .init(minX: 91, minY: 37, maxX: 223, maxY: 163),
+        "tiny2": .init(minX: 91, minY: 42, maxX: 203, maxY: 103),
+        "tiny5": .init(minX: 91, minY: 42, maxX: 207, maxY: 107),
+        "overlap": .init(minX: 73, minY: 25, maxX: 119, maxY: 71),
+    ]
+
+    /// The wide drag exercises the scan's skip across a 173-wide region
+    /// (its (144,82), (144,83) and (144,117) pixels land at region.x + 9k + 8
+    /// after zero runs and stay conf 255 natively) and the labeling of a
+    /// 127x46 group side by side with the archived rect's 11x12 group.
+    func testInpaintMatchesWideDragProbeByteExactly() throws {
+        try assertShapeParity("wide", processedConf: 5651)
+    }
+
+    /// The tall drag mirrors the wide one with the region's x origin still
+    /// at the archived rect (the skip lands on (189,39), (182,45),
+    /// (180,152) and (189,161)).
+    func testInpaintMatchesTallDragProbeByteExactly() throws {
+        try assertShapeParity("tall", processedConf: 5654)
+    }
+
+    /// The brush-2 dab: a 7x7 dilated disc group beside the rect's group,
+    /// corner-fed dilation pixels included (conf 244 at the diagonal halo).
+    func testInpaintMatchesTiny2ProbeByteExactly() throws {
+        try assertShapeParity("tiny2", processedConf: 181)
+    }
+
+    /// The brush-5 dab: an 11x11 dilated disc group; its (198,94) and
+    /// (198,106) pixels sit at skip positions and stay conf 255.
+    func testInpaintMatchesTiny5ProbeByteExactly() throws {
+        try assertShapeParity("tiny5", processedConf: 267)
+    }
+
+    /// The overlap probe (a brush-26 dab at (96,48) over the archived rect)
+    /// is NOT at byte parity yet: its labeling is exact (the processed set
+    /// matches), but a stage that runs only for `margin == 4` groups (the
+    /// third Execute site, 0x1285830 - the LLDB stage probe shows it firing
+    /// for the wide/tall/overlap groups but not the tiny brushes' margin 1-2
+    /// groups) rewrites the conf lane inside the dab's saturated core to
+    /// near-255 and blends the rgb accordingly. The wide/tall probes show
+    /// that stage's effect cancels out for plain drags, so only the overlap
+    /// (the saturated core over the archived rect's 255s) diverges: 362 rgb
+    /// bytes and 1301 conf bytes as of this fixture. The buffers are frozen
+    /// for that decode.
+    func testInpaintOverlapProbeLabelingMatches() throws {
+        let raw = try loadLayer("raw")
+        let cover = try loadGrey8("shapes-overlap-cover")
+        let result = NativeAutoSourceInpaint.inpaint(
+            layer: raw, cover: cover, region: shapeRegions["overlap"]!)
+        // The labeling scan is exact: the same 1774 pixels carry conf < 255.
+        let expectedConf = try loadGrey8("shapes-overlap-conf")
+        XCTAssertEqual(result.conf.data.filter { $0 != 255 }.count,
+                       expectedConf.data.filter { $0 != 255 }.count)
+        XCTAssertEqual(result.conf.data.filter { $0 != 255 }.count, 1774)
+        // The processed sets are identical (the same pixels, even though
+        // the deep-core conf values differ).
+        var mine = Set<Int>()
+        var native = Set<Int>()
+        for index in 0..<(320 * 256) where result.conf.data[index] != 255 {
+            mine.insert(index)
+        }
+        for index in 0..<(320 * 256) where expectedConf.data[index] != 255 {
+            native.insert(index)
+        }
+        XCTAssertEqual(mine, native)
+    }
+
+    private func assertShapeParity(_ name: String, processedConf: Int) throws {
+        let raw = try loadLayer("raw")
+        let cover = try loadGrey8("shapes-\(name)-cover")
+        let result = NativeAutoSourceInpaint.inpaint(
+            layer: raw, cover: cover, region: shapeRegions[name]!)
+        let expectedRGB = try loadLayer("shapes-\(name)-rgb")
+        let expectedConf = try loadGrey8("shapes-\(name)-conf")
+        XCTAssertEqual(result.rgb.data, expectedRGB.data,
+                       "\(name): the inpainted RGB16 layer must match byte for byte")
+        XCTAssertEqual(result.conf.data, expectedConf.data,
+                       "\(name): the Grey8 scratch must match byte for byte")
+        XCTAssertEqual(result.conf.data.filter { $0 != 255 }.count, processedConf,
+                       "\(name): the processed pixel count")
+    }
 }
+

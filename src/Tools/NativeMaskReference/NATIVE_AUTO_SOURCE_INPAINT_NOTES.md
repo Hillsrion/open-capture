@@ -273,19 +273,33 @@ all fetch positions match this law exactly.
    edges (the border-2 scratch buffer with the outer ring zeroed). The
    WALK tests the raw dilated byte for nonzero — the soft midtone
    halo (values as low as 1) counts as inside.
-4. labels = the 8-connected components of dil != 0 restricted to the
-   drawing's bounds (the coverage rect from
-   `CDrawBuf::BoundRectScaled`); IdentifyMarkedRegions_BASE<uint16_t>
-   (0x1286c48) labels only within that region. The probe's region
-   starts at column 91: the twelve col-90 halo pixels (dil = 255) are
-   outside it, stay unlabeled, and are never inpainted — conf.bin
-   keeps 255 there. The region's other edges only need to cover the
-   drawing; the probe pins the left edge.
-5. Groups = the components with `width >= 5 && height > 4` (the bbox
-   test at 0x1284138); smaller blobs skip the diffusion.
-6. Direction pair: `width > height ? (0, 1.0) : (1.0, 0)` — tall or
-   square groups sweep horizontally, wide groups vertically (the
-   probe's two groups are both horizontal).
+4. labels = the components of dil != 0 restricted to the drawing's
+   bounds (the coverage rect from `CDrawBuf::BoundRectScaled`);
+   `IdentifyMarkedRegions_BASE<uint16_t>` (0x1286c48) scans row-major
+   from (max(region.x, 1), max(region.y, 1)) with the CAUSAL
+   neighbors (above, left) and a union-find label table. The probe's
+   region starts at column 91: the twelve col-90 halo pixels
+   (dil = 255) are outside it, stay unlabeled, and are never
+   inpainted — conf.bin keeps 255 there.
+   THE SCAN'S 8-ZERO FAST PATH ADVANCES BY NINE (0x1286fdc's
+   `add w19, w19, #8` falls through to the loop's `#1` increment at
+   0x1286fe0), so the ninth pixel of an all-zero byte run is never
+   examined and keeps its pre-zeroed label 0 — even when its dilated
+   mask byte is nonzero. The heal-inpaint-shapes probes pin this:
+   the wide drag's (144,82)/(144,83)/(144,117), the tall drag's
+   (189,39)/(182,45)/(180,152)/(189,161), the brush-5 dab's
+   (198,94)/(198,106) and the overlap's (81,30)/(81,66) all sit at
+   region.x + 9k + 8 after a zero run and stay conf 255. The skip's
+   absolute positions depend on the region's x origin, so
+   BoundRectScaled matters to the byte level.
+5. Groups = the components with `right - left >= 5 && bottom - top >
+   4` (the record-bounds test at 0x1284138); smaller blobs skip the
+   diffusion.
+6. The walk is ALWAYS horizontal — (fx, fy) = (+-0.5, 0) for every
+   group. The `width > height ? (0, 1.0) : (1.0, 0)` fcsel pair
+   (0x128414c..54) feeds another stage (the shapes probes pin the
+   wide drag's 127x46 group sampling on its own ROW: the row's
+   odd-x values, exactly like the tall/square groups).
 7. Per group, row-major over the component's pixels: the two walks,
    the weighted combine `sampled = (1/flag) * sum(w*sample)`, the
    beta blend and the conf lane as above. The stage is parallel over
@@ -293,27 +307,66 @@ all fetch positions match this law exactly.
    samples stay in the pixel's own row), so the result is
    sequential-equivalent.
 
-The band worker's other machinery — the Gaussian stage
-(`FilterGauss_16u_C1R(refBuf, groupBuf, margin, 0.6*margin)` at
-0x1284d30), the small-blob path, the seed 0x32AAABA7 and the six
-Execute sites — did not participate in the probe's output: exactly one
-horizontal sweep per group reproduces both frozen buffers byte for
-byte.
+### The labeling region (CDrawBuf::BoundRectScaled) — decoded
+
+The region is the union of the drawing's recorded bounds, one rect per
+vec. The shapes probes pin the two contribution laws:
+
+- The LIVE stroke's box contributes its interior shrunk by one pixel
+  per side: `[x+1, x+w-1] x [y+1, y+h-1]` inclusive (the overlap's
+  box (72,24,48,48) contributes (73,25,119,71) — its skip pattern
+  lands at x=73).
+- An ARCHIVED vec's sealed rect contributes its edges expanded by one
+  on the left and two on the top: `[x-1, x+w-1] x [y-2, y+h-1]`
+  inclusive (the frozen probe's region (91,42,207,107) = the archived
+  rect's (91,42,99,51) union the stroke box's (193,93,207,107)).
+
+The wide/tall/tiny regions' x origin stays at the archived rect's 91
+(the clone dominates), so those shapes pin the live-stroke law only
+through the overlap.
+
+## The heal-inpaint-shapes probes (second parity campaign)
+
+`geometry.c heal-inpaint-shapes` drives five stroke geometries over
+the same archived clone rect (the wide drag, the tall drag, the
+brush-2 and brush-5 dabs, and the brush-26 dab at (96,48) directly
+over the archived rect). The ABI quirk: deferred mode-101 repair
+strokes deposit NOTHING if a single drawPath call carries more than
+two samples — the scenario batches like the UI (a one-sample type-3
+head call, then one-sample type-2 continued calls).
+
+Four of the five shapes are at FULL byte parity
+(`testInpaintMatches{WideDrag,TallDrag,Tiny2,Tiny5}ProbeByteExactly`):
+the port's dilate + the faithful nine-skip scan + the always-
+horizontal walk reproduce the native's rgb and conf buffers with zero
+mismatches and the exact processed counts (5651/5654/181/267).
+
+The fifth (the overlap dab over the archived rect) is NOT yet at
+parity: its labeling is exact (the same 1774 processed pixels), but
+the conf lane inside the dab's saturated core carries near-255 values
+(as if the effective coverage were 1-2 where the dilated mask is 255)
+and the rgb blends accordingly — 362 rgb + 1301 conf bytes diverge.
+The LLDB stage probe identifies the candidate: the third Execute site
+(0x1285830) fires exactly once per group whose `margin == 4`
+(`min(4, min(groupW, groupH) >> 2)`: the wide, tall and overlap
+groups, not the tiny brushes' margin 1-2 groups) — the wide/tall
+probes show that stage's effect cancels for plain drags, so only the
+overlap's saturated-core-over-the-rect structure diverges. The
+min/max-ratio combine (0x1289038..0x12890a4) is CLOSED by negative
+evidence: its weightBase (s1, [sp+0x94]) reads 0.0 in every probe
+case, including the overlap — nullified everywhere.
 
 ## What is still open
 
-- `IdentifyMarkedRegions_BASE`'s exact region semantics in general: the
-  probe pins the coverage rect's left edge (column 91 = the drawing's
-  bounds); `CDrawBuf::BoundRectScaled`'s rounding of the recorded stroke
-  bounds (soft brush edges) is not yet decoded. The port takes the
-  region as a parameter; RetouchEngine approximates it with rounded
-  disc boxes (TODO(native parity) there).
-- The min/max-ratio combine network's exact semantics (0x1289038..
-  0x12890a4) when `weightBase != 0` — nullified on this fixture.
-- `FilterGauss_16u_C1R`'s role (radius = margin, sigma = 0.6*margin at
-  0x1284d30) and the remaining Execute stages: none participate in the
-  probe's output; other stroke geometries may reach them.
-- The small-blob path (groups under 5x5) and the band seed 0x32AAABA7.
+- The overlap's margin-4 stage (the third Execute site, 0x1285830):
+  the last conf/rgb divergence. The shapes-overlap-* fixtures are
+  frozen for it.
+- `FilterGauss_16u_C1R`'s role (radius = margin, sigma = 0.6*margin
+  at 0x1284d30; fires once per group in every probe) and the other
+  Execute stages (0x12846d4/0x12869ec/0x128788c/0x128874c never fire
+  in the probes).
+- The small-blob path (groups under 5x5) and the band seed
+  0x32AAABA7: never reached by the probes.
 - buf2 consumption: CLOSED by negative evidence — none.
   `SimpleSourceSearch` never reads its buf2 argument (x2 is dead in
   the prologue; the first x2 use is the CTimeline call's scratch) and
@@ -322,4 +375,4 @@ byte.
 The port lives in ImageCore next to NativeAutoSourceSearch.swift
 (`NativeAutoSourceInpaint.inpaint`), feeding `search` the inpainted
 layer instead of the raw pipeline image, with byte-parity tests over
-the five frozen fixtures.
+the frozen probe fixtures and the four shapes.
