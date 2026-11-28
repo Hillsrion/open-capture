@@ -352,20 +352,24 @@ binary:
    per channel, uint16, 322-wide rb 672).
 2. Gauss (`FilterGauss_16u_C1R` 0x1284d30 -> the primitive
    `ICPP_FilterGauss_Sigma_16u_C1R` 0x619704): separable, radius =
-   margin (4), sigma = 0.6*margin = 2.4, replicate edges. The
+   margin (4), sigma = 0.6*margin = 2.4. The
    primitive's kernel (at 0x6199c0) computes exp(-k^2/(2 sigma^2)) in
    double, sums in double, then f32-normalizes (inv = f32(1/sum),
-   w = f32(w*inv)) and f32-scales the plane by v0[0]. The exact
-   accumulation of the separable helper called at 0x619a98 is the
-   LAST open gap: fitting the probed smoothed-luma taps (probe-
-   stage8, 400 taps over the five shapes) scores best with plain
-   double-normalized weights + double accumulation + round-to-
-   nearest (~85% of taps exact, the rest off by one; the f32-exact-
-   weight emulation scores no better). That residue is what the
-   overlap test pins.
+   w = f32(w*inv)). The exact accumulation law is DECODED (see the
+   REF law under "What is still open"): both passes accumulate in
+   Float32 per tap, clamp, frintx and fcvtzs to uint16 after EACH
+   pass, the vertical pass reads the luma plane for its +/-margin
+   rows, and the horizontal pass reads ZERO rings beyond the tile's
+   columns. Validated on the native's own tensor taps: every A/B/C/D
+   read of the overlap (1509 pixels) and tiny2 (24 pixels) groups
+   matches the emulated smoothed plane exactly.
 3. `GetDominantDirection` (0x1284f5c..0x12851e8): over the group's
    pixels (label == group) with dil strictly in (0,255): w =
-   128-|dil-127| (f32), s4/s5 = horizontal/vertical central
+   f32(127.5 - |f32(dil) - 127.5|) (the HALF-UNIT law, constants
+   0xC2FF0000/0x42FF0000 at 0x1285000/0x1285004 — i.e.
+   min(dil, 255-dil), NOT the integer 128-|dil-127|; the integer law
+   leaves the overlap's fy off by ~1.7x and unfreezes tiny2's
+   diagonal), s4/s5 = horizontal/vertical central
    differences of the smoothed luma (f32), accumulated in DOUBLE:
    d0 += f64(f32(s5*s16)), d1 += f64(f32(s7*s5)), d2 +=
    f64(f32(s4*s7)), d3 += f64(w), with s16 = w*s5, s7 = w*s4.
@@ -374,11 +378,14 @@ binary:
    half +/- root, lo/hi = min/max of the f32'd absolute eigenvalues,
    hi = fmaxnm(hi, 0x1E3CE508 as f32), beta = f32(1 - lo/hi); the
    eigenvector via (lp-d0, d1) normalized by max(|lp-d0|,|d1|)
-   clamped >= 0.1; degenerate guards: beta < 0.1 -> (1,0,0) beta 0;
+   clamped >= 0.1; degenerate guards: beta < 0.1 -> (1,0) ; then
    s1^2+s0^2 < 0.0625 -> (1,0,0,0). Wide/tall/tiny groups degenerate
    to (1,0,0) beta 0 — exactly the always-horizontal law the other
    four shapes pinned. The overlap's group fits
-   (1.0, 9.79e-06, 0.9999973): cross axis ~horizontal.
+   (1.0, 9.78588923e-06, 0.999997318): cross axis ~horizontal.
+   Validated against the binary's own tensor taps (probe-stage15):
+   recomputing the sums from the captured A/B/C/D reads with the
+   half-unit weight reproduces all five probed ctxs EXACTLY.
 4. The worker (0x1288d90, ForDynamic rows): per pixel
    t = f32(dil*0x3B808081), seed = f32(beta*dil); two sampler calls
    (0x1289100) at +/- (fx, fy) from the eigen pair. The sampler =
@@ -388,13 +395,15 @@ binary:
    f32 order ((1-fx)*v00+fx*v10 per channel, then
    (1-fy)*row0+fy*row1); sums[k] += w*ch, total += w. Back in the
    worker: if total > 0, walkVal = f32(1/total)*sums; ratio = min
-   over the two pairs {R fwd/bwd, B fwd/bwd} of
-   min/max(max(v,1), max(v2,1)); conf = trunc(clamp((1-t)*255 +
-   t*f32(ratio*seed),0,255)); rgb[k] = trunc(clamp(f32((1-t)*rec[k])
-   + f32(t*walkVal[k]),0,65535)). Else conf = trunc(clamp((1-t)*255,
-   0,255)) and rgb unchanged. With beta 0 this reduces EXACTLY to
-   the always-horizontal law, which is why the other four shapes
-   never exposed the stage.
+   over the THREE pairs {R, G, B fwd/bwd} of
+   min/max(max(v,1), max(v2,1)) (the G pair is REQUIRED for byte
+   parity: dropping it leaves exactly one conf byte off on the
+   overlap scenario, at (100,39) — probe-pinned); conf =
+   trunc(clamp((1-t)*255 + t*f32(ratio*seed),0,255)); rgb[k] =
+   trunc(clamp(f32((1-t)*rec[k]) + f32(t*walkVal[k]),0,65535)).
+   Else conf = trunc(clamp((1-t)*255, 0,255)) and rgb unchanged.
+   With beta 0 this reduces EXACTLY to the always-horizontal law,
+   which is why the other four shapes never exposed the stage.
 
 LLDB gotcha for future probes: frame.FindRegister('sN'/'vN') returns
 garbage in this build — read floats from MEMORY (fp-relative slots)
@@ -405,55 +414,41 @@ The port (`NativeAutoSourceInpaint.inpaint`) implements the full
 chain: lumaPlane, gauss16 (radius=margin, sigma=0.6*margin, plain-
 normalized weights, Float passes, final rounded), dominantDirection
 (tensor + eigen -> DirectionContext), bilinear (exact f32 order) and
-the per-group ctx blend law. Test state: all five shapes + conf-lane
-+ frozen + dilate + walk pass; the overlap pins the residue envelope
-(1774 processed pixels, conf <= 3, rgb <= 78 — 26 pixels off by one
-where the exit's fractional cross position crosses an integer after
-the blend, concentrated where the gauss taps fall off by one and the
-fitted cross-axis epsilon shifts from the native 9.79e-06).
+the per-group ctx blend law. Test state: FULL BYTE PARITY — all five
+shapes + conf-lane + frozen + dilate + walk pass with the complete
+RGB16 layer and Grey8 scratch asserted equal byte for byte (the
+overlap included: 1774 processed pixels, zero residue).
 
 ## What is still open
 
-- The ICPP gauss REF law is now DECODED AND VALIDATED end to end
-  (probes at the primitive 0x619a98, the REF loops 0x6675e0/0x668af0,
-  the tile dumps and the tensor taps): per tap
-  `w = f32(exp(-k^2/(2 sigma^2)))` (double exp of the f64 quotient),
-  summed in Double over the widened f32 values, `inv = f32(1/sum)`,
-  `w = f32(w*inv)`; the filter runs VERTICAL FIRST then horizontal,
-  both passes accumulating in Float32 per tap (`fmul` then `fadd`),
-  clamping to [0, 65535], `frintx` (round half to even) and `fcvtzs`
-  to uint16 after EACH pass; the tile is a group-local copy whose
-  top/bottom margin rows come from the luma plane but whose left/right
-  padding is NEVER filled (the horizontal window reads ZERO rings
-  beyond the tile). Emulating this law reproduces the native's
-  smoothed-luma values EXACTLY on the frozen taps: 400/400 for the
-  overlap's band and 60/60 (center and row-above reads) for the tall.
-  Sigma is the stage's Float32 `0.6*margin`.
-- THE STRUCTURE AROUND THE GAUSS (new, pins the remaining parity):
-  the stage pipeline processes the stroke REGION in ROW BANDS, not
-  per labeled component. Each band gets its own gaussian tile (the
-  band's rect expanded by the margin on every side), its own
-  structure-tensor fit and its own worker ctx. Observed bands: the
-  tall drag's region rows 37..163 splits into 32-row tiles (rows
-  37..68, 69..100, ...); the wide drag's into ~16-row tiles; the
-  overlap's into a 15-row and a 32-row tile (55 wide = the 47-wide
-  labeled rect + 2*4). The smoothed plane is a COPY of the luma with
-  every band's rect overwritten in place BEFORE any tensor runs: the
-  tensor's +/-1 reads beyond its own band land on the raw luma where
-  no band covers them (the overlap's row-24 reads equal the raw
-  luma, pinned) and on the NEIGHBOR band's smoothed rows where they
-  do. The band decomposition law (the band heights: 32 vs 16 vs 15)
-  is the remaining decode; the current port keeps the single
-  whole-component ctx, which is why only the overlap (the one shape
-  whose cross-band structure differs) still carries a residue.
-- The old port's single-ctx model passes the plain drags because
-  their per-band ctxs coincide (uniform stroke cross-sections) and
-  the byte lanes are robust to the ctx's last digits; the overlap
-  needs the exact per-band fit.
+- NOTHING in the inpaint pipeline itself. The stage is decoded end
+  to end at byte parity: the gauss REF law (validated on the native's
+  own tensor taps, 1509/1509 + 24/24 reads exact on the overlap and
+  tiny2 groups), the per-group structure (one tensor + one ctx per
+  labeled group over the record's pixels), the half-unit tensor
+  weight 127.5 - |dil - 127.5|, the eigen solve and its degenerate
+  guards, the halving walk, the bilinear sampler and the conf lane's
+  three-channel ratio all reproduce the binary's buffers exactly.
+- THE PER-GROUP MODEL (supersedes the band hypothesis below): each
+  labeled group gets ONE gaussian tile (x0-margin, y0, w+2*margin, h)
+  and ONE ctx; only the RECORD's rect [x0,x1) x [y0,y1) is written
+  back into a fresh luma copy per group, so the tensor's central
+  differences beyond the record (rows y0-1/y1, cols x0-1/x1) read
+  the RAW luma (pinned: the tall's col-176/col-224 A/B reads and the
+  overlap's row-24 reads equal the unsmoothed luma exactly). The
+  margin is min(4, min(w,h)>>2) (the archived 11x12 blob gets margin
+  2, tiny2's 7x7 gets margin 1) and sigma is the stage's Float32
+  0.6*margin.
+- The parallel stage's ROW BANDING (32/16/15-row tiles, the seed
+  0x32AAABA7, min(hardware_concurrency, ceil(h/8)) closures) is
+  OUTPUT-IRRELEVANT and therefore not emulated: every band reads the
+  same luma rows around its output and the same zero-ringed columns,
+  so the union of the bands equals the single-tile computation.
 - The other Execute stages (0x12846d4/0x12869ec/0x128788c/0x128874c
   never fire in the probes).
-- The small-blob path (groups under 5x5) and the band seed
-  0x32AAABA7: never reached by the probes.
+- The small-blob path (groups under 5x5, skipped by the
+  right-left>=5 && bottom-top>4 size guard) is never reached by the
+  probes.
 - buf2 consumption: CLOSED by negative evidence — none.
   `SimpleSourceSearch` never reads its buf2 argument (x2 is dead in
   the prologue; the first x2 use is the CTimeline call's scratch) and

@@ -229,34 +229,13 @@ final class NativeAutoSourceInpaintTests: XCTestCase {
     /// exposed the stage.
     ///
     /// The law is decoded end to end (luma -> gauss -> tensor -> eigen ->
-    /// sampler), but the ICPP gauss's exact convolution arithmetic is still
-    /// being pinned: the port's separable gaussian matches the native's
-    /// smoothed-luma taps on ~85% of the probed positions with the rest off
-    /// by one, which perturbs the tensor's cross term enough to shift the
-    /// fitted cross-axis epsilon (the native's 9.79e-06 vs the port's
-    /// ~4e-06). The residue: 3 conf bytes and 78 rgb bytes (26 pixels, all
-    /// off by one where the exit's fractional cross position crosses an
-    /// integer after the blend). This pins that envelope.
+    /// sampler) with byte parity: the tensor's tap weight is the half-unit
+    /// law `127.5 - |dil - 127.5|` (not the integer law), which the probes
+    /// pin on both the degenerate (tall, wide, tiny) and the anisotropic
+    /// (overlap) groups. This is the one scenario whose fitted direction is
+    /// not the horizontal default, so it exercises the fractional walk.
     func testInpaintMatchesOverlapProbeByteExactly() throws {
-        let raw = try loadLayer("raw")
-        let cover = try loadGrey8("shapes-overlap-cover")
-        let result = NativeAutoSourceInpaint.inpaint(
-            layer: raw, cover: cover, region: shapeRegions["overlap"]!)
-        let expectedRGB = try loadLayer("shapes-overlap-rgb")
-        let expectedConf = try loadGrey8("shapes-overlap-conf")
-        var confBad = 0
-        var rgbBad = 0
-        for i in 0..<(320 * 256) where result.conf.data[i] != expectedConf.data[i] {
-            confBad += 1
-        }
-        for i in 0..<(320 * 256 * 3) where result.rgb.data[i] != expectedRGB.data[i] {
-            rgbBad += 1
-        }
-        // The labeling stays exact: the same 1774 pixels are processed.
-        XCTAssertEqual(result.conf.data.filter { $0 != 255 }.count, 1774)
-        // Byte parity modulo the gauss-precision residue.
-        XCTAssertLessThanOrEqual(confBad, 3, "overlap conf within the pinned envelope")
-        XCTAssertLessThanOrEqual(rgbBad, 78, "overlap rgb within the pinned envelope")
+        try assertShapeParity("overlap", processedConf: 1774)
     }
 
     private func assertShapeParity(_ name: String, processedConf: Int) throws {

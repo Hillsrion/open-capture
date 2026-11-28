@@ -159,44 +159,86 @@ public enum NativeAutoSourceInpaint {
         return plane
     }
 
-    /// `Parallel::ICPP::FilterGauss_16u_C1R(plane, region, margin, 0.6*margin)`:
-    /// the separable gaussian with radius `margin` and sigma `0.6*margin`,
-    /// replicate edge handling.
+    /// `Parallel::ICPP::FilterGauss_16u_C1R(plane, region, margin, 0.6*margin)`
+    /// decoded end to end against the binary (the primitive
+    /// `ICPP_FilterGauss_Sigma_16u_C1R` 0x619704, the REF loops 0x6675e0 /
+    /// 0x668af0 - on ARM the dispatch always takes the REF path):
+    ///
+    /// - The kernel: per tap `f32(exp(-k*k/(2*sigma*sigma)))` (the double exp
+    ///   of the f64 quotient, narrowed to Float32), summed in Double over
+    ///   the widened Float32 values, `inv = f32(1/sum)`, `w = f32(w*inv)`.
+    ///   Sigma is the stage's Float32 `0.6*margin`.
+    /// - The COLUMN (vertical) pass runs first over the group's own rows,
+    ///   reading the luma plane's rows for the +/-margin input (the stage's
+    ///   tile copy fills the top/bottom margin from the plane); then the ROW
+    ///   pass runs over the uint16 intermediate with ZERO rings beyond the
+    ///   tile's columns (the tile's left/right padding is never filled).
+    /// - Both passes accumulate in Float32 per tap (`fmul` then `fadd`, the
+    ///   weights walked in reverse - value-identical to the natural order
+    ///   for the symmetric kernel), clamp to [0, 65535], `frintx` (round
+    ///   half to even per the FP mode) and `fcvtzs` to uint16 after EACH
+    ///   pass.
+    ///
+    /// The tile spans the group's rows and the group's columns expanded by
+    /// the margin on each side (the probes pin it: the archived 11x12
+    /// record with margin 2 becomes the 15x12 tile). The parallel stage's
+    /// row banding does not affect the values: every band reads the same
+    /// luma rows around its output and the same zero-ringed columns, so
+    /// the union of the bands equals this single-tile computation.
     static func gauss16(
         plane: NativeAutoSourceSearch.Grey16Plane,
+        x rectX: Int,
+        y rectY: Int,
+        w rectW: Int,
+        h rectH: Int,
         margin: Int
-    ) -> NativeAutoSourceSearch.Grey16Plane {
-        let width = plane.width
-        let height = plane.height
+    ) -> [UInt16] {
+        let taps = 2 * margin + 1
         let sigma = Float(margin) * 0.6
-        var weights = [Float](repeating: 0, count: 2 * margin + 1)
-        var total: Float = 0
-        for i in -margin...margin {
-            let w = exp(-Float(i * i) / (2 * sigma * sigma))
-            weights[i + margin] = w
-            total += w
+        let twoSigmaSq = 2 * Double(sigma) * Double(sigma)
+        var raw = [Float](repeating: 0, count: taps)
+        for k in -margin...margin {
+            raw[k + margin] = Float(exp(-Double(k * k) / twoSigmaSq))
         }
-        for i in weights.indices { weights[i] /= total }
-        var pass = [Float](repeating: 0, count: plane.data.count)
-        for y in 0..<height {
-            for x in 0..<width {
+        var total = 0.0
+        for w in raw { total += Double(w) }
+        let inv = Float(1.0 / total)
+        let weights = raw.map { $0 * inv }
+
+        func clampRound(_ acc: Float) -> UInt16 {
+            var v = acc
+            if v > 65535 { v = 65535 }
+            if v < 0 { v = 0 }
+            return UInt16(v.rounded(.toNearestOrEven))
+        }
+
+        // Vertical pass: the input margin comes from the plane itself.
+        var inter = [UInt16](repeating: 0, count: rectW * rectH)
+        for j in 0..<rectH {
+            for i in 0..<rectW {
                 var acc: Float = 0
-                for k in -margin...margin {
-                    let xx = min(max(x + k, 0), width - 1)
-                    acc += weights[k + margin] * Float(plane.data[y * plane.stride + xx])
+                for k in 0..<taps {
+                    var yy = rectY + j - margin + k
+                    yy = min(max(yy, 0), plane.height - 1)
+                    let v = Float(plane.data[yy * plane.stride + rectX + i])
+                    acc = acc + weights[taps - 1 - k] * v
                 }
-                pass[y * plane.stride + x] = acc
+                inter[j * rectW + i] = clampRound(acc)
             }
         }
-        var out = NativeAutoSourceSearch.Grey16Plane(width: width, height: height)
-        for y in 0..<height {
-            for x in 0..<width {
+
+        // Horizontal pass over the intermediate; the window reads ZERO
+        // outside the tile (the tile's horizontal padding is unfilled).
+        var out = [UInt16](repeating: 0, count: rectW * rectH)
+        for j in 0..<rectH {
+            for i in 0..<rectW {
                 var acc: Float = 0
-                for k in -margin...margin {
-                    let yy = min(max(y + k, 0), height - 1)
-                    acc += weights[k + margin] * pass[yy * plane.stride + x]
+                for k in 0..<taps {
+                    let xx = i - margin + k
+                    let v: Float = xx >= 0 && xx < rectW ? Float(inter[j * rectW + xx]) : 0
+                    acc = acc + weights[taps - 1 - k] * v
                 }
-                out.data[y * out.stride + x] = UInt16(Int(acc.rounded()))
+                out[j * rectW + i] = clampRound(acc)
             }
         }
         return out
@@ -206,7 +248,8 @@ public enum NativeAutoSourceInpaint {
     /// (`GetDominantDirection`, 0x1284f5c..0x12851e8): over the group's
     /// pixels whose dilated coverage is strictly between 0 and 255, the
     /// horizontal and vertical central differences of the smoothed luma
-    /// weighted by `128 - |dil - 127|` accumulate (in Float32, widened to
+    /// weighted by `127.5 - |dil - 127.5|` (the probes pin the half-unit
+    /// constants) accumulate (in Float32, widened to
     /// Double) into the tensor; the eigenvalues then give the walk direction
     /// and `beta = 1 - min/max|lambda|`. A degenerate fit (direction shorter
     /// than 0.25) collapses to the horizontal default with beta 0 - which is
@@ -233,7 +276,7 @@ public enum NativeAutoSourceInpaint {
             let y = pixel.y
             let cov = dil.data[y * dil.stride + x]
             if cov == 0 || cov == 255 { continue }
-            let weight: Float = 128 - Float(abs(Int(cov) - 127))
+            let weight: Float = 127.5 - abs(Float(Int(cov)) - 127.5)
             let s4 = Float(smooth.data[y * smooth.stride + min(max(x + 1, 0), width - 1)])
                 - Float(smooth.data[y * smooth.stride + min(max(x - 1, 0), width - 1)])
             let s5 = Float(smooth.data[min(max(y + 1, 0), height - 1) * smooth.stride + x])
@@ -493,7 +536,31 @@ public enum NativeAutoSourceInpaint {
             guard group.right - group.left >= 5, group.bottom - group.top > 4 else { continue }
 
             let margin = min(4, min(group.right - group.left, group.bottom - group.top) >> 2)
-            let smooth = gauss16(plane: luma, margin: margin)
+
+            // The stage's smoothed plane is a FRESH copy of the luma per
+            // group (the probes read a different allocation per group),
+            // with only this group's rect smoothed: the columns expanded
+            // by the margin on each side, the group's own rows. The
+            // tensor's central differences read beyond the group's rows
+            // and land on the raw luma, which the frozen probes pin (the
+            // overlap group's row-24 reads equal the unsmoothed luma).
+            let tileX = group.left - margin
+            let tileW = (group.right - group.left) + 2 * margin
+            let tileH = group.bottom - group.top
+            let tile = gauss16(
+                plane: luma, x: tileX, y: group.top,
+                w: tileW, h: tileH, margin: margin)
+            // Only the RECORD's rect is written back into the plane copy -
+            // the tile's margin columns stay raw luma, which the frozen
+            // probes pin: the tall group's x-1 and x+1 reads beyond the
+            // record equal the unsmoothed luma exactly.
+            var smoothed = luma
+            for j in 0..<tileH {
+                for i in 0..<(group.right - group.left) {
+                    smoothed.data[(group.top + j) * smoothed.stride + group.left + i] =
+                        tile[j * tileW + margin + i]
+                }
+            }
 
             // The native iterates the expanded group bounds row-major with a
             // label check; the component's pixels in row-major order are the
@@ -501,7 +568,7 @@ public enum NativeAutoSourceInpaint {
             let pixels = group.pixels.sorted { a, b in
                 a.y != b.y ? a.y < b.y : a.x < b.x
             }
-            let direction = dominantDirection(smooth: smooth, dil: dil, pixels: pixels)
+            let direction = dominantDirection(smooth: smoothed, dil: dil, pixels: pixels)
             // The native's walk direction is in whole pixels; the walk's
             // radius counts half pixels, so the fetch direction halves.
             let fx = direction.fx * 0.5
@@ -548,16 +615,21 @@ public enum NativeAutoSourceInpaint {
 
                 var confValue = oneMinus * 255
                 if flag > 0, let f = forwardSample, let b = backwardSample {
-                    // The two walks' R and B samples, each clamped to at
-                    // least 1, pair into min/max ratios; the smallest one
-                    // scales the seed before it joins the validity lane.
+                    // The two walks' R, G and B samples, each clamped to
+                    // at least 1, pair into min/max ratios; the smallest
+                    // one scales the seed before it joins the validity
+                    // lane (the probes pin the G pair: dropping it leaves
+                    // exactly one conf byte off on the overlap scenario).
                     let r1 = max(f.r, 1)
                     let r2 = max(b.r, 1)
+                    let g1 = max(f.g, 1)
+                    let g2 = max(b.g, 1)
                     let b1 = max(f.b, 1)
                     let b2 = max(b.b, 1)
                     let ratioR = min(r1, r2) / max(r1, r2)
+                    let ratioG = min(g1, g2) / max(g1, g2)
                     let ratioB = min(b1, b2) / max(b1, b2)
-                    let ratio = min(ratioR, ratioB)
+                    let ratio = min(ratioR, ratioG, ratioB)
                     confValue = oneMinus * 255 + t * (ratio * seed)
 
                     let inv = 1 / flag
