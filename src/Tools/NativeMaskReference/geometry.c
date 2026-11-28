@@ -1133,9 +1133,9 @@ static void runMultiLayerDNG(BitmapAPI api, const char *path, const unsigned cha
 // automatic source?
 static void captureMask(BitmapAPI api, const char *kind, int edge, uint32_t handle);
 
-static void runHealAutoSourceDNG(BitmapAPI api, const char *path, int edge) {
+static void runHealAutoSourceDNG(BitmapAPI api, const char *path, int edge, int bigBrush) {
     const Point placed = {32, 24};
-    const float brush[4] = {7, 50, 100, 100};
+    const float brush[4] = {bigBrush ? 26.0f : 7.0f, 50, 100, 100};
     const int32_t strokes[5][2] = {{200, 100}, {100, 180}, {10, 10}, {300, 240}, {160, 128}};
     ICImageFile *file = api.createSource(path, NULL);
     require(file != NULL, "auto-source DNG file");
@@ -1145,8 +1145,8 @@ static void runHealAutoSourceDNG(BitmapAPI api, const char *path, int edge) {
         const int32_t time = 100;
         const uint32_t handle = createRepairMaskWithCoverage(api, NULL, placed, cloneDestination, 4, 2);
         char kind[32];
-        snprintf(kind, sizeof(kind), "heal-auto-%s-%d,%d", analysed ? "analysed" : "bare",
-                 (int)x, (int)y);
+        snprintf(kind, sizeof(kind), "heal-auto-%s%s-%d,%d", bigBrush ? "big-" : "",
+                 analysed ? "analysed" : "bare", (int)x, (int)y);
         if (analysed) require(api.updateCover(handle, file) == 0, "auto-source Heal analysis");
         Guard parameters = guarded(8, edge);
         integer(parameters.data, 0, 0);
@@ -1981,8 +1981,10 @@ int main(int argc, char **argv) {
     const int limitCrop = argc == 3 && !strcmp(argv[2], "crop-limit");
     const int withClone = argc == 3 && !strcmp(argv[2], "clone-bitmap");
     const int healDNG = argc == 3 && !strcmp(argv[2], "heal-bitmap-dng");
+    const int healAutoBigDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-big-dng");
     const int healAutoDNG = argc == 3 && (!strcmp(argv[2], "heal-auto-source-dng") ||
-                                          !strcmp(argv[2], "heal-auto-source-textured-dng"));
+                                          !strcmp(argv[2], "heal-auto-source-textured-dng") ||
+                                          healAutoBigDNG);
     const int healAutoTextured = healAutoDNG && !strcmp(argv[2], "heal-auto-source-textured-dng");
     const int multiLayerDNG = argc == 3 && !strcmp(argv[2], "multi-layer-dng");
     const int repairDiagonal = (healDNG || (healAutoDNG && !healAutoTextured) || multiLayerDNG) ||
@@ -2016,7 +2018,7 @@ int main(int argc, char **argv) {
                         "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|multi-heal-dng|heal-preview-dng|"
                         "heal-destination-move-dng|clone-destination-move-dng|repair-erase-dng|"
                         "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|multi-layer-dng|"
-                        "heal-auto-source-dng|"
+                        "heal-auto-source-dng|heal-auto-source-big-dng|"
                         "cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone]\n");
         return 2;
@@ -2052,7 +2054,7 @@ int main(int argc, char **argv) {
             for (size_t i = 0; i < sizeof(pathCases) / sizeof(pathCases[0]); ++i)
                 runCoverBrush(api.bitmap, edge, &pathCases[i].capture, 1, 0, &pathCases[i], cloneBrushPath ? 103 : 102);
         } else if (brushControl) runCoverBrush(api.bitmap, edge, &baseBrush, 0, 0, NULL, 102);
-        else if (healAutoDNG) runHealAutoSourceDNG(api.bitmap, fixture, edge);
+        else if (healAutoDNG) runHealAutoSourceDNG(api.bitmap, fixture, edge, healAutoBigDNG);
         else if (multiLayerDNG) runMultiLayerDNG(api.bitmap, fixture, seed, edge);
         else if (healStrokeZonesDNG) runHealStrokeZonesDNG(api.bitmap, fixture, seed, edge);
         else if (zonedCloneDNG) {

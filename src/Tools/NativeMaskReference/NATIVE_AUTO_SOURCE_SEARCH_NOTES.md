@@ -156,10 +156,22 @@ LLDB trace (`/tmp/sss_trace.log` mechanics, reproduced here) on the
   pipeline image. The cost ring sits on the (real) pixels around the
   stroke, so the deviation is small, but the interior content differs
   until Inpaint is ported. TODO(native parity).
-- Multi-level pyramid (strokes with min(w,h) >= 31) needs
-  `ICPP_ResizeSuper_16u_C3R`'s exact kernel; the port currently only
-  exercises nLevels == 1 (ResizeSuper is identity/alias there).
-  TODO(native parity).
+- Multi-level pyramid (strokes with min(w,h) >= 45): the
+  `heal-auto-source-big-dng` probe (brush size 26 -> a 48x48 stroke box,
+  nLevels = 2) is frozen: `heal-auto-source-big-dng-golden.ndjson` (the
+  deferred arrow resolves to (245,100) for the (200,100) bare case), and
+  the first ComparePatch inputs at BOTH levels are dumped under
+  `Fixtures/NativeAutoSource/` as `big-rgb` (the level-0 inpainted layer,
+  320x256), `big-l1-rgb` (the ResizeSuper output, 160x128),
+  `big-l1-mask`/`big-l1-cover` (the level-1 patch/cover),
+  `big-mask`/`big-cover` (the level-0 ones). The decode target:
+  `Resize::Details::Super_16u_C3R` (0x68c84c) must satisfy
+  `resizeSuper(big-rgb) == big-l1-rgb` byte-exactly. Simple candidates
+  are ruled out empirically: the 2x2 box average (round or trunc) and the
+  1-3-3-1 triangle both mismatch by >77k bytes (maxerr ~192). The kernel
+  head (0x68c84c..) computes dst dims as ceil(src*scale) with frintp and
+  dispatches on the scale factors; the resampling body is the remaining
+  static decode. TODO(native parity).
 - The zone-map bbox keep-test for arrow reuse
   (keep if `arrow[0] >= strokeRight || arrow[4] > strokeX` and the same
   for y) is implemented as decoded but has no native fixture exercising
