@@ -1136,10 +1136,10 @@ static void captureMask(BitmapAPI api, const char *kind, int edge, uint32_t hand
 static void runHealAutoSourceDNG(BitmapAPI api, const char *path, int edge) {
     const Point placed = {32, 24};
     const float brush[4] = {7, 50, 100, 100};
-    const int32_t strokes[2][2] = {{200, 100}, {100, 180}};
+    const int32_t strokes[5][2] = {{200, 100}, {100, 180}, {10, 10}, {300, 240}, {160, 128}};
     ICImageFile *file = api.createSource(path, NULL);
     require(file != NULL, "auto-source DNG file");
-    for (int variant = 0; variant < 2; ++variant)
+    for (int variant = 0; variant < 5; ++variant)
     for (int analysed = 0; analysed < 2; ++analysed) {
         const int32_t x = strokes[variant][0], y = strokes[variant][1];
         const int32_t time = 100;
@@ -1770,9 +1770,11 @@ int main(int argc, char **argv) {
     const int limitCrop = argc == 3 && !strcmp(argv[2], "crop-limit");
     const int withClone = argc == 3 && !strcmp(argv[2], "clone-bitmap");
     const int healDNG = argc == 3 && !strcmp(argv[2], "heal-bitmap-dng");
-    const int healAutoDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-dng");
+    const int healAutoDNG = argc == 3 && (!strcmp(argv[2], "heal-auto-source-dng") ||
+                                          !strcmp(argv[2], "heal-auto-source-textured-dng"));
+    const int healAutoTextured = healAutoDNG && !strcmp(argv[2], "heal-auto-source-textured-dng");
     const int multiLayerDNG = argc == 3 && !strcmp(argv[2], "multi-layer-dng");
-    const int repairDiagonal = healDNG || healAutoDNG || multiLayerDNG ||
+    const int repairDiagonal = (healDNG || (healAutoDNG && !healAutoTextured) || multiLayerDNG) ||
                                (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng-diagonal"));
     const int healProfileDNG = argc == 3 && !strcmp(argv[2], "heal-gain-profile-dng");
     const int healArchivesDNG = argc == 3 && !strcmp(argv[2], "heal-cover-archive-dng");
@@ -1783,7 +1785,8 @@ int main(int argc, char **argv) {
     const int healStrokeZonesDNG = argc == 3 && !strcmp(argv[2], "heal-stroke-zones-dng");
     const int multiHealDNG = healPreviewDNG || healDeleteDNG || healStrokeZonesDNG || zonedCloneDNG ||
                              (argc == 3 && !strcmp(argv[2], "multi-heal-dng"));
-    const int healGainDNG = healProfileDNG || healArchivesDNG || multiHealDNG || (argc == 3 && !strcmp(argv[2], "heal-gain-dng"));
+    const int healGainDNG = healProfileDNG || healArchivesDNG || multiHealDNG ||
+                            healAutoTextured || (argc == 3 && !strcmp(argv[2], "heal-gain-dng"));
     const int withRepairDNG = healGainDNG || multiLayerDNG || repairDiagonal || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng"));
     const int brushSweep = argc == 3 && !strcmp(argv[2], "cover-brush-sweep");
     const int brushBlend = argc == 3 && !strcmp(argv[2], "cover-brush-blend");

@@ -36,20 +36,41 @@ one sample at the probed destination):
   - stroke at (200,100) -> source (215,101)
   - stroke at (100,180) -> source (111,180)
   Both results are identical for the bare and pre-analysed cover and at
-  both guard placements. The offsets differ ((+15,+1) vs (+11,0)), so the
-  source is content-derived, not a fixed offset; on this fixture it stays
-  within the destination's color quadrant (the DNG's left/right and
-  top/bottom steps).
+  both guard placements. Five probed destinations freeze the behavior:
+  (200,100)->(215,101), (100,180)->(111,180), (10,10)->(25,10),
+  (300,240)->(311,240), (160,128)->(171,128). The offsets differ, so the
+  source is content-derived, not a fixed offset.
+
+  The `heal-auto-source-textured-dng` variant runs the identical probe on
+  the textured DNG (same five destinations, bare and analysed, both
+  guards) and the sources MOVE with the image content:
+  (200,100)->(171,98), (100,180)->(65,212), (10,10)->(42,10),
+  (300,240)->(288,208), (160,128)->(185,160) - offsets spanning roughly
+  -35..+32 on both axes. The automatic source is therefore a real
+  texture-driven search, not a geometric rule. Both goldens are
+  byte-identical across isolated runs.
 - A Save64 while the deferred path is still open fails:
   `CDrawBufManager::saveDrawBuf: path in progress` - the deferred stroke
   closes when `IC_MaskCoverUpdate` resolves it.
 
+## Resolution Chain
+
+`CImgCore::MaskEndPath` (0x1135e88) calls `CDeferredStroke::End`
+(0x1248ddc), which frees the temporary buffer and REPLAYS the stored
+stroke through `MaskBeginPath` (mode, image rep, parameters and the
+settings snapshot cached by BeginPath at drawBuf+0x138/+0x148). With
+cached settings, EndPath builds a "Highres image processor" and renders
+the analysis image before the resolution; a bare EndPath without
+settings completes without a Vec, and the later `IC_MaskCoverUpdate`
+resolves the pending stroke instead - both routes are frozen in the
+goldens.
+
 ## Open Work
 
-The source-search algorithm inside `CMaskCover::Update` (0x127c33c area:
+The source-search algorithm inside `CMaskCover::Update` (0x127bc28,
 the analysis route that resolves the deferred stroke) is not yet traced:
-its search window, cost function and tie-breaking remain to be decoded
-before the Swift port. The Swift side also still needs the mode-101
+its search window (roughly +/-35 pixels on the probed fixtures), cost
+function and tie-breaking remain to be decoded before the Swift port. The Swift side also still needs the mode-101
 deferred stroke (coverage without a Vec) and the auto-pick after image
 analysis, plus the Layers inspector's "Auto-Pick Source" action. This
 file freezes the contract those changes must reproduce.
