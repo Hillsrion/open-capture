@@ -154,6 +154,45 @@ label formats (0x12858ac).
      ([sp+0x58]), so both the diffusion path and the small-blob path
      end in shared bookkeeping that writes back into the output.
 
+## Frozen parity fixtures (LLDB, first mode-101 Update of the probe)
+
+Dumped at the first Inpaint/Search of `heal-auto-source-dng` (the bare
+(200,100) stroke - the same run state as the existing search fixtures):
+
+- Breakpoint 1: `P19::MaskCover::Inpaint` entry. x0 = the pipeline
+  image: region {0,0,320,256}, format 3, content dims 322x258
+  (a 1 px border), rowBytes 1952 = roundUp(6*322, 32). The buffer's
+  data pointer anchors the region: extracting 1920 payload bytes per
+  1952-byte row reproduces the region pixels, proven by the exterior
+  equality below. Dumped (unpadded) as `raw.bin.deflate` in
+  Fixtures/NativeAutoSource/ - the Inpaint INPUT.
+- Breakpoint 2: `SimpleSourceSearch` entry. x1 = buf1 (rowBytes 1920,
+  no border) and x2 = buf2 (Grey8, rowBytes 320). buf1 is
+  byte-identical to the previously frozen `rgb.bin.deflate`, proving
+  the probe run reproduces the earlier capture. buf2 is frozen as
+  `conf.bin.deflate` - the parity target for the scratch output.
+
+Measured contract on those buffers (cover.bin = the coverage mask):
+
+- The probe's coverage is two blobs: the pre-existing clone dab at
+  (96,48) (5x5-max-dilated to a 12x12, 144 px component) and the
+  stroke at (200,100) (15x15, 205 px). Both exceed the 5x5 group
+  floor and both are inpainted.
+- buf1 differs from raw ONLY inside the two dilated components:
+  every differing pixel lies in the dilated set (333 of 349 dilated
+  pixels differ; the remaining 16 are dilated pixels whose diffused
+  value happened to equal the original byte).
+- buf2 is 255 everywhere OUTSIDE the inpainted components and carries
+  small values inside (0 at fully covered pixels, rising toward the
+  soft edge). It tracks ~254 - dilate5(cover) but not exactly: 12
+  fully-dilated pixels keep 255, and the midtones deviate by a few
+  counts - the diffusion's own confidence bookkeeping, to be pinned
+  by the kernel decode. This is the validity map the search consumes
+  alongside buf1.
+
+Parity target for the port:
+`Inpaint(raw.bin, cover.bin) == (rgb.bin, conf.bin)`.
+
 ## What is still open
 
 - The exact kernels of the six Execute stages (the diffusion sweeps,
@@ -166,11 +205,10 @@ label formats (0x12858ac).
   the small-blob path's exact write.
 - `IdentifyMarkedRegions_BASE`'s own labeling algorithm (4- or
   8-connectivity, label ids) and `group_t[0]`'s exact meaning.
-- Freeze fixtures: LLDB-dump the raw image at the Inpaint entry
-  (breakpoint at 0x127c0b4) for the `heal-auto-source-dng` probe; the
-  already-frozen `rgb.bin` IS the inpainted buf1 and `cover.bin` the
-  coverage mask, so the parity target is
-  Inpaint(rawImage, coverMask) == rgb.bin + the buf2 bytes.
+- The buf2 bookkeeping that makes 12 fully-covered pixels keep 255
+  (see the frozen-buffers section).
 
 The port belongs in ImageCore next to NativeAutoSourceSearch.swift,
 feeding `search` an inpainted layer instead of the raw pipeline image.
+The frozen buffers give the byte-parity target; the six Execute-stage
+kernels are the remaining decode.
