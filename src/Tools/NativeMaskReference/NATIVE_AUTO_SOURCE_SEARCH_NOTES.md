@@ -61,11 +61,16 @@ Around `(strokeX/scale, strokeY/scale)` with
 - Angular step: 15 deg while `rf < 1`, 0.5 deg while `rf <= 2`, else 1 deg.
 - Each ring sweeps 0..360 deg (accumulated in Float32; 0x43B40000 = 360.0).
 - Position: `dx = fcvtas(cos * minDim * k * rf)`, same for dy with sin,
-  where the ellipse fit picks
-  `k = (|cos|*patchW >= |sin|*patchH) ? patchH/(|cos|*minDim)
-  : patchW/(|sin|*minDim)` - so a square stroke traces square rings with
-  `max(|dx|, |dy|) == rf * minDim` (measured: 1917 stored candidates for
-  the 16x16 stroke, radii 8..44 px).
+  where the sector split and fit (0x12818c0..0x12818f4) are
+  `(|sin|*patchW >= |cos|*patchH) ? patchH/(|sin|*minDim)
+  : patchW/(|cos|*minDim)` - so a ring traces the patch-aspect rectangle
+  with half-extents `(rf*patchW, rf*patchH)` and a square stroke traces
+  square rings with `max(|dx|, |dy|) == rf * minDim` (measured: 1917 stored
+  candidates for the 16x16 stroke, radii 8..44 px). Transposing patchW and
+  patchH in the fit only shows on non-square strokes; the 44x40
+  corner-clipped stroke verified it live (all 40 traced ComparePatch
+  candidates land exactly on the corrected rings, 40/40 membership, and
+  only 4/40 on the transposed law).
 - Consecutive duplicates are skipped (dedup against the previous stored
   candidate only).
 - The candidate vector starts with capacity 512 (`operator new(0x1800)`,
@@ -129,12 +134,26 @@ app; defaults g = 0.5, clamp byte = -4 & 0xff = 252):
    to a finer level); the best's score is reset to FLT_MAX each level
    (positions carry over, the previous winner is not re-evaluated);
    multiplier 1.0.
-3. "Look for existing arrows to reuse" (full resolution): for each arrow
-   kept by the zone-bbox overlap test, candidate =
+3. "Look for existing arrows to reuse" (full resolution): each arrow's
+   ZONE BBOX is looked up by the arrow index in the zone map (a 16-byte
+   entry `{minX, maxX, minY, maxY}`, the union of the stroke bboxes
+   recorded in that zone), and the arrow is dropped unless the zone
+   overlaps the new stroke's box:
+   `minX < strokeRight && maxX > strokeX && minY < strokeBottom &&
+   maxY > strokeY` (0x1282158..0x12821bc). The surviving candidate =
    `clampedStrokePos + round(arrow.src - arrow.dst)` (the arrow's
    translation applied to the new stroke), extra = the arrow index,
    multiplier 1/3 (0x3EAA7EFA; `_DEBUG_TEST5` override) - reusing an
    existing source is preferred threefold.
+   Live-verified on the big probe: the bare variants carry the zone
+   grown with the new stroke (the clone disc bbox union the stroke box)
+   and score the arrow; the analysed variants carry the sealed
+   clone-only zone (92..100, 44..52), which does not overlap the new
+   stroke, and skip it. When the reuse WINS (the corner-clipped bare
+   stroke at (300,240) is the one probe case), the stroke attaches to the
+   existing arrow and NO new arrow is appended - the golden's refit count
+   stays at 1 while the analysed twin's shows the search-found
+   (199,161).
 4. The final best (in full-res coordinates) becomes a new arrow.
 
 ## The new arrow (IC_MaskCoverArrow, 28 bytes)
@@ -203,15 +222,16 @@ The two-level pyramid, validated end to end on the `big-dng` fixtures
   full-res buffers directly, and the odd-dimension edge handling of the
   resize (the port clamps the out-of-bounds tap) are TODO(native parity).
   The first halving is fully decoded and byte-verified (see Pyramid).
-- The other big-probe goldens (strokes at (100,180), (10,10), (300,240),
-  (160,128), and the analysed variants) are frozen in
-  `heal-auto-source-big-dng-golden.ndjson` but their input buffers were
-  not dumped; validating them needs per-case `ComparePatch` dumps
-  (the bare and analysed layers differ - the analysed cover includes the
-  clone repair's healed pixels).
-- The zone-map bbox keep-test for arrow reuse
-  (keep if `arrow[0] >= strokeRight || arrow[4] > strokeX` and the same
-  for y) is implemented as decoded but has no native fixture exercising
-  the reject branch yet.
+- The other big-probe goldens are now all validated end to end: the
+  per-case level-0 ComparePatch buffers (A/B/C) are frozen as the
+  `bigcase0..9-*` fixtures and the port reproduces all ten picks,
+  including the analysed twins (the sealed zone drops the arrow reuse,
+  and (100,180) differs by 1 px between bare and analysed) and the
+  corner-clipped (300,240) pair (the bare case reuses the clone arrow
+  and appends no new arrow; the analysed twin picks (199,161)).
+  The zone-map semantics the caller must supply remain an approximation:
+  the port passes the zone grown with the new stroke (the un-analysed
+  flow); the sealed-zone state of an analysed/archived Cover is not
+  modeled yet. TODO(native parity).
 - The GetRectScaledLocked coverage rasterization includes all Vecs of the
   Cover; the port builds the mask from the layer's own coverage bitmap.

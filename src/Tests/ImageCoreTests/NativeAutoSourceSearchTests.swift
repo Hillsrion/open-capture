@@ -329,6 +329,130 @@ final class NativeAutoSourceSearchTests: XCTestCase {
         XCTAssertNil(result.reusedArrow)
     }
 
+    func testSearchMatchesEveryBigProbeGolden() throws {
+        // The big probe's five stroke positions, bare and analysed (the
+        // analysed variants carry the clone repair's rendered coverage and
+        // healed pixels, so the layer and cover differ). The inputs are the
+        // level-0 ComparePatch buffers dumped per case; the expected sources
+        // are the goldens in heal-auto-source-big-dng-golden.ndjson (edge
+        // 0). The arrow-reuse zone test is live-verified: the bare variants
+        // carry the zone grown with the new stroke (the clone disc bbox
+        // union the stroke box), the analysed variants the sealed
+        // clone-only zone (92..100, 44..52) which does NOT overlap the new
+        // stroke, so the arrow is skipped there. Case 6 - the bare stroke
+        // clipped into the image corner - is the one probe case where the
+        // ARROW REUSE wins (its 1/3-multiplied score beats the search
+        // best): the native attaches the stroke to the existing clone
+        // arrow and appends no new one (its refit count stays at 1).
+        struct ProbeCase {
+            let index: Int
+            let strokeX: Int
+            let strokeY: Int
+            let maskRegion: (x: Int, y: Int, w: Int, h: Int)
+            let maskBufferHeight: Int
+            let zone: (minX: Int, maxX: Int, minY: Int, maxY: Int)?
+            let expected: (x: Float, y: Float)?
+            let expectedReuse: Int?
+        }
+        let sealedZone: (minX: Int, maxX: Int, minY: Int, maxY: Int) = (92, 100, 44, 52)
+        let cases = [
+            // bare (200,100): zone grown with the stroke (176..224, 76..124)
+            ProbeCase(index: 0, strokeX: 176, strokeY: 76,
+                      maskRegion: (0, 0, 48, 48), maskBufferHeight: 48,
+                      zone: (92, 224, 44, 124), expected: (245, 100), expectedReuse: nil),
+            ProbeCase(index: 1, strokeX: 176, strokeY: 76,
+                      maskRegion: (0, 0, 48, 48), maskBufferHeight: 48,
+                      zone: sealedZone, expected: (245, 100), expectedReuse: nil),
+            // bare (100,180): stroke (76..124, 156..204)
+            ProbeCase(index: 2, strokeX: 76, strokeY: 156,
+                      maskRegion: (0, 0, 48, 48), maskBufferHeight: 48,
+                      zone: (76, 124, 44, 204), expected: (146, 180), expectedReuse: nil),
+            ProbeCase(index: 3, strokeX: 76, strokeY: 156,
+                      maskRegion: (0, 0, 48, 48), maskBufferHeight: 48,
+                      zone: sealedZone, expected: (145, 180), expectedReuse: nil),
+            // bare (10,10): stroke (0..36, 0..36), clipped mask buffer
+            ProbeCase(index: 4, strokeX: 0, strokeY: 0,
+                      maskRegion: (16, 16, 36, 36), maskBufferHeight: 52,
+                      zone: (0, 100, 0, 52), expected: (47, 18), expectedReuse: nil),
+            ProbeCase(index: 5, strokeX: 0, strokeY: 0,
+                      maskRegion: (16, 16, 36, 36), maskBufferHeight: 52,
+                      zone: sealedZone, expected: (47, 18), expectedReuse: nil),
+            // bare (300,240): the corner-clipped stroke (276..320, 216..256):
+            // the arrow reuse wins; the stroke attaches to the clone arrow.
+            ProbeCase(index: 6, strokeX: 276, strokeY: 216,
+                      maskRegion: (0, 0, 44, 40), maskBufferHeight: 48,
+                      zone: (92, 320, 44, 256), expected: (234, 212), expectedReuse: 0),
+            ProbeCase(index: 7, strokeX: 276, strokeY: 216,
+                      maskRegion: (0, 0, 44, 40), maskBufferHeight: 48,
+                      zone: sealedZone, expected: (199, 161), expectedReuse: nil),
+            // bare (160,128): stroke (136..184, 104..152)
+            ProbeCase(index: 8, strokeX: 136, strokeY: 104,
+                      maskRegion: (0, 0, 48, 48), maskBufferHeight: 48,
+                      zone: (92, 184, 44, 152), expected: (205, 128), expectedReuse: nil),
+            ProbeCase(index: 9, strokeX: 136, strokeY: 104,
+                      maskRegion: (0, 0, 48, 48), maskBufferHeight: 48,
+                      zone: sealedZone, expected: (205, 128), expectedReuse: nil),
+        ]
+        for probe in cases {
+            let maskData = try inflate("bigcase\(probe.index)-rawmask")
+            XCTAssertEqual(maskData.count, 64 * probe.maskBufferHeight)
+            let offset = probe.maskRegion.y * 64 + probe.maskRegion.x
+            let mask = NativeAutoSourceSearch.Grey8Plane(
+                data: [UInt8](maskData[offset...]),
+                width: probe.maskRegion.w, height: probe.maskRegion.h, stride: 64)
+            let coverData = try inflate("bigcase\(probe.index)-cover")
+            XCTAssertEqual(coverData.count, 320 * 256)
+            let cover = NativeAutoSourceSearch.Grey8Plane(data: [UInt8](coverData), width: 320,
+                                                          height: 256, stride: 320)
+            let rgbData = try inflate("bigcase\(probe.index)-rgb")
+            XCTAssertEqual(rgbData.count, 320 * 256 * 6)
+            let samples = rgbData.withUnsafeBytes { raw -> [UInt16] in
+                var values = [UInt16](repeating: 0, count: rgbData.count / 2)
+                for index in 0..<values.count {
+                    values[index] = raw.load(fromByteOffset: index * 2, as: UInt16.self)
+                }
+                return values
+            }
+            let layer = NativeAutoSourceSearch.RGB16Plane(data: samples, width: 320, height: 256)
+            let arrow = NativeAutoSourceSearch.ArrowOffset(dx: -64, dy: -24, zone: probe.zone)
+            let result = try XCTUnwrap(NativeAutoSourceSearch.search(
+                strokeX: probe.strokeX, strokeY: probe.strokeY,
+                strokeWidth: probe.maskRegion.w, strokeHeight: probe.maskRegion.h,
+                layer: layer, coverMask: cover, strokeMaskPatch: mask,
+                arrows: [arrow]), "case \(probe.index)")
+            if let expected = probe.expected {
+                XCTAssertLessThan(result.score, NativeAutoSourceSearch.floatMax,
+                                  "case \(probe.index) must be a real pick")
+                XCTAssertEqual(result.sourceX, expected.x, "case \(probe.index) source x")
+                XCTAssertEqual(result.sourceY, expected.y, "case \(probe.index) source y")
+            }
+            XCTAssertEqual(result.reusedArrow, probe.expectedReuse,
+                           "case \(probe.index) reuse")
+        }
+    }
+
+    func testArrowZoneKeepTestDropsNonOverlappingArrows() throws {
+        // The keep test decoded from 0x1282158..0x12821bc and verified live:
+        // the arrow's zone bbox must overlap the new stroke's bbox, with
+        // strict inequalities on the far edges.
+        let zone: (minX: Int, maxX: Int, minY: Int, maxY: Int) = (92, 100, 44, 52)
+        // Overlapping: kept.
+        XCTAssertTrue(NativeAutoSourceSearch.arrowZoneOverlapsStroke(
+            zone, strokeX: 96, strokeY: 40, strokeWidth: 16, strokeHeight: 16))
+        // Disjoint in x: dropped.
+        XCTAssertFalse(NativeAutoSourceSearch.arrowZoneOverlapsStroke(
+            zone, strokeX: 176, strokeY: 40, strokeWidth: 16, strokeHeight: 16))
+        // Touching the zone's right edge exactly (maxX == strokeX): dropped.
+        XCTAssertFalse(NativeAutoSourceSearch.arrowZoneOverlapsStroke(
+            zone, strokeX: 100, strokeY: 40, strokeWidth: 16, strokeHeight: 16))
+        // Contained: kept.
+        XCTAssertTrue(NativeAutoSourceSearch.arrowZoneOverlapsStroke(
+            zone, strokeX: 94, strokeY: 46, strokeWidth: 4, strokeHeight: 4))
+        // Nil zone: kept (no zone information).
+        XCTAssertTrue(NativeAutoSourceSearch.arrowZoneOverlapsStroke(
+            nil, strokeX: 500, strokeY: 500, strokeWidth: 4, strokeHeight: 4))
+    }
+
     func testSearchReturnsNilForEmptyOrOutOfBoundsStrokes() throws {
         let planes = try loadNativeRun()
         XCTAssertNil(NativeAutoSourceSearch.search(

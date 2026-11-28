@@ -138,15 +138,31 @@ public final class RetouchEngine {
                  centerX: centerPixelX, centerY: centerPixelY,
                  radius: radius, hardness: hardness, opacity: opacity)
         var arrowOffsets: [NativeAutoSourceSearch.ArrowOffset] = []
+        // The zone bbox the arrow-reuse keep test runs against: the union of
+        // the recorded stroke boxes including the new stroke (the un-analysed
+        // flow grows the zone before the search). All arrows of the cover
+        // share the zone.
+        var zoneMinX = strokeX, zoneMaxX = strokeX + box
+        var zoneMinY = strokeY, zoneMaxY = strokeY + box
         for arrow in existingArrows {
             fillDisc(into: &cover.data, width: width, height: height, stride: cover.stride,
                      centerX: arrow.destination.x * CGFloat(width),
                      centerY: arrow.destination.y * CGFloat(height),
                      radius: max(1, arrow.radius * CGFloat(longestEdge)),
                      hardness: arrow.hardness, opacity: arrow.opacity)
+            let arrowRadius = max(1, arrow.radius * CGFloat(longestEdge))
+            let arrowX = arrow.destination.x * CGFloat(width)
+            let arrowY = arrow.destination.y * CGFloat(height)
+            zoneMinX = min(zoneMinX, Int((arrowX - arrowRadius).rounded(.down)))
+            zoneMaxX = max(zoneMaxX, Int((arrowX + arrowRadius).rounded(.up)))
+            zoneMinY = min(zoneMinY, Int((arrowY - arrowRadius).rounded(.down)))
+            zoneMaxY = max(zoneMaxY, Int((arrowY + arrowRadius).rounded(.up)))
             arrowOffsets.append(.init(
                 dx: Float((arrow.source.x - arrow.destination.x) * CGFloat(width)),
                 dy: Float((arrow.source.y - arrow.destination.y) * CGFloat(height))))
+        }
+        for index in arrowOffsets.indices {
+            arrowOffsets[index].zone = (zoneMinX, zoneMaxX, zoneMinY, zoneMaxY)
         }
 
         // The native pipeline inpaints the covered area before the search

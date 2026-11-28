@@ -32,10 +32,23 @@ public enum NativeAutoSourceSearch {
     public struct ArrowOffset {
         public var dx: Float
         public var dy: Float
+        /// The arrow's zone bbox in layer pixels, `(minX, maxX, minY, maxY)`:
+        /// the union of the stroke bboxes recorded in the arrow's zone,
+        /// including the new stroke when it joins the zone (the native grows
+        /// the zone before the search runs in the un-analysed flow). The
+        /// reuse candidate is dropped unless the zone overlaps the new
+        /// stroke's box: `minX < strokeRight && maxX > strokeX` and the same
+        /// for y (the zone-bbox keep test at 0x1282158..0x12821bc, verified
+        /// live - the analysed probe variants carry the sealed clone-only
+        /// zone and skip the arrow, the bare variants carry the grown zone).
+        /// Nil keeps every arrow (no zone information available).
+        public var zone: (minX: Int, maxX: Int, minY: Int, maxY: Int)?
 
-        public init(dx: Float, dy: Float) {
+        public init(dx: Float, dy: Float,
+                    zone: (minX: Int, maxX: Int, minY: Int, maxY: Int)? = nil) {
             self.dx = dx
             self.dy = dy
+            self.zone = zone
         }
     }
 
@@ -74,7 +87,10 @@ public enum NativeAutoSourceSearch {
             self.width = width
             self.height = height
             self.stride = stride ?? NativeAutoSourceSearch.roundUp32(width)
-            precondition(data.count >= self.stride * height)
+            // The last row may end mid-stride: only the pixels up to `width`
+            // are ever read, so the trailing stride slack is not required
+            // (the native's bordered mask buffers are dumped with it).
+            precondition(data.count >= self.stride * (height - 1) + width)
         }
 
         public init(width: Int, height: Int) {
@@ -133,8 +149,19 @@ public enum NativeAutoSourceSearch {
     /// and 1 deg beyond, each ring sweeping 0..<360 degrees in Float32, with
     /// consecutive duplicates dropped.
     ///
-    /// The ellipse fit normalizes the unit circle so a square stroke traces
-    /// square rings with `max(|dx|, |dy|) == radiusFactor * minDimension`.
+    /// The ellipse fit normalizes the unit circle so the ring traces the
+    /// patch-aspect rectangle: `max(|dx|/(rf*patchWidth),
+    /// |dy|/(rf*patchHeight)) == 1` along the sectors' seams. A square
+    /// stroke traces square rings with
+    /// `max(|dx|, |dy|) == radiusFactor * minDimension`.
+    ///
+    /// The sector split and the fit numerators follow the disassembly
+    /// (0x12818c0..0x12818f4): the test is `|sin|*patchW >= |cos|*patchH`
+    /// and the fit is `patchH/(|sin|*minDim)` in that sector, else
+    /// `patchW/(|cos|*minDim)`. Transposing the two dims only shows on
+    /// non-square strokes - the 44x40 corner stroke of the big probe
+    /// verified it live (its first ComparePatch candidates land exactly at
+    /// rf*44 in x and rf*40 in y).
     public static func spiralCandidates(
         strokeX: Int,
         strokeY: Int,
@@ -157,10 +184,10 @@ public enum NativeAutoSourceSearch {
                 let cosine = cos(radians)
                 let sine = sin(radians)
                 let fit: Float
-                if abs(cosine) * patchW >= abs(sine) * patchH {
-                    fit = patchH / (abs(cosine) * minDim)
+                if abs(sine) * patchW >= abs(cosine) * patchH {
+                    fit = patchH / (abs(sine) * minDim)
                 } else {
-                    fit = patchW / (abs(sine) * minDim)
+                    fit = patchW / (abs(cosine) * minDim)
                 }
                 let scale = radiusFactor * fit
                 let x = strokeX + roundHalfAwayFromZero(cosine * minDim * scale)
@@ -179,6 +206,17 @@ public enum NativeAutoSourceSearch {
     /// `fcvtas`: round to nearest, ties away from zero.
     static func roundHalfAwayFromZero(_ value: Float) -> Int {
         Int(value.rounded(.toNearestOrAwayFromZero))
+    }
+
+    /// The arrow-reuse keep test: the arrow's zone bbox must overlap the
+    /// new stroke's bbox. A nil zone keeps the arrow.
+    static func arrowZoneOverlapsStroke(
+        _ zone: (minX: Int, maxX: Int, minY: Int, maxY: Int)?,
+        strokeX: Int, strokeY: Int, strokeWidth: Int, strokeHeight: Int
+    ) -> Bool {
+        guard let zone = zone else { return true }
+        return zone.minX < strokeX + strokeWidth && zone.maxX > strokeX
+            && zone.minY < strokeY + strokeHeight && zone.maxY > strokeY
     }
 
     // MARK: - ComparePatch
@@ -430,6 +468,9 @@ public enum NativeAutoSourceSearch {
         let destinationY = min(layer.height - strokeHeight, strokeY)
         var reused: Int?
         for (index, arrow) in arrows.enumerated() {
+            guard arrowZoneOverlapsStroke(arrow.zone, strokeX: strokeX, strokeY: strokeY,
+                                           strokeWidth: strokeWidth, strokeHeight: strokeHeight)
+                else { continue }
             let x = destinationX + roundHalfAwayFromZero(arrow.dx)
             let y = destinationY + roundHalfAwayFromZero(arrow.dy)
             let score = candidateScore(x: x, y: y, maskPatch: strokeMaskPatch,
@@ -492,6 +533,9 @@ public enum NativeAutoSourceSearch {
 
         var reused: Int?
         for (index, arrow) in arrows.enumerated() {
+            guard arrowZoneOverlapsStroke(arrow.zone, strokeX: strokeX, strokeY: strokeY,
+                                           strokeWidth: strokeWidth, strokeHeight: strokeHeight)
+                else { continue }
             let x = destinationX + roundHalfAwayFromZero(arrow.dx)
             let y = destinationY + roundHalfAwayFromZero(arrow.dy)
             let score = candidateScore(x: x, y: y, maskPatch: maskPatch,
