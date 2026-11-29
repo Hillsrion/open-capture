@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 98ad6e99 (the auto-source crop-refusal law)
+Checkpoint: dfd2b7aa (the standard brush stamp on the measured law)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -124,9 +124,9 @@ Relevant files:
   src/Sources/CaptureOneUI/COViewerView.swift
   src/Sources/CaptureOneUI/COStandardBrushController.swift
 
-The full Debug suite at this checkpoint: 1424 tests, 0 failures, 74
+The full Debug suite at this checkpoint: 1425 tests, 0 failures, 74
 skipped. The full Release suite is green at the same counts and exit 0
-(98ad6e99, the crop-refusal milestone).
+(dfd2b7aa, the standard brush stamp migration).
 
 3. Next ticket
 
