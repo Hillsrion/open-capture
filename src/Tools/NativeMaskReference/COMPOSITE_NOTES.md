@@ -297,18 +297,27 @@ alertDisplayed false. The Warnings preferences pane's "Warn when
 rasterizing a parametric mask" checkbox (WarningsPrefPaneView.nib,
 bound to values.WarnWhenRasterizingParametricMask) is the other
 switch. A compound whose SELECTED
-child is procedural stays refused - the component-level rasterize is a
-separate, unported flow. The original's layer enabled flag (ZENABLED)
+child is procedural takes the SAME gate: the target submask resolves
+(selectedMaskForOperationClass accepts it), the alert fires, and on
+proceed the child copy is converted in place into a drawing with its
+evaluated coverage (the port's NativeMaskArchive.rasterizingComponent -
+the archive-side maskByRasterizingMask), so the deposit strokes the
+converted child through the ordinary component loop; cancel aborts the
+gesture, and undo reverts the conversion together with the stroke.
+The original's layer enabled flag (ZENABLED)
 is ported: persisted, the eye UI, undo, and the render pipeline all
 respect it.
 `MagicBrushCompoundTests` pins the compound draw/erase, the
-SelectedSubmaskIndex routing, the procedural refusal, the document
+SelectedSubmaskIndex routing, the document
 persist/undo/redo round-trip, the flat draw union and erase subtract
 (the port's first flat Magic Brush interaction pins), the measured
 resolution: the redirect to the first adjustment layer and the
 "Magic Brush Mask" create leg, and the parametric rasterize-alert flow
-(the alert-gated rasterize on proceed, the silent nil-provider branch,
-and the cancel abort).
+at BOTH targets (the flat layer primitive and the compound's selected
+procedural child: the alert-gated rasterize on proceed, the silent
+nil-provider branch, the cancel abort, the child-conversion archive law
+with the unchanged recomposed coverage, and undo reverting the
+conversion with the stroke).
 
 ## The submask menu (measured)
 

@@ -46,12 +46,33 @@ public class COMagicBrushController: ObservableObject {
     public func handleMouseDown(at point: CGPoint, in image: ImageBase) {
         guard let variant = AdjustmentToolController.shared.currentVariant else { return }
         guard let layer = resolveMagicBrushTargetLayer(in: variant) else { return }
-        if let target = try? LayerNativeMaskEditor.editableDrawingComponent(for: layer, in: variant) {
+        if var target = try? LayerNativeMaskEditor.editableDrawingComponent(for: layer, in: variant) {
+            // THE MEASURED COMPOUND PARAMETRIC GATE: the selected component is
+            // the deposit's target submask, so a procedural target asks the
+            // alert provider first (selectedMaskForOperationClass ->
+            // isParametric -> runRasterizeMaskAlert) and, on proceed, is
+            // rasterized (maskByRasterizingMask: - the archive-side child
+            // conversion) before the stroke begins; cancel aborts with no
+            // interaction at all, and a nil provider rasterizes silently.
+            if target.componentIsProcedural,
+               !LocalAdjustmentsAlertUserProvider.runRasterizeMaskAlert().proceed { return }
             finishInteractionHistoryIfNeeded()
             COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Magic Brush")
+            // The snapshot predates the conversion, so undo reverts it with
+            // the stroke.
+            let snapshot = COVariantHistorySnapshot(variant: variant)
+            if target.componentIsProcedural {
+                guard (try? LayerNativeMaskEditor.rasterizeProceduralComponent(of: layer)) == true,
+                      let rasterized = try? LayerNativeMaskEditor.editableDrawingComponent(
+                          for: layer, in: variant) else {
+                    COUndoRedoManager.shared.endGrouping(for: variant)
+                    return
+                }
+                target = rasterized
+            }
             componentTarget = target
             componentVariant = variant
-            componentSnapshot = COVariantHistorySnapshot(variant: variant)
+            componentSnapshot = snapshot
             componentGeneration = DataCoreManager.shared.databaseGeneration
             beginMaskOverlayIfNeeded()
             isInteracting = true

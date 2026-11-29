@@ -89,6 +89,11 @@ public struct NativeMaskArchive {
     public struct CompositeMask {
         public struct Component {
             public let id: UUID
+            /// The child copy's own native MaskType (0 = drawing, 1/3/4 the
+            /// procedural kinds, 257 the cached Luma); a deposit can rasterize
+            /// a procedural child in place (the measured maskByRasterizingMask:
+            /// on the selected submask).
+            public let maskType: UInt32
             public let composition: NativeMaskCompositionParameters
             public let nameData: Data
             public let archive: NativeMaskArchive
@@ -1560,7 +1565,8 @@ public struct NativeMaskArchive {
             if try view.lumaRangeParameters(for: childID, validatingTiles: validatingTiles) == nil {
                 _ = try view.proceduralParameters(for: childID, validatingTiles: validatingTiles)
             }
-            return CompositeMask.Component(id: childID, composition: parameters,
+            return CompositeMask.Component(id: childID, maskType: try Self.uint32(child.onlyChild("MaskType").payload),
+                composition: parameters,
                 nameData: try view.nameData(for: childID), archive: view)
         }
         return CompositeMask(id: id, width: dimensions.width, height: dimensions.height,
@@ -2178,6 +2184,76 @@ public struct NativeMaskArchive {
         updated.children.removeAll { $0.isNamed("Map") }
         updated.children.append(Self.chunk("Map", map, alignment: 0))
         compositeChunk.children[childIndex] = updated.rebuilt()
+        rootChunk.children[compositeIndex] = compositeChunk.rebuilt()
+        info.children[rootIndex] = rootChunk.rebuilt()
+        copy.children[infoIndex] = info.rebuilt()
+        let blockIndex = try copy.onlyChildIndex("Blk")
+        let replacement = try Self.blockPack(blocks)
+        var pack = copy.children[blockIndex]
+        for name in ["Hdr", "Idx", "dat"] {
+            let index = try pack.onlyChildIndex(name)
+            let payload = try replacement.onlyChild(name).payload
+            pack.children[index].payload = name == "Hdr"
+                ? Data(payload.prefix(4)) + pack.children[index].payload.dropFirst(4)
+                : payload
+            pack.children[index] = pack.children[index].rebuilt()
+        }
+        copy.children[blockIndex] = pack.rebuilt()
+        return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
+    }
+
+    /// Converts one compound component's PROCEDURAL child copy into a drawing
+    /// child with its evaluated coverage - the archive-side half of the measured
+    /// `maskByRasterizingMask:` on the selected submask (ImageProcessing
+    /// 0x4960: the engine rasterize plus the reload with the AI metadata
+    /// stripped). The child's UUID, name, CompParam record, list position and
+    /// every other component stay untouched; only the child's own type,
+    /// parameter payload and drawing map change, so the recomposed root's
+    /// coverage is byte-identical to the procedural evaluation. A drawing (or
+    /// any non-procedural) child is returned unchanged: it is already raster.
+    public func rasterizingComponent(_ componentID: UUID, in rootID: UUID,
+                                      maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
+        let child = try maskChunk(for: componentID, containingRootID: rootID)
+        let type = try Self.uint32(child.onlyChild("MaskType").payload)
+        guard [1, 3, 4].contains(type) else { return self }
+        // The evaluated coverage at the archive's own dimensions, exactly like
+        // the native reload after the rasterize.
+        let view = try projectingPrimitive(child)
+        let raster = try view.raster(for: componentID, maximumPixels: maximumPixels)
+        var converted = child
+        converted.children.removeAll {
+            $0.isNamed("ConstantFill") || $0.isNamed("LinearGradient") || $0.isNamed("RadialGradient")
+                || $0.isNamed("RandSeed")
+        }
+        // The rasterized reload keeps the identity and the composition record
+        // only; anything else on a procedural child is not a drawing's shape.
+        guard converted.children.allSatisfy({ ["UserInfo", "MaskType", "CompParam"].contains(where: $0.isNamed) }) else {
+            throw RasterError.unsupportedRaster
+        }
+        let typeIndex = try converted.onlyChildIndex("MaskType")
+        converted.children[typeIndex].payload = Self.uint32Data(0)
+        var blocks = try rasterBlocks()
+        guard let map = try Self.drawingMap(raster, blocks: &blocks, zeroPadEdges: false) else {
+            throw RasterError.malformedRaster
+        }
+        converted.children.append(Self.chunk("Map", map, alignment: 0))
+        var copy = root
+        let infoIndex = try copy.onlyChildIndex("MaskInfo")
+        var info = copy.children[infoIndex]
+        guard let rootIndex = try info.children.firstIndex(where: {
+            guard $0.isNamed("MaskIndex") else { return false }
+            return try Self.maskID($0.onlyChild("UserInfo").onlyChild("Info")) == rootID
+        }), try Self.uint32(info.children[rootIndex].onlyChild("MaskType").payload) == 255 else {
+            throw ArchiveError.maskNotFound(rootID)
+        }
+        var rootChunk = info.children[rootIndex]
+        let compositeIndex = try rootChunk.onlyChildIndex("CompositeMask")
+        var compositeChunk = rootChunk.children[compositeIndex]
+        guard let childIndex = try compositeChunk.children.firstIndex(where: {
+            guard $0.isNamed("MaskIndex") else { return false }
+            return try Self.maskID($0.onlyChild("UserInfo").onlyChild("Info")) == componentID
+        }) else { throw ArchiveError.maskNotFound(componentID) }
+        compositeChunk.children[childIndex] = converted.rebuilt()
         rootChunk.children[compositeIndex] = compositeChunk.rebuilt()
         info.children[rootIndex] = rootChunk.rebuilt()
         copy.children[infoIndex] = info.rebuilt()

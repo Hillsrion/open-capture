@@ -96,6 +96,10 @@ public enum LayerNativeMaskEditor {
         public let componentID: UUID
         public let raster: NativeMaskArchive.Raster
         public let components: [Component]
+        /// The selected component's own native MaskType is procedural (1/3/4):
+        /// the measured deposit asks the rasterize alert for such a target
+        /// before the stroke begins.
+        public let componentIsProcedural: Bool
 
         public struct Component {
             public let id: UUID
@@ -147,6 +151,27 @@ public enum LayerNativeMaskEditor {
         return true
     }
 
+    /// The compound leg of the measured rasterize: the SELECTED component (the
+    /// deposit's target submask) is a procedural child copy, and
+    /// `maskByRasterizingMask:` converts it into a drawing child with its
+    /// evaluated coverage before the deposit continues - the recomposed root's
+    /// coverage is unchanged, and the following stroke can rewrite the child
+    /// surgically. A selected drawing child (or no compound at all) is a no-op.
+    @discardableResult
+    public static func rasterizeProceduralComponent(of layer: LayerBase) throws -> Bool {
+        guard let asset = layer.nativeMaskAsset,
+              let composite = try asset.archive.compositeMask(for: asset.id) else { return false }
+        let selection = NativeMaskMetadata.selectedSubmaskIndex(in: composite.nameData)
+        let index = (0..<composite.components.count).contains(selection) ? selection : 0
+        guard composite.components.indices.contains(index) else { return false }
+        let component = composite.components[index]
+        guard [1, 3, 4].contains(component.maskType) else { return false }
+        let updated = try asset.archive.rasterizingComponent(component.id, in: asset.id)
+        let converted = try NativeMaskAsset(archive: updated, id: asset.id)
+        layer.setNativeMaskAsset(converted)
+        return true
+    }
+
     public static func editableDrawingComponent(for layer: LayerBase, in variant: VariantBase,
                                                  expectedDatabaseGeneration: UUID? = nil) throws -> NativeComponentEditTarget? {
         guard let asset = layer.nativeMaskAsset, asset.coverMetadata == nil else { return nil }
@@ -168,7 +193,8 @@ public enum LayerNativeMaskEditor {
         }
         return NativeComponentEditTarget(archive: asset.archive, assetData: asset.data,
                                          rootID: asset.id, componentID: component.id,
-                                         raster: raster, components: components)
+                                         raster: raster, components: components,
+                                         componentIsProcedural: [1, 3, 4].contains(component.maskType))
     }
 
     /// Attaches an already computed, source-grid Luma cache. The native user

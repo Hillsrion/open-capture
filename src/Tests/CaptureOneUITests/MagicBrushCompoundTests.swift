@@ -231,22 +231,20 @@ final class MagicBrushCompoundTests: XCTestCase {
         XCTAssertEqual(layer.mask, expected.map { Float($0) / 255 })
     }
 
-    func testCompoundMagicBrushRefusesAProceduralSelectionWithoutRedirect() throws {
-        let imageURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("magic-brush-compound-\(UUID().uuidString).png")
-        try writeLumaEdgePNG(at: imageURL)
-        defer { try? FileManager.default.removeItem(at: imageURL) }
+    // MARK: - The measured compound parametric gate (the rasterized child)
+
+    /// A compound whose FIRST (default-selected) component is a procedural
+    /// linear gradient child copy - the measured parametric deposit target:
+    /// the resolution accepts it (the no-op rewrite probe passes), and the
+    /// deposit asks the rasterize alert before stroking it.
+    private func makeProceduralCompoundVariant(imageURL: URL) throws
+    -> (ImageBase, VariantBase, LayerBase, NativeMaskAsset, NativeMaskArchive.Raster) {
         let image = ImageBase(imageUUID: UUID().uuidString, path: imageURL.path, context: nil)
         image.mcImage = MCImage(dictionary: ["ZWIDTH": width, "ZHEIGHT": height])
         let variant = VariantBase(variantUUID: UUID().uuidString, image: image, context: ObjectContext())
         variant.mcVariant = MCVariant(dictionary: [:])
         let layer = LayerBase(uuid: UUID().uuidString, name: "Compound", type: .adjustment,
                                context: variant.managedObjectContext)
-        // A procedural top-level source composed as the FIRST component: the
-        // default selection points at it. The target resolution accepts it
-        // (the no-op rewrite probe passes), but the commit's surgical rewrite
-        // refuses a non-drawing child - the gesture must no-op without
-        // creating a Magic Brush layer or touching the display cache.
         let words: [Float] = [2, 3, 14, 9, 0.5]
         let procedural = NativeMaskArchive.ProceduralParameters(
             kind: .linear, data: Data(words.flatMap { value in (0..<4).map { UInt8(truncatingIfNeeded: value.bitPattern >> ($0 * 8)) } }))
@@ -261,11 +259,106 @@ final class MagicBrushCompoundTests: XCTestCase {
         variant.layers = [layer]
         variant.activeLayerIndex = 0
         AdjustmentToolController.shared.bind(to: variant)
-        let coverage = layer.mask
+        // The procedural child's evaluated coverage (the pre-conversion raster).
+        let composite = try XCTUnwrap(try archive.compositeMask(for: root))
+        XCTAssertEqual(composite.components[0].maskType, 3)
+        let evaluated = try composite.components[0].archive.raster(for: d)
+        return (image, variant, layer, asset, evaluated)
+    }
+
+    func testRasterizingComponentConvertsTheProceduralChildIntoADrawing() throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("magic-brush-rasterize-child-\(UUID().uuidString).png")
+        try writeLumaEdgePNG(at: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let (_, _, _, asset, evaluated) = try makeProceduralCompoundVariant(imageURL: imageURL)
+        let composedBefore = try XCTUnwrap(try asset.archive.compositeMask(for: root)).rawRaster()
+
+        let converted = try asset.archive.rasterizingComponent(d, in: root)
+
+        let graph = try XCTUnwrap(try converted.compositeMask(for: root))
+        XCTAssertEqual(graph.components[0].maskType, 0, "the procedural child becomes a drawing")
+        XCTAssertEqual(try graph.components[0].archive.raster(for: d).pixels, evaluated.pixels,
+                       "the drawing child carries the evaluated coverage")
+        XCTAssertEqual(try graph.components[1].archive.raster(for: c).pixels, first.pixels,
+                       "the other component stays byte-identical")
+        XCTAssertEqual(graph.components.map(\.id), [d, c])
+        XCTAssertEqual(try graph.rawRaster().pixels, composedBefore.pixels,
+                       "the recomposed root's coverage is unchanged")
+        // A drawing child is already raster: converting again is a no-op
+        // (the same archive bytes as the first conversion).
+        let once = try NativeMaskAsset(archive: converted, id: root)
+        XCTAssertEqual(try NativeMaskAsset(archive: converted.rasterizingComponent(d, in: root),
+                                           id: root).data, once.data)
+    }
+
+    func testCompoundParametricSelectionDepositsThroughTheRasterizeAlertOnProceed() throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("magic-brush-compound-proceed-\(UUID().uuidString).png")
+        try writeLumaEdgePNG(at: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let (image, variant, layer, asset, evaluated) = try makeProceduralCompoundVariant(imageURL: imageURL)
+        let coverageBefore = layer.mask
+        var consulted = false
+        LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = {
+            consulted = true
+            return LocalAdjustmentsAlertResult(proceed: true, alertDisplayed: true)
+        }
+        defer { LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = nil }
 
         COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image)
+        XCTAssertTrue(consulted, "the rasterize alert gates the compound deposit")
         XCTAssertTrue(COMagicBrushController.shared.isInteracting)
         landSelectionPreview()
+        COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
+
+        let after = try XCTUnwrap(layer.nativeMaskAsset)
+        XCTAssertNotEqual(after.data, asset.data)
+        let graph = try XCTUnwrap(try after.archive.compositeMask(for: root))
+        XCTAssertEqual(graph.components[0].maskType, 0,
+                       "the rasterized child took the stroke")
+        // Mode 3 (maximum): the selection unions onto the CONVERTED child -
+        // the white side saturates, the far side keeps the evaluated coverage.
+        let edited = try graph.components[0].archive.raster(for: d)
+        XCTAssertEqual(edited.pixels, (0..<pixelCount).map {
+            ($0 % width) < edgeX ? UInt8(255) : evaluated.pixels[$0]
+        })
+        XCTAssertEqual(try graph.components[1].archive.raster(for: c).pixels, first.pixels)
+        XCTAssertTrue(variant.isModified)
+        XCTAssertFalse(COMagicBrushController.shared.isInteracting)
+        XCTAssertNil(COMagicBrushController.shared.currentSelectionPreview)
+        // The undo snapshot predates the conversion, so undo reverts the
+        // conversion together with the stroke: the selected child is the
+        // original procedural gradient again, with its evaluated coverage.
+        // (The restore re-encodes the archive, so compare the graph, not
+        // the bytes.)
+        COUndoRedoManager.shared.undo(for: variant)
+        // The undo rebuilds the variant's layers; read the restored one.
+        let restoredLayer = try XCTUnwrap(variant.activeLayer)
+        let restored = try XCTUnwrap(restoredLayer.nativeMaskAsset)
+        let restoredGraph = try XCTUnwrap(try restored.archive.compositeMask(for: root))
+        XCTAssertEqual(restoredGraph.components[0].maskType, 3,
+                      "undo restores the procedural child")
+        XCTAssertEqual(try restoredGraph.components[0].archive.raster(for: d).pixels,
+                       evaluated.pixels)
+        XCTAssertEqual(restoredLayer.mask, coverageBefore)
+    }
+
+    func testCompoundParametricSelectionCancelAbortsBeforeAnyChange() throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("magic-brush-compound-cancel-\(UUID().uuidString).png")
+        try writeLumaEdgePNG(at: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let (image, variant, layer, asset, _) = try makeProceduralCompoundVariant(imageURL: imageURL)
+        let coverage = layer.mask
+        LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = {
+            LocalAdjustmentsAlertResult(proceed: false, alertDisplayed: true)
+        }
+        defer { LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = nil }
+
+        COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image)
+        XCTAssertFalse(COMagicBrushController.shared.isInteracting,
+                      "a cancelled rasterize alert aborts the compound deposit")
         COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
 
         XCTAssertEqual(layer.nativeMaskAsset?.data, asset.data)
@@ -273,8 +366,34 @@ final class MagicBrushCompoundTests: XCTestCase {
         XCTAssertEqual(variant.layers.count, 1)
         XCTAssertTrue(variant.activeLayer === layer)
         XCTAssertFalse(variant.isModified)
-        XCTAssertFalse(COMagicBrushController.shared.isInteracting)
         XCTAssertNil(COMagicBrushController.shared.currentSelectionPreview)
+    }
+
+    func testCompoundParametricSelectionSilentlyRasterizesWithoutAProvider() throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("magic-brush-compound-silent-\(UUID().uuidString).png")
+        try writeLumaEdgePNG(at: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let (image, variant, layer, _, evaluated) = try makeProceduralCompoundVariant(imageURL: imageURL)
+        LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = nil
+        defer { LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = nil }
+
+        // The measured nil-provider branch: no alert, straight to the
+        // rasterize - the deposit proceeds on the converted child.
+        COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image)
+        XCTAssertTrue(COMagicBrushController.shared.isInteracting)
+        landSelectionPreview()
+        COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
+
+        let after = try XCTUnwrap(layer.nativeMaskAsset)
+        let graph = try XCTUnwrap(try after.archive.compositeMask(for: root))
+        XCTAssertEqual(graph.components[0].maskType, 0)
+        let edited = try graph.components[0].archive.raster(for: d)
+        XCTAssertEqual(edited.pixels, (0..<pixelCount).map {
+            ($0 % width) < edgeX ? UInt8(255) : evaluated.pixels[$0]
+        })
+        XCTAssertTrue(variant.isModified)
+        XCTAssertFalse(COMagicBrushController.shared.isInteracting)
     }
 
     func testCompoundMagicBrushPersistsUndoRedoAndReopensThroughTheDocument() throws {
