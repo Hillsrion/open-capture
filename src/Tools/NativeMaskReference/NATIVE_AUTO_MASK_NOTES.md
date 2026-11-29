@@ -136,6 +136,41 @@ Sweeping the field with a single dab at (64,128):
 Values 8/9 look like a more tolerant boundary variant (the "inner /
 outer edge" pair of AutoMaskApply); their exact semantics are open.
 
+## The RGB16 Internals (the LLDB dump)
+
+An LLDB probe (the anchor `_ZNK8CDrawBuf16AutoMaskGetRGB16EiiiiPti`,
+slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
+0x1251040, 0x125107c, 0x125112c) dumps the live buffers during
+`auto-mask-dng`. Findings for the single-dab edge stroke at (64,128):
+
+- `AutoMaskGetRGB16` fetches **packed RGB16** (3 channels, 2 bytes
+  each; the stride arg = 6 x width, set at 0x125bcd4 as
+  `(3*w)<<1`). Four distinct fetch shapes appear:
+  - **hist1**: a 31x31 rect at the dab box origin (48,112) - the
+    whole stroke box, ~568 weighted samples containing BOTH edge
+    colors (332 right + 236 left).
+  - **hist2**: an 8x8 rect at the path point minus 4 (60,124) - the
+    reference. Its 16 samples are ALL the path point's own side of
+    the edge (identical cells to a flat stroke's reference): the
+    reference is a tight block at the point, not the full 8x8.
+  - **apply**: four 88x88 tiles (x = -12 and 52, y = 52 and 116;
+    the x origin is allowed to go negative) after the segmentation.
+- The `autoMaskMap_t` dimensions are **128x75** (the 9600-byte
+  planes); the hist result = six int arrays of 128*75 (one joint 2D
+  histogram per pair) plus a seventh aliasing the first.
+- The 2D cell layout: `index = y*128 + x`. In every pair's hist both
+  fixture colors share x = 87 (left) / 88 (right): the **x axis is a
+  global luma-like quantity** (the two colors nearly collide on it),
+  and the y axis carries the pair's chroma difference. Green-Magenta
+  fits `y = round(37.5 + (G - M) * 38/65536)` exactly (left color 44,
+  right color 32.6 - observed as the 32/33 split). The remaining
+  pairs' exact difference formulas and the 1024.0f scale's role are
+  pending the AutoMaskBuildHist quantization loop (0x125b990..).
+- The segmentation output (`am-*-maps.bin`, six 128x75 byte planes
+  in the order Blue-Yellow, Red-Cyan, Green-Magenta, Red-Green,
+  Blue-Green, Red-Blue) is the apply's gate table: a pixel is kept
+  when its six quantized projections land in the colored cells.
+
 ## App Port Status
 
 The app's layer-mask brush (`COStandardBrushController.stamp`) paints
@@ -148,4 +183,6 @@ never feeds the mode. The port needs:
    the pixel color is within the threshold of the sampled set - the
    draw keeps the plain stamp values on the kept side and zeroes the
    rest; the erase subtracts initial*(1-alpha) on the kept side only.
-3. The exact metric/threshold (pending the RGB16 hist dump).
+3. The exact metric/threshold: the 128x75 joint histograms above -
+   the quantization loop in AutoMaskBuildHist (0x125b990..) and the
+   AutoStroke sampling widths are the remaining disassembly.
