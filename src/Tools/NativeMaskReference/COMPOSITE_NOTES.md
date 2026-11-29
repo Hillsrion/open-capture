@@ -1364,3 +1364,49 @@ record write/transport paths:
   pipeline suggests the records are DERIVED state rebuilt on
   variant changes; the ZRETOUCHINGLAYER amount columns persist the
   last-applied values.
+
+
+### The records-refresh trigger: derived state under KVO (measured, pass 8)
+
+The open question from pass 7 - WHEN the per-face records refresh -
+is closed:
+
+- THE RETOUCHING SETTINGS CLASS (_TtC13AppCoreShared18RetouchingSettings,
+  conforming to RetouchingSettingsProtocol) exposes, via its ObjC
+  property list: numberOfActiveRetouchInspectorTools, delegate, event
+  (the PassthroughSubject<RetouchingSettingsEventType>), facesDetected
+  (the CurrentValueSubject<(variant, faces)?>), canShowSelectedFacesIn
+  Viewer, selectedFaceIndex, numberOfFacesDetected, isFaceSelector
+  Expanded, isAdjustingRetouchingValue, savedValueWhileDraggingOnLabel,
+  selectedFaceForVariant, facesRequest, retouchingManager,
+  cursorManager, retouchingValueObserver, retouchingLayersObserver,
+  notificationCenterObservation. The document-controller side holds
+  two Combine subscriptions: cancellableRetouchSettingsEvent and
+  cancellableRetouchSettingsFacesDetected.
+- THE KVO KEYPATHS exist as strings: retouchingBlemishRemovalAmount,
+  retouchingDarkCirclesReductionAmount, retouchingFaceSculpting
+  Contouring, retouchingOpacity, retouchingSkinEveningAmount,
+  retouchingSkinEveningTexture, retouchingTeethWhiteningBrightness,
+  retouchingTeethWhiteningDesaturation, the eight per-eye amounts
+  (left/right/both, iris/sclera), the two neck flags - AND
+  retouchingLayers (the VariantKey-4 per-face list's own keyPath).
+- SO THE LAW: retouchingValueObserver watches the sixteen variant
+  retouch keyPaths; retouchingLayersObserver watches the per-face
+  list. The refresh flow (0x3b2164..0x3b2608: guard on the EXISTING
+  list count > 0, project the Swift faces, rebuild the
+  MCRetouchingLayerList + the LocalAdjustmentMask array, apply via
+  containerByApplyingRetouchingLayersList:masks:) re-applies the
+  records when the values change. THE PER-FACE RECORDS ARE DERIVED
+  STATE kept fresh with the variant mirrors - the per-face amounts
+  can never go stale against the sliders, which is why the render
+  precedence (per-face dictionary first) is safe.
+- The detection flow (0x38d300..0x38d430: checkOrCreateProxyFor
+  Image: -> build the MCRetouchingLayerList + LocalAdjustmentMask
+  arrays from the Swift state -> apply) CREATES the records.
+- THE COMPLETE PORT SPEC for the records-with-amounts: the records
+  carry the sixteen amounts + the two neck flags (the per-face
+  schema); installFeatureLayers snapshots them at detection; the
+  slider commits REFRESH them (the derived-state law); the builder
+  reads the per-face amounts with the measured precedence (record ->
+  mirror -> default); applyRetouching applies each face's amounts
+  within the face's rect (the per-face rendering milestone).
