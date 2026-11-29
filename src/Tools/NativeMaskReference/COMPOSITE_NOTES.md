@@ -377,19 +377,98 @@ selector table, the relative method lists and the msgSend trampolines:
    "Magic Brush Mask 1" - a correction to the port's earlier
    approximation.
 
+6. THE SEGMENTATION ARC (measured this pass; the C engine contract under
+   the Swift job manager). The menu's kind switch calls
+   createSubjectMaskAsSubmaskFor:compositionMode: (Subject),
+   createBackgroundMaskAsSubmaskFor:compositionMode: (Background) and
+   createSkinMaskAsSubmaskFor:compositionMode:shouldCreateSeparateMasks:NO
+   (People) on document.segmentationMaskingJobManager
+   (AppCoreShared.SegmentationMaskingJobManager, method list 0x475c70) -
+   Swift/async, bottoms out in the ML models. The portable evidence is
+   the ImageCore C engine (nm -gU offsets):
+   IC_SegmentationSessionCreateV1 0x11e173c (const IC_ProcessSettings*
+   seed - the session's settings provider derives every render from
+   this seed), Preflight 0x11e21c4, IsReady 0x11e2558, FindMaskAtPoint
+   0x11e25ec, FindMaskFromRectangle 0x11e2964, FindMaskForSkinV1
+   0x11e2cf4, FindMaskForSubjectV1 0x11e315c (Background = subject
+   inverted), Terminate 0x11e1e24, SessionFree 0x11e3558; Mask:
+   GetBounds 0x11e13fc (16-byte {x,y,w,h} POD returned in x0/x1),
+   GetBitmap 0x11e14d0, IsTouchingEdge 0x11e1544,
+   CreateFullResolutionBitmap 0x11e15d4, Refine 0x11e35d0, Free
+   0x11e1668; Analysis (contours) 0x11e02e0+.
+
+   PREFLIGHT(session, processor, type) decoded at 11e21c4: type > 1
+   (SKIN) returns 0 WITHOUT the SAM encoder; type <= 1 ->
+   SAMDetector::Preflight(processor) (state gate at this+0x50: 1 ->
+   return 0, 2 -> return 0x12 cancelled) ->
+   SegmentationProcessSettingsProvider::GetSettings(processor,
+   1000.0f, true) -> ICP_ProcessToBitmap(processor, settings, 1, buf,
+   1024, 1024, 1) -> CreateImageEmbedding (the ONNX/CoreML SAM encoder;
+   runs CPU-only in the sandbox). The provider's GetSettings (10588bc):
+   global ImgCore processor-registry lookup (key = the processor
+   handle, value+0x50 = the CRawImage attached by ICP_SetSource), then
+   GetDefaultCameraProcessSettings(CRawImage&, 0x514, settings, 1),
+   a SIZE GATE: fail when RAW width < 1000 AND height < 1000 (the
+   1000.0f proxy), then Raw2Canvas/Canvas2Raw center prep, two 0x400
+   strncpy's from the SEED settings' string slots (+0x116a4 -> the
+   proxy path, +0x11ab0 -> the film curve) into the reduced settings,
+   a hardcoded "sRGB IEC61966-2.1" output profile at +0x11ec8, the
+   proxy block at +0x120ac8 (type 2, scale = proxySize/max(canvas
+   dims)), and ICP_GetAutoAll(processor, settings, autoParams) - a
+   WARNING only, unless it returns 0x12 (cancelled -> null settings).
+
+   THE ORACLE RUN (segmentation-subject-dng, the 1280x960 fixture; the
+   320x256 fixture fails the size gate with status 0x23 "Failed to
+   get process settings"):
+   - session created; IsReady(1) 0 -> Preflight(processor, 1) = 0 ->
+     IsReady(1) = 1 (the encoder embedding ran; "AI: MaskEncoder is
+     resolved with MLComputeUnitsCPUOnly").
+   - FindMaskAtPoint(640,480) = 0: a real SAM mask - bounds {0,0,1024,
+     960}, touchingEdge 1, Gray8 bitmap 1024x960 stride 1024 format 12,
+     coverage 960679/983040 (97.7%), sum 244973145; the eSamDecoder.onnx
+     loaded on CPU.
+   - FindMaskFromRectangle(256,240,1000,720) = 0: bounds {0,0,1024,960},
+     coverage 381784/983040 (38.8%). The mask raster is the PROXY space
+     (the 1024-wide fit of the 1280x960 raw), NOT the raw grid;
+     CreateFullResolutionBitmap is the upscale.
+   - FindMaskForSubjectV1 (0 and inverted 1) = 21 and FindMaskForSkinV1
+     = 21: SubjectDetector::FindSubjectMask ->
+     FindU2NetSubjectMask(processor, ...) calls the SAME provider
+     GetSettings(processor, 320.0f, false) - the U2Net/subject model's
+     proxy is 320 - then CImgCore::ProcessToBitmap(processor,
+     settings, quality 2, ...) which requires the DOCUMENT PROXY FILE
+     ("proxy open error", status 0x15/21) - the seed settings' +0x116a4
+     proxy path slot is empty in the synthetic fixture (a real document
+     always has its pre-rendered proxy). The skin path fails the same
+     way before its model runs.
+   - Terminate = 0. Status classes measured: 0 ok, 0x12 cancelled,
+     0x15/21 proxy open error, 0x23/35 settings-null (image under the
+     proxy size, or the processor missing from the registry).
+
 Port relevance: PORTED. SubmaskMenuEditor (AppCoreShared) carries the
 menu model (Kind/Operation + the measured op->mode table), the naming
 law (SubmaskNaming - templates, the scanner uniquifier, the
 default-stem check), and the full createEmptySubmask flow over the
 addSubmask back-end: the promotion naming law, the layer rename, the
-selection index and the raw-template undo action.
+selection index and the raw-template undo action. The segmentation kinds
+are ported this pass: createSubmask starts the measured job
+(SubjectMaskingEngine / its inversion / SkinSegmentationEngine) and the
+delivered mask is authored by SubmaskMenuEditor.createAISubmask - a
+drawn Gray8 raster on the layer's raw grid (bilinear resample of the
+engine's float mask), type-1 userdata MaskGenerator = AISubject /
+AIBackground / AISkin (NativeMaskMetadata.settingMaskGenerator, the
+0x9728 setter law), through the shared createAndSelectSubmask flow with
+the kind's own template ("Subject Mask {i}" / "Background Mask {i}" /
+"People Mask {i}") - so the promotion naming, the selection index, the
+composition mode and the raw-template undo action all follow the same
+law. The People kind stores no SkinOptions metadata (only the measured
+KEY is known; no session-file example fixes its JSON shape).
 NativeMaskArchive.settingSubmaskName(_:at:for:) is the measured
 maskBySettingSubmaskName:submaskIndex:error: (bounds-checked, other
 type-1 keys preserved). The Magic Brush controller's create leg now
 uniquifies MAGIC_BRUSH_MASK_LAYER_NAME. Still open: the Luma Range kind
-is its inspector-dialog arc; Subject/Background/People are the
-segmentation arc; layer.expandSubmasks has no port-side layer model
-field yet.
+is its inspector-dialog arc; layer.expandSubmasks has no port-side layer
+model field yet.
 
 ## The gradient tool's app-level commit (measured)
 

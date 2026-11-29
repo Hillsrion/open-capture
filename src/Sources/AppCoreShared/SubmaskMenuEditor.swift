@@ -67,9 +67,9 @@ public enum SubmaskMenuEditor {
     /// One menu action. The tool kinds create an EMPTY submask for the tool's
     /// cursor; the Luma Range kind belongs to its range dialog
     /// (presentDialogForAddingNewLumaRangeSubmaskFor:, the port's Luma Range
-    /// inspector family) and the Subject/Background/People kinds to the AI
-    /// segmentation job manager - both stay outside this editor until their
-    /// UI arcs are ported.
+    /// inspector family); the Subject/Background/People kinds start the AI
+    /// segmentation job (the measured SegmentationMaskingJobManager flow),
+    /// whose delivered mask is authored by createAISubmask below.
     @discardableResult
     public static func createSubmask(kind: Kind, operation: Operation,
                                       in variant: VariantBase) throws -> Bool {
@@ -82,8 +82,113 @@ public enum SubmaskMenuEditor {
         case .lumaRange:
             throw failure("The Luma Range submask is created through its range dialog.")
         case .subject, .background, .people:
-            throw failure("AI segmentation submasks are not available.")
+            return try startAISegmentationJob(kind: kind, operation: operation, in: variant)
         }
+    }
+
+    /// The AI kinds' measured dispatch (Main 0x100227d54): Subject and
+    /// Background run the subject engine (Background is the inverted
+    /// subject), People runs the skin engine; the delivered mask is authored
+    /// through the same create-and-select flow as the drawn kinds.
+    @discardableResult
+    private static func startAISegmentationJob(kind: Kind, operation: Operation,
+                                               in variant: VariantBase) throws -> Bool {
+        guard let layer = variant.activeLayer, layer.type == .adjustment else {
+            throw failure("Adding a submask requires an active local adjustment layer.")
+        }
+        guard let image = variant.image else {
+            throw failure("AI segmentation requires the variant's image.")
+        }
+        let delivered: (ICMaskResult?) -> Void = { mask in
+            guard variant.isAlive else { return }
+            guard let mask else {
+                print("[SubmaskMenuEditor] The \(kind) segmentation produced no mask.")
+                return
+            }
+            do { _ = try createAISubmask(kind: kind, operation: operation,
+                                         in: variant, mask: mask) }
+            catch { print("[SubmaskMenuEditor] The \(kind) submask failed: \(error)") }
+        }
+        switch kind {
+        case .subject:
+            SubjectMaskingEngine.shared.selectSubjectResult(for: image, completion: delivered)
+        case .background:
+            SubjectMaskingEngine.shared.selectBackgroundResult(for: image, completion: delivered)
+        case .people:
+            SkinSegmentationEngine.shared.generateSkinMaskResult(for: image, completion: delivered)
+        default:
+            throw failure("This submask kind is not an AI segmentation kind.")
+        }
+        return true
+    }
+
+    /// The segmentation job's authoring half, measured from the original:
+    /// the delivered mask becomes a drawn Gray8 raster on the layer's raw
+    /// grid, its type-1 userdata records the AI generator
+    /// (AISubject / AIBackground / AISkin), and the submask joins the
+    /// compound through createAndSelectSubmaskWithMaskContents: with the
+    /// kind's own template - so the promotion naming, selection index and
+    /// undo action all follow the shared law.
+    @discardableResult
+    public static func createAISubmask(kind: Kind, operation: Operation,
+                                       in variant: VariantBase, mask: ICMaskResult) throws -> Bool {
+        let generator: String, template: String
+        switch kind {
+        case .subject: generator = "AISubject"; template = SubmaskNaming.aiSubjectSubmaskTemplate
+        case .background: generator = "AIBackground"; template = SubmaskNaming.aiBackgroundSubmaskTemplate
+        case .people: generator = "AISkin"; template = SubmaskNaming.aiPeopleSubmaskTemplate
+        default: throw failure("This submask kind is not an AI segmentation kind.")
+        }
+        guard let layer = variant.activeLayer, layer.type == .adjustment else {
+            throw failure("Adding a submask requires an active local adjustment layer.")
+        }
+        let size = try GradientMaskGeometry.dimensions(layer: layer, image: variant.image)
+        let pixels = resampleToGray8(mask, width: size.width, height: size.height)
+        let nameData = try NativeMaskMetadata.settingMaskGenerator(generator, in: Data())
+        let contents = try NativeMaskArchive.drawingMasks(
+            [.init(id: UUID(), raster: .init(width: size.width, height: size.height,
+                                             pixels: pixels), nameData: nameData)])
+        return try createAndSelectSubmask(with: contents,
+                                          newSubmaskName: template,
+                                          mode: operation.compositionMode,
+                                          selectNewSubmask: true,
+                                          layer: layer, variant: variant)
+    }
+
+    /// Bilinear resample of the engine's float mask onto the drawn raster's
+    /// grid, quantized to Gray8 the way every drawn coverage is stored.
+    private static func resampleToGray8(_ mask: ICMaskResult, width: Int, height: Int) -> [UInt8] {
+        precondition(width > 0 && height > 0, "the raster grid is positive")
+        guard mask.width > 0, mask.height > 0, mask.samples.count == mask.width * mask.height else {
+            return Array(repeating: 0, count: width * height)
+        }
+        if mask.width == width, mask.height == height {
+            return mask.samples.map { UInt8(min(255, max(0, $0 * 255)).rounded()) }
+        }
+        var pixels = [UInt8](repeating: 0, count: width * height)
+        for y in 0..<height {
+            // Sample at the destination pixel center, mapped back into the
+            // source rectangle.
+            let sy = (Float(y) + 0.5) * Float(mask.height) / Float(height) - 0.5
+            let y0 = min(mask.height - 1, max(0, Int(sy.rounded(.down))))
+            let y1 = min(mask.height - 1, y0 + 1)
+            let ty = min(1, max(0, sy - Float(y0)))
+            for x in 0..<width {
+                let sx = (Float(x) + 0.5) * Float(mask.width) / Float(width) - 0.5
+                let x0 = min(mask.width - 1, max(0, Int(sx.rounded(.down))))
+                let x1 = min(mask.width - 1, x0 + 1)
+                let tx = min(1, max(0, sx - Float(x0)))
+                let s00 = mask.samples[y0 * mask.width + x0]
+                let s10 = mask.samples[y0 * mask.width + x1]
+                let s01 = mask.samples[y1 * mask.width + x0]
+                let s11 = mask.samples[y1 * mask.width + x1]
+                let top = s00 + (s10 - s00) * tx
+                let bottom = s01 + (s11 - s01) * tx
+                let value = min(1, max(0, top + (bottom - top) * ty))
+                pixels[y * width + x] = UInt8((value * 255).rounded())
+            }
+        }
+        return pixels
     }
 
     /// -[MOVariant createEmptySubmaskForCursorToolWithCursor:blendMode:]
@@ -231,6 +336,11 @@ public enum SubmaskNaming {
     public static let aiSelectSubmaskTemplate = "AI Select {i}"
     public static let lumaSubmaskTemplate = "Luma Range {i}"
     public static let fallbackSubmaskTemplate = "Submask {i}"
+    /// defaultSubmaskNameForSubmask:'s AI generator map (0x1b6968): the
+    /// segmentation submasks carry their own templates, never Brush's.
+    public static let aiSubjectSubmaskTemplate = "Subject Mask {i}"
+    public static let aiBackgroundSubmaskTemplate = "Background Mask {i}"
+    public static let aiPeopleSubmaskTemplate = "People Mask {i}"
     /// defaultGroupName -> GROUP_MASK_LAYER_NAME.
     public static let groupLayerTemplate = "Mask {i}"
 
@@ -272,9 +382,9 @@ public enum SubmaskNaming {
             }
         }
         switch NativeMaskMetadata.maskGenerator(in: component.nameData) {
-        case "AISubject": return "Subject Mask {i}"
-        case "AIBackground": return "Background Mask {i}"
-        case "AISkin": return "People Mask {i}"
+        case "AISubject": return aiSubjectSubmaskTemplate
+        case "AIBackground": return aiBackgroundSubmaskTemplate
+        case "AISkin": return aiPeopleSubmaskTemplate
         default: return brushSubmaskTemplate
         }
     }

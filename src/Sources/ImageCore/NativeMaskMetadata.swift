@@ -45,6 +45,14 @@ public enum NativeMaskMetadata {
         try settingValue(name, forKey: "SubmaskName", in: data)
     }
 
+    /// The AI submasks' generator record (the same native setter, 0x9728).
+    /// The segmentation flow writes AISubject / AIBackground / AISkin; the
+    /// reader side (defaultSubmaskNameForSubmask:) maps them onto their own
+    /// submask templates.
+    public static func settingMaskGenerator(_ generator: String?, in data: Data) throws -> Data {
+        try settingValue(generator, forKey: "MaskGenerator", in: data)
+    }
+
     private static func dictionary(in data: Data) -> NSDictionary? {
         guard !data.isEmpty, data.count <= maximumParsingBytes else { return nil }
         return (try? JSONSerialization.jsonObject(with: data, options: [])) as? NSDictionary

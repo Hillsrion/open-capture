@@ -174,12 +174,115 @@ final class SubmaskMenuTests: XCTestCase {
         XCTAssertEqual(NativeMaskMetadata.selectedSubmaskIndex(in: graph.nameData), 2)
     }
 
-    func testLumaAndSegmentationKindsStayOnTheirOwnArcs() throws {
+    func testLumaKindStaysOnItsOwnArc() throws {
         let (variant, _) = try makeEmptyVariant(layerName: "My Holiday")
         XCTAssertThrowsError(try SubmaskMenuEditor.createSubmask(kind: .lumaRange, operation: .add, in: variant))
-        XCTAssertThrowsError(try SubmaskMenuEditor.createSubmask(kind: .subject, operation: .add, in: variant))
-        XCTAssertThrowsError(try SubmaskMenuEditor.createSubmask(kind: .background, operation: .add, in: variant))
-        XCTAssertThrowsError(try SubmaskMenuEditor.createSubmask(kind: .people, operation: .add, in: variant))
+    }
+
+    // MARK: - The AI segmentation kinds (measured from the SegmentationMaskingJobManager flow)
+
+    /// A 4x2 mask whose rows are fully separated: row 0 empty, row 1 full.
+    private var aiMask: ICMaskResult {
+        ICMaskResult(samples: [0, 0, 0, 0, 1, 1, 1, 1], width: 4, height: 2)
+    }
+
+    private func aiGraph(_ layer: LayerBase) throws -> NativeMaskArchive.CompositeMask {
+        let asset = try XCTUnwrap(layer.nativeMaskAsset)
+        return try XCTUnwrap(try asset.archive.compositeMask(for: asset.id))
+    }
+
+    func testSubjectSubmaskRecordsTheGeneratorAndItsOwnTemplate() throws {
+        let (variant, layer) = try makeEmptyVariant(layerName: "My Holiday")
+        XCTAssertTrue(try SubmaskMenuEditor.createAISubmask(kind: .subject, operation: .add,
+                                                            in: variant, mask: aiMask))
+        let graph = try aiGraph(layer)
+        XCTAssertEqual(graph.components.count, 2)
+        // The user-renamed layer keeps its name; the original submask is named
+        // by its own mask type (a plain drawn mask -> Brush 1), the promotion law.
+        XCTAssertEqual(submaskNames(graph), ["Brush 1", "Subject Mask 1"])
+        XCTAssertEqual(layer.name, "My Holiday")
+        XCTAssertEqual(NativeMaskMetadata.maskGenerator(in: graph.components[1].nameData), "AISubject")
+        XCTAssertEqual(NativeMaskMetadata.selectedSubmaskIndex(in: graph.nameData), 1)
+        XCTAssertEqual(graph.components[1].composition.mode, .add)
+    }
+
+    func testBackgroundSubmaskRecordsTheBackgroundGenerator() throws {
+        let (variant, layer) = try makeEmptyVariant(layerName: "My Holiday")
+        XCTAssertTrue(try SubmaskMenuEditor.createAISubmask(kind: .background, operation: .subtract,
+                                                            in: variant, mask: aiMask))
+        let graph = try aiGraph(layer)
+        XCTAssertEqual(submaskNames(graph), ["Brush 1", "Background Mask 1"])
+        XCTAssertEqual(NativeMaskMetadata.maskGenerator(in: graph.components[1].nameData), "AIBackground")
+        XCTAssertEqual(graph.components[1].composition.mode, .subtract)
+    }
+
+    func testPeopleSubmaskRecordsTheSkinGenerator() throws {
+        let (variant, layer) = try makeEmptyVariant(layerName: "My Holiday")
+        XCTAssertTrue(try SubmaskMenuEditor.createAISubmask(kind: .people, operation: .intersect,
+                                                            in: variant, mask: aiMask))
+        let graph = try aiGraph(layer)
+        XCTAssertEqual(submaskNames(graph), ["Brush 1", "People Mask 1"])
+        XCTAssertEqual(NativeMaskMetadata.maskGenerator(in: graph.components[1].nameData), "AISkin")
+        XCTAssertEqual(graph.components[1].composition.mode, .intersect)
+    }
+
+    func testAISubmaskUniquifiesLikeEverySubmask() throws {
+        let (variant, layer) = try makeEmptyVariant(layerName: "My Holiday")
+        XCTAssertTrue(try SubmaskMenuEditor.createAISubmask(kind: .subject, operation: .add,
+                                                            in: variant, mask: aiMask))
+        XCTAssertTrue(try SubmaskMenuEditor.createAISubmask(kind: .subject, operation: .add,
+                                                            in: variant, mask: aiMask))
+        let graph = try aiGraph(layer)
+        XCTAssertEqual(submaskNames(graph), ["Brush 1", "Subject Mask 1", "Subject Mask 2"])
+    }
+
+    /// The engine's mask lands as a drawn Gray8 raster on the layer's raw
+    /// grid (200x100 for the fixture): the 4x2 source's row split falls at
+    /// the resample's y=74/75 boundary (0.99 -> 252, 1.0 -> 255), and a
+    /// same-size mask quantizes byte-for-byte.
+    func testAISubmaskResamplesTheEngineMaskOntoTheRawGrid() throws {
+        let (variant, layer) = try makeEmptyVariant(layerName: "My Holiday")
+        XCTAssertTrue(try SubmaskMenuEditor.createAISubmask(kind: .subject, operation: .add,
+                                                            in: variant, mask: aiMask))
+        let graph = try aiGraph(layer)
+        let raster = try XCTUnwrap(
+            try graph.components[1].archive.raster(for: graph.components[1].id))
+        XCTAssertEqual(raster.width, 200)
+        XCTAssertEqual(raster.height, 100)
+        XCTAssertEqual(raster.pixels[74 * 200 + 10], 252)
+        XCTAssertEqual(raster.pixels[75 * 200 + 10], 255)
+
+        // A same-size mask quantizes directly: 0.5 -> 128 on every pixel.
+        let uniform = ICMaskResult(samples: Array(repeating: 0.5, count: 200 * 100),
+                                   width: 200, height: 100)
+        let (otherVariant, otherLayer) = try makeEmptyVariant(layerName: "My Holiday")
+        XCTAssertTrue(try SubmaskMenuEditor.createAISubmask(kind: .people, operation: .add,
+                                                            in: otherVariant, mask: uniform))
+        let otherGraph = try aiGraph(otherLayer)
+        let otherRaster = try XCTUnwrap(
+            try otherGraph.components[1].archive.raster(for: otherGraph.components[1].id))
+        XCTAssertEqual(otherRaster.pixels, Array(repeating: UInt8(128), count: 200 * 100))
+    }
+
+    func testAISubmaskRejectsTheNonAIKindsAndLayerlessVariants() throws {
+        let (variant, _) = try makeEmptyVariant(layerName: "My Holiday")
+        XCTAssertThrowsError(try SubmaskMenuEditor.createAISubmask(kind: .brush, operation: .add,
+                                                                   in: variant, mask: aiMask))
+        let imageless = VariantBase(variantUUID: UUID().uuidString, image: nil, context: ObjectContext())
+        imageless.mcVariant = MCVariant(dictionary: [:])
+        XCTAssertThrowsError(try SubmaskMenuEditor.createSubmask(kind: .subject, operation: .add,
+                                                                  in: imageless))
+    }
+
+    /// The AI kinds' job dispatch: without a real engine image the delivered
+    /// mask is nil and nothing is authored, but the job STARTS (the measured
+    /// manager returns immediately; the submask appears on completion).
+    func testAIKindStartsWithoutAnImageFileAndAuthorsNothing() throws {
+        let (variant, layer) = try makeEmptyVariant(layerName: "My Holiday")
+        XCTAssertTrue(try SubmaskMenuEditor.createSubmask(kind: .subject, operation: .add, in: variant))
+        XCTAssertTrue(try SubmaskMenuEditor.createSubmask(kind: .background, operation: .add, in: variant))
+        XCTAssertTrue(try SubmaskMenuEditor.createSubmask(kind: .people, operation: .add, in: variant))
+        XCTAssertNil(layer.nativeMaskAsset)
     }
 
     func testRequiresAnActiveAdjustmentLayer() throws {

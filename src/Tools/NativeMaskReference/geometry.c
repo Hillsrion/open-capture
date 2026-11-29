@@ -84,6 +84,30 @@ typedef struct {
     int32_t (*composeMask)(uint32_t, uint32_t *, const void *);
     int32_t (*buildComposite)(const uint32_t *, int32_t, uint32_t *);
 } BitmapAPI;
+typedef struct ICSegmentationSession ICSegmentationSession;
+typedef struct ICSegmentationMask ICSegmentationMask;
+// IC_SegmentationMaskGetBounds returns the four int32s packed into x0/x1.
+typedef struct { int32_t x, y, w, h; } ICRect;
+_Static_assert(sizeof(ICRect) == 16 && _Alignof(ICRect) == 4, "packed bounds POD");
+typedef struct {
+    ICSegmentationSession *(*sessionCreate)(const ICSettings *);
+    int32_t (*sessionPreflight)(ICSegmentationSession *, int32_t, int32_t);
+    int32_t (*sessionIsReady)(ICSegmentationSession *, int32_t);
+    int32_t (*findAtPoint)(ICSegmentationSession *, ICSegmentationMask **, float, float);
+    int32_t (*findFromRectangle)(ICSegmentationSession *, ICSegmentationMask **,
+                                  float, float, float, float);
+    int32_t (*findSubject)(ICSegmentationSession *, int32_t, int32_t, ICSegmentationMask **);
+    int32_t (*findSkin)(ICSegmentationSession *, int32_t, const void *, ICSegmentationMask **);
+    ICRect (*maskBounds)(ICSegmentationMask *);
+    int32_t (*maskTouching)(ICSegmentationMask *);
+    ICBitmap *(*maskBitmap)(ICSegmentationMask *);
+    ICBitmap *(*maskFullBitmap)(ICSegmentationMask *);
+    int32_t (*maskRefine)(ICSegmentationMask *, ICBitmap **, ICImageFile *, const ICSettings *,
+                          uint64_t, uint64_t);
+    void (*maskFree)(ICSegmentationMask *);
+    int32_t (*sessionTerminate)(ICSegmentationSession *);
+    void (*sessionFree)(ICSegmentationSession *);
+} SegmentationAPI;
 typedef struct {
     InitFn init;
     DefaultsFn defaults;
@@ -91,6 +115,7 @@ typedef struct {
     SizeFn size;
     LimitFn limit;
     BitmapAPI bitmap;
+    SegmentationAPI seg;
 } API;
 
 _Static_assert(sizeof(Point) == 8 && _Alignof(Point) == 4, "two-float HFA");
@@ -136,7 +161,8 @@ static void *symbol(void *lib, const void *base, const char *name, uintptr_t off
     return p;
 }
 
-static API load(const char *path, int limitCrop, int bitmapControl, int brushControl) {
+static API load(const char *path, int limitCrop, int bitmapControl, int brushControl,
+               int segmentationControl) {
     void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!lib) { fprintf(stderr, "%s\n", dlerror()); exit(1); }
     void *init = dlsym(lib, "IC_StaticInit");
@@ -151,8 +177,27 @@ static API load(const char *path, int limitCrop, int bitmapControl, int brushCon
         (MapFn)symbol(lib, base, "IC_Canvas2Raw", 0x11d09e4),
         (SizeFn)symbol(lib, base, "IC_CanvasSize", 0x11d0308),
         limitCrop ? (LimitFn)symbol(lib, base, "IC_LimitCropSize", 0x11d0b28) : NULL,
-        {0}
+        {0}, {0}
     };
+    if (segmentationControl) {
+#define SEGBIND(field, name, offset) api.seg.field = (__typeof__(api.seg.field))symbol(lib, base, name, offset)
+        SEGBIND(sessionCreate, "IC_SegmentationSessionCreateV1", 0x11e173c);
+        SEGBIND(sessionPreflight, "IC_SegmentationSessionPreflight", 0x11e21c4);
+        SEGBIND(sessionIsReady, "IC_SegmentationSessionIsReady", 0x11e2558);
+        SEGBIND(findAtPoint, "IC_SegmentationSessionFindMaskAtPoint", 0x11e25ec);
+        SEGBIND(findFromRectangle, "IC_SegmentationSessionFindMaskFromRectangle", 0x11e2964);
+        SEGBIND(findSkin, "IC_SegmentationSessionFindMaskForSkinV1", 0x11e2cf4);
+        SEGBIND(findSubject, "IC_SegmentationSessionFindMaskForSubjectV1", 0x11e315c);
+        SEGBIND(maskBounds, "IC_SegmentationMaskGetBounds", 0x11e13fc);
+        SEGBIND(maskTouching, "IC_SegmentationMaskIsTouchingEdge", 0x11e1544);
+        SEGBIND(maskBitmap, "IC_SegmentationMaskGetBitmap", 0x11e14d0);
+        SEGBIND(maskFullBitmap, "IC_SegmentationMaskCreateFullResolutionBitmap", 0x11e15d4);
+        SEGBIND(maskRefine, "IC_SegmentationMaskRefine", 0x11e35d0);
+        SEGBIND(maskFree, "IC_SegmentationMaskFree", 0x11e1668);
+        SEGBIND(sessionTerminate, "IC_SegmentationSessionTerminate", 0x11e1e24);
+        SEGBIND(sessionFree, "IC_SegmentationSessionFree", 0x11e3558);
+#undef SEGBIND
+    }
     if (bitmapControl || brushControl) {
 #define BIND(field, name, offset) api.bitmap.field = (__typeof__(api.bitmap.field))symbol(lib, base, name, offset)
         BIND(loadConfig, "IC_LoadConfigFile", 0x11bc610);
@@ -561,7 +606,7 @@ typedef struct {
 } CameraAxes;
 
 static void writeFixtureDNGEx(const char *path, int diagonal, int textured, int differentProfile,
-                               const CameraAxes *axes) {
+                               const CameraAxes *axes, uint32_t width, uint32_t height) {
     // One uncompressed 16-bit RGGB strip; no embedded JPEG or RGB preview.
     const unsigned char header[] = {'I', 'I', 42, 0, 8, 0, 0, 0};
     const char make[] = "Synthetic Test Camera", model[] = "RGGB 320x256";
@@ -588,10 +633,10 @@ static void writeFixtureDNGEx(const char *path, int diagonal, int textured, int 
     };
     const uint16_t tagCount = count;
     const struct { uint16_t tag, type; uint32_t count, value; } tags[] = {
-        {254, 4, 1, 0}, {256, 4, 1, dngWidth}, {257, 4, 1, dngHeight}, {258, 3, 1, 16},
+        {254, 4, 1, 0}, {256, 4, 1, width}, {257, 4, 1, height}, {258, 3, 1, 16},
         {259, 3, 1, 1}, {262, 3, 1, 32803}, {271, 2, sizeof(make), makeOffset},
         {272, 2, sizeof(model), modelOffset}, {273, 4, 1, stripOffset}, {274, 3, 1, 1},
-        {277, 3, 1, 1}, {278, 4, 1, dngHeight}, {279, 4, 1, dngWidth * dngHeight * 2},
+        {277, 3, 1, 1}, {278, 4, 1, height}, {279, 4, 1, width * height * 2},
         {284, 3, 1, 1}, {339, 3, 1, 1}, {33421, 3, 2, 0x00020002}, {33422, 1, 4, 0x02010100},
         {50706, 1, 4, 0x401}, {50707, 1, 4, 0x101}, {50708, 2, sizeof(unique), uniqueOffset},
         {50710, 1, 3, 0x020100}, {50711, 3, 1, 1}, {50713, 3, 2, 0x00010001},
@@ -622,14 +667,15 @@ static void writeFixtureDNGEx(const char *path, int diagonal, int textured, int 
     memcpy(metadata + areaOffset, area, sizeof(area));
     FILE *file = fopen(path, "wbx");
     require(file && fwrite(metadata, sizeof(metadata), 1, file) == 1, "synthetic DNG metadata");
-    for (int y = 0; y < dngHeight; ++y) {
-        uint16_t row[dngWidth];
-        for (int x = 0; x < dngWidth; ++x) {
+    for (uint32_t y = 0; y < height; ++y) {
+        uint16_t row[width];
+        for (uint32_t x = 0; x < width; ++x) {
             const uint16_t pigments[2][3] = {{13000, 23000, 10000}, {27000, 16000, 21000}};
             const int channel = (x & 1) + (y & 1);
             const int vertical = diagonal ? (y < 40 ? 8500 : (y >= 64 ? 5000 : 0)) : 0;
             if (textured) {
-                const int reference = 9000 + abs((x & 31) - 16) * 330 + abs((y & 31) - 16) * 470;
+                const int xm = (int)(x & 31) - 16, ym = (int)(y & 31) - 16;
+                const int reference = 9000 + (xm < 0 ? -xm : xm) * 330 + (ym < 0 ? -ym : ym) * 470;
                 const int intensity = x < 96 ? 96 : (100 + channel * 8);
                 row[x] = (uint16_t)(reference * intensity / 100 + 500);
             } else row[x] = (uint16_t)(pigments[x >= 64][channel] + vertical + (y / 16) * 100);
@@ -641,8 +687,14 @@ static void writeFixtureDNGEx(const char *path, int diagonal, int textured, int 
 
 static void writeFixtureDNG(const char *path, int diagonal, int textured, int differentProfile) {
     static const CameraAxes unit = {0, 0, dngHeight, dngWidth, 0, 0, dngWidth, dngHeight};
-    writeFixtureDNGEx(path, diagonal, textured, differentProfile, &unit);
+    writeFixtureDNGEx(path, diagonal, textured, differentProfile, &unit, dngWidth, dngHeight);
 }
+
+// The AI segmentation engine refuses images under the 1000-pixel proxy on
+// both axes (SegmentationProcessSettingsProvider::GetSettings compares the
+// RAW size against 1000.0f), so its fixture is a 1280x960 variant of the
+// same synthetic RGGB law.
+enum { segWidth = 1280, segHeight = 960 };
 
 static int insideClone(int x, int y) {
     return x >= 92 && x < 100 && y >= 44 && y < 52;
@@ -1091,7 +1143,7 @@ static void runCameraAxesDNG(BitmapAPI api, const char *seedDir, const unsigned 
     for (size_t i = 0; i < sizeof(variants) / sizeof(variants[0]); ++i) {
         require(snprintf(variantPath, sizeof(variantPath), "%s/camera-axes-%s.dng",
                          seedDir, variants[i].name) > 0, "variant path");
-        writeFixtureDNGEx(variantPath, 0, 0, 0, &variants[i].axes);
+        writeFixtureDNGEx(variantPath, 0, 0, 0, &variants[i].axes, dngWidth, dngHeight);
         // Source acceptance is itself part of the camera-axes law: measure
         // which camera geometries the native opens at all.
         ICImageFile *probe = api.createSource(variantPath, NULL);
@@ -2493,6 +2545,144 @@ static void runAutoMaskDNG(BitmapAPI api, const char *path, const unsigned char 
     free(masked);
 }
 
+// The AI segmentation arc, measured from the C engine exports. The menu in the
+// app (SegmentationMaskingJobManager) is Swift and ends in the ML models, but
+// its entire surface is this contract: a session from the settings, a
+// preflight(processor, type) that loads the model, and finders that return
+// ICSegmentationMask objects whose Gray8 bitmap feeds the mask authoring
+// (COMask with AISubject/AIBackground/AISkin generators).
+static void dumpSegmentationMask(SegmentationAPI seg, BitmapAPI api, const char *variant,
+                                 ICSegmentationMask *mask, int edge) {
+    if (!mask) {
+        printf("{\"case\":\"segmentation\",\"variant\":\"%s\",\"edge\":%d,\"mask\":null}\n",
+               variant, edge);
+        return;
+    }
+    const ICRect bounds = seg.maskBounds(mask);
+    const int32_t touching = seg.maskTouching(mask);
+    ICBitmap *bitmap = seg.maskBitmap(mask);
+    printf("{\"case\":\"segmentation\",\"variant\":\"%s\",\"edge\":%d,"
+           "\"bounds\":{\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d},\"touchingEdge\":%d",
+           variant, edge, bounds.x, bounds.y, bounds.w, bounds.h, touching);
+    if (bitmap) {
+        const int32_t width = api.width(bitmap), height = api.height(bitmap);
+        const int32_t stride = api.stride(bitmap), format = api.format(bitmap);
+        const unsigned char *pixels = api.data(bitmap);
+        printf(",\"bitmap\":{\"width\":%d,\"height\":%d,\"stride\":%d,\"format\":%d,"
+               "\"coverage\":", width, height, stride, format);
+        if (format == gray8 && pixels && width > 0 && height > 0 && stride >= width) {
+            long long covered = 0, sum = 0;
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x) {
+                    const int value = pixels[y * stride + x];
+                    if (value) ++covered;
+                    sum += value;
+                }
+            printf("%lld,\"sum\":%lld", covered, sum);
+        } else printf("null");
+        printf("}");
+        api.releaseBitmap(bitmap);
+    }
+    printf("}\n");
+}
+
+static void runSegmentationDNG(BitmapAPI api, SegmentationAPI seg, const char *path,
+                               const unsigned char *seed, int edge) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    // Same settings prep as the auto-mask: the RAW/pixel size fields must
+    // carry the fixture's dimensions or the RGB16 pipeline rejects the fetch.
+    Guard settings = guarded(SETTINGS_SIZE, edge);
+    memcpy(settings.data, seed, SETTINGS_SIZE);
+    integer(settings.data, RAW_SIZE, bitmapWidth);
+    integer(settings.data, RAW_SIZE + 4, bitmapHeight);
+    real(settings.data, PIXEL_SIZE, 1);
+    real(settings.data, PIXEL_SIZE + 4, 1);
+    protect(&settings, 0);
+    ICImageFile *file = api.createSource(path, NULL);
+    require(file != NULL, "segmentation image source");
+    const int32_t processor = api.createProcessor("synthetic segmentation oracle");
+    require(processor >= 0, "ICP_Create failed");
+    require(api.setSource(processor, file, "", 0) == 0, "ICP_SetSource failed");
+    ICSegmentationSession *session = seg.sessionCreate((const ICSettings *)settings.data);
+    printf("{\"case\":\"segmentation\",\"variant\":\"session\",\"edge\":%d,\"session\":%s}\n",
+           edge, session ? "created" : "null");
+    if (!session) { release(&settings); api.releaseProcessor(processor); api.releaseSource(file); return; }
+    // type 1 = SUBJECT (validateStateForSegmentationType: POINT=0/SUBJECT=1/SKIN=2).
+    const int32_t readyBefore = seg.sessionIsReady(session, 1);
+    const int32_t preflight = seg.sessionPreflight(session, processor, 1);
+    const int32_t readyAfter = seg.sessionIsReady(session, 1);
+    printf("{\"case\":\"segmentation\",\"variant\":\"preflight\",\"edge\":%d,"
+           "\"readyBefore\":%d,\"preflight\":%d,\"readyAfter\":%d}\n",
+           edge, readyBefore, preflight, readyAfter);
+    ICSegmentationMask *subject = NULL;
+    const int32_t subjectStatus = seg.findSubject(session, 0, processor, &subject);
+    printf("{\"case\":\"segmentation\",\"variant\":\"subject-status\",\"edge\":%d,"
+           "\"status\":%d}\n", edge, subjectStatus);
+    dumpSegmentationMask(seg, api, "subject", subject, edge);
+    ICSegmentationMask *background = NULL;
+    const int32_t backgroundStatus = seg.findSubject(session, 1, processor, &background);
+    printf("{\"case\":\"segmentation\",\"variant\":\"background-status\",\"edge\":%d,"
+           "\"status\":%d}\n", edge, backgroundStatus);
+    dumpSegmentationMask(seg, api, "background", background, edge);
+    ICSegmentationMask *point = NULL;
+    const int32_t pointStatus = seg.findAtPoint(session, &point, 640, 480);
+    printf("{\"case\":\"segmentation\",\"variant\":\"point-status\",\"edge\":%d,"
+           "\"status\":%d}\n", edge, pointStatus);
+    dumpSegmentationMask(seg, api, "point", point, edge);
+    ICSegmentationMask *rectangle = NULL;
+    const int32_t rectangleStatus = seg.findFromRectangle(session, &rectangle, 256, 240, 1000, 720);
+    printf("{\"case\":\"segmentation\",\"variant\":\"rectangle-status\",\"edge\":%d,"
+           "\"status\":%d}\n", edge, rectangleStatus);
+    dumpSegmentationMask(seg, api, "rectangle", rectangle, edge);
+    ICSegmentationMask *skin = NULL;
+    unsigned char skinOptions[32] = {0};
+    const int32_t skinStatus = seg.findSkin(session, processor, skinOptions, &skin);
+    printf("{\"case\":\"segmentation\",\"variant\":\"skin-status\",\"edge\":%d,"
+           "\"status\":%d}\n", edge, skinStatus);
+    dumpSegmentationMask(seg, api, "skin", skin, edge);
+    if (subject) {
+        // Refine takes the raw x0/x1 pair GetBounds returned.
+        const ICRect bounds = seg.maskBounds(subject);
+        uint64_t lo = 0, hi = 0;
+        memcpy(&lo, &bounds, 8);
+        memcpy(&hi, (const char *)&bounds + 8, 8);
+        ICBitmap *refined = NULL;
+        const int32_t refineStatus = seg.maskRefine(subject, &refined, file,
+                                                    (const ICSettings *)settings.data, lo, hi);
+        printf("{\"case\":\"segmentation\",\"variant\":\"refine-status\",\"edge\":%d,"
+               "\"status\":%d}\n", edge, refineStatus);
+        if (refined) {
+            const int32_t width = api.width(refined), height = api.height(refined);
+            const int32_t stride = api.stride(refined), format = api.format(refined);
+            printf("{\"case\":\"segmentation\",\"variant\":\"refine\",\"edge\":%d,"
+                   "\"bitmap\":{\"width\":%d,\"height\":%d,\"stride\":%d,\"format\":%d}}\n",
+                   edge, width, height, stride, format);
+            api.releaseBitmap(refined);
+        }
+        ICBitmap *full = seg.maskFullBitmap(subject);
+        if (full) {
+            const int32_t width = api.width(full), height = api.height(full);
+            const int32_t stride = api.stride(full), format = api.format(full);
+            printf("{\"case\":\"segmentation\",\"variant\":\"full\",\"edge\":%d,"
+                   "\"bitmap\":{\"width\":%d,\"height\":%d,\"stride\":%d,\"format\":%d}}\n",
+                   edge, width, height, stride, format);
+            api.releaseBitmap(full);
+        }
+    }
+    if (skin) seg.maskFree(skin);
+    if (rectangle) seg.maskFree(rectangle);
+    if (point) seg.maskFree(point);
+    if (background) seg.maskFree(background);
+    if (subject) seg.maskFree(subject);
+    const int32_t terminate = seg.sessionTerminate(session);
+    printf("{\"case\":\"segmentation\",\"variant\":\"terminate\",\"edge\":%d,"
+           "\"status\":%d}\n", edge, terminate);
+    seg.sessionFree(session);
+    require(api.releaseProcessor(processor) == 0, "ICP_Release failed");
+    api.releaseSource(file);
+    release(&settings);
+}
+
 // The auto-mask law probes. The engaged baseline (auto-mask-dng) shows the
 // mode-2 stored coverage zeroed on the far side of the fixture's hard color
 // edge (RAW x=64: pigments {13000,23000,10000} vs {27000,16000,21000}) and
@@ -3544,7 +3734,9 @@ int main(int argc, char **argv) {
                              (argc == 3 && !strcmp(argv[2], "multi-heal-dng"));
     const int healGainDNG = healProfileDNG || healArchivesDNG || multiHealDNG ||
                             healAutoTextured || (argc == 3 && !strcmp(argv[2], "heal-gain-dng"));
-    const int withRepairDNG = healGainDNG || multiLayerDNG || repairDiagonal || (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng"));
+    const int segmentationDNG = argc == 3 && !strcmp(argv[2], "segmentation-subject-dng");
+    const int withRepairDNG = healGainDNG || multiLayerDNG || repairDiagonal || segmentationDNG ||
+                              (argc == 3 && !strcmp(argv[2], "clone-bitmap-dng"));
     const int brushSweep = argc == 3 && !strcmp(argv[2], "cover-brush-sweep");
     const int brushBlend = argc == 3 && !strcmp(argv[2], "cover-brush-blend");
     const int cloneBrushPath = argc == 3 && !strcmp(argv[2], "cover-brush-path-clone");
@@ -3554,9 +3746,9 @@ int main(int argc, char **argv) {
                               (argc == 3 && !strcmp(argv[2], "cover-brush"));
     const int pixelAxes = argc == 3 && !strcmp(argv[2], "pixel-axes");
     const int cameraAxesDNG = argc == 3 && !strcmp(argv[2], "camera-axes-dng");
-    const int bitmapControl = withClone || withRepairDNG || cameraAxesDNG ||
+    const int bitmapControl = withClone || withRepairDNG || cameraAxesDNG || segmentationDNG ||
                               (argc == 3 && !strcmp(argv[2], "bitmap-control"));
-    if ((argc != 2 && !limitCrop && !bitmapControl && !brushControl && !pixelAxes &&
+    if ((argc != 2 && !limitCrop && !bitmapControl && !brushControl && !pixelAxes && !segmentationDNG &&
          !compoundBrushDNG && !compoundBrushReversedDNG && !compoundBrushRecomposeDNG
          && !compoundAutoMaskDNG && !compoundAutoMaskSourceDNG && !compoundCombineDNG) ||
          argv[1][0] != '/') {
@@ -3568,18 +3760,19 @@ int main(int argc, char **argv) {
                         "heal-auto-source-dng|heal-auto-source-big-dng|heal-auto-source-huge-dng|heal-auto-source-giant-dng|heal-auto-source-box-sweep|heal-auto-erased-dng|heal-auto-erased-reload-dng|heal-auto-multi-dab-dng|auto-mask-dng|auto-mask-law-dng|heal-inpaint-shapes|compound-brush-dng|compound-brush-reversed-dng|"
                         "compound-brush-recompose-dng|compound-automask-dng|compound-automask-source-dng|"
                         "compound-combine-dng|cover-brush|cover-brush-sweep|"
-                        "cover-brush-blend|cover-brush-path|cover-brush-path-clone|cover-brush-airbrush]\n");
+                        "cover-brush-blend|cover-brush-path|cover-brush-path-clone|cover-brush-airbrush|"
+                        "segmentation-subject-dng]\n");
         return 2;
     }
     // The box sweep and the giant brush are observed under LLDB, whose
     // search-entry dumps of the full RGB16/Gray8 buffers slow the cases well
     // past the plain budget.
     isolate((healAutoBoxSweep || healAutoGiantDNG || healAutoOddDNG || healAutoCropDNG ||
-             healInpaintShapes) ? 900 : 60);
+             healInpaintShapes || segmentationDNG) ? 900 : 60);
     API api = load(argv[1], limitCrop, bitmapControl,
                    brushControl || multiHealDNG || healAutoDNG || compoundBrushDNG ||
                    compoundBrushReversedDNG || compoundBrushRecomposeDNG || compoundAutoMaskDNG ||
-                   compoundAutoMaskSourceDNG);
+                   compoundAutoMaskSourceDNG, segmentationDNG);
     require(!api.init(), "IC_StaticInit failed; do not bypass or fabricate state");
     char fixture[4096] = {0};
     if (bitmapControl) {
@@ -3592,6 +3785,15 @@ int main(int argc, char **argv) {
             require(length > 0 && (size_t)length < sizeof(fixture), "synthetic bitmap path");
             if (withRepairDNG) {
                 bitmapWidth = dngWidth; bitmapHeight = dngHeight;
+                if (segmentationDNG) {
+                    // The segmentation engine refuses images under the
+                    // 1000-pixel proxy on both axes, so its fixture is the
+                    // 1280x960 variant.
+                    static const CameraAxes segAxes = {0, 0, segHeight, segWidth, 0, 0,
+                                                       segWidth, segHeight};
+                    writeFixtureDNGEx(fixture, 0, 0, 0, &segAxes, segWidth, segHeight);
+                    bitmapWidth = segWidth; bitmapHeight = segHeight;
+                } else
                 if (healAutoOddDNG || healAutoCropDNG) {
                     // A DefaultCropSize crop (the decode grid, measured in
                     // the camera-axes arc) rescales the auto-source search's
@@ -3603,7 +3805,7 @@ int main(int argc, char **argv) {
                     static const CameraAxes oddCrop = {0, 0, 256, 320, 0, 0, 319, 251};
                     static const CameraAxes evenCrop = {0, 0, 256, 320, 16, 12, 288, 232};
                     writeFixtureDNGEx(fixture, repairDiagonal, healGainDNG, healProfileDNG,
-                                      healAutoOddDNG ? &oddCrop : &evenCrop);
+                                      healAutoOddDNG ? &oddCrop : &evenCrop, dngWidth, dngHeight);
                 } else writeFixtureDNG(fixture, repairDiagonal, healGainDNG, healProfileDNG);
             } else writeFixtureTIFF(fixture);
         }
@@ -3628,6 +3830,7 @@ int main(int argc, char **argv) {
             for (size_t i = 0; i < sizeof(airbrushCases) / sizeof(airbrushCases[0]); ++i)
                 runCoverBrush(api.bitmap, edge, &airbrushCases[i].capture, 1, 0, &airbrushCases[i], 102);
         } else if (brushControl) runCoverBrush(api.bitmap, edge, &baseBrush, 0, 0, NULL, 102);
+        else if (segmentationDNG) { if (edge == 0) runSegmentationDNG(api.bitmap, api.seg, fixture, seed, edge); }
         else if (healAutoBoxSweep) runHealAutoBoxSweep(api.bitmap, fixture, edge);
         else if (healInpaintShapes) runHealInpaintShapes(api.bitmap, fixture, edge);
         else if (healAutoErasedDNG) runHealAutoErasedDNG(api.bitmap, fixture, edge);
