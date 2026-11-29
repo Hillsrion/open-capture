@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 10b09d7c (the compound leg of the measured rasterize gate: a compound's selected procedural submask converts into a drawing child with its evaluated coverage on proceed, the recomposed coverage unchanged, undo reverting the conversion with the stroke)
+Checkpoint: bfca2694 (the AI Select deposits measured onto the same rasterize gate; the cover flat dispatch partially measured - the original accepts a cover drawing as the deposit target, the Cover-chunk fate in the rasterized result still unprobed)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
