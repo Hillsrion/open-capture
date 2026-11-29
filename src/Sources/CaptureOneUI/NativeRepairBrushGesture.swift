@@ -3,6 +3,41 @@ import CoreGraphics
 import Foundation
 import ImageCore
 
+/// The Viewer's cursor-tool surface that picks between drawing and erasing on
+/// a repair layer, decoded from the original binary: `-[VariantBrushLayer
+/// brushModeForCursorTool:]` (0x101284234) maps the active cursor tool plus a
+/// per-instance erase flag to the IC brush mode — the erase-capable tools
+/// select the odd (erasing) modes (tool 31 -> 3 when the flag is set, tool
+/// 29 -> the flag itself as mode 0/1, tool 45 -> 5, tool 46 -> 4). A repair
+/// layer has no brush subclass of its own, so it reuses the VariantBrushLayer
+/// mapping, and at ImageCore every odd mode erases the Cover identically
+/// (NATIVE_REPAIR_ERASE_NOTES.md). The erase cursor tool therefore routes a
+/// press to `.erasing`, never to the arrow targets.
+enum NativeRepairBrushToolRouting {
+    static let eraseToolID = "EraseMask"
+
+    /// The cursor tools whose presses a repair Cover owns: Heal and Clone
+    /// author strokes (the Add flow), Erase Mask subtracts coverage.
+    static func ownsCover(toolID: String, layerType: LayerBase.LayerType, coverType: UInt32) -> Bool {
+        switch (toolID, layerType, coverType) {
+        case ("Clone", .clone, 1), ("Heal", .heal, 2),
+             ("EraseMask", .clone, 1), ("EraseMask", .heal, 2):
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// `.erasing` for the erase cursor tool, nil otherwise. An erasing press
+    /// never places, extends or drags an arrow — the odd modes keep the Vecs
+    /// and the ownership map untouched — so it takes precedence over the
+    /// manual-source and selected-arrow targets and leaves a pending manual
+    /// source unconsumed.
+    static func eraseTarget(toolID: String) -> NativeRepairBrushGesture.Target? {
+        toolID == eraseToolID ? .erasing : nil
+    }
+}
+
 /// One non-airbrush repair gesture. Only final publication edits the
 /// owned Cover; pending brush samples never enter layer or history state.
 final class NativeRepairBrushGesture {

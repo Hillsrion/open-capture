@@ -136,6 +136,28 @@ final class NativeRepairBrushGestureTests: XCTestCase {
         XCTAssertEqual(variant.activeLayer?.nativeMaskAsset, erased)
     }
 
+    func testCursorToolRoutingMatchesDecodedViewerSurface() {
+        // The repair Cover owns the Heal/Clone authoring presses and the erase
+        // cursor tool; DrawMask on a repair layer is not one of the decoded
+        // surfaces (its mode-2 draw is not ported).
+        XCTAssertTrue(NativeRepairBrushToolRouting.ownsCover(toolID: "Heal", layerType: .heal, coverType: 2))
+        XCTAssertTrue(NativeRepairBrushToolRouting.ownsCover(toolID: "Clone", layerType: .clone, coverType: 1))
+        XCTAssertTrue(NativeRepairBrushToolRouting.ownsCover(toolID: "EraseMask", layerType: .heal, coverType: 2))
+        XCTAssertTrue(NativeRepairBrushToolRouting.ownsCover(toolID: "EraseMask", layerType: .clone, coverType: 1))
+        XCTAssertFalse(NativeRepairBrushToolRouting.ownsCover(toolID: "EraseMask", layerType: .heal, coverType: 1))
+        XCTAssertFalse(NativeRepairBrushToolRouting.ownsCover(toolID: "Heal", layerType: .clone, coverType: 2))
+        XCTAssertFalse(NativeRepairBrushToolRouting.ownsCover(toolID: "DrawMask", layerType: .heal, coverType: 2))
+
+        // Only the erase cursor tool routes to .erasing; the authoring tools
+        // keep the manual-source and selected-arrow targets.
+        if case .erasing = NativeRepairBrushToolRouting.eraseTarget(toolID: "EraseMask") {} else {
+            XCTFail("the erase cursor tool must route to .erasing")
+        }
+        XCTAssertNil(NativeRepairBrushToolRouting.eraseTarget(toolID: "Heal"))
+        XCTAssertNil(NativeRepairBrushToolRouting.eraseTarget(toolID: "Clone"))
+        XCTAssertNil(NativeRepairBrushToolRouting.eraseTarget(toolID: "DrawMask"))
+    }
+
     private func fixture() throws -> (VariantBase, LayerBase, NativeMaskAsset, NativeRepairViewportProjection,
                                       GradientMaskViewportState) {
         let bytes = try XCTUnwrap(Data(base64Encoded:

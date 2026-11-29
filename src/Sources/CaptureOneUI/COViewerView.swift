@@ -804,10 +804,11 @@ public struct COViewerView: View {
               variant.image === image, variant.isAlive,
               let layer = variant.activeLayer,
               let cover = layer.nativeMaskAsset?.coverMetadata else { return nil }
-        switch (commands.selectedCursorToolID, layer.type, cover.type) {
-        case ("Clone", .clone, 1), ("Heal", .heal, 2): return layer
-        default: return nil
+        if NativeRepairBrushToolRouting.ownsCover(toolID: commands.selectedCursorToolID,
+                                                  layerType: layer.type, coverType: cover.type) {
+            return layer
         }
+        return nil
     }
 
     private struct NativeRepairContext {
@@ -846,7 +847,10 @@ public struct COViewerView: View {
     private func handleNativeRepairGesture(_ gesture: DragGesture.Value, size: CGSize, ending: Bool) -> Bool {
         let event = NSApp.currentEvent
         let modifiers = event?.modifierFlags ?? NSEvent.modifierFlags
-        let pickingSource = NativeRepairSourcePickGesture.isSourceModifier(modifiers)
+        let eraseTool = NativeRepairBrushToolRouting.eraseTarget(toolID: commands.selectedCursorToolID) != nil
+        // The source pick is the Heal/Clone surface; an erasing press always
+        // reaches the layer's brush entry, whatever it covers.
+        let pickingSource = !eraseTool && NativeRepairSourcePickGesture.isSourceModifier(modifiers)
         let tabletPressure: Float? = event.flatMap {
             ($0.type == .leftMouseDown || $0.type == .leftMouseDragged) && $0.subtype == .tabletPoint
                 ? $0.pressure : nil
@@ -868,7 +872,10 @@ public struct COViewerView: View {
                 // TODO(native parity): synchronous first-stroke frame.
                 return true
             }
-            guard !ending || pickingSource || nativeRepairManualSource != nil || nativeRepairSelection != nil else {
+            // An erasing click is still a stroke: BeginPath at the press plus
+            // EndPath at the release paints one erase dab.
+            guard !ending || eraseTool || pickingSource || nativeRepairManualSource != nil
+                    || nativeRepairSelection != nil else {
                 return true
             }
             adjustmentController.flushPendingAdjustments()
@@ -878,7 +885,7 @@ public struct COViewerView: View {
                 nativeRepairSourcePick = NativeRepairSourcePickGesture(generation: context.frame.generation,
                     viewport: context.viewport, asset: context.asset, start: gesture.startLocation)
                 isFocused = true
-            } else if let arrows = context.asset.coverMetadata?.arrows,
+            } else if !eraseTool, let arrows = context.asset.coverMetadata?.arrows,
                   let index = context.projection.firstSourceHit(at: gesture.startLocation, arrows: arrows),
                   let session = try? NativeCoverArrowSourceSession(variant: context.variant, layer: context.layer,
                                                                   index: index) {
@@ -887,7 +894,7 @@ public struct COViewerView: View {
                 isFocused = true
                 nativeRepairDrag = NativeRepairSourceDrag(session: session, projection: context.projection,
                     generation: context.frame.generation, viewport: context.viewport, start: gesture.startLocation)
-            } else if let arrows = context.asset.coverMetadata?.arrows,
+            } else if !eraseTool, let arrows = context.asset.coverMetadata?.arrows,
                   let index = context.projection.firstDestinationHit(at: gesture.startLocation, arrows: arrows),
                   let session = try? NativeCoverArrowDestinationSession(variant: context.variant,
                                                                         layer: context.layer, index: index) {
@@ -1028,10 +1035,14 @@ public struct COViewerView: View {
     }
 
     private func nativeRepairBrushTarget(context: NativeRepairContext) -> NativeRepairBrushGesture.Target? {
-        // TODO(native parity): the original's Draw/Erase brush toggle for a
-        // repair layer is not yet measured; once its cursor-tool surface is
-        // decoded (NATIVE_REPAIR_ERASE_NOTES), route those presses through
-        // .erasing instead of the draw targets.
+        // The Draw/Erase cursor-tool surface is decoded (see
+        // NativeRepairBrushToolRouting): the erase tool selects the odd
+        // (erasing) brush mode on a repair layer, so its presses route to
+        // .erasing before the arrow targets and never consume a pending
+        // manual source.
+        if let erase = NativeRepairBrushToolRouting.eraseTarget(toolID: commands.selectedCursorToolID) {
+            return erase
+        }
         if let manual = nativeRepairManualSource {
             // The Add attempt consumes the manual pick, even if the path fails.
             nativeRepairManualSource = nil

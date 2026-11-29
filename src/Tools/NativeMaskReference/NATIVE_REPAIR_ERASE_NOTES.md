@@ -107,9 +107,10 @@ erase cannot raise a byte.
   edit as "Erase Repair Stroke".
 - `NativeRepairBrushGesture.Target.erasing` routes a finished gesture
   through `eraseStroke`; the arrow selection cannot change on erase.
-  The Viewer's cursor-tool surface that picks between drawing and
-  erasing is not yet measured and stays a TODO at
-  `nativeRepairBrushTarget` (COViewerView).
+  The Viewer's cursor-tool surface is decoded and ported (next
+  section): the erase cursor tool routes to `.erasing` at
+  `nativeRepairBrushTarget` (COViewerView) via
+  `NativeRepairBrushToolRouting`.
 - `NativeHealEraseTests` proves byte parity against the frozen pairs
   (drawing, Vecs, gains, boxes/tiles, zoned-Heal renderability) plus
   the kernel semantics. The parity seeds (13/115 partial, 30/132
@@ -117,11 +118,48 @@ erase cannot raise a byte.
   at BeginPath for those fixture pairs, unique over 0..<256 - the same
   convention as the draw-stroke tests' 1/0/23.
 
+## The Viewer's Draw/Erase surface (decoded)
+
+The main binary's layer-side mapping, all in the app process:
+
+- `-[VariantBrushBaseLayer beginPathOnMask:brushMode:cursorTool:...]`
+  (impl ~0x100f6b9fc; BeginPath calls at 0x100f6bb28/0x100f6bf48) passes
+  the `brushMode` argument directly as the IC_MaskBeginPath mode; the
+  cursor tool is a separate argument, so the tool-to-mode decision sits
+  upstream of the layer entry.
+- `-[VariantBrushBaseLayer brushModeForCursorTool:]` (0x100f6cd9c) is
+  abstract. The VariantBrushLayer override (0x101284234) reads the
+  active cursor tool and a per-instance erase BOOL on the layer, and
+  maps: tool 51 -> 2, tool 46 -> 4, tool 45 -> 5, tool 32 -> 2, tool 31
+  -> (flag ? 3 : 2), tool 29 -> the flag itself as mode 0/1; tools above
+  44 take the former chain, others the latter. The erase is the odd
+  (erasing) mode of each paint family, selected by the flag.
+- No repair-specific brush layer class exists - the class dump has only
+  VariantBrushBaseLayer, VariantBrushLayer and VariantMagicBrushLayer -
+  so a repair layer's erase goes through the same VariantBrushLayer
+  mapping. Since every odd mode erases the Cover identically at
+  ImageCore (above), the app's choice among them is output-irrelevant;
+  the decoded flag-selected mode is 3 (the paint family's erase).
+- The AppCoreShared side carries the same flag:
+  `-[ImageCoreBrushOperation initWithMaskHandle:strokeList:erase:
+  continueLast:]` (0x2459c0) stores an `erase` BOOL, and
+  `-[ImageCoreCommandManager brushMask:strokeList:erase:continueLast:
+  completion:]` (0x238dbc) creates that operation for the mid-stroke
+  batches; `main` (0x245a80) then only calls IC_MaskDrawPath with flags
+  = (!continueLast)|2.
+
+Port: `NativeRepairBrushToolRouting` (CaptureOneUI) encodes the gate -
+the repair Cover owns the Heal/Clone authoring presses and the Erase
+Mask tool - and `eraseTarget` routes the erase cursor tool to
+`.erasing` before the manual-source and selected-arrow targets; an
+erasing press skips the source-pick modifier and the arrow drags and
+leaves a pending manual source unconsumed. A click with the erase tool
+is one erase dab (BeginPath at the press, EndPath at the release).
+Tested in `NativeRepairBrushGestureTests.testCursorToolRoutingMatches
+DecodedViewerSurface`.
+
 ## Still to port
 
-- The Viewer's Draw/Erase brush toggle for a repair layer: which
-  cursor-tool state the original distinguishes (the probe used [0,
-  arrowID] parameter words like the draw modes; the low-mode parameter
-  contract for modes 2..7 is only partially known from
-  COVER_BRUSH_NOTES), and how the session's stroke seed/revision is
-  surfaced to the gesture.
+- The low-mode parameter contract for modes 2..7 is only partially
+  known from COVER_BRUSH_NOTES (the plain draw on a repair layer among
+  them); the erase surface above is fully decoded and ported.
