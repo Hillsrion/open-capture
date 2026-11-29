@@ -80,10 +80,13 @@ struct OwnedMasks {
 int main(int argc, char **argv) {
     bool build = argc >= 3 && !strcmp(argv[2], "build");
     bool load = argc >= 3 && !strcmp(argv[2], "load");
-    if ((!build && !load) || (load && argc != 7) ||
-        (build && (argc < 9 || argc > 71 || (argc - 7) % 2)) || !validUUID(argv[6])) {
+    bool list = argc >= 3 && !strcmp(argv[2], "list");
+    if ((!build && !load && !list) || (load && argc != 7) ||
+        (list && argc != 4) ||
+        (build && (argc < 9 || argc > 71 || (argc - 7) % 2)) || (!list && !validUUID(argv[6]))) {
         fprintf(stderr, "Usage: %s ImageCore load input.comask output.comask output.gray8 rootUUID\n"
-                        "       %s ImageCore build input.comask output.comask output.gray8 rootUUID childUUID composition16.bin ...\n", argv[0], argv[0]);
+                        "       %s ImageCore build input.comask output.comask output.gray8 rootUUID childUUID composition16.bin ...\n"
+                        "       %s ImageCore list input.comask\n", argv[0], argv[0], argv[0]);
         return 2;
     }
     std::vector<uint8_t> bytes;
@@ -144,6 +147,15 @@ int main(int argc, char **argv) {
         if (length != 36 || !validUUID(uuid) || !roots.emplace(uuid, candidate).second) return 1;
         uint32_t next = 0;
         REQUIRE(IC_GetNextMask(candidate, &next)); candidate = next;
+    }
+    if (list) {
+        // What the original's loader materializes as selectable handles.
+        for (const auto &[uuid, handle] : roots) {
+            uint32_t type = UINT32_MAX;
+            REQUIRE(IC_MaskGetType(handle, &type));
+            printf("%s %u\n", uuid.c_str(), type);
+        }
+        return 0;
     }
     uint32_t output = 0;
     if (build) {

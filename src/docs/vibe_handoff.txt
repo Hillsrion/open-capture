@@ -164,10 +164,13 @@ Next, in order of evidence anchoring:
   (AdjustmentToolController), cached graph pixels are not a drawing
   surface (COStandardBrushController), synchronous first-stroke frame
   (COViewerView).
-- Composite-mask gaps in NativeMaskArchive.swift: nested composite
-  submasks, clone/heal + ZoneBlk + face/luma + compound roles,
-  image/mask coordinate transforms and resampling, and
-  compileCompositeMask (0x44c0) for cloneWithUUID.
+- Composite-mask gaps in NativeMaskArchive.swift: the nested-component
+  refusal is now MEASURED native parity (the loader materializes only
+  the top-level masks - `composite ... list` shows the primitives and
+  the type-255 root, never the components; see COMPOSITE_NOTES.md).
+  Still open: clone/heal + ZoneBlk + face/luma + compound roles in the
+  primitive-mask whitelist, image/mask coordinate transforms and
+  resampling, and compileCompositeMask (0x44c0) for cloneWithUUID.
 - NativeSimpleClone: rebuild the Heal analysis instead of interpolating
   a grid.
 - Tile decoder categories 6...14: the native's own offset table contains

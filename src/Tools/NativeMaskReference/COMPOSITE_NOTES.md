@@ -59,6 +59,19 @@ CLI: `composite ImageCore load input.comask output.comask output.gray8 rootUUID`
 or `composite ImageCore build input.comask output.comask output.gray8 rootUUID
 childUUID composition16.bin [childUUID composition16.bin ...]`.
 
+## Nested components are not loadable handles (measured)
+
+`composite ImageCore list input.comask` enumerates every handle the
+original's loader materializes (IC_MaskLoad64 then the IC_GetNextMask
+chain), printing `UUID type` per line. On an authored compound (two
+16x5 drawing primitives composed into a type-255 root) the loader
+materializes EXACTLY the two retained primitives (type 0) and the
+compound root (type 255) - the nested component UUIDs never appear,
+and `load` by a component UUID fails (not found in the enumeration).
+So the reader's `submaskSelectionUnsupported` for a component ID is
+the original's own behavior; the Swift reader pins it in
+`raster(for:)`'s guard comment.
+
 Fifteen targeted Debug tests pass with zero failures/skips. Dynamic comparisons
 cover all 65,536 Gray8 pairs in all six modes; disabled/first-child order;
 opacities -1, 0, .125, .5, 1 and 2; 1/15/16/17/65/513-column tile boundaries;

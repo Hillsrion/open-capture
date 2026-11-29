@@ -1901,8 +1901,12 @@ public struct NativeMaskArchive {
         guard !overflow, maximumPixels > 0, count <= maximumPixels else { throw RasterError.pixelLimitExceeded }
         let roots = info.children.filter { $0.isNamed("MaskIndex") }
         guard let index = masks.firstIndex(where: { $0.id == maskID }) else {
-            // TODO(native parity): select nested composite submasks with their own
-            // dimensions/parameters; a top-level drawing raster is proven here.
+            // The original's loader materializes only the TOP-LEVEL masks as
+            // selectable handles: IC_MaskLoad64 + IC_GetNextMask enumerate the
+            // retained roots and the type-255 compound root, never the
+            // nested components (the `composite ... list` probe on an
+            // authored compound shows the two primitives and the root alone),
+            // so a component UUID is refused exactly like this.
             if Self.contains(maskID, in: masks) { throw ArchiveError.submaskSelectionUnsupported(maskID) }
             throw ArchiveError.maskNotFound(maskID)
         }
