@@ -122,6 +122,42 @@ final class RetouchRenderingTests: XCTestCase {
         XCTAssertEqual(values[1], 0.25, accuracy: 0.03)
     }
 
+    func testBothIrisFoldsIntoEachEyeByAdditionClampedTo100() {
+        // Measured in TranslateToICRetouchingSettings: the per-eye
+        // amount fed to the engine is min(100, max(0, perEye + both))
+        // - so left 60 + both 40 saturates at the same strength as
+        // both 100, and both must exceed the old max()-style read of
+        // a 40-only amount.
+        func render(left: Float, both: Float) -> [Float] {
+            let input = makeImage(redValues: [0.25, 0.25])
+            var settings = IC_ProcessSettings()
+            settings.localAdjustments[0].maskData = [1, 1]
+            settings.localAdjustments[0].maskWidth = 2
+            settings.localAdjustments[0].maskHeight = 1
+            settings.localAdjustments[0].settings.retouching.eyeBrightLeftIrisAmount = left
+            settings.localAdjustments[0].settings.retouching.eyeBrightBothIrisAmount = both
+
+            let output = LocalAdjustmentsOperation().execute(
+                input: input,
+                settings: settings,
+                parameters: SImageOperationAllParameters(
+                    settings: settings,
+                    quality: .render,
+                    fullSize: CGSize(width: 2, height: 1)
+                )
+            )
+            return renderRed(output, width: 2)
+        }
+
+        let folded = render(left: 60, both: 40)
+        let saturated = render(left: 0, both: 100)
+        let bothOnly = render(left: 0, both: 40)
+
+        XCTAssertEqual(folded[0], saturated[0], accuracy: 0.01)
+        XCTAssertGreaterThan(folded[0], bothOnly[0] + 0.02)
+        XCTAssertGreaterThan(folded[0], 0.28)
+    }
+
     private func makeImage(redValues: [Float], width: Int? = nil) -> CIImage {
         let imageWidth = width ?? redValues.count
         precondition(redValues.count.isMultiple(of: imageWidth))

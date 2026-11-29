@@ -1009,14 +1009,17 @@ internal class LocalAdjustmentsOperation: ImageOperation {
             output = blend(filtered, over: output, amount: max(brightness, desaturation))
         }
 
-        let iris = max(
-            unitAmount(settings.eyeBrightBothIrisAmount),
-            (unitAmount(settings.eyeBrightLeftIrisAmount) + unitAmount(settings.eyeBrightRightIrisAmount)) / 2
-        )
-        let sclera = max(
-            unitAmount(settings.eyeBrightBothScleraAmount),
-            (unitAmount(settings.eyeBrightLeftScleraAmount) + unitAmount(settings.eyeBrightRightScleraAmount)) / 2
-        )
+        // The native engine folds the "both" eye amounts into EACH eye
+        // by ADDITION clamped to [0, 100] (measured in
+        // TranslateToICRetouchingSettings: fadd then fcsel against
+        // 100.0 and 0). The port's whole-image approximation carries
+        // the strongest folded eye.
+        let leftIris = min(100, max(0, settings.eyeBrightLeftIrisAmount + settings.eyeBrightBothIrisAmount))
+        let rightIris = min(100, max(0, settings.eyeBrightRightIrisAmount + settings.eyeBrightBothIrisAmount))
+        let leftSclera = min(100, max(0, settings.eyeBrightLeftScleraAmount + settings.eyeBrightBothScleraAmount))
+        let rightSclera = min(100, max(0, settings.eyeBrightRightScleraAmount + settings.eyeBrightBothScleraAmount))
+        let iris = unitAmount(max(leftIris, rightIris))
+        let sclera = unitAmount(max(leftSclera, rightSclera))
         if iris > 0 || sclera > 0 {
             var filtered = output.applyingFilter("CIExposureAdjust", parameters: [
                 kCIInputEVKey: iris * 0.42 + sclera * 0.28
