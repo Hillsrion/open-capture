@@ -4,8 +4,8 @@
 /// timestamps are the signed integers passed by Viewer.
 package enum NativeCoverBrushStroke {
     package struct Sample: Sendable {
-        package let dab: NativeCoverBrushDab
-        package let timestamp: Float
+        let dab: NativeCoverBrushDab
+        let timestamp: Float
 
         package init(x: Int32, y: Int32, time: Int32, size: Float, hardness: Float,
                      opacity: Float, flow: Float) {

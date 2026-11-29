@@ -328,26 +328,32 @@ The two-level pyramid, validated end to end on the `big-dng` fixtures
   is already analysed/archived (the analysed twins' zone is the clone
   rect alone) is not reachable in the port's app flow yet. TODO(native
   parity).
-- The ARCHIVED VEC COVERAGE is DECODED: an analysed/archived vec renders
-  NOT as its brush stamp but as its SEALED RECT - the stroke footprint
-  [floor(c - outer), ceil(c + outer)) per axis quantized to the 4-pixel
-  zone grid (the stroke-box law WITHOUT the +1 max edge), filled solid
-  255 with clean edges. The probe covers' clone vec is exactly
-  [92,100) x [44,52) of 255s around (96,48) (a +1 would give
-  [92,104)); its bounds imply brush 8, falloff 100. Whether the rect is
-  the quantized footprint itself or the grid cells the disc's falloff
-  touches is indistinguishable on that one grid-aligned sample. The zone
-  map's sealed zone IS this rect (the analysed twins' zone (92,100,
-  44,52)), so the archived vecs drive both the coverage and the zone.
+- The ARCHIVED VEC COVERAGE reading is CORRECTED: the "sealed rect
+  render" was the fixture's degeneracy. The synthetic archive's seeded
+  coverage (`squareContains`, radius 4) is the HALF-OPEN box
+  [c-r, c+r) per axis - exactly [92,100) x [44,52) around (96,48), the
+  same extent as the vec's sealed rect - so the clean probes could not
+  separate "the vec renders its rect" from "the cover IS the archived
+  drawing mask". The `heal-auto-erased-reload-dng` probe resolves it:
+  after a Save64/Load64 round-trip the drawBuf's erase vecs are gone
+  (not serialized in Cover), yet the reloaded document's search cover
+  still shows the erased hole - the cover follows the ARCHIVED DRAWING
+  MASK (which the reload preserves, and whose erased state the
+  reopened mask confirms: the sample reads 0), not a replayed vec
+  list. The zone map's sealed zone IS still the rect (the analysed
+  twins' zone (92,100,44,52)) - the zone and the drawing are separate
+  structures that the fixture made identical.
 - The GetRectScaledLocked coverage is DECODED, byte-exact over the FULL
-  buffers: it is the layer's CURRENT vecs - the analysed arrows' sealed
-  rects, then the new stroke's dab drawn through the standard
+  buffers: it is the Cover's DRAWING MASK - the accumulated Gray8
+  coverage exactly as the archive stores it, the strokes' deposits and
+  the erases' destination-out subtractions all folded in - then the new
+  stroke's dab drawn through the standard
   EndPathLocked blend - the Q8
   deposit (target 65280, `((weight >> 8) * 65280) >> 12` per pixel)
   blended per 64x64 tile by `BlendDither16`, row-major from the tile
   top-left, seeded `fmix(drawingRevision, tileX, tileY)` - exactly
-  `NativeCoverBrushDab.applying` on the accumulated coverage (a live
-  stroke blends onto the rects it overlaps; the giant's disc rows
+  `NativeCoverBrushDab.applying` on the archived coverage (a live
+  stroke blends onto the drawing it overlaps; the giant's disc rows
   48..52 sit on the clone rect's 255s). The cover
   disc therefore differs from the stroke mask's zone-replay quantization
   by +1 only in the falloff band (the blend's `65 + (second & 127)`
@@ -360,49 +366,53 @@ The two-level pyramid, validated end to end on the `big-dng` fixtures
   strokes, not the same raster), and the giant's brush-150 (100,180)
   case at revision 27, whose fourteen tiles include two seeds identical
   to the big probe's case-2 tiles (same script, same revision). The
-  giant's cover also shows the layer carries only its CURRENT vecs (the
+  giant's cover also shows the layer carries only its own drawing (the
   clone rect plus the new stroke; the earlier probe cases' strokes are
-  gone) while the document-wide revision counter keeps their history.
+  gone - each probe case builds a fresh handle) while the document-wide
+  revision counter keeps their history.
   `RetouchEngine.searchCoverRaster` synthesizes the cover this way (the
-  arrows' sealed rects first, the new stroke's dab last, at its
-  BeginPath revision) and `RetouchAutoSourceTests` freezes the FULL
+  drawing mask first, the new stroke's dab last, at its BeginPath
+  revision; the sealed-rects form remains as the probe-fixture base and
+  the radius route's approximation) and `RetouchAutoSourceTests` freezes
+  the FULL
   320x256 buffers byte-exact - the clone rect, the dithered disc and all
   the zeros - against the big probe's bare (200,100) case (revision 5),
   the corner (10,10) case (revision 49) and the giant's (100,180) case
   (revision 27). Remaining approximation: the
   app-side layer model does not track drawing revisions yet (the
   counter's per-operation advance in a live document is not decoded),
-  so the parity tests hardcode the probe revisions.
-- The ERASED-COVER law is DECODED (`heal-auto-erased-dng`, the
-  geometry.c scenario: a placed Heal analysed, its coverage erased at
-  the same spot with the odd mode-3 stroke - brush 12 falloff 100 - then
-  a deferred mode-101 stroke over the erased area - brush 16 falloff
-  50 - and the search dumped at the resolution): the archived vec STILL
-  RENDERS ITS SEALED RECT, and the erase vec subtracts its own soft
-  STAMP - not its rect - through the erase branch of the same
-  EndPathLocked blend (the Porter-Duff destination-out), before the new
-  stroke's dab draws. The clean probes could not separate the rect
-  render from the raw drawing (the vec's drawing WAS its rect there);
-  the erase broke the degeneracy. The frozen cover's decisive pixels:
-  the rect corner (92,44) = 234 - the new dab's deposit blended over
-  the erase's destination-out RESIDUE (255 -> 12 at the falloff weight
-  974/1024), not the rect-refilled 255 a saturating union would keep;
-  and the rect's half-open max-edge pixels (100,44), (92,52),
-  (100,52) = 233 - the dab over ZERO, proving the sealed rect is the
-  half-open [92,100) x [44,52) (the seeded 9x9 squareContains coverage
-  would give 234 there). The erase stroke's own seed is UNOBSERVABLE in
+  so the parity tests hardcode the probe revisions; and the native runs
+  the analysis at the raw grid (the probes' covers are 1:1), while the
+  port resamples the drawing into the preview-raster analysis image by
+  the decoded generic ResizeSuper kernel.
+- The ERASED-COVER behavior is DECODED (`heal-auto-erased-dng` and its
+  reload twin `heal-auto-erased-reload-dng`, the geometry.c scenarios:
+  a placed Heal analysed, its coverage erased at the same spot with the
+  odd mode-3 stroke - brush 12 falloff 100 - then a deferred mode-101
+  stroke over the erased area - brush 16 falloff 50 - and the search
+  dumped at the resolution; the reload twin inserts a Save64/Load64
+  round-trip between the erase and the stroke): the cover carries the
+  drawing mask's erased state. The decisive pixels (identical in both
+  probes): the rect corner (92,44) = 234 - the new dab's deposit
+  blended over the erase's destination-out RESIDUE (255 -> 12 at the
+  falloff weight 974/1024), not a rect-refilled 255; and the half-open
+  max-edge pixels (100,44), (92,52), (100,52) = 233 - the dab over
+  ZERO, confirming the half-open [92,100) x [44,52) seeded coverage.
+  The reload twin FALSIFIES the vec-replay reading: the round-trip
+  drops the drawBuf's erase vecs (not serialized in Cover), so a
+  rect-minus-erase-vec replay would come back REFILLED - yet the
+  reloaded cover still shows the hole, byte-identical to the live one.
+  The erase stroke's own seed is UNOBSERVABLE in
   the cover (every erase residue union stays clear of a byte boundary,
-  so any revision reproduces the buffer), while the new dab's tile seed
-  solves to drawing revision 9. The full 81,920-byte buffer matches the
-  model byte-exact at revision 9 (`RetouchAutoSourceTests.
-  testCoverRasterMatchesErasedProbeCover`, the fixture
-  `heal-erased0-cover`), and the two-edge run resolves the auto source
-  [127,48] -> [96,48] on both edges. The port replays the committed
-  erase strokes through `RetouchEngine.NativeEraseStrokeInput`
-  (COViewerView's `NativeRepairEraseHistory` keeps the per-layer list;
-  the erase vecs live only in the drawBuf and are not serialized in
-  Cover). Remaining approximation: the VEC ORDER - a draw committed
-  after an erase refills its rect over the erased hole natively, while
-  the port subtracts every tracked erase stroke after the whole rect
-  union (exact for the erase-then-heal flow the probe froze).
+  so any revision reproduces the buffer); the new dab's tile seed
+  solves to drawing revision 9 live, 16 after the reload (the reloaded
+  handle's revision counter). Both full 81,920-byte buffers match the
+  drawing-mask model byte-exact (`RetouchAutoSourceTests.
+  testCoverRasterMatchesErasedProbeCover` and
+  `testCoverRasterMatchesErasedReloadProbeCover`, the fixtures
+  `heal-erased0-cover` and `heal-erased-reload0-cover`), and both runs
+  resolve the auto source [127,48] -> [96,48] on both edges. The port
+  feeds `NativeMaskAsset.raster` (the raw-grid archived drawing) and
+  resamples it into the analysis raster; no erase-vec tracking is
+  needed - the drawing mask already carries the erases.
 

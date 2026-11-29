@@ -380,9 +380,19 @@ public enum NativeAutoSourceSearch {
     /// against the frozen coarse patch.
     static func resizeSuper(_ plane: Grey8Plane, scale: Int) -> Grey8Plane {
         precondition(scale >= 1)
-        if scale == 1 { return plane }
-        let width = (plane.width + scale - 1) / scale
-        let height = (plane.height + scale - 1) / scale
+        return resizeSuper(plane, toWidth: (plane.width + scale - 1) / scale,
+                           toHeight: (plane.height + scale - 1) / scale)
+    }
+
+    /// The same decoded kernel at arbitrary destination dimensions: the
+    /// automatic source search's live input cover resamples the Cover's
+    /// raw-grid drawing mask into the analysis raster this way when the
+    /// two differ (the native runs the analysis at the raw grid itself,
+    /// so the probes' covers are 1:1; the application's preview-raster
+    /// wiring is the approximation this resample serves).
+    static func resizeSuper(_ plane: Grey8Plane, toWidth width: Int, toHeight height: Int) -> Grey8Plane {
+        precondition(width >= 1 && height >= 1)
+        if width == plane.width, height == plane.height { return plane }
         let xReduction = Double(plane.width) / Double(width)
         let yReduction = Double(plane.height) / Double(height)
         let inverseArea = Float((Double(width) / Double(plane.width))

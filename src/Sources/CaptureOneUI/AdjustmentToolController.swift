@@ -1851,7 +1851,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         let picked = RetouchEngine.shared.autoPickNativeSource(
             for: inputs.target, brushRadius: inputs.brushRadius, hardness: 1, opacity: 1,
             existingArrows: inputs.existingArrows, rawZoneBoxes: inputs.rawZoneBoxes,
-            rawSize: inputs.rawSize, drawingRevision: 0, in: image)
+            rawSize: inputs.rawSize, drawing: asset.raster, drawingRevision: 0, in: image)
         guard let source = geometry.rawPixel(fromNormalizedImagePoint: picked),
               let session = try? NativeCoverArrowSourceSession(variant: variant, layer: layer,
                                                                 index: selection.index) else { return false }

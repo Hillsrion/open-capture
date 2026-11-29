@@ -96,24 +96,25 @@ views), and the controller rebuilds the raw-canvas geometry exactly as
 the render pipeline does (the raster IS the raw grid; the orientation
 comes from the process settings, guarded by the pipeline's own
 native-geometry condition). The search and
-the inpaint stages are byte-exact. The ERASED-COVER input law is now
-DECODED (the `heal-auto-erased-dng` probe, NATIVE_AUTO_SOURCE_SEARCH_NOTES):
-the live cover is the archived vecs' sealed rects MINUS the erase vecs'
-soft stamps (the Porter-Duff destination-out of the same decoded
-blend) plus the new stroke's dab - not the rect refilled, not the raw
-drawing. The port replays the committed erase strokes subtractively
-(`RetouchEngine.NativeEraseStrokeInput`, tracked per layer by
-COViewerView's `NativeRepairEraseHistory` - the erase vecs live only in
-the drawBuf and are NOT serialized in Cover, so the Viewer keeps them
-for the session), and `RetouchAutoSourceTests.
-testCoverRasterMatchesErasedProbeCover` pins the frozen probe cover
-byte-exact (the erase stroke's own seed is unobservable there - its
-residue unions never cross a byte boundary - while the new dab's
-revision solves to 9). Still open: the multi-dab
-stroke footprint in the analysis (the engine models the press dab), the
-drawing-revision tracking noted in the search notes, and the VEC ORDER
-of the live cover (a draw committed after an erase refills its rect
-over the erased hole natively; the port subtracts every tracked erase
-stroke after the whole rect union - exact for the erase-then-heal flow
-the probe froze). This file
+the inpaint stages are byte-exact. The ERASED-COVER input is now
+DECODED (the `heal-auto-erased-dng` and `heal-auto-erased-reload-dng`
+probes, NATIVE_AUTO_SOURCE_SEARCH_NOTES): the live cover is the Cover's
+DRAWING MASK - the archived Gray8 coverage with the erases'
+destination-out subtractions folded in - plus the new stroke's dab. The
+reload twin falsified the earlier vec-replay reading: the Save64/Load64
+round-trip drops the drawBuf's erase vecs (not serialized in Cover), so
+a rect-minus-erase-vec replay would come back refilled, yet the
+reloaded cover still shows the hole - the cover follows the archived
+drawing, which the reload preserves (the reopened mask's sample reads
+0). The port feeds `NativeMaskAsset.raster` and resamples it into the
+analysis raster (the decoded generic ResizeSuper kernel; no erase-vec
+tracking is needed), and `RetouchAutoSourceTests.
+testCoverRasterMatchesErasedProbeCover` +
+`testCoverRasterMatchesErasedReloadProbeCover` pin both frozen probe
+covers byte-exact (the erase stroke's own seed is unobservable there -
+its residue unions never cross a byte boundary - while the new dab's
+revision solves to 9 live and 16 after the reload). Still open: the
+multi-dab
+stroke footprint in the analysis (the engine models the press dab) and
+the drawing-revision tracking noted in the search notes. This file
 freezes the contract those changes must reproduce.
