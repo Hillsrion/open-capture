@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 82513433 (the submask-menu empty-submask flow ported)
+Checkpoint: 77695949 (the AI segmentation arc measured, the three menu kinds ported)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -163,6 +163,19 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- The AI segmentation arc is DONE (77695949): the geometry oracle's
+  segmentation-subject-dng mode measured the ImageCore C engine end to
+  end (see COMPOSITE_NOTES.md "The submask menu (measured)" item 6) -
+  the preflight state machine (0 ok / 0x12 cancelled / 0x23
+  settings-null under the 1000-pixel proxy gate), the SAM point and
+  rectangle prompts returning real Gray8 masks in the 1024-wide proxy
+  space on CPU, and the subject/skin path's document-proxy requirement
+  (0x15/21 "proxy open error" - the seed settings' proxy path slot).
+  The port's Subject/Background/People menu kinds now run the measured
+  job (SubjectMaskingEngine / inversion / SkinSegmentationEngine) and
+  author the delivered mask through createAndSelectSubmask with the
+  MaskGenerator metadata and the kinds' own templates; the People kind
+  writes no SkinOptions metadata (only the key is evidenced).
 - The standard brush's stamp migration is DONE: the plain mode-0
   origin is SETTLED (see NATIVE_AUTO_MASK_NOTES.md "The plain modes'
   storage law") - mode 0/1 store the dithered BlendDither16 drawing
