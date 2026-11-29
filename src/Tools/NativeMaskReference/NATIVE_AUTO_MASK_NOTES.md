@@ -458,13 +458,25 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
      `(cuts[1]+1, cuts[2])`, ... - every interval after the first
      starts one bin PAST its cut, so the cut bin itself belongs to
      neither side - each carrying `mass = prefix[end]-prefix[start]`.
-  7. The scan processes exactly ONE candidate (the queue slots
-     beyond the first are write-only parking for the right piece -
-     the retry bookkeeping always exits after the first), so
-     **Segment1 yields at most ONE cut: one or two intervals**.
-     A non-qualifying or non-cutting call yields the single
-     interval `(0, n)` with the full mass. Two clusters per axis
-     pass is the design's whole range.
+  7. THE SCAN IS A RIGHT-FIRST DFS, NOT A SINGLE CANDIDATE (the
+     re-read corrects the earlier "at most ONE cut"): the counter
+     slot [sp+0x60] and the index slot [sp+0x58] are two DIFFERENT
+     cells (the old reading confused them). An accepted cut
+     finalizes the left piece in its slot (`lastArr[idx] = cut`),
+     parks the right remainder in the NEXT slot
+     (`firstArr[counter] = cut`, `lastArr[counter] = end`,
+     counter+1), and jumps back into the loop head - the next
+     candidate is the RIGHT REMAINDER. A FAILING candidate
+     decrements the index instead, so the DFS BACKTRACKS INTO THE
+     LEFT PIECE - both sides of every cut are re-examined with the
+     same guards, and **Segment1 bisects recursively: any number of
+     cuts (capped at 49 by the trim)**. The acceptance order is
+     right-first preorder; the final assembly sorts, so the order
+     only matters for the trim. A non-cutting call still yields
+     the single interval `(0, n)` with the full mass. The port's
+     `segmentIntervals` now carries this law (a right-first DFS
+     with both sides re-queued, pinned by the three-cluster
+     regression test).
   The valley DP (steps still to decode exactly): pass A builds a
   running max of 3-bin sliding-window sums from the left (with a
   4-bin warm-up at the fourth bin), pass B walks 3-bin windows from
@@ -476,15 +488,33 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
   subtracting `hyst[cur-2]`, and a swap rule advancing the tail to
   `i` or `i+1`), followed by the w13 state loop that re-runs the DP
   over sub-intervals to refine the gap before the cut bookkeeping.
-- Still open: the valley DP's exact chain semantics (the w13 state
-  loop and the alt/back-pointer rules inside Segment1), the edge
-  walk's exact zone-edge iteration (the no-cut `[S-2,S)/[S,P-1)/
-  [P-1,P+1)` split and the adjacent-crossing case), and the
-  softening kernel (fields 8/9 only). RESOLVED since: the
-  extraction's cone table (it was never a kernel table but the
-  `a <= 75` level set of the chamfer distance) and the per-dab
-  sample geometry (the rasterized coverage->=0.5 footprint, see the
-  pinned bullet above).
+- Still open: the valley DP's exact chain semantics - the passes
+  are now decoded (pass A = the running max of 3-bin window sums
+  with a 3-bin warm-up; pass B overwrites it with
+  `min(forwardMax, backwardMax)/3 - 2*bin` per bin - the
+  hysteresis array - via the 0x55555556 division-by-3 magic; pass C
+  walks it with FIVE arrays: A (the best chain, `A[i] =
+  A[cur] + hyst[i]` by default), B (the alt chain, seeded INT_MIN),
+  bp (the back-pointer, `bp[cur]` or `cur-1`), tail (the chain
+  tail) and the swap rule `A[cur] >= B[cur] -> B[i] = A[cur]`; the
+  alt candidate = `hyst[i] + B_track - hyst[cur-2]` - the
+  hysteresis subtract - and it wins over cand1 when >=) plus the
+  w13 refinement (the state machine reads `B[end-1]`; when >= 1
+  the valley region narrows to `[w9, w10]` via
+  `w9 = max(bp[end-1's tail-1], w9)`, `w10 = min(tail[end-1], w10)`
+  and the DP re-runs until the state machine exits; the accepted
+  cut = the narrowed region's midpoint `(w9+w10)>>1`, the pieces
+  tested against the NARROWED edges) - what remains open is the
+  exact alt seeding and the w13 exit conditions inside the
+  narrowing loop; the edge walk's exact zone-edge iteration (the
+  no-cut `[S-2,S)/[S,P-1)/[P-1,P+1)` split and the
+  adjacent-crossing case), and the softening kernel (fields 8/9
+  only). RESOLVED since: the extraction's cone table (it was
+  never a kernel table but the `a <= 75` level set of the chamfer
+  distance) and the per-dab sample geometry (the rasterized
+  coverage->=0.5 footprint, see the pinned bullet above), and
+  Segment1's traversal structure (the right-first DFS above -
+  the old single-cut reading was wrong).
 - **The +0xec0c variants 8/9 (the leak decode)**: the LLDB dump of
   the field sweep shows field 8 WIDENS THE REFERENCE - hist2's 16
   samples straddle the edge (4 left-colored cells at x=87) and

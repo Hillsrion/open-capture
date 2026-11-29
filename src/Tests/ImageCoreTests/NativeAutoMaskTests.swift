@@ -241,4 +241,47 @@ final class NativeAutoMaskTests: XCTestCase {
         XCTAssertGreaterThan(union.count, region.count)
         XCTAssertLessThan(union.count, region.count * 2)
     }
+
+    // MARK: - The segmentation (AutoMaskSegment1 0x125c81c)
+
+    /// The guards: a populated span under nine bins returns the single
+    /// trivial piece (measured: the candidate is dropped without a cut).
+    func testSegmentIntervalsShortSpanStaysWhole() {
+        let pieces = NativeAutoMask.segmentIntervals(sums: [10, 10, 10])
+        XCTAssertEqual(pieces.map(\.start), [0])
+        XCTAssertEqual(pieces.map(\.end), [3])
+        XCTAssertEqual(pieces.map(\.mass), [30])
+    }
+
+    /// A bimodal histogram cuts once at the gap's midpoint; the cut
+    /// bin is excluded from both pieces and the second piece starts at
+    /// cut + 1 (the bookend assembly, measured at 0x125ce00).
+    func testSegmentIntervalsBimodalCut() {
+        var sums = [Int](repeating: 0, count: 20)
+        for i in 0...8 { sums[i] = 30 }
+        for i in 11...19 { sums[i] = 30 }
+        let pieces = NativeAutoMask.segmentIntervals(sums: sums)
+        XCTAssertEqual(pieces.map(\.start), [0, 10])
+        XCTAssertEqual(pieces.map(\.end), [9, 20])
+        XCTAssertEqual(pieces.map(\.mass), [270, 270])
+    }
+
+    /// The worklist law (measured at 0x125c81c): an accepted cut
+    /// finalizes the left piece and re-queues the right remainder, so
+    /// a three-cluster histogram emits TWO cuts and three pieces - the
+    /// old port stopped after the first cut. The remainder whose left
+    /// side has no mass (the gap's tail) fails the floor and merges
+    /// into the last piece. The cut positions here are the port's
+    /// widest-gap-midpoint reduction of the valley DP; the worklist
+    /// structure, the guards and the +1 bookends are the measured law.
+    func testSegmentIntervalsThreeClustersCutTwice() {
+        var sums = [Int](repeating: 0, count: 40)
+        for i in 0...8 { sums[i] = 55 }
+        for i in 15...24 { sums[i] = 50 }
+        for i in 31...39 { sums[i] = 56 }
+        let pieces = NativeAutoMask.segmentIntervals(sums: sums)
+        XCTAssertEqual(pieces.map(\.start), [0, 12, 28])
+        XCTAssertEqual(pieces.map(\.end), [11, 27, 40])
+        XCTAssertEqual(pieces.map(\.mass), [495, 500, 504])
+    }
 }

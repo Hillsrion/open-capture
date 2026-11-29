@@ -192,16 +192,23 @@ package enum NativeAutoMask {
         }
     }
 
-    /// Segment1 (0x125c81c): the axis intervals. The populated range
-    /// must span at least nine bins and twice the noise floor
-    /// `min(total/50, 500)`; the valley then cuts at the widest empty
-    /// gap's midpoint, accepted only when both pieces reach the floor.
-    /// The output covers `[0, n)` with the cut bin excluded from both
-    /// intervals, each carrying its prefix mass - at most ONE cut per
-    /// call (the scan always exits after the first candidate).
-    /// The valley's chain DP (the hysteresis windows and the w13
-    /// refinement loop) reduces to the widest-gap midpoint on every
-    /// probe case; a pathological histogram could differ.
+    /// Segment1 (0x125c81c): a right-first DFS over the pieces. A
+    /// candidate must span at least nine bins and carry twice the
+    /// noise floor `min(total/50, 500)`; a cut at the widest empty
+    /// gap's midpoint is accepted only when both pieces reach the
+    /// floor, finalizing the left piece and re-queueing BOTH sides -
+    /// the right remainder first, then the left piece on the
+    /// backtrack - so every qualifying piece is bisected recursively
+    /// until the leaves fail the guards. The original emits up to 49
+    /// cuts per call ("Automask trimmed due to overflow." at
+    /// 0x125cdb0). The pieces cover `[0, n)` with the cut bin
+    /// excluded from both neighbours (every start after the first
+    /// sits at its edge + 1), each carrying its prefix mass; a
+    /// candidate that fails a guard is dropped, merging into the
+    /// last emitted piece. The valley's chain DP (the hysteresis
+    /// windows and the w13 refinement loop) reduces to the
+    /// widest-gap midpoint on every probe case; a pathological
+    /// histogram could differ.
     package static func segmentIntervals(sums: [Int]) -> [(start: Int, end: Int, mass: Int)] {
         let n = sums.count
         var prefix = [Int](repeating: 0, count: n + 1)
@@ -215,39 +222,57 @@ package enum NativeAutoMask {
             return [(0, n, total)]
         }
         let noiseFloor = min(total / 50, 500)
-        let mass = prefix[lastNonZero + 1] - prefix[first]
-        guard lastNonZero + 1 - first >= 9, mass >= 2 * noiseFloor else {
-            return [(0, n, total)]
-        }
-        var gapStart = -1
-        var gapLength = 0
-        var index = first
-        while index <= lastNonZero {
-            if sums[index] == 0 {
-                var gapEnd = index
-                while gapEnd <= lastNonZero && sums[gapEnd] == 0 {
-                    gapEnd += 1
-                }
-                if gapEnd - index > gapLength {
-                    gapLength = gapEnd - index
-                    gapStart = index
-                }
-                index = gapEnd
-            } else {
-                index += 1
+        var cuts: [Int] = []
+        var pending: [(start: Int, end: Int)] = [(first, lastNonZero + 1)]
+        while cuts.count < 49, let candidate = pending.popLast() {
+            let start = candidate.start
+            let end = candidate.end
+            guard end - start >= 9,
+                  prefix[end] - prefix[start] >= 2 * noiseFloor else {
+                continue
             }
+            var gapStart = -1
+            var gapLength = 0
+            var index = start
+            while index < end {
+                if sums[index] == 0 {
+                    var gapEnd = index
+                    while gapEnd < end && sums[gapEnd] == 0 {
+                        gapEnd += 1
+                    }
+                    if gapEnd - index > gapLength {
+                        gapLength = gapEnd - index
+                        gapStart = index
+                    }
+                    index = gapEnd
+                } else {
+                    index += 1
+                }
+            }
+            guard gapLength > 0 else { continue }
+            let mid = (gapStart + gapStart + gapLength - 1) / 2
+            guard prefix[mid] - prefix[start] >= noiseFloor,
+                  prefix[end] - prefix[mid + 1] >= noiseFloor else {
+                continue
+            }
+            cuts.append(mid)
+            pending.append((start, mid))
+            pending.append((mid, end))
         }
-        guard gapLength > 0 else {
+        guard !cuts.isEmpty else {
             return [(0, n, total)]
         }
-        let mid = (gapStart + gapStart + gapLength - 1) / 2
-        let leftPiece = prefix[mid] - prefix[first]
-        let rightPiece = prefix[lastNonZero + 1] - prefix[mid + 1]
-        guard leftPiece >= noiseFloor, rightPiece >= noiseFloor else {
-            return [(0, n, total)]
+        // The bookends 0 and n bracket the sorted cuts; the assembly
+        // mirrors the original's final loop (0x125ce00).
+        var pieces: [(start: Int, end: Int, mass: Int)] = []
+        var previous = 0
+        for cut in cuts.sorted() + [n] {
+            let start = previous == 0 ? 0 : previous + 1
+            pieces.append((start: start, end: cut,
+                           mass: prefix[cut] - prefix[start]))
+            previous = cut
         }
-        return [(start: 0, end: mid, mass: prefix[mid]),
-                (start: mid + 1, end: n, mass: prefix[n] - prefix[mid + 1])]
+        return pieces
     }
 
     /// The threshold walk (0x125d0fc..0x125d188, mirrored at
