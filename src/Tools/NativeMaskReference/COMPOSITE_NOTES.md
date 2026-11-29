@@ -794,3 +794,54 @@ CORetouchFaceDetectionManager TODO (the install flow):
   templates above (the xref trace needs a full-binary adrp scan for the
   RETOUCH_FACE_SKIN_INSPECTOR_TOOL_NAME literal at Main vm 0x101659f60),
   the Impact slider's semantics, and the per-feature engine options.
+
+## The RetouchFaceSkinInspectorTool and the retouch settings model (measured)
+
+The second pass, via the adrp+add scan (the tool: /tmp/scan-adrp.py finds
+code computing a cstring vm; /tmp/find-class-by-list.py maps a method
+list to its owning class):
+
+- THE TOOL CLASS: _TtC10CaptureOne28RetouchFaceSkinInspectorTool
+  (class object 0x101c2ad10, method list 0x1014cba60) with the identity
+  on its METACLASS (list 0x1014c59f8): +toolIdentifier "RetouchFaceSkin"
+  (a Swift small-string), +displayName (the
+  RETOUCH_FACE_SKIN_INSPECTOR_TOOL_NAME localization "Retouch Face
+  Skin"), +helpId "retouch-face-skin", +styleSource "Retouch Face", and
+  +affectedVariantKeys. Instance: -tourToolIdentifier
+  "Tools_RetouchFaceSkin" (the xib identifier), -
+  titleEnhancedTooltipId "tool_retouch_face_skin", -localSettingsKeys,
+  -keysToResetForVariant:isTemporaryReset:, -initWithSettings:, -init,
+  -initWithCoder:.
+- THE TOOL'S KEY SETS: affectedVariantKeys (0x10018073c) =
+  retouchingOpacity, blemishRemovalAmount, blemishRemovalIncludeNeck,
+  darkCirclesReductionAmount, skinEveningAmount, skinEveningTexture,
+  skinEveningIncludeNeck, faceSculptingContouring.
+  localSettingsKeys (0x100180828) = retouchingOpacity,
+  kRetouchingBlemishesGroup, darkCirclesReductionAmount,
+  kRetouchingSkinEveningGroup, faceSculptingContouring. The keys are
+  AppCoreShared Swift globals (e.g. _retouchingOpacityKey,
+  _retouchingBlemishProtectionMaskUUIDKey) whose lowercase Z-string
+  values live in AppCoreShared.
+- THE ACTUAL DATA MODEL (AppCoreShared's Z-strings): each retouch
+  feature is { maskUUID + maskCrop + amount(s) } stored on the VARIANT -
+  NOT one layer per feature: blemishremoval {maskuuid, maskcrop, amount},
+  darkcirclesreduction {maskuuid, maskcrop, amount}, skinevening
+  {maskuuid, maskcrop, amount, texture, includeneck}, facesculpting
+  {maskuuid, maskcrop, contouring, highlighting}, teethwhitening
+  {maskuuid, maskcrop, brightness, desaturation}, eyebright
+  left/right/both x iris/sclera {maskuuid, maskcrop, amount} - plus
+  retouchingopacity, retouchinglayer, retouchingblemishprotectionmaskuuid,
+  surfacesmoothnessamount, and the includeneck flags for blemish
+  removal and skin evening. The masks the UUIDs reference are the
+  segmentation feature masks; the Impact slider family and the
+  face-sculpting highlight/contour pair live in the same settings.
+- PORT RE-SCOPE: the port's installFeatureLayers (one local layer per
+  feature role, float masks, a layer key) is a structural
+  reconstruction - the native keeps per-feature mask UUIDs/crops and
+  slider amounts in the variant settings and a single retouching layer
+  link. Migrating to the measured Z-key model (with the segmentation
+  feature masks referenced by UUID) is the port's next retouch arc;
+  the current port's roles (darkCircles, teeth, leftEye/rightEye,
+  neck) correspond to measured adjustments (darkcirclesreduction,
+  teethwhitening, eyebright per-eye, the includeneck flags), and
+  faceSkin corresponds to the blemish-removal/skin-evening pair.
