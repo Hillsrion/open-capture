@@ -1303,3 +1303,64 @@ PORTED (this pass): the re-scope's first half landed in the port.
   (the precedence level 1 - per-face dictionary values overriding the
   variant mirrors) once the port's UI can write them, and the true
   per-effect algorithms (ImageCore C++ engine, likely BLOCKED).
+
+
+### The IC retouching struct's field names + the Swift record model (measured, pass 7)
+
+Two independent confirmations of the per-face contract, plus the
+record write/transport paths:
+
+- THE IC STRUCT'S OWN FIELD NAMES: AppCoreShared embeds the complete
+  @encode-style layout string of IC_ProcessSettings, and its
+  retouchingSettings member names every offset measured in the
+  rendering arc: layers[32] of {person {faceRect {left, top, width,
+  height} int, faceScale float}, blemishRemoval {maskHdl uint, maskRoI
+  rect, amount float}, darkCirclesReduction {maskHdl, maskRoI,
+  amount}, faceSculpting {maskHdl, maskRoI, contouring,
+  highlighting}, skinEvening {maskHdl, maskRoI, amount, texture},
+  teethWhitening {maskHdl, maskRoI, brightness, desaturation},
+  eyeBrightLeft {iris {maskHdl, maskRoI, amount}, sclera {maskHdl,
+  maskRoI, amount}}, eyeBrightRight {iris {...}, sclera {...}}},
+  layersCount int, blemishProtectionMask uint. So the face header's
+  mystery float at +0x10 IS faceScale (FaceInfo's fifth float), the
+  +0x30 rect is maskRoI (the per-feature crop), the tail is
+  layersCount (+0x1f00) and blemishProtectionMask (+0x1f04) - and
+  the per-face entries are named "layers" (the MCRetouchingLayer
+  list, one per face/person).
+- THE SWIFT RECORD MODEL: AppCoreShared's Swift layer has
+  RetouchingFace (field list: blemishRemovalAmount,
+  darkCirclesReductionAmount, faceSculptingContouring,
+  includeNeckInBlemishRemoval, includeNeckInSkinEvening,
+  irisLeftAmount, irisRightAmount, irisBothAmount, opacity,
+  skinEveningAmount, skinEveningTexture, scleraLeftAmount,
+  scleraRightAmount, scleraBothAmount, teethWhiteningBrightness,
+  teethWhiteningDesaturation - EXACTLY the per-face dictionary's
+  non-mask keys: 16 amounts + the two neck bools) plus
+  RetouchingFaceMasksRequest / RetouchingFaceMasksResult and a
+  Combine CurrentValueSubject<(variant: MOVariant, faces:
+  [RetouchingFace]?), Never>. The per-face records DO carry the
+  amounts.
+- THE RECORD WRITE/TRANSPORT PATHS:
+  -[VariantSettingsContainer containerByApplyingRetouchingLayersList:
+  masks:/masksProvider:] (0x112250) is the variant-side write: it
+  builds @{[variant[MCMVariantKeys[4]]: list} and applies it via
+  variant cloneWithDictionary: (the copy-on-write update under
+  VariantKey 4), then rebuilds retouchingMasksForMaskUUID from the
+  masks and setRetouchingMasksForMaskUUID:.
+  -[VariantAdjustmentsClipboard settingsContainerFromSettingsContainer:]
+  (0x266654) carries the SOURCE's retouching layers + masks to the
+  clipboard's container (adjustments copy/paste transports the
+  per-face records as a unit).
+  A Swift flow (0x2b1678..0x2b1d88) iterates the existing list
+  (allObjects), CLONES each record's dictionary (cloneWithDictionary:
+  + replaceObjectAtIndex:withObject:), wraps a new
+  MCRetouchingLayerList (initWithArray:) and applies it with a
+  masksProvider block - the RECORDS-REFRESH flow (derived state).
+  The 16-arm dictionary conversion with the full amount+neck key set
+  sits at 0x30b7e8..0x30c010.
+- OPEN (next pass): the refresh TRIGGER - when the Swift flow
+  re-applies the records (detection snapshot, slider-commit
+  reaction, or both). The CurrentValueSubject<(variant, faces)>
+  pipeline suggests the records are DERIVED state rebuilt on
+  variant changes; the ZRETOUCHINGLAYER amount columns persist the
+  last-applied values.
