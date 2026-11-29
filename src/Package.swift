@@ -86,7 +86,8 @@ let package = Package(
             resources: [.copy("Fixtures/NativeCoverInsert"), .copy("Fixtures/NativeHealArchive"),
                         .copy("Fixtures/NativeCloneArchive"),
                         .copy("Fixtures/NativeAutoSource"),
-                        .copy("Fixtures/NativeAutoMask"), .copy("Fixtures/NativeCompoundBrush")]
+                        .copy("Fixtures/NativeAutoMask"), .copy("Fixtures/NativeCompoundBrush"),
+                        .copy("Fixtures/NativeCompoundAutoMask")]
         ),
         .testTarget(
             name: "CaptureOneUITests",

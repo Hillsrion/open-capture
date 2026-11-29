@@ -216,6 +216,27 @@ Next, in order of evidence anchoring:
   SubmaskAddInteractionTests pins the append, both gradient kinds, the
   subtract mode, the refusals (legacy flat layer, cached-Luma asset,
   unsupported modes) and the durable document round-trip.
+- The Add-Submask family's LUMA half is VERIFIED COMPLETE on inspection: the
+  inspector launcher (LumaRangeInspectorLauncher) already admits compound
+  layers, LumaRangeSession's .add operation routes compounds through
+  NativeLumaRangeMask.attaching (which appends the Luma as a component and
+  restores the compound's numeric selection, the measured 0x3d27f0 policy),
+  and LumaRangeSessionTests pins all three modes plus the selection restore.
+  No new surface was needed; the earlier backlog note was stale.
+- The Magic Brush's compound modes are now MEASURED (geometry oracle
+  compound-automask-dng / compound-automask-source-dng, see
+  COMPOSITE_NOTES.md "The Magic Brush's compound modes"): BeginPath mode 2
+  (the auto-mask family) is REFUSED on a compound root with status 202 -
+  unlike mode 0 - because the mode-2 pipeline needs the target's own Gray8
+  coverage; the component-source loop is accepted and the flat gate law
+  carries over (the stroked source's dab starts exactly at the image's
+  color edge; the far side falls back to the pre-stroke value). Captures
+  frozen in Fixtures/NativeCompoundAutoMask and pinned by
+  NativeCompoundAutoMaskArchiveTests (3 tests). COMagicBrushController's
+  native-target refusal is therefore measured IC parity for direct strokes;
+  its TODO marker is retired into an evidence comment. The original's
+  app-level Magic Brush mouse flow (which layer/handle it resolves) remains
+  unprobed from the Main dump.
 - The native component-editing cluster (the TODO(native component editing
   parity) markers) is EVIDENCE-COMPLETE at the IC level: the compound-brush
   probes (geometry's compound-brush-dng / -reversed-dng / -recompose-dng)
@@ -234,10 +255,10 @@ Next, in order of evidence anchoring:
   by NativeCompoundBrushArchiveTests (5 tests, includes the port's
   rawRaster matching the native Gray8 renders). REMAINING for the cluster:
   wire this loop into the app classes (MaskRefinementSession,
-  COMaskCompositionEngine, COMagicBrushController,
-  CORetouchFaceDetectionManager, AdjustmentToolController previews,
-  COViewerView synchronous first-stroke frame; the gradient TOOL's
-  drag-on-compound behavior is unprobed) - the per-call refusal
+  COMaskCompositionEngine, CORetouchFaceDetectionManager,
+  AdjustmentToolController previews, COViewerView synchronous first-stroke
+  frame; the gradient TOOL's drag-on-compound behavior is unprobed) - the
+  per-call refusal
   guards stay correct for direct compound-root strokes, which the original
   accepts but silently orphans outside the composition.
 - Composite-mask gaps in NativeMaskArchive.swift: the nested-component

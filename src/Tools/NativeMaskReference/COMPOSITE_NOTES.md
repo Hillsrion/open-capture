@@ -141,8 +141,50 @@ gate is the stroke's EndPathLocked analysis over the touched region of the
 edited buffer.
 The per-call refusal guards remain correct for direct compound-root strokes,
 which the original accepts but silently orphans outside the composition, and
-for the still-unprobed surfaces (refine/feather, the magic brush, gradients,
+for the still-unprobed surfaces (refine/feather, gradients,
 face replacement, previews, legacy combination).
+
+## The Magic Brush's compound modes (measured)
+
+The geometry oracle's `compound-automask-dng` and
+`compound-automask-source-dng` modes drive BeginPath MODE 2 - the auto-mask
+family the Magic Brush routes through - against a compound created at the
+DNG's own 320x256 decode grid (two constant Gray8 drawing sources, 60 and
+100, named before composing, composed with the native 16-byte records and
+built; the stroke is one dab, size 16, flow 50, hardness 100 at 64,128, on
+the fixture's x=64 color edge, image source bound, the default +0xec0c
+field 1300).
+
+1. MODE 2 ON THE COMPOUND ROOT IS REFUSED: `IC_MaskBeginPath` returns
+   status 202 (deterministic across both edge guards; draw/end never run).
+   Unlike mode 0, the auto-mask family cannot stroke a type-255 root at
+   all - the mode-2 pipeline needs the target's own Gray8 coverage, which
+   the root does not have. A direct Magic Brush stroke on a compound has no
+   native path.
+2. THE COMPONENT LOOP CARRIES THE MAGIC BRUSH: mode 2 on the first
+   component's SOURCE handle is accepted (begin/draw/end 0, redraw 1), and
+   the measured re-compose (IC_MaskCompositionSet per source +
+   IC_MaskCompositeBuild + IC_MaskSetDataBlock64 name) publishes the stroke
+   into the recomposed root's frozen component copies.
+3. THE GATE IS VISIBLE ON THE COMPONENT SOURCE: the stroked source's dab
+   starts exactly at the image's x=64 color edge - the reference color's
+   side (x >= 64, the color under the stroke point) keeps the deposit
+   (>200 at the core), the far color's side falls back to the pre-stroke
+   value 60. The measured dab box is [64..76]x[116..140]; the flat
+   auto-mask gate law carries to a compound component's source unchanged.
+
+The captures are frozen in
+`src/Tests/ImageCoreTests/Fixtures/NativeCompoundAutoMask/` (the built
+compound, the stroked source, the recomposed root) and pinned by
+`NativeCompoundAutoMaskArchiveTests` (structure, constant coverage 136, the
+gated dab box, the recomposed child byte-equality with the saved source, and
+the recomposed coverage differing from the pre-stroke compound). Freshly
+created handles carry no UUID until IC_MaskSetDataBlock64 names them, and
+the composed children snapshot the source identity at compose time - the
+sources must be named BEFORE composing or Save64 writes empty identities.
+The app-level Magic Brush flow (which layer/handle the original's mouse
+path resolves) remains unprobed; the port's native-target refusal is the
+measured IC parity for direct strokes.
 
 ## Complete Regression Verification
 

@@ -160,8 +160,14 @@ public class COMagicBrushController: ObservableObject {
     }
 
     private func legacyTargetIsAvailable(in variant: VariantBase) -> Bool {
-        // TODO(native component editing parity): do not bypass a native target
-        // by switching to another Magic Brush layer or creating a replacement.
+        // MEASURED (geometry oracle compound-automask modes, see
+        // COMPOSITE_NOTES.md "The Magic Brush's compound modes"): BeginPath
+        // mode 2 - the auto-mask family the Magic Brush routes through - is
+        // REFUSED by ImageCore on a compound root (status 202), while the
+        // component-source loop is accepted and the gate carries over. The
+        // original's app-level mouse flow (which layer/handle it resolves)
+        // is not yet probed, so a native target still refuses here rather
+        // than bypassing to another Magic Brush layer.
         guard variant.activeLayer?.nativeMaskAsset == nil else { return false }
         if variant.activeLayer is VariantMagicBrushLayer { return true }
         return variant.layers.first(where: { $0 is VariantMagicBrushLayer })?.nativeMaskAsset == nil
