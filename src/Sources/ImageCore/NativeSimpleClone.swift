@@ -2,7 +2,17 @@
 /// Single arrow with an optional precomputed Heal grid and simple zone map.
 /// This is not a renderer for a Cover archive or for display/encoded RGB pixels.
 enum NativeSimpleClone {
-    // TODO(native parity): rebuild Heal analysis, not just interpolate a grid.
+    // The Heal analysis is REBUILT by the render caller and verified
+    // byte-exact against the original's stored grid: the fit over the
+    // drawing-derived zone reproduces the saved Cover/Data gains of the
+    // heal-gain-dng golden (NativeHealGainAnalysisTests), and this apply
+    // interpolates that grid exactly like the original's simple path
+    // 0x1396a9c..be0 - the destination-pixel lookup, the node clamp and
+    // the bilinear floors are bit-pinned by NativeHealGainGridTests
+    // against the original's own saved samples. The bare Load64 (flags 0,
+    // no new analysis) renders without the correction in the original;
+    // the application-level reopen re-analyses, which is the behavior the
+    // app's render-time refit follows.
     // Original RGB32F color conversion, multiple arrows, zones and GPU are separate.
     static func apply(
         base: [Float], coverage: [UInt8], width: Int, height: Int,

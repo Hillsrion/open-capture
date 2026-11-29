@@ -171,8 +171,13 @@ Next, in order of evidence anchoring:
   Still open: clone/heal + ZoneBlk + face/luma + compound roles in the
   primitive-mask whitelist, image/mask coordinate transforms and
   resampling, and compileCompositeMask (0x44c0) for cloneWithUUID.
-- NativeSimpleClone: rebuild the Heal analysis instead of interpolating
-  a grid.
+- NativeSimpleClone's Heal-analysis TODO is retired with evidence: the
+  render caller rebuilds the analysis (the fit over the drawing-derived
+  zone reproduces the original's saved Cover/Data gains byte-exactly,
+  NativeHealGainAnalysisTests) and the apply interpolates the grid
+  exactly like the original's simple path 0x1396a9c (bit-pinned by
+  NativeHealGainGridTests). The unzoned placed heal derives its zone
+  from the drawing, so the gain always runs.
 - Tile decoder categories 6...14: the native's own offset table contains
   zero entries for these; confirm with a real save or leave the explicit
   unsupportedDeltaCategory guard.
