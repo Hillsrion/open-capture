@@ -199,11 +199,13 @@ public class COStandardBrushController: ObservableObject {
         let gate = NativeAutoMask.gatePlanes(referenceSamples: referenceSamples,
                                              regionSamples: regionSamples)
 
-        // The touched region in mask pixels: the path's dab footprints.
-        let sourceWidth = Double(plane.width)
-        let sourceHeight = Double(plane.height)
-        let radiusX = max(0.5, strokeSourceDiameter / sourceWidth * Double(strokeMaskWidth) * 0.5)
-        let radiusY = max(0.5, strokeSourceDiameter / sourceHeight * Double(strokeMaskHeight) * 0.5)
+        // The touched region in mask pixels: the path's dab footprints. The
+        // re-stamped diameter is in source pixels; the mask's grid has its
+        // own padding, so scale through each side's pixel counts.
+        let radiusX = max(0.5, strokeSourceDiameter / Double(strokeSourceWidth)
+            * Double(strokeMaskWidth) * 0.5)
+        let radiusY = max(0.5, strokeSourceDiameter / Double(strokeSourceHeight)
+            * Double(strokeMaskHeight) * 0.5)
         var minX = strokeMaskWidth
         var minY = strokeMaskHeight
         var maxX = 0

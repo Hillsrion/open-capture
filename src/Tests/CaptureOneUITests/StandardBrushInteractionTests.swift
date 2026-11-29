@@ -1,6 +1,7 @@
 import XCTest
 import AppCoreShared
 import DataCore
+import UniformTypeIdentifiers
 @testable import CaptureOneUI
 
 @MainActor
@@ -272,8 +273,83 @@ final class StandardBrushInteractionTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: original), Data([0]))
     }
 
+    /// The gated auto-mask stroke through the controller (the UI-verification
+    /// item of NATIVE_AUTO_MASK_NOTES.md): a single hard dab centered just
+    /// left of a hard color edge keeps its deposit on the reference color and
+    /// falls back to the pre-stroke mask on the far color - the plain stamp
+    /// covers both. The reference cluster is the small re-stamped footprint
+    /// under the path, so the dab center must stay on the reference side
+    /// while the stamp radius reaches across the edge.
+    func testAutoMaskGateSuppressesTheFarColorThroughTheControllerStroke() throws {
+        let edgeURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("brush-automask-edge-\(UUID().uuidString).png")
+        try writeColorEdgePNG(at: edgeURL, width: 200, height: 100, edgeX: 120)
+        defer { try? FileManager.default.removeItem(at: edgeURL) }
+        var settings = BrushSettingsManager.shared.drawBrushSettings
+        settings.size = 40
+        settings.hardness = 100
+        settings.opacity = 100
+        settings.flow = 100
+
+        // Plain control: auto-mask off, both colors receive the deposit.
+        settings.autoMaskEnabled = false
+        BrushSettingsManager.shared.drawBrushSettings = settings
+        let plain = try makeVariant(initialMask: [Float](repeating: 0, count: 41 * 21), path: edgeURL.path)
+        COStandardBrushController.shared.handleMouseDown(
+            at: CGPoint(x: 50, y: 50), in: plain.0, canvasSize: CGSize(width: 100, height: 100), mode: .draw)
+        COStandardBrushController.shared.handleMouseUp(to: plain.1)
+        let plainMask = try XCTUnwrap(plain.2.mask)
+        let referencePixel = plainMask[10 * 41 + 21]  // image x=105: the red side
+        let farPixel = plainMask[10 * 41 + 25]        // image x=125: the blue side
+        XCTAssertGreaterThan(referencePixel, 0.4, "the plain stamp covers the reference side")
+        XCTAssertGreaterThan(farPixel, 0.4, "the plain stamp covers the far side")
+
+        // Gated: the far color's pixels fall back to the pre-stroke mask.
+        settings.autoMaskEnabled = true
+        BrushSettingsManager.shared.drawBrushSettings = settings
+        let gated = try makeVariant(initialMask: [Float](repeating: 0, count: 41 * 21), path: edgeURL.path)
+        COStandardBrushController.shared.handleMouseDown(
+            at: CGPoint(x: 50, y: 50), in: gated.0, canvasSize: CGSize(width: 100, height: 100), mode: .draw)
+        COStandardBrushController.shared.handleMouseUp(to: gated.1)
+        let gatedMask = try XCTUnwrap(gated.2.mask)
+        XCTAssertEqual(gatedMask[10 * 41 + 21], referencePixel, accuracy: 0.02,
+                       "the reference color keeps the deposit")
+        XCTAssertEqual(gatedMask[10 * 41 + 25], 0, accuracy: 0.005,
+                       "the far color falls back to the pre-stroke mask")
+        // The suppression is spatially confined to the touched footprint:
+        // a pixel outside the dab stays empty either way.
+        XCTAssertEqual(gatedMask[10 * 41 + 33], 0)
+        XCTAssertEqual(plainMask[10 * 41 + 33], 0)
+    }
+
+    private func writeColorEdgePNG(at url: URL, width: Int, height: Int, edgeX: Int) throws {
+        let pixels = UnsafeMutableRawPointer.allocate(byteCount: width * height * 4, alignment: 1)
+        defer { pixels.deallocate() }
+        for y in 0..<height {
+            for x in 0..<width {
+                let offset = (y * width + x) * 4
+                pixels.storeBytes(of: UInt8(x < edgeX ? 255 : 0), toByteOffset: offset, as: UInt8.self)
+                pixels.storeBytes(of: UInt8(0), toByteOffset: offset + 1, as: UInt8.self)
+                pixels.storeBytes(of: UInt8(x < edgeX ? 0 : 255), toByteOffset: offset + 2, as: UInt8.self)
+                pixels.storeBytes(of: UInt8(255), toByteOffset: offset + 3, as: UInt8.self)
+            }
+        }
+        let context = try XCTUnwrap(CGContext(data: pixels, width: width, height: height,
+                                              bitsPerComponent: 8, bytesPerRow: width * 4,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try XCTUnwrap(context.makeImage())
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+    }
+
     private func makeVariant(initialMask: [Float]) -> (ImageBase, VariantBase, LayerBase) {
-        let image = ImageBase(imageUUID: UUID().uuidString, path: "/tmp/brush-test.raw", context: nil)
+        makeVariant(initialMask: initialMask, path: "/tmp/brush-test.raw")
+    }
+
+    private func makeVariant(initialMask: [Float], path: String) -> (ImageBase, VariantBase, LayerBase) {
+        let image = ImageBase(imageUUID: UUID().uuidString, path: path, context: nil)
         image.mcImage = MCImage(dictionary: ["ZWIDTH": 200, "ZHEIGHT": 100])
         let variant = VariantBase(
             variantUUID: UUID().uuidString,

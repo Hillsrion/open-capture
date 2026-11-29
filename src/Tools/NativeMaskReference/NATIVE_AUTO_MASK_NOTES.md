@@ -505,7 +505,15 @@ consequence is pinned by
 `testConstructedPlanesReproduceEdgeStrokeGate`: samples alone -
 reference = the path point's color, region = the dab footprint -
 build planes that keep the reference cluster (255) and suppress the
-far color (0).
+far color (0). The end-to-end wiring is pinned by
+`testAutoMaskGateSuppressesTheFarColorThroughTheControllerStroke`
+(`StandardBrushInteractionTests`): a real PNG color edge stroked
+through `handleMouseDown`/`handleMouseUp` with `autoMaskEnabled`
+keeps the deposit on the reference color and falls back to the
+pre-stroke mask on the far color, while the plain control stamp
+covers both - the controller's touched-region bounds scale the
+source-pixel diameter through the mask's own grid (a plane-width
+division left the dab's far pixels outside the suppression loop).
 
 Remaining approximations (all documented in the code): the sample
 radius's coverage-integral edge (the center-within-radius law gives
