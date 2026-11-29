@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: d7e538da (the Layers tool's submask rows ported: disclosure, icons, rename, selection)
+Checkpoint: 2569138a (the Luma apply's promotion naming ported from the fully traced AppCoreShared apply)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -163,6 +163,22 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- The Luma apply's PROMOTION NAMING is DONE (2569138a): the AppCoreShared
+  apply (0x3d2280) traced fully - after maskByAddingComponent,
+  isComposite on the ORIGINAL mask routes: an already-composite source
+  restores only the numeric selection; a NON-composite source is the
+  flat-to-compound promotion, and the apply names submask 0 and the
+  layer keyed on +[MOVariant userRenamedLayer:] - a default-named layer
+  hands its name to submask 0 (maskBySettingSubmaskName:submaskIndex:0)
+  and becomes a fresh uniquified group layer (defaultGroupName +
+  uniqueLayerName:existingLayers:); a user-renamed layer keeps its name
+  and submask 0 takes its own mask type's template
+  (uniqueNameForOriginalSubmaskBasedOnMask:) - the same law as the
+  submask flow's promotion. The replace path (topmostMaskPassingTest: +
+  maskByReplacingComponent:) never renames. Ported in
+  LumaRangeSession.apply (+ publish's renamingLayerTo inside the one
+  "Luma Range Mask" transaction); 3 new LumaRangeSessionTests. This
+  closes the older entries' "apply's layer-rename leg" open item.
 - The Layers tool's submask ROWS are DONE (d7e538da): the measured
   SubmaskTableCellView/LocalAdjustmentsInspectorTool arc - the row
   kind classifier (Luma parameters, then procedural kind 3/4, then
@@ -206,10 +222,9 @@ Next, in order of evidence anchoring:
   law (AppCoreShared 0x3d2724..0x3d274c): the incoming Luma mask is
   named with the uniquified SUBMASK_LUMA template BEFORE the graph add,
   in NativeLumaRangeMask.attaching(newSubmaskName:) for both addLuma and
-  the LumaRangeSession apply. Open from this arc: the apply's
-  layer-rename leg (defaultGroupName + uniqueLayerName at 0x3d2dcc - its
-  trigger, promotion vs new-layer creation, is not fully traced) and the
-  Layers-tool submask MENU VIEW.
+  the LumaRangeSession apply. The apply's layer-rename leg is now DONE
+  too (2569138a, the entry above); the Layers-tool submask MENU VIEW is
+  DONE (827d8639).
 - The AI segmentation arc is DONE (77695949): the geometry oracle's
   segmentation-subject-dng mode measured the ImageCore C engine end to
   end (see COMPOSITE_NOTES.md "The submask menu (measured)" item 6) -
@@ -444,10 +459,9 @@ Next, in order of evidence anchoring:
   with the measured three operation sections x the nine kinds in the xib
   validation order (Kind.menuOrder / Kind.menuTitle /
   Operation.menuTitle), each item calling createSubmask, and the Luma
-  kind's presenter wired into the tool's LumaRangeToolView popover. Still
-  open: the layer.expandSubmasks disclosure field, the submask ROWS (the
-  SubmaskTableCellView disclosure list), and the Luma apply's
-  layer-rename leg (its trigger is not yet fully traced). The
+  kind's presenter wired into the tool's LumaRangeToolView popover. The
+  layer.expandSubmasks disclosure field, the submask ROWS and the Luma
+  apply's layer-rename leg are now DONE too (d7e538da, 2569138a). The
   Subject/Background/People kinds are DONE (the segmentation arc below).
 - The low-value auto-mask decode leftovers: the fields-8/9 softening
   kernel is PARTIALLY DECODED with its constants anchored in the
