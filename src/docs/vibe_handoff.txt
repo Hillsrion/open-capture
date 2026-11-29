@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 827d8639 (the Layers tool's Add Submask menu ported from the measured xib surface)
+Checkpoint: d7e538da (the Layers tool's submask rows ported: disclosure, icons, rename, selection)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -163,6 +163,27 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- The Layers tool's submask ROWS are DONE (d7e538da): the measured
+  SubmaskTableCellView/LocalAdjustmentsInspectorTool arc - the row
+  kind classifier (Luma parameters, then procedural kind 3/4, then
+  the AISubject/AIBackground/AISkin generator metadata, else Brush),
+  the "Submask" fallback name (SUBMASK_FALLBACK_NAME_NO_INDEX), the
+  combination-icon law (index 0 and erase/maximum/minimum/unknown
+  hide; only Add/Intersect/Subtract carry an icon), the rename
+  commit (trim; empty/unchanged no-ops; one "Rename Mask"
+  transaction that also re-selects the renamed submask inside the
+  group), the Modify button's selection change (no temporal group,
+  so selections never enter undo history), and the expand/collapse
+  laws (DidExpand -> expandSubmasks YES; WillCollapse -> NO + a
+  deferred -1 reset on the active layer; createAndSelectSubmask also
+  expands). Ported as LayerBase.expandSubmasks,
+  SubmaskMenuEditor.{SubmaskRowModel, submaskRowModels, kind(of:),
+  combinationIconMode(of:at:), renameSubmask, selectSubmask} and the
+  LayerInspectorView disclosure rows (SF-symbol stand-ins for the
+  original TIFFs). This closes the previous entry's "Still open"
+  rows + expandSubmasks item. Known deltas: the preview-brush pause
+  on collapse (startUpdatingPreviewedStyleBrushOnLayerChange) is not
+  yet modeled.
 - The Layers tool's Add Submask MENU is DONE (827d8639): the measured
   xib surface - the validation table's per-operation kind order
   (Subject/Background/People/AiSelect/Brush/MagicBrush/RadialGradient/
