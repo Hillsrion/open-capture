@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: f6e4ab26 (the Luma Range menu kind and the apply's naming law ported)
+Checkpoint: 827d8639 (the Layers tool's Add Submask menu ported from the measured xib surface)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -163,6 +163,19 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- The Layers tool's Add Submask MENU is DONE (827d8639): the measured
+  xib surface - the validation table's per-operation kind order
+  (Subject/Background/People/AiSelect/Brush/MagicBrush/RadialGradient/
+  LinearGradient/LumaRange, Add then Subtract then Intersect) and the
+  title table's bare kind names + the Add/Subtract/Intersect section
+  words - ported as Kind.menuOrder / Kind.menuTitle /
+  Operation.menuTitle + LayerInspectorView's footer "Add Mask" menu,
+  each item dispatching through SubmaskMenuEditor.createSubmask with
+  the Luma kind's presenter wired into the tool's LumaRangeToolView
+  popover. Still open from the arc: the submask ROWS (the
+  SubmaskTableCellView disclosure list: 280x26 rows, the composition
+  icon, the editable name, the 50x20 "Modify" button) and the
+  layer.expandSubmasks disclosure field.
 - The Luma Range menu kind is DONE (f6e4ab26): the measured kind-0
   dispatch - the MOImage isDrawingMask silent guard (ImageBase.
   isDrawingMask), the UI-delegate
