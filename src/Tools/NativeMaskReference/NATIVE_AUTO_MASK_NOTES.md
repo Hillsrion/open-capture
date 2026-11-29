@@ -216,12 +216,32 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
   over the gate buffer, 0x126690c..0x1266a98); it did not move this
   case's sharp boundary. The tile borders outside the image are
   padded with 0xff (keep).
-- Still open: the AutoStroke sample selection (hist1's 568 weighted
-  samples over the box, hist2's 16 over the point's side), the
-  SegmentMap flood fill's exact edge law, the softening pass's exact
-  kernel and trigger, and the fields 8/9 boundary leak (48/41 at
-  x=63 - likely the 128 gate: the leak pixels fall in a value-1
-  cell).
+- **The AutoStroke sampling (decoded)**: `AutoStroke(path, variant)`
+  (0x125e628) copies the path segments and rewrites every sample's
+  brush, then `AutoMaskBuildHist` rasterizes the modified stroke
+  (a `DrawPathStroke` call at 0x125bcb4 writes a coverage raster)
+  and histograms exactly the pixels where that raster is nonzero
+  (+1 each, 0x125bd68):
+  - variant 1 (hist1): `size' = max(size * (2.5 - 0.015*hardness), 5)`
+    - the probe's brush (16, hardness 50) becomes 28.
+  - variant 0 (hist2): `size' = max(size / 3, 5)` - becomes 5.33.
+  - both force hardness, opacity and flow to 100 (the neutral full
+    falloff).
+  So hist1's 568 samples = the size-28 neutral re-stamp's footprint
+  over the stroke box, and hist2's 16 = the size-5.33 re-stamp's
+  footprint around the path points - which is why the reference is
+  the path point's own side of the edge.
+- **SegmentMap's structure**: `AutoMaskSegmentMap` (0x125d9d0)
+  runs `AutoMaskSegment2` twice - once per map axis (the first with
+  threshold float 0x3f7eb852 (~0.9945) and 129 bins, the second with
+  0.75 and 2) - then a flood fill over the map with bit-7 marks and
+  a 10-iteration cap ("AutoMask: coloring stopped after %i
+  iteration(s)"). The Segment2 edge law (how the hist pair defines
+  the 0/1/2 cells) is the remaining piece.
+- Still open: the Segment2 thresholds' exact semantics, the
+  softening pass's exact kernel and trigger, and the fields 8/9
+  boundary leak (48/41 at x=63 - likely the 128 gate: the leak
+  pixels fall in a value-1 cell).
 
 ## App Port Status
 
