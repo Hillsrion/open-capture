@@ -890,6 +890,110 @@ stale-Luma-cache clone corner:
   the explicit Luma Range compute chain. The port's idMaps mirror the
   options-1 remap (the submask UUIDs re-bound, the names kept).
 
+## The variant mask reshape chain (measured)
+
+The second dimension-transform surface (besides Save64, which never
+re-grids): the VARIANT-TO-VARIANT mask copy, driven by
+`VariantGeometryTransformerProtocol` (AppCoreShared) - the
+transform-adjustments-between-variant-geometries feature. Six anonymous
+Swift closures (0x3f10f8..0x3f2bc4 region, all referencing the protocol's
+metadata at 0x683000) call one shared worker (0x3f48e0) which instantiates
+`VariantMaskCloner` (init 0x3165e4: imageFile, maskCreator, maskReshaper,
+maskHelper, logger, configuration; Configuration = allowsEmptyAIMasks +
+recalculatesAIMasks) and calls its Swift
+`cloneMask(_:settingsContainer:selectionPoint:)` (0x31666c, the call at
+0x3f4ac0; the ObjC entry `cloneMask:settingsContainer:selectionPoint:error:`
+is 0x316c2c, `aiMaskDescriptor(fromMask:)` 0x316658). The cloner maps a
+source mask onto the target variant's geometry through
+`LocalAdjustmentMaskReshaper` (ImageProcessing, `reshapeMask:selectionPoint:
+error:` 0xe2ac) -> `-[LocalAdjustmentMask maskByReshapingWithSize:transform:
+UUID:error:]` (0x4ce4) -> `ImageCoreHelper reshapeMask:width:height:transform:
+error:` (0xb9e4) -> `IC_MaskReshape` (ImageCore 0x11d55e0). The point-level
+twin is `reshapePoint:size:transform:result:error:` (0x50b0) -> the helper
+(0xbad4) -> `IC_MaskReshapePt` (0x11d5908 -> `CDrawBuf::ReshapePoint`
+0x125641c).
+
+IC_MaskReshape's law (called as f(rawHandle, width, height, 0, 0,
+transform, 1, &out)):
+
+- THE IDENTITY EARLY-OUT: no crop offsets, transform 0, and the target
+  dims equal the mask's own dims -> a plain `IC_MaskCloneMove` - the
+  identity reshape IS a pure clone and never resamples.
+- Otherwise `CDrawBufManager::createDrawBuf(width, height, sourceFormat)`
+  then `CDrawBuf::Reshape(newDraw, source, 0, 0, transform, mode)`
+  (0x1254ba4).
+
+CDrawBuf::Reshape - the guards first: source == destination -> warning
+"unable to reshape itself" + code 4; a path in progress on the
+destination (+0xd1) -> error "path in progress" + 200; a clone/heal
+source (the +0x150 word non-zero) -> ICERROR "IC_MaskReshape: does not
+support clone/heal layers" + code 1000 - RETOUCH LAYERS NEVER CROSS
+GEOMETRIES. Then the kind dispatch on the source's +0x188 word (copied
+to the destination together with the 32-byte payload at +0x190 and 16
+bytes at +0x1c8):
+
+- 0 (raster): `IsConstantLocked(&locked, &value)` - a uniform-constant
+  mask re-fills via `HomogenizeLocked(value)`, NO resample; otherwise
+  `ReshapeRaster`.
+- 1: a silent no-op, return 0.
+- 2: ICERROR "unsupported mask type (yet)", return 0.
+- 3: `Reshaping::LinearGradient` (0x1255cb4) - regenerated from its
+  parameters, not resampled.
+- 4: `Reshaping::RadialGradient` (0x1256048) - likewise.
+- 0x101-0x103 (the AI/Luma classes): a SILENT no-op, return 0 - the
+  AI masks are never resampled; `Configuration.recalculatesAIMasks`
+  re-evaluates them on the target instead.
+- anything else: the "unsupported mask type (yet)" error, return 0.
+- 0xff (compound): each child is deep-reshaped into a FRESH 584-byte
+  CDrawBuf at the destination's dims (the same transform/mode, a
+  recursive Reshape), the new children collected, then
+  `MakeCompositeMask(newChildren)` (0x12550f0) rebuilds the flattened
+  raster. The compound's own raster is NEVER resampled. (When the
+  source compound's +0xd0 byte is set, every child's +0xd0 is set.)
+
+ReshapeRaster (0x12543dc): dims < 1 -> error "mask has invalid
+dimensions" + 35; the float (format 13) converters must exist ->
+"Unsupported pixel type" + 1000; `ClearLocked` on the destination
+(which zeroes the kind word, drops the top layer, frees the +0x170 /
++0x178 descriptor and bumps the +0x14 serial with an ICLOG event);
+then `P::Parallel::For` over rows. The scale law: mode 1 = stretch
+(dW/sW, dH/sH independent); mode 2 = aspect-fit (the uniform scale
+picked as the axis whose |scale-1| is smaller). `IC_MaskReshapeMode`
+is exactly {1: stretch, 2: aspect}; the VariantMaskCloner flow passes
+mode 1 and transform 0. The work is tiled 512x512 in the destination
+((dW>>9 + 1) * (dH>>9 + 1) tiles), each tile's corners inverse-mapped
+through `CDrawBuf::ReshapePoint`, expanded by a border
+(ceil(512/scale) + 4 pure-downscale / 6 with upscale), fetched via
+`SetRectLocked` and resampled in float scratch buffers.
+`IC_MaskReshapeTransform` is the orientation/dihedral group (identity
+plus lane-swap transposes and the +-epsilon-exact 90-degree rotations;
+ReshapePoint remaps 1->4 and 3->1 internally), with 0 = identity.
+`IC_MaskReshapePt` pre-fills the out-point with its input - the
+identity default - and takes the pure int path (bool 0); the raster
+worker passes bool 1 with float corners for the center-relative
+variant.
+
+The LocalAdjustmentMask level (`maskByReshapingWithSize:transform:
+UUID:error:`, 0x4ce4) then REBUILDS THE IDENTITY: the raw reshape ->
+`getMaskType` -> a compound's `getSubmaskList` -> for each submask a
+FRESH `[NSUUID UUID]` whose string is written as the type-0 data block
+addressed by the OLD submask UUID (a UUID REROLL - the children were
+rebuilt, so unlike the layer clone's options-1 remap they are
+re-identified) -> `compileCompositeMask` -> finally the ROOT is
+stamped with the CALLER's UUID as its type-0 block (the shared tail at
+0x4f8c; a non-compound jumps straight there). The port's archive
+already carries the type-0 UUID blocks and the compile - this chain
+is their app-level writer.
+
+The port position: no variant-geometry mask-copy flow exists in the
+port yet (no VariantMaskCloner/MaskReshaper/reshapeMask). The laws to
+carry when it is built: identity dims + no transform = a pure clone;
+clone/heal layers REFUSE (error 1000); AI/Luma classes no-op and are
+recalculated; gradients regenerate; a compound deep-reshapes its
+children and recompiles, never its own raster; a uniform-constant
+raster re-fills at the same value; the identity blocks are re-stamped
+with fresh child UUIDs plus the caller's root UUID.
+
 ## Complete Regression Verification
 
 Final committed implementation verified on 2026-10-23 with all eleven original
