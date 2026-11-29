@@ -23,35 +23,45 @@ saves) and the ImageCore disassembly.
 ## The per-tile candidate selection (0x1250730..0x1250918)
 
 The save runs `CompressTile` (the method-1 RLE, 0x12699cc - already
-ported) and then `Compress64x64Delta` (0x126aeb0), gated by a level word:
+ported) and then `Compress64x64Delta` (0x126aeb0), gated by a level word
+(THE SAVE PATH PASSES 60 - live-arg probe, dump_compress.py):
 
-- level in [25, 49]: the RLE candidate is SKIPPED (its size defaults to
-  the raw 4096); only Delta runs.
-- level >= 50 (or < 25): both run; Delta receives the limit
-  `3 * rleSize / 4` and self-rejects unless it fits, so Delta wins only
-  by beating three quarters of the RLE candidate.
+- level in [25, 49]: the RLE candidate RUNS (CompressTile first).
+- level outside that range: the RLE candidate is SKIPPED and its size
+  defaults to the raw 4096; at level >= 50 Delta then runs with the
+  limit `3 * 4096 / 4 = 3072` and self-rejects unless it fits (Delta
+  wins by beating three quarters of the standing candidate).
 - Both candidates are round-trip verified when the debug switch at
   0x20caedc has its bit set ("RLE/Delta compression-decompression
   failed!", 0x125082c/0x12508fc).
-- The winner's method byte (1 or 2) is stored in the per-tile block
-  header; the whole level word is also passed INTO the Delta encoder.
+- The winner's method byte (1 or 2) leads the block; the level word is
+  also passed INTO the Delta encoder.
+- The profile globals at 0x20caec8/ecc/ed0/ed4/ed8 all read ZERO at
+  runtime, so the encoder's pristine-copy (w26) and second-variant
+  (w28) flags are both 1.
 
 All `mixed-vec-dng` blocks are method 2.
 
-## The Delta pipeline (Compress64x64Delta 0x126aeb0)
+## The Delta pipeline (Compress64x64Delta 0x126aeb0) - BYTE-VERIFIED
 
 1. Extract the tile from the image with the caller's row stride
    (`memcpy` when the stride is 64).
-2. `Compress64x64Diff_REF` (0x126b030 call site): row 0 becomes the
-   horizontal prefix diff, every later row the vertical diff against
-   the row above (the decoder's Undiff inverse).
-3. The 4x4 traversal when enabled (the one-bit pool's flag one[1]):
-   the command stream visits 4x4 blocks in the decoder's `order`
-   ([0,1,65,64,128,192,193,129,130,194,195,131,67,66,2,3]).
+2. `Compress64x64Diff_REF` (0x1269ce8): row 0 becomes the horizontal
+   prefix diff, every later row the vertical diff against the row
+   above (the decoder's Undiff inverse).
+3. The 4x4 traversal (the unrolled loop at 0x126b04c..0x126b0d8): the
+   command stream visits 4x4 blocks in the decoder's `order`
+   ([0,1,65,64,128,192,193,129,130,194,195,131,67,66,2,3]) - the
+   traversal of the live post-diff buffer matches the live FindRun
+   input byte-for-byte. The buffer's byte 0 is the SEED (= diff[0] =
+   the raw first pixel); `FindRunSequence` receives buffer + 1 and
+   processes the remaining 4095 values (its maximum single run is
+   `4095 - lookback`).
 4. `CompressDeltaFindRunSequence` (0x126abc0) segments the stream.
-5. `PackBits_REF`/`PackBits_SSE` (0x1269... / 0x126a894's inverse) pack
-   the pools: the same 16-lane/4-lane/1-byte phases as UnpackBits.
-6. The 64x64 transpose (one[0]) was NOT used by the mixed saves.
+5. `PackBits_REF`/`PackBits_SSE` pack the pools: the same
+   16-lane/4-lane/1-byte phases as UnpackBits.
+6. The 64x64 transpose (one[0]) and the transposed second variant were
+   NOT used by the mixed saves (flags [0,1,0,0]).
 
 ## Runs, categories and the baseline trick
 
@@ -61,10 +71,11 @@ distance from the run's baseline (the tables below):
 - category 0: zero runs; 1..5: pools of 1..5 bits; 15: literal bytes.
 - A run's pool stores `length + 1` entries: entry 0 is the baseline and
   entry i decodes `value = pool[i] - pool[0]` in UInt8 arithmetic. The
-  ENCODER's constraint is `(value + baseline) & 0xff < 2^width` - the
-  byte wraparound is the trick: a 1-bit pool with baseline 1 encodes
-  the value pair {255, 0} (the mixed insert's bottom tile), baseline 0
-  encodes {0, 1}.
+  ENCODER's law (confirmed by decoding the mixed blocks' pools): the
+  baseline entry = `-runMin` and entry i = `value_i - runMin` (all
+  mod 256) - so the byte wraparound is the trick: the run {255, 0}
+  (signed {-1, 0}) encodes with baseline 1 and entries {0, 1} in ONE
+  BIT, and the run {0, 1} with baseline 0 and entries {0, 1}.
 - Command codes: short form `code < 240` packs
   `category = table[code >> 3]`, `length = (code & mask[code >> 3]) + 1`
   (masks 63 / 15 / 7); long form `240 | category` then a length byte,
@@ -72,12 +83,15 @@ distance from the run's baseline (the tables below):
   second`). The seed byte precedes the commands; the pools follow in
   one/two/four-bit groups, then the category-15 literals.
 - The first four ONE-BIT pool entries are FLAGS (the decoder's
-  one[0..3]): transpose, 4x4 traversal, two reserved zeros.
+  one[0..3]): transpose, 4x4 traversal, two reserved zeros - the
+  mixed blocks carry [0, 1, 0, 0].
 
-The mixed insert's two 44-byte blocks decode as: seed, `[f0 8b fe]`
+The mixed insert's two 44-byte blocks decode as: seed 0, `[f0 8b fe]`
 (category 0, length 3071), `[f1 81 00]` (category 1, length 257),
 `[f0 82 fe]` (category 0, length 767) - the 4x4 traversal folds the
-16-row boundary into one 257-value 1-bit run.
+16-row boundary into one 257-value 1-bit run; the run's pool starts
+with the baseline 1 and alternates entry pairs {0,0,1x12,0,0} per
+block (the interleaved 255/0 boundary values).
 
 ## The encoder tables (ImageCore __TEXT, file offset == vmaddr)
 
@@ -90,14 +104,16 @@ The mixed insert's two 44-byte blocks decode as: seed, `[f0 8b fe]`
 - The FindRunSequence cost model multiplies with 0x1869f (99999); the
   level word sets the lookback (16, or 24 above 99) and the maximum
   single run `4095 - lookback`; globals at 0x20caed0/ed4/ed8 override
-  the run parameters when >= 1.
+  the run parameters when >= 1 (all zero at runtime).
 - STILL OPEN: the exact incremental cost arithmetic of
   CompressDeltaFindRunSequence (0x126ad0c..0x126ae6c: the per-value
-  category update against the previous value and baseline, the
-  accumulated-cost band switches at the pool limits and 127, and the
-  backward split scan), the level word's value on the save path, and
-  the two ldar profile switches at 0x20caec8/ecc that gate extra
-  pristine-copy variants.
+  category update against the previous value and the run's max
+  (register x14 - the drop path measures `max - value`, the rise path
+  moves the max), the accumulated-cost band switches at the pool
+  limits and 127, and the backward split scan). The live findrun
+  inputs and the native command streams (in the captures) are the
+  solving corpus: dump_compress.py captures the inputs,
+  /tmp/probe3-postdiff-*.bin are the pre-traversal diffs.
 
 ## Evidence
 
