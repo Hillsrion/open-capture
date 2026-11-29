@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 0f1da8f9 (the both-eyes fold measured (addition clamped to [0,100]) and ported into applyRetouching)
+Checkpoint: adffe4be (the per-feature opacity semantics measured: 5 face-skin features scale by layer opacity; teeth and eyes go absolute)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -163,6 +163,20 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- THE PER-FEATURE OPACITY SEMANTICS is MEASURED (adffe4be, see
+  COMPOSITE_NOTES.md "The per-feature opacity semantics"): the
+  layer opacity (default 100, /100) scales ONLY BlemishRemoval,
+  DarkCircles, FaceSculptingContouring, SkinEveningAmount and
+  SkinEveningTexture (exactly five fmul-s14 sites, unclamped); the
+  TeethWhitening brightness/desaturation pair is stored RAW with no
+  clamp; the four per-eye folds (perEye + both) clamp to [0,100]
+  but carry NO opacity. THE TRANSLATION-LEVEL CONTRACT IS NOW
+  FULLY MEASURED (per-face 248-byte structs, handles, crops,
+  amounts, opacity split, eye folds). REMAINING in the rendering
+  arc: the per-face re-scope of the port's flat IC_RetouchingSettings
+  (the port's per-role layer routing is the closest analogue), and
+  the TRUE per-effect algorithms inside the ImageCore C++ engine
+  (likely BLOCKED like IC_MaskRefine).
 - THE BOTH-EYES FOLD is MEASURED + PORTED (0f1da8f9): the per-eye
   amount fed to the engine is min(100, max(0, perEyeAmount +
   bothAmount)) - addition clamped to [0,100], measured at
