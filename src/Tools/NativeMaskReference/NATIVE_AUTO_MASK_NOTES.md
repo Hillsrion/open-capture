@@ -493,11 +493,30 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
   produce the boundary leak (x=63 -> 48 / 41) although their maps
   still read "suppress" at the left-color cells: the leak comes from
   a SOFTENING pass that runs only in these modes (the default's
-  x=63 is exactly 0). The leak values fit a +12-per-step decay from
-  the kept boundary (48 = 4 x 12); the exact kernel (the +12/+17
-  min-decay at 0x126690c and the mask passes at 0x126615c) is open.
-  The DEFAULT field (1300) - the one brushModeForCursorTool selects -
-  has NO softening, so the app port does not need it.
+  x=63 is exactly 0). The DEFAULT field (1300) - the one
+  brushModeForCursorTool selects - has NO softening, so the app port
+  does not need it.
+
+  **The softening kernel, partially decoded (the constants are
+  anchored in the measured rows)**: the pass at 0x126690c (and its
+  twin at 0x1266a30, guarded by 0xff instead of the zero test) is a
+  MIN-DECAY over two byte buffers - a work buffer memset to 0xff
+  (0x1266800..0x1266814) and a skip mask; per pixel it loads the
+  skip byte (`[x15, x10]`, storing it unchanged when ZERO), then
+  computes `min(center + 12 (capped: values >= 0xf3 contribute 255),
+  left + 17, right + 17, below-left + 12)` over the 3-tap-plus-row
+  window and stores the minimum (the byte store truncates sums past
+  255). The SIMD passes at 0x1266154..0x126618c split a byte map
+  into ==0xff and ==0 masks (16 bytes per iteration) - the
+  binarization feeding the skip masks. The +12/+17 pair is the 3-4
+  CHAMFER SCALED BY 4 (straight 3x4=12, diagonal 4x4~17), and the
+  measured leak values decompose exactly into its sums: field 8's
+  48 = 4 x 12, field 9's 41 = 2 x 12 + 17 (the reachable sums near
+  them are 34/36/41/46/48/51/53). Still open: the buffer roles
+  (which is the gate, which the distance field), the pass
+  order/count per field, why the leak is exactly one pixel wide
+  yet carries a multi-step chamfer value, and the field-8-vs-9
+  stencil difference that selects 4x12 over 2x12+17.
 - **The union law proven at the map level** (the LLDB dump of the
   `auto-mask-law-dng` sweep, 42 strokes; the dump indices shift by
   one stroke - am-2 = timing, am-7/8 = cross, am-15 = crossflat,

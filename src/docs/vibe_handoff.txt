@@ -183,9 +183,15 @@ Next, in order of evidence anchoring:
   patch of a real clone archive's delta block to category 6) makes the
   original's tile decode ABORT (SIGABRT) on its zero table entry while
   the port refuses explicitly - see NATIVE_TILE_COMPRESSION_NOTES.md.
-- The low-value auto-mask decode leftovers (the valley DP chain
-  semantics, the fields-8/9 softening kernel; the DEFAULT field needs no
-  softening).
+- The low-value auto-mask decode leftovers: the fields-8/9 softening
+  kernel is PARTIALLY DECODED with its constants anchored in the
+  measured rows (the 3-4 chamfer scaled by 4 - +12 straight, +17
+  diagonal, the 0xf3 cap, the memset-255 work buffer and the SIMD
+  ==0xff/==0 binarization at 0x1266154; the leak values decompose as
+  48 = 4x12 and 41 = 2x12+17) - see NATIVE_AUTO_MASK_NOTES.md for the
+  open buffer roles/pass order. The valley DP's w13 chain remains.
+  The DEFAULT field (1300) needs no softening, so the app port is
+  unaffected.
 - Camera-axes parked items: the inset-ActiveArea acceptance law (needs a
   real-camera DNG or a MaskedAreas 50810 probe) and the cropped-render
   pixel law (the crop feeds the RAW pipeline; placement scans found no

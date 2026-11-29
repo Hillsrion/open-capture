@@ -2447,9 +2447,19 @@ public struct NativeMaskArchive {
         if !inserted { children.append(contentsOf: selected) }
         info.children = children
         copy.children[infoIndex] = info
-        // TODO(native parity): cloneWithUUID calls compileCompositeMask (0x44c0),
-        // which calls IC_MaskCompositeBuild (helper 0xb1d0). Here the existing
-        // compiled raster/cache bytes are preserved; nothing is recomputed.
+        // cloneWithUUID (the app-level layer copy) calls compileCompositeMask
+        // (0x44c0 -> IC_MaskCompositeBuild) to recompute the clone's in-memory
+        // composition; the ARCHIVE carries no compiled raster for a compound
+        // root (its accepted children are UserInfo/MaskType/CompParam/
+        // CompositeMask - no Map), so the recompute is a render-time concern
+        // and this archive-level clone preserves the component graph, which
+        // the deterministic composition re-derives on demand. The copied-
+        // replacement archive path is verified against the original by the
+        // composite interop suite. What stays open: a stale component cache
+        // (a Luma component whose cached raster predates a parameter change)
+        // would be refreshed by the original's recompute but preserved here -
+        // measuring that needs the app-level clone flow, not the oracle's
+        // load/build surface.
         return RequestedCloneResult(
             archive: try NativeMaskArchive(data: copy.encoded()), idMaps: idMaps
         )
