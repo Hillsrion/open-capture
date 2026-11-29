@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: adffe4be (the per-feature opacity semantics measured: 5 face-skin features scale by layer opacity; teeth and eyes go absolute)
+Checkpoint: 5d81d71a (the measured retouching layer opacity split ported: ZRETOUCHINGOPACITY scales the five skin amounts; teeth and eyes stay absolute)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -124,7 +124,7 @@ Relevant files:
   src/Sources/CaptureOneUI/COViewerView.swift
   src/Sources/CaptureOneUI/COStandardBrushController.swift
 
-The full Debug suite at this checkpoint: 1440 tests, 0 failures, 75
+The full Debug suite at this checkpoint: 1507 tests, 0 failures, 75
 skipped (the one skip beyond the baseline is the env-gated original-oracle
 interop test, verified green with CAPTURE_NATIVE_COMPOSITE_REFERENCE
 configured). The full Release suite is green at the same counts and exit 0. The
@@ -163,15 +163,22 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
-- THE PER-FEATURE OPACITY SEMANTICS is MEASURED (adffe4be, see
-  COMPOSITE_NOTES.md "The per-feature opacity semantics"): the
+- THE PER-FEATURE OPACITY SEMANTICS is MEASURED + PORTED (5d81d71a,
+  see COMPOSITE_NOTES.md "The per-feature opacity semantics"): the
   layer opacity (default 100, /100) scales ONLY BlemishRemoval,
   DarkCircles, FaceSculptingContouring, SkinEveningAmount and
   SkinEveningTexture (exactly five fmul-s14 sites, unclamped); the
   TeethWhitening brightness/desaturation pair is stored RAW with no
   clamp; the four per-eye folds (perEye + both) clamp to [0,100]
-  but carry NO opacity. THE TRANSLATION-LEVEL CONTRACT IS NOW
-  FULLY MEASURED (per-face 248-byte structs, handles, crops,
+  but carry NO opacity. The port now carries the same split:
+  IC_RetouchingSettings.layerOpacity (default 100), the builder
+  reads ZRETOUCHINGOPACITY and routes it into every generated
+  feature-mask role, AdjustmentToolController.retouchingOpacity
+  commits/reloads keys.opacity, and applyRetouching multiplies
+  exactly the five skin amounts (pinned by
+  RetouchRenderingTests.testLayerOpacityScalesSkinFieldsButLeavesTeethAndEyesAbsolute).
+  THE TRANSLATION-LEVEL CONTRACT IS NOW FULLY MEASURED AND PORTED
+  AT THE SETTINGS LEVEL (per-face 248-byte structs, handles, crops,
   amounts, opacity split, eye folds). REMAINING in the rendering
   arc: the per-face re-scope of the port's flat IC_RetouchingSettings
   (the port's per-role layer routing is the closest analogue), and
