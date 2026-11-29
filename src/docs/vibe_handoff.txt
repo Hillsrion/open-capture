@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 5c797914 (the selected-Luma child deposit in a compound measured and ported - the class-10 selection resolves the child by INDEX regardless of type, the flatten replaces it with a drawing through maskByReplacingComponent at the commit, and the abort leaves no history item for every non-mutating mouse-down)
+Checkpoint: 2fa8f6b2 (the brush-path refusal of the cached-Luma child measured and ported - a mode-0 BeginPath refuses with 202 on a flat 257 and on any compound containing a 257 child, the two-chains law recorded, and the standard brush refuses the selected luma target, closing the previous milestone's regression)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
