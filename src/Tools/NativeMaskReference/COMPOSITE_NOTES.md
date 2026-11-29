@@ -1014,3 +1014,55 @@ bounds rect per feature) are what the port pins.
   retouch columns, and its ZCOMBINEDSETTINGS blobs are plain short
   numeric strings - no retouched variants to read a stored crop
   from.
+
+
+### The retouching engine contract (measured, rendering arc pass 1)
+
+The settings-to-engine chain for the retouch effects:
+
+- +[MC2ICSettingsFiller fillRetouchingSettings:retouchingLayers:
+  adjLayer:styleLayers:maskProvider:rawSize:] (AppCoreShared
+  0x3fa090) unwraps the C++ objects (cxxObject) and calls
+  P1::MC2ICTranslation::ICSettingsFiller::
+  TranslateToICRetouchingSettings (0x41d778) with
+  (IC_RetouchingSettings&, ModelCore::List<Dictionary<Schema<
+  RetouchingLayerKey, RetouchingLayerTypes>>>, Dictionary<Schema<
+  AdjLayerKey, AdjLayerTypes>>, List<...AdjLayer...>,
+  block_pointer (ModelCore::UUID) -> uint32_t, IC_Size,
+  vector<size_t>*). The BLOCK resolves a mask UUID to an IC mask
+  HANDLE (uint32) - the masks the engine blends with are referenced
+  by handle, through the same archive system as repair masks.
+- IC_RetouchingSettings IS AN ARRAY: the translation iterates the
+  retouching-layer list (stride 0x20, max 32 layers) and fills ONE
+  248-BYTE STRUCT PER LAYER (base + layerIndex * 0xF8). Measured
+  layout: +0x0 int32 crop.x/y/width/height - the layer dictionary's
+  crop rect (GetValue<0>; a complex value {x,y,w,h floats, and a
+  fifth float at +0x48}) scaled by the rawSize-to-IC-size ratio and
+  rounded (fcvtas); +0x10 float (the crop value's +0x48 field);
+  +0x14 uint32 THE MASK HANDLE (GetValue<1> = the layer's mask UUID,
+  passed through the provider block); +0x30 int32 x/y/w/h - a second
+  rect (GetValue<2>, four floats, converted unscaled);
+  +0x40.. per-feature effect amounts.
+- AMOUNTS ARE NORMALIZED: the layer's opacity key
+  (GetRetouchingLayerValue<RetouchingLayerKey 35, AdjLayerKey 200>,
+  DEFAULT 100.0f) is divided by 100 -> s14, and each per-feature
+  amount is read via GetRetouchingLayerValue<key, adjKey> then
+  MULTIPLIED by s14 before storage (fmul s0, s14, s0). The 13
+  per-feature amount keys: RetouchingLayerKey {3, 6, 9, 12, 15, 18,
+  20, 23, 29, 30, 33, 34} with AdjLayerKey aliases 185..199 (the
+  adj-layer's retouching mirror keys); the opacity is key 35.
+- The ModelCore C++ side: RetouchingLayerKey/RetouchingLayerTypes is
+  the MCRetouchingLayer dictionary's schema (the 36-key singleton
+  set measured earlier); the filler's per-layer reads are
+  Dictionary<Schema<...>>::GetValue<N> template instantiations
+  (0x41e6a0 GetValue<0> = the crop value, 0x41e9ac GetValue<1> = the
+  mask UUID, 0x41eb28 GetValue<2> = the second rect) plus the 14
+  GetRetouchingLayerValue instantiations (0x41eca4..0x421568).
+
+PORT CONSEQUENCES (not yet ported): the port's IC_RetouchingSettings
+is a single flat struct consumed by a whole-image CI approximation
+(RawImageEngine.applyRetouching) with an explicit TODO; the native
+contract is per-retouching-layer {crop rect(s), mask handle,
+opacity-normalized per-feature amounts}. The port's per-role layer
+routing (the builder already routes per-feature amounts to the
+generated feature-mask layers) is the closest existing analogue.
