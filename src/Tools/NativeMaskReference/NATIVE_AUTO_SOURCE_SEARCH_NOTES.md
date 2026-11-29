@@ -416,3 +416,47 @@ The two-level pyramid, validated end to end on the `big-dng` fixtures
   resamples it into the analysis raster; no erase-vec tracking is
   needed - the drawing mask already carries the erases.
 
+- The MULTI-DAB STROKE FOOTPRINT is DECODED (`heal-auto-multi-dab-dng`,
+  the geometry.c scenario: a placed Heal analysed, then a deferred
+  mode-101 stroke with a MULTI-SAMPLE path - brush 16 falloff 50, no
+  airbrush rate - resolved by IC_MaskCoverUpdate; two variants, a
+  symmetric 4-sample diagonal and an offset path (a short segment then
+  a long one) whose asymmetry separates the candidate destination
+  laws): the native resolves the deferred stroke at EndPath, AFTER the
+  whole path was drawn, so the search sees the FULL stroke, not the
+  press dab.
+  - The STROKE BOX is the UNION of the per-dab stroke-box laws (the
+    [floor(c-outer), ceil(c+outer)+1] footprint with the 4-grid
+    quantization) over the DAB LIST - the spacing-law deposits of the
+    samples, NOT the samples themselves (the offset variant's last dab
+    lands at (124.03,61.09), short of the last sample (126,62); its
+    per-dab box's +1 max edge gives the observed x1=140 where the
+    sample-extent law would give 144). The symmetric window is
+    (80,32,56,44), the offset window (80,32,60,48).
+  - The STROKE MASK PATCH (`SStroke.mask`, the search's rawmask input)
+    is the zone replay of the FULL dab list over the stroke box: per
+    dab in deposit order, per pixel
+    `delta = (weightQ20 * (target - current)) >> 20` then
+    `current += (delta * rate + 512) >> 10`, each dab's own
+    opacity/flow target and rate - the multi-dab accumulation the
+    single-dab `strokeMaskStamp` computes in closed form. BOTH frozen
+    patches (the 56x44 and the 60x48 windows, stride-64 dumps) match
+    the model byte-for-byte (`RetouchAutoSourceTests.
+    testStrokeFootprintMatchesMultiDabProbe`, the fixtures
+    `heal-multidab0-rawmask` and `heal-multidab1-rawmask`).
+  - The AUTO VEC'S DESTINATION is THE STROKE BOX'S CENTER:
+    the symmetric path resolves the destination [108,54]
+    ((80+56/2, 32+44/2)) and the offset path [110,56]
+    ((80+60/2, 32+48/2)), both EXACT. The offset variant falsifies the
+    alternatives: the samples' mean is (74,53), the dabs' centroid
+    ~(109.9,54.6) (a fraction off), the replay mask's weighted
+    centroid ~(110.0,54.6). Both runs resolve the source on the seeded
+    diagonal ([163,54] -> [108,54] symmetric, [167,56] -> [110,56]
+    offset), the y tracking the box center.
+  The port models the footprint in `RetouchEngine.strokeFootprint`
+  (the dab list, the box union, the mask patch, the box-center
+  destination). OPEN: the application's Viewer still resolves the
+  auto source at the PRESS (before the samples exist), so the app
+  wiring keeps the press-dab model; the faithful port needs the
+  resolution moved to the stroke's commit (the native's EndPath flow),
+  where the full-path footprint applies.

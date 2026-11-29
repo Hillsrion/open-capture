@@ -113,8 +113,18 @@ testCoverRasterMatchesErasedProbeCover` +
 `testCoverRasterMatchesErasedReloadProbeCover` pin both frozen probe
 covers byte-exact (the erase stroke's own seed is unobservable there -
 its residue unions never cross a byte boundary - while the new dab's
-revision solves to 9 live and 16 after the reload). Still open: the
-multi-dab
-stroke footprint in the analysis (the engine models the press dab) and
-the drawing-revision tracking noted in the search notes. This file
+revision solves to 9 live and 16 after the reload). The MULTI-DAB
+stroke footprint is DECODED (`heal-auto-multi-dab-dng` + its offset
+variant, NATIVE_AUTO_SOURCE_SEARCH_NOTES): the deferred stroke's
+search sees the FULL path - the stroke box is the union of the
+per-dab stroke-box laws over the dab list, the mask patch is the full
+dab list's zone replay (both frozen patches byte-exact), and the auto
+Vec's destination is THE STROKE BOX'S CENTER (the offset variant
+falsifies the samples' mean and the dabs' centroid). The port models
+it in `RetouchEngine.strokeFootprint`. OPEN: the application's Viewer
+resolves the auto source at the PRESS, before the samples exist, so
+the app wiring keeps the press-dab model; the faithful port moves the
+resolution to the stroke's commit (the native's EndPath flow). Also
+still open: the
+drawing-revision tracking noted in the search notes. This file
 freezes the contract those changes must reproduce.

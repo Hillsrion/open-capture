@@ -1537,6 +1537,74 @@ static void runHealAutoErasedReloadDNG(BitmapAPI api, const char *path, int edge
     api.releaseSource(file);
 }
 
+// The multi-dab stroke footprint: the native resolves the deferred mode-101
+// stroke at EndPath/IC_MaskCoverUpdate, AFTER the whole path was drawn, so
+// its search sees the FULL stroke's zone replay - not just the press dab
+// the engine models. Two paths: a symmetric diagonal (four even samples)
+// and an asymmetric one (a short segment then a long one) - on the
+// symmetric path the auto Vec's destination [108,54] coincides with the
+// samples' mean, the dabs' centroid AND the union box's center, so the
+// offset variant separates the three candidate destination laws.
+static void runHealAutoMultiDabDNG(BitmapAPI api, const char *path, int edge) {
+    const Point placed = {32, 24};
+    const float brushes[4][4] = {{16, 50, 100, 100}, {16, 50, 100, 100},
+                                 {16, 50, 100, 100}, {16, 50, 100, 100}};
+    const int32_t xs[4] = {96, 104, 112, 120};
+    const int32_t ys[4] = {48, 52, 56, 60};
+    const int32_t times[4] = {100, 130, 160, 190};
+    // The offset variant: a short segment then a long one. The samples'
+    // mean is (222/3, 160/3) = (74, 53.33); the union box (over the
+    // per-dab stroke boxes of (96,48), (100,50) and (126,62)) is
+    // [80,144) x [32,80), centered (112,56); the dabs' centroid (the
+    // spacing law spreads them by length) sits near the long segment's
+    // middle. The refit's destination decides between them.
+    const int32_t offsetXs[3] = {96, 100, 126};
+    const int32_t offsetYs[3] = {48, 50, 62};
+    const int32_t offsetTimes[3] = {100, 130, 160};
+    ICImageFile *file = api.createSource(path, NULL);
+    require(file != NULL, "auto-multi-dab DNG file");
+    for (int variant = 0; variant < 2; ++variant) {
+        const int32_t count = variant ? 3 : 4;
+        const int32_t *px = variant ? offsetXs : xs;
+        const int32_t *py = variant ? offsetYs : ys;
+        const int32_t *pt = variant ? offsetTimes : times;
+        const uint32_t handle = createRepairMaskWithCoverage(api, NULL, placed, cloneDestination, 4, 2);
+        require(api.updateCover(handle, file) == 0, "auto-multi-dab cover analysis");
+        Guard parameters = guarded(8, edge);
+        integer(parameters.data, 0, 0);
+        integer(parameters.data, 4, 0);
+        protect(&parameters, 0);
+        int32_t redraw = 0;
+        const int32_t begin = api.beginPath(handle, 101, NULL, parameters.data, NULL, 0);
+        int32_t draw = -1, end = -1;
+        if (!begin) draw = api.drawPath(handle, 3, count, brushes[0], px, py, pt, &redraw);
+        if (!draw && !begin) end = api.endPath(handle);
+        release(&parameters);
+        int32_t refit = -1;
+        Arrow refitArrows[4] = {0};
+        uint32_t refitCount = 0;
+        if (!begin && !draw && !end) {
+            refit = api.updateCover(handle, file);
+            refitCount = (uint32_t)-1;
+            if (refit == 0) api.getArrow(handle, 4, refitArrows, &refitCount);
+        }
+        printf("{\"case\":\"heal-auto-multi-dab%s\",\"edge\":%d,"
+               "\"stroke\":{\"begin\":%d,\"draw\":%d,\"end\":%d,\"redraw\":%d},"
+               "\"refit\":%d,\"refitCount\":%u,\"refitArrows\":[",
+               variant ? "-offset" : "", edge, begin, draw, end, redraw, refit, refitCount);
+        if (refit == 0 && refitCount != (uint32_t)-1 && refitCount <= 4) {
+            for (uint32_t i = 0; i < refitCount; ++i)
+                printf("%s{\"type\":%u,\"options\":%u,\"id\":%d,\"source\":[%g,%g],\"destination\":[%g,%g]}",
+                       i ? "," : "", refitArrows[i].type, refitArrows[i].options, refitArrows[i].id,
+                       refitArrows[i].source.x, refitArrows[i].source.y,
+                       refitArrows[i].destination.x, refitArrows[i].destination.y);
+        }
+        printf("]}\n");
+        require(api.freeMask(handle) == 0, "auto-multi-dab mask release");
+    }
+    api.releaseSource(file);
+}
+
 
 // This is a marker in this specific native Save64 fixture, not a general
 // XCon parser. Match both the chunk prefix and the inspected 3x3 grid header.
@@ -2306,6 +2374,7 @@ int main(int argc, char **argv) {
     const int healAutoBigDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-big-dng");
     const int healAutoErasedDNG = argc == 3 && !strcmp(argv[2], "heal-auto-erased-dng");
     const int healAutoErasedReloadDNG = argc == 3 && !strcmp(argv[2], "heal-auto-erased-reload-dng");
+    const int healAutoMultiDabDNG = argc == 3 && !strcmp(argv[2], "heal-auto-multi-dab-dng");
     const int healAutoHugeDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-huge-dng");
     const int healAutoGiantDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-giant-dng");
     const int healAutoBoxSweep = argc == 3 && !strcmp(argv[2], "heal-auto-source-box-sweep");
@@ -2314,7 +2383,8 @@ int main(int argc, char **argv) {
                            (argc == 3 && (!strcmp(argv[2], "heal-auto-source-dng") ||
                                           !strcmp(argv[2], "heal-auto-source-textured-dng"))) ||
                            healAutoBigDNG || healAutoHugeDNG || healAutoGiantDNG ||
-                           healAutoBoxSweep || healAutoErasedDNG || healAutoErasedReloadDNG;
+                           healAutoBoxSweep || healAutoErasedDNG || healAutoErasedReloadDNG ||
+                           healAutoMultiDabDNG;
     const int healAutoTextured = healAutoDNG && !strcmp(argv[2], "heal-auto-source-textured-dng");
     const int multiLayerDNG = argc == 3 && !strcmp(argv[2], "multi-layer-dng");
     const int repairDiagonal = (healDNG || (healAutoDNG && !healAutoTextured) || multiLayerDNG) ||
@@ -2350,7 +2420,7 @@ int main(int argc, char **argv) {
                         "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|multi-heal-dng|heal-preview-dng|"
                         "heal-destination-move-dng|clone-destination-move-dng|repair-erase-dng|"
                         "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|multi-layer-dng|"
-                        "heal-auto-source-dng|heal-auto-source-big-dng|heal-auto-source-huge-dng|heal-auto-source-giant-dng|heal-auto-source-box-sweep|heal-auto-erased-dng|heal-auto-erased-reload-dng|heal-inpaint-shapes|"
+                        "heal-auto-source-dng|heal-auto-source-big-dng|heal-auto-source-huge-dng|heal-auto-source-giant-dng|heal-auto-source-box-sweep|heal-auto-erased-dng|heal-auto-erased-reload-dng|heal-auto-multi-dab-dng|heal-inpaint-shapes|"
                         "cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone|cover-brush-airbrush]\n");
         return 2;
@@ -2396,6 +2466,7 @@ int main(int argc, char **argv) {
         else if (healInpaintShapes) runHealInpaintShapes(api.bitmap, fixture, edge);
         else if (healAutoErasedDNG) runHealAutoErasedDNG(api.bitmap, fixture, edge);
         else if (healAutoErasedReloadDNG) runHealAutoErasedReloadDNG(api.bitmap, fixture, edge);
+        else if (healAutoMultiDabDNG) runHealAutoMultiDabDNG(api.bitmap, fixture, edge);
         else if (healAutoDNG) runHealAutoSourceDNG(api.bitmap, fixture, edge,
                                                   healAutoBigDNG ? 26.0f :
                                                   (healAutoHugeDNG ? 70.0f :

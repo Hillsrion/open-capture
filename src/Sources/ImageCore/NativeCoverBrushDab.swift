@@ -207,6 +207,44 @@ package struct NativeCoverBrushDab: Sendable {
         return out
     }
 
+    /// The zone-replay mask patch of a FULL STROKE's dab list over its
+    /// stroke box - the raster the native records as a multi-dab path's
+    /// `SStroke.mask` and hands to the automatic source search. Each dab
+    /// accumulates onto the patch in deposit order, per pixel
+    /// `delta = (weightQ20 * (target - current)) >> 20` then
+    /// `current += (delta * rate + 512) >> 10`, with each dab's own
+    /// opacity/flow target and rate - the same replay law the single-dab
+    /// `strokeMaskStamp` computes in closed form. Verified byte-exact
+    /// against the frozen `heal-auto-multi-dab-dng` patches (the symmetric
+    /// 56x44 and the offset 60x48 windows, every sample matched).
+    static func strokeMaskPatch(dabs: [Self], box: (x: Int, y: Int, w: Int, h: Int)) -> [UInt8] {
+        let width = box.w, height = box.h
+        guard width > 0, height > 0, width * height <= 64 * 1024 * 1024 else {
+            return [UInt8](repeating: 0, count: max(0, width * height))
+        }
+        var current = [UInt8](repeating: 0, count: width * height)
+        for dab in dabs {
+            let target = Int(((Float(255) * 0.01) * min(100, max(0, dab.opacity))) + 0.5)
+            let rate = Int(((min(100, max(0, dab.flow)) * 1024) * 0.01) + 0.5)
+            guard target > 0, rate > 0 else { continue }
+            let profile = Profile(size: max(1, dab.size), hardness: dab.hardness)
+            for row in 0..<height {
+                let dy = profile.distanceIndex(box.y + row, from: dab.y)
+                for column in 0..<width {
+                    let distance = dy + profile.distanceIndex(box.x + column, from: dab.x)
+                    guard distance < 1_048_576 else { continue }
+                    let index = row * width + column
+                    let prior = Int(current[index])
+                    guard prior < target else { continue }
+                    let weight = profile.weightQ20(at: distance)
+                    let delta = (weight * (target - prior)) >> 20
+                    current[index] = UInt8(prior + ((delta * rate + 512) >> 10))
+                }
+            }
+        }
+        return current
+    }
+
     private struct Profile {
         let size: Float
         let hardness: Float

@@ -493,6 +493,42 @@ public final class RetouchEngine {
         return (clippedX0, clippedY0, clippedX1 - clippedX0, clippedY1 - clippedY0)
     }
 
+    /// The full-path stroke footprint of the native's resolution-mode
+    /// search - the deferred mode-101 stroke is resolved at EndPath, AFTER
+    /// the whole path was drawn, so the search sees the FULL stroke, not
+    /// the press dab: the dab list from the samples (the decoded spacing
+    /// law), the stroke box (the UNION of the per-dab stroke-box laws over
+    /// every dab - the `heal-auto-multi-dab-dng` probe's symmetric window
+    /// (80,32,56,44) and offset window (80,32,60,48) both follow exactly),
+    /// the stroke's zone-replay mask patch over that box, and the auto
+    /// Vec's destination - THE STROKE BOX'S CENTER (the symmetric path's
+    /// [108,54], the offset path's [110,56]; the offset variant falsifies
+    /// the samples' mean (74,53), and the dabs' centroid stays a fraction
+    /// off both).
+    static func strokeFootprint(
+        samples: [NativeCoverBrushStroke.Sample], rate: Int32,
+        width: Int, height: Int
+    ) -> (box: (x: Int, y: Int, w: Int, h: Int),
+          mask: [UInt8],
+          destination: (x: Float, y: Float))? {
+        guard let dabs = try? NativeCoverBrushStroke.deposits(
+                  for: samples, rate: rate, maximumDeposits: 65_536),
+              !dabs.isEmpty else { return nil }
+        var minX = Int.max, minY = Int.max, maxX = Int.min, maxY = Int.min
+        for dab in dabs {
+            guard let box = strokeBox(centerX: dab.x, centerY: dab.y, brushSize: dab.size,
+                                     falloff: dab.hardness, width: width, height: height) else { continue }
+            minX = min(minX, box.x)
+            minY = min(minY, box.y)
+            maxX = max(maxX, box.x + box.w)
+            maxY = max(maxY, box.y + box.h)
+        }
+        guard minX < maxX, minY < maxY else { return nil }
+        let box = (x: minX, y: minY, w: maxX - minX, h: maxY - minY)
+        let mask = NativeCoverBrushDab.strokeMaskPatch(dabs: dabs, box: box)
+        return (box, mask, (Float(box.x + box.w / 2), Float(box.y + box.h / 2)))
+    }
+
     /// The layer's coverage raster the search scores against: the Cover's
     /// DRAWING MASK - the accumulated Gray8 coverage exactly as the
     /// archive stores it, the strokes' deposits and the erases'

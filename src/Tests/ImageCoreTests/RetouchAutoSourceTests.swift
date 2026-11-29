@@ -375,6 +375,77 @@ final class RetouchAutoSourceTests: XCTestCase {
         XCTAssertEqual(mismatches, 0, "the full probe cover must be byte-exact: \(examples.joined(separator: "; "))")
     }
 
+    /// The `heal-auto-multi-dab-dng` probe: the native resolves the
+    /// deferred mode-101 stroke at EndPath, AFTER the whole path was
+    /// drawn, so the search sees the FULL stroke's footprint - not the
+    /// press dab. The stroke box is the UNION of the per-dab stroke-box
+    /// laws over the dab list (the spacing-law deposits), the stroke's
+    /// mask patch is the zone replay of the full dab list, and the auto
+    /// Vec's destination is THE STROKE BOX'S CENTER. The offset variant
+    /// separates the destination laws: its samples' mean is (74,53) and
+    /// its dabs' centroid ~(109.9,54.6), but the box center (110,56) is
+    /// what the refit reports. Both frozen mask patches match
+    /// byte-for-byte (the stride-64 dumps, every sample of the windows).
+    func testStrokeFootprintMatchesMultiDabProbe() throws {
+        // The symmetric path: four even samples, brush 16 falloff 50,
+        // no airbrush rate.
+        let symmetric: [NativeCoverBrushStroke.Sample] = [
+            .init(x: 96, y: 48, time: 100, size: 16, hardness: 50, opacity: 100, flow: 100),
+            .init(x: 104, y: 52, time: 130, size: 16, hardness: 50, opacity: 100, flow: 100),
+            .init(x: 112, y: 56, time: 160, size: 16, hardness: 50, opacity: 100, flow: 100),
+            .init(x: 120, y: 60, time: 190, size: 16, hardness: 50, opacity: 100, flow: 100)
+        ]
+        let footprint = try XCTUnwrap(RetouchEngine.strokeFootprint(
+            samples: symmetric, rate: 0, width: 320, height: 256))
+        XCTAssertEqual(footprint.box.x, 80)
+        XCTAssertEqual(footprint.box.y, 32)
+        XCTAssertEqual(footprint.box.w, 56)
+        XCTAssertEqual(footprint.box.h, 44)
+        XCTAssertEqual(footprint.destination.x, 108)
+        XCTAssertEqual(footprint.destination.y, 54)
+        try assertMaskPatch(footprint.mask, box: footprint.box, fixture: "heal-multidab0-rawmask")
+
+        // The offset variant: a short segment then a long one.
+        let offset: [NativeCoverBrushStroke.Sample] = [
+            .init(x: 96, y: 48, time: 100, size: 16, hardness: 50, opacity: 100, flow: 100),
+            .init(x: 100, y: 50, time: 130, size: 16, hardness: 50, opacity: 100, flow: 100),
+            .init(x: 126, y: 62, time: 160, size: 16, hardness: 50, opacity: 100, flow: 100)
+        ]
+        let offsetFootprint = try XCTUnwrap(RetouchEngine.strokeFootprint(
+            samples: offset, rate: 0, width: 320, height: 256))
+        XCTAssertEqual(offsetFootprint.box.x, 80)
+        XCTAssertEqual(offsetFootprint.box.y, 32)
+        XCTAssertEqual(offsetFootprint.box.w, 60)
+        XCTAssertEqual(offsetFootprint.box.h, 48)
+        XCTAssertEqual(offsetFootprint.destination.x, 110)
+        XCTAssertEqual(offsetFootprint.destination.y, 56)
+        try assertMaskPatch(offsetFootprint.mask, box: offsetFootprint.box,
+                            fixture: "heal-multidab1-rawmask")
+    }
+
+    /// The frozen rawmask dumps are stride-64 planes over the stroke box.
+    private func assertMaskPatch(_ patch: [UInt8], box: (x: Int, y: Int, w: Int, h: Int),
+                                 fixture: String) throws {
+        let dump = try inflate(fixture)
+        XCTAssertEqual(dump.count, 64 * box.h)
+        XCTAssertEqual(patch.count, box.w * box.h)
+        var mismatches = 0
+        var examples: [String] = []
+        for row in 0..<box.h {
+            for column in 0..<box.w {
+                let got = dump[row * 64 + column]
+                let mine = patch[row * box.w + column]
+                if got != mine {
+                    mismatches += 1
+                    if examples.count < 8 {
+                        examples.append("(\(box.x + column),\(box.y + row)) dump \(got) mine \(mine)")
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(mismatches, 0, "the frozen stroke mask patch must be byte-exact: \(examples.joined(separator: "; "))")
+    }
+
     // MARK: - Fixtures
 
     func testNativeZoneBoxSearchMatchesTheRadiusRoute() throws {
