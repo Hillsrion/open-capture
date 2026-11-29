@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: a6addbf4 (the flat-deposit target matrix pinned to the port's asset model - NativeMaskAsset accepts only covers, compounds and cached lumas, so a flat drawing/procedural never carries a runtime asset; the guard refuses the measured cover case, the failed compound resolution and the unmeasured luma corner, and the type-257 composite question is recorded)
+Checkpoint: f9f80de6 (the cached-luma flat deposit measured and ported - the engine accepts the 257 operand and flattens it to a type-0 drawing, isParametric is measured as maskType in {3,4} so no rasterize alert fires, and the Magic Brush converts the luma at the commit with undo restoring it)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
