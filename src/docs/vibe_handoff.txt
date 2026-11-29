@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: a8a219b0 (the retouch mask creator core measured: the IC mask-type map, the ImageCoreHelper handle API, SkinMaskingSettings)
+Checkpoint: 3f1229d0 (the MaskCrop VALUE measured: the mask bitmap's bounds rect, and the port writes the crop keys)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -163,6 +163,21 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- THE MASKCROP VALUE is MEASURED + PORTED (3f1229d0, see
+  COMPOSITE_NOTES.md "The MaskCrop VALUE (measured) and the port"):
+  the 19703 epilogue (0x394aec..0x394b40) boxes [maskImage bounds]
+  into a 48-byte Swift instance (header + 4 Doubles at +0x10) and
+  inserts it into the [MCRetouchingLayerKey: Any] properties under
+  the per-type MaskCrop key; the boxed-UUID insert runs first. The
+  crop = the segmentation mask bitmap's bounds rect, four Doubles.
+  The port writes the six per-feature Z-crop keys in
+  installFeatureLayers with the mask bitmap's bounds rect (the
+  port's masks are full-frame rasters, so the full rect; no neck
+  key), pinned by
+  RetouchFaceDetectionTests.testInstallingFeatureLayersWritesPerFeatureMaskReferences.
+  THE RETOUCH SETTINGS ARC IS NOW COMPLETE on the settings-model
+  side; the remaining retouch work is the RENDERING EFFECTS arc
+  (blemish healing etc.), still unstarted.
 - THE RETOUCH MASK CREATOR CORE is MEASURED (a8a219b0, see
   COMPOSITE_NOTES.md "The retouch mask creator core"): the per-mask
   creation function (<redacted 19703>, 0x3941ec..0x394c24) is
