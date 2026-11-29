@@ -208,4 +208,37 @@ final class NativeAutoMaskTests: XCTestCase {
         XCTAssertEqual(gate.gate(for: right), 255)
         XCTAssertEqual(gate.gate(for: left), 0)
     }
+
+    /// The analysis sampling law (`AutoMaskBuildHist`'s
+    /// rasterization, probe-pinned): the re-stamped chain keeps the
+    /// stroke's own dab positions and the histogram takes the pixel
+    /// CENTERS within the dab's coverage->=0.5 radius. The single
+    /// reference dab (the re-stamped size 5.33 at the pixel corner
+    /// (64,128)) yields EXACTLY the 16 samples the native's reference
+    /// hist carries; the region dab (the size 28) yields 560 on the
+    /// same grid (the native's 568 - the anti-aliased coverage
+    /// integral's edge differs by a percent), and overlapping dabs
+    /// deduplicate to the rasterized union.
+    func testFootprintSampleCounts() throws {
+        let rgba = [UInt8](repeating: 0x80, count: 320 * 256 * 4)
+        let plane = try XCTUnwrap(NativeAutoMask.RGB16Plane(rgba8: rgba, width: 320, height: 256))
+        let dab = (x: 64.0, y: 128.0)
+
+        // The reference variant (size 16, hardness 50): re-stamped
+        // 5.33 -> the coverage radius 5.33/2 - 0.5 = 2.165.
+        let reference = NativeAutoMask.footprintSamples(
+            plane: plane, dabs: [dab], radius: 5.33 / 2 - 0.5)
+        XCTAssertEqual(reference.count, 16)
+
+        // The region variant: re-stamped 28 -> the radius 13.5.
+        let region = NativeAutoMask.footprintSamples(
+            plane: plane, dabs: [dab], radius: 28.0 / 2 - 0.5)
+        XCTAssertEqual(region.count, 560)
+
+        // Two overlapping dabs: the rasterized union, not the sum.
+        let union = NativeAutoMask.footprintSamples(
+            plane: plane, dabs: [dab, (x: 66.0, y: 128.0)], radius: 28.0 / 2 - 0.5)
+        XCTAssertGreaterThan(union.count, region.count)
+        XCTAssertLessThan(union.count, region.count * 2)
+    }
 }

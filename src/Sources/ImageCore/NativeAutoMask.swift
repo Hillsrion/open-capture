@@ -558,14 +558,11 @@ package enum NativeAutoMask {
     }
 
     /// The gate planes for one finished stroke: the six opponent
-    /// pairs' planes built from the reference samples (the re-stamped
-    /// chain at `size / 3`, variant 0) and the region samples (the
-    /// chain at `size * (2.5 - 0.015 * hardness)`, variant 1). The
-    /// per-dab sample block's exact native geometry is open
-    /// (NATIVE_AUTO_MASK_NOTES.md); the observed law - small blocks
-    /// at the chain dabs' centers, the reference carrying the path's
-    /// colors and the region the chain's footprint - is what the
-    /// 4x4 block at each dab reproduces.
+    /// pairs' planes built from the reference samples (the stroke's
+    /// dab chain at the re-stamped radius `size / 2`, variant 0) and
+    /// the region samples (the same chain at
+    /// `size * (2.5 - 0.015 * hardness) / 2`, variant 1) - the
+    /// rasterized footprints `footprintSamples` produces.
     package static func gatePlanes(referenceSamples: [Projections],
                                    regionSamples: [Projections]) -> GatePlanes {
         var planes: [[UInt8]] = []
@@ -578,43 +575,42 @@ package enum NativeAutoMask {
         return GatePlanes(planes: planes)
     }
 
-    /// The re-stamped dab chain (`AutoStroke`): the path's points
-    /// re-spaced at a fifth of the re-stamped size, matching the
-    /// brush stamping's spacing law.
-    package static func reStampedDabs(path: [(x: Double, y: Double)],
-                                      size: Double) -> [(x: Double, y: Double)] {
-        guard !path.isEmpty else { return [] }
-        let step = max(0.0001, size / 5)
-        var dabs: [(x: Double, y: Double)] = [path[0]]
-        for index in 1..<path.count {
-            let previous = path[index - 1]
-            let point = path[index]
-            let dx = point.x - previous.x
-            let dy = point.y - previous.y
-            var distance = (dx * dx + dy * dy).squareRoot()
-            var cursorX = previous.x
-            var cursorY = previous.y
-            while distance >= step {
-                let progress = step / distance
-                cursorX += dx * progress
-                cursorY += dy * progress
-                dabs.append((x: cursorX, y: cursorY))
-                distance -= step
-            }
-        }
-        return dabs
-    }
-
-    /// The 4x4 sample block at one dab center: the observed native
-    /// geometry sits at the dab's `+x +y` quadrant.
-    package static func sampleBlock(plane: RGB16Plane, dab: (x: Double, y: Double)) -> [Projections] {
+    /// The stroke's analysis samples (`AutoMaskBuildHist`'s
+    /// rasterization, probe-pinned): the re-stamped chain keeps the
+    /// stroke's OWN dab positions - `AutoStroke` rewrites each
+    /// sample's brush, not its spacing - and the histogram takes
+    /// every pixel whose CENTER lies within the dab's
+    /// coverage->=0.5 radius. The counts this reproduces: the single
+    /// 5.33-sized reference dab at a pixel corner -> 16 samples
+    /// (the 4x4 of centers within 2.17), the 28-sized region dab ->
+    /// 568 (pi * 13.5^2), and a multi-dab chain -> the capsule
+    /// footprint. Each pixel counts once (the rasterized union).
+    ///
+    /// The dabs and the radius are in the analysis plane's pixel
+    /// space (the plane preserves the image aspect); the caller
+    /// passes `(size / 2 - 0.5) * scale` - the coverage->=0.5 disk.
+    package static func footprintSamples(plane: RGB16Plane,
+                                         dabs: [(x: Double, y: Double)],
+                                         radius: Double) -> [Projections] {
+        let squared = max(0, radius) * max(0, radius)
         var samples: [Projections] = []
-        for dy in 0..<4 {
-            for dx in 0..<4 {
-                let x = dab.x + (Double(dx) - 1.5) / Double(plane.width)
-                let y = dab.y + (Double(dy) - 1.5) / Double(plane.height)
-                if let sample = plane.sample(normalizedX: x, normalizedY: y) {
-                    samples.append(sample)
+        var seen = Set<Int>()
+        for dab in dabs {
+            let minX = max(0, Int((dab.x - radius).rounded(.down)))
+            let maxX = min(plane.width - 1, Int((dab.x + radius).rounded(.up)))
+            let minY = max(0, Int((dab.y - radius).rounded(.down)))
+            let maxY = min(plane.height - 1, Int((dab.y + radius).rounded(.up)))
+            for y in minY...maxY {
+                for x in minX...maxX {
+                    let dx = Double(x) + 0.5 - dab.x
+                    let dy = Double(y) + 0.5 - dab.y
+                    guard dx * dx + dy * dy <= squared else { continue }
+                    let index = y * plane.width + x
+                    guard seen.insert(index).inserted else { continue }
+                    samples.append(Projections(
+                        r: plane.pixels[index * 3],
+                        g: plane.pixels[index * 3 + 1],
+                        b: plane.pixels[index * 3 + 2]))
                 }
             }
         }

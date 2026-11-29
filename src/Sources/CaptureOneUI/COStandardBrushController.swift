@@ -18,6 +18,8 @@ public class COStandardBrushController: ObservableObject {
     private var strokeDatabaseGeneration: UUID?
     private var strokePath: [(x: Double, y: Double)] = []
     private var strokeSourceDiameter: Double = 0
+    private var strokeSourceWidth: Double = 0
+    private var strokeSourceHeight: Double = 0
     private var strokeHardness: Float = 0
     private var strokeMode: BrushMode = .draw
     private var strokeMaskWidth = 0
@@ -138,22 +140,26 @@ public class COStandardBrushController: ObservableObject {
         strokeDatabaseGeneration = nil
         strokePath = []
         strokeSourceDiameter = 0
+        strokeSourceWidth = 0
+        strokeSourceHeight = 0
         strokeHardness = 0
         strokeMaskWidth = 0
         strokeMaskHeight = 0
     }
 
     /// The auto-mask analysis (the stroke's `EndPathLocked`): when the
-    /// flag is on and the image raster is available, the stroke's dab
-    /// chain is re-stamped at the decoded sizes (`reStampSize`: the
-    /// reference at size/3, the region at size * (2.5 - 0.015 *
-    /// hardness)), both chains sample the image, the six gate planes
-    /// segment the samples (`segmentMapPlane`), and every pixel the
-    /// stroke touched is re-composed as
-    /// `initial + (stroke - initial) * gate / 255` - the suppressed
-    /// side falls back to its pre-stroke value, exactly like the
-    /// native's gated coverage. When the raster is unavailable the
-    /// stroke degrades to the plain stamp (the native behaves the
+    /// flag is on and the image raster is available, the stroke's own
+    /// dab chain is re-stamped at the decoded sizes (`reStampSize`:
+    /// the reference at size/3, the region at
+    /// size * (2.5 - 0.015 * hardness) - `AutoStroke` rewrites the
+    /// brush, not the dab positions), the rasterized footprints
+    /// sample the image (`footprintSamples` - the probe-pinned
+    /// coverage->=0.5 disks), the six gate planes segment the
+    /// samples (`segmentMapPlane`), and every pixel the stroke touched
+    /// is re-composed as `initial + (stroke - initial) * gate / 255` -
+    /// the suppressed side falls back to its pre-stroke value, exactly
+    /// like the native's gated coverage. When the raster is unavailable
+    /// the stroke degrades to the plain stamp (the native behaves the
     /// same when `AutoMaskGetRGB16` fails).
     private func applyAutoMaskGateIfNeeded(layer: LayerBase, variant: VariantBase) {
         let manager = BrushSettingsManager.shared
@@ -161,6 +167,7 @@ public class COStandardBrushController: ObservableObject {
         guard settings.autoMaskEnabled,
               !strokePath.isEmpty,
               strokeSourceDiameter > 0,
+              strokeSourceWidth > 0,
               let image = variant.image,
               let plane = RetouchEngine.shared.autoMaskPlane(for: image),
               let initial = strokeInitialMask,
@@ -169,20 +176,20 @@ public class COStandardBrushController: ObservableObject {
               strokeMaskWidth > 0, strokeMaskHeight > 0,
               mask.count == strokeMaskWidth * strokeMaskHeight else { return }
 
-        let longest = Double(max(plane.width, plane.height))
-        let referenceSize = Double(NativeAutoMask.reStampSize(
-            size: Float(strokeSourceDiameter), hardness: strokeHardness, variant: 0)) / longest
-        let regionSize = Double(NativeAutoMask.reStampSize(
-            size: Float(strokeSourceDiameter), hardness: strokeHardness, variant: 1)) / longest
-        let referenceDabs = NativeAutoMask.reStampedDabs(path: strokePath, size: referenceSize)
-        let regionDabs = NativeAutoMask.reStampedDabs(path: strokePath, size: regionSize)
-        guard !referenceDabs.isEmpty, !regionDabs.isEmpty else { return }
-        let referenceSamples = referenceDabs.flatMap {
-            NativeAutoMask.sampleBlock(plane: plane, dab: $0)
+        // The chain dabs in the analysis plane's pixel space; the
+        // re-stamped radii scale from the source pixels to the plane.
+        let dabs = strokePath.map {
+            (x: $0.x * Double(plane.width), y: $0.y * Double(plane.height))
         }
-        let regionSamples = regionDabs.flatMap {
-            NativeAutoMask.sampleBlock(plane: plane, dab: $0)
-        }
+        let scale = Double(plane.width) / strokeSourceWidth
+        let referenceRadius = (Double(NativeAutoMask.reStampSize(
+            size: Float(strokeSourceDiameter), hardness: strokeHardness, variant: 0)) / 2 - 0.5) * scale
+        let regionRadius = (Double(NativeAutoMask.reStampSize(
+            size: Float(strokeSourceDiameter), hardness: strokeHardness, variant: 1)) / 2 - 0.5) * scale
+        let referenceSamples = NativeAutoMask.footprintSamples(
+            plane: plane, dabs: dabs, radius: max(0, referenceRadius))
+        let regionSamples = NativeAutoMask.footprintSamples(
+            plane: plane, dabs: dabs, radius: max(0, regionRadius))
         guard !referenceSamples.isEmpty else { return }
         let gate = NativeAutoMask.gatePlanes(referenceSamples: referenceSamples,
                                              regionSamples: regionSamples)
@@ -278,6 +285,8 @@ public class COStandardBrushController: ObservableObject {
         let sourcePixelDiameter = Double(diameter) / Double(displayedWidth)
             * Double(display.mapping.outputSize.width)
         strokeSourceDiameter = sourcePixelDiameter
+        strokeSourceWidth = Double(display.mapping.sourceSize.width)
+        strokeSourceHeight = Double(display.mapping.sourceSize.height)
         strokeHardness = Float(settings.hardness)
         strokeMode = mode
         strokeMaskWidth = width

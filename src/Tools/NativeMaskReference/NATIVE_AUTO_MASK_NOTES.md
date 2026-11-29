@@ -430,11 +430,12 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
 - Still open: the valley DP's exact chain semantics (the w13 state
   loop and the alt/back-pointer rules inside Segment1), the edge
   walk's exact zone-edge iteration (the no-cut `[S-2,S)/[S,P-1)/
-  [P-1,P+1)` split and the adjacent-crossing case), the per-dab
-  sample block's exact geometry, and the softening kernel (fields
-  8/9 only). RESOLVED since: the extraction's cone table - it was
-  never a kernel table but the `a <= 75` level set of the chamfer
-  distance (see the extraction bullet above).
+  [P-1,P+1)` split and the adjacent-crossing case), and the
+  softening kernel (fields 8/9 only). RESOLVED since: the
+  extraction's cone table (it was never a kernel table but the
+  `a <= 75` level set of the chamfer distance) and the per-dab
+  sample geometry (the rasterized coverage->=0.5 footprint, see the
+  pinned bullet above).
 - **The +0xec0c variants 8/9 (the leak decode)**: the LLDB dump of
   the field sweep shows field 8 WIDENS THE REFERENCE - hist2's 16
   samples straddle the edge (4 left-colored cells at x=87) and
@@ -454,14 +455,27 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
   am-44 = step8500, am-48 = step5000, am-116/117 = field8,
   am-122/123 = field9): the CROSS stroke's hist2 carries BOTH edge
   colors (140 samples: 76 right + 64 left - the re-stamped dab
-  chain's footprint, about 35 spacing-law dabs x 4 samples each),
-  and its six map planes read 0 at BOTH clusters' cells - the gate
-  keeps both sides, matching the observed full paint. The
-  per-dab sample block sits at the dab center's +x+y quadrant (the
-  single edge dab's 16 samples all land on its own side); the exact
-  2x2-versus-1x4 geometry is open. The crossflat stroke's reference
-  is single-colored and its maps veto the far color - the offset
-  case's mirror.
+  chain's footprint), and its six map planes read 0 at BOTH clusters'
+  cells - the gate keeps both sides, matching the observed full
+  paint. The crossflat stroke's reference is single-colored and
+  its maps veto the far color - the offset case's mirror.
+- **The sample geometry PINNED (the AutoMaskGetRGB16 arg probe)**:
+  the fetch signature is `(x, y, w, h, buffer, stride)` with the
+  stride = w * 6 bytes (the interleaved RGB16); BuildHist fetches
+  the STROKE's padded bbox ONCE per variant (the observed boxes:
+  the 8x8 at (60,124) for the single reference dab, 88x88 quadrant
+  boxes, a 31x31) and histograms the RASTERIZED RE-STAMPED STROKE
+  over it: `AutoStroke` rewrites each path sample's BRUSH (the
+  re-stamped size), not its positions, and a sample is a pixel whose
+  CENTER lies within the dab's coverage->=0.5 radius
+  (size/2 - 0.5). The counts this reproduces: the single
+  5.33-sized reference dab at the pixel corner (64,128) -> EXACTLY
+  the observed 16 (the 4x4 of centers within 2.165); the 28-sized
+  region dab -> 560 on the same grid (the native's 568: the
+  anti-aliased coverage integral's edge differs by a percent); the
+  cross chain -> the capsule footprint. The pixels deduplicate (the
+  rasterized union). Implemented as
+  `NativeAutoMask.footprintSamples`.
 
 ## App Port Status
 
@@ -493,10 +507,11 @@ reference = the path point's color, region = the dab footprint -
 build planes that keep the reference cluster (255) and suppress the
 far color (0).
 
-Remaining approximations (all documented in the code): the per-dab
-sample block's exact native geometry is open (the 4x4 block at the
-dab center reproduces the observed law; the native's block count
-varies with the re-stamped size), the app's mask raster is normalized
-(1024 long edge) while the analysis samples the developed raster,
-and the plane's sample positions use the mask-normalized coordinates
-rather than the native's IC-space transform.
+Remaining approximations (all documented in the code): the sample
+radius's coverage-integral edge (the center-within-radius law gives
+560 samples where the native's integral gives 568 for the 28-sized
+dab - a percent-level hist mass difference), the app's mask raster
+is normalized (1024 long edge) while the analysis samples the
+developed raster, and the plane's sample positions use the
+mask-normalized coordinates rather than the native's IC-space
+transform.
