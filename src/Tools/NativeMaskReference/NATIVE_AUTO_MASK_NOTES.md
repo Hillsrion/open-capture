@@ -466,24 +466,37 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
 ## App Port Status
 
 The Swift-side foundation is in `src/Sources/ImageCore/NativeAutoMask.swift`
-(pinned by `src/Tests/ImageCoreTests/NativeAutoMaskTests.swift`): the
-exact quantization (verified against the dumped reference pixels and
-the observed map cells), the gate table and the OR-combine gate, and
-the AutoStroke re-stamp sizes. The plane construction is deliberately
-NOT implemented - it waits for the segmentation decode above.
+(pinned by `src/Tests/ImageCoreTests/NativeAutoMaskTests.swift` and the
+byte-exact plane parity tests
+`NativeAutoMaskPlaneTests.swift`): the exact quantization, the gate
+table and the OR-combine gate, the AutoStroke re-stamp sizes, and the
+COMPLETE plane construction (the two passes, the flood, the two
+chamfer grids and the band carve-out) - every stage parity-proven
+against the shipped binary's own dumped buffers.
 
-The app's layer-mask brush (`COStandardBrushController.stamp`) paints
-modes 0/1 only; `BrushSettingsManager.autoMaskEnabled` exists but
-never feeds the mode. The remaining port steps:
+The port is WIRED (`COStandardBrushController`): the stroke records
+its normalized dab path and the brush's source-pixel diameter; at the
+stroke's release (`finishOpenStrokeIfNeeded`, the EndPath analog) the
+`autoMaskEnabled` flag routes both draw and erase through
+`applyAutoMaskGateIfNeeded` - the re-stamped chains
+(`reStampedDabs` at `reStampSize` variant 0/1) sample the image
+(`RetouchEngine.autoMaskPlane`, the developed raster scaled to
+RGB16) in 4x4 blocks at the dab centers, the six planes segment the
+samples, and every touched mask pixel recomposes as
+`initial + (stroke - initial) * gate/255` - the suppressed side falls
+back to its pre-stroke value exactly like the native's gated
+coverage, and a missing raster degrades to the plain stamp (the
+native's own `AutoMaskGetRGB16` failure behavior). The behavioral
+consequence is pinned by
+`testConstructedPlanesReproduceEdgeStrokeGate`: samples alone -
+reference = the path point's color, region = the dab footprint -
+build planes that keep the reference cluster (255) and suppress the
+far color (0).
 
-1. The mode selection: autoMaskEnabled -> mode 2 (draw) / 3 (erase).
-2. The gate at the stroke's release (the EndPath analog): build the
-   two histograms over the re-stamped dab chains (the region at
-   `size*(2.5-0.015*hardness)`, the reference at `size/3`, both
-   forced neutral), segment them into the six gate planes, then apply
-   the OR-gate per pixel over the stroked region. The app's mask
-   raster is normalized (1024 long edge), not full RAW - the
-   reference sampling must scale accordingly.
-3. The missing decode for byte-exactness: Segment1's valley DP (the
-   chain and the w13 refinement loop), Segment2's edge walk, and the
-   flood fill / map painting.
+Remaining approximations (all documented in the code): the per-dab
+sample block's exact native geometry is open (the 4x4 block at the
+dab center reproduces the observed law; the native's block count
+varies with the re-stamped size), the app's mask raster is normalized
+(1024 long edge) while the analysis samples the developed raster,
+and the plane's sample positions use the mask-normalized coordinates
+rather than the native's IC-space transform.

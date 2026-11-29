@@ -187,4 +187,25 @@ final class NativeAutoMaskTests: XCTestCase {
         XCTAssertEqual(gate.gate(for: right), 255)
         XCTAssertEqual(gate.gate(for: left), 0)
     }
+
+    /// The planes CONSTRUCTED from the samples reproduce the edge
+    /// stroke's gate law end-to-end (the parity tests prove the
+    /// construction byte-exact against the native's own buffers; this
+    /// pins the behavioral consequence): the reference carries only
+    /// the path point's color (the fixture's 16 samples) and the
+    /// region the dab's footprint (the fixture's 332 right + 236
+    /// left), so the six segmentMapPlane builds keep the reference
+    /// cluster (255) and suppress the far color (0) - the measured
+    /// single-dab law, built rather than observed.
+    func testConstructedPlanesReproduceEdgeStrokeGate() {
+        let right = NativeAutoMask.Projections(r: 0x7f76, g: 0x556b, b: 0x693a)
+        let left = NativeAutoMask.Projections(r: 0x48f1, g: 0x7027, b: 0x3d36)
+        let reference = [NativeAutoMask.Projections](repeating: right, count: 16)
+        let region = [NativeAutoMask.Projections](repeating: right, count: 332)
+            + [NativeAutoMask.Projections](repeating: left, count: 236)
+        let gate = NativeAutoMask.gatePlanes(referenceSamples: reference,
+                                             regionSamples: region)
+        XCTAssertEqual(gate.gate(for: right), 255)
+        XCTAssertEqual(gate.gate(for: left), 0)
+    }
 }

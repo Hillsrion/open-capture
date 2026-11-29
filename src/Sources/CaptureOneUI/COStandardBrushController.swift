@@ -16,6 +16,12 @@ public class COStandardBrushController: ObservableObject {
     private var strokeDidChange = false
     private var strokeSnapshot: COVariantHistorySnapshot?
     private var strokeDatabaseGeneration: UUID?
+    private var strokePath: [(x: Double, y: Double)] = []
+    private var strokeSourceDiameter: Double = 0
+    private var strokeHardness: Float = 0
+    private var strokeMode: BrushMode = .draw
+    private var strokeMaskWidth = 0
+    private var strokeMaskHeight = 0
     
     private init() {}
     
@@ -109,6 +115,7 @@ public class COStandardBrushController: ObservableObject {
         guard let strokeVariant else { return }
         if strokeDidChange, let layer = strokeLayer, layer.nativeMaskAsset == nil,
            strokeVariant.layers.contains(where: { $0 === layer }) {
+            applyAutoMaskGateIfNeeded(layer: layer, variant: strokeVariant)
             strokeVariant.isModified = true
             if let strokeSnapshot {
                 // Let the transaction reject a changed document generation and
@@ -129,6 +136,98 @@ public class COStandardBrushController: ObservableObject {
         strokeDidChange = false
         strokeSnapshot = nil
         strokeDatabaseGeneration = nil
+        strokePath = []
+        strokeSourceDiameter = 0
+        strokeHardness = 0
+        strokeMaskWidth = 0
+        strokeMaskHeight = 0
+    }
+
+    /// The auto-mask analysis (the stroke's `EndPathLocked`): when the
+    /// flag is on and the image raster is available, the stroke's dab
+    /// chain is re-stamped at the decoded sizes (`reStampSize`: the
+    /// reference at size/3, the region at size * (2.5 - 0.015 *
+    /// hardness)), both chains sample the image, the six gate planes
+    /// segment the samples (`segmentMapPlane`), and every pixel the
+    /// stroke touched is re-composed as
+    /// `initial + (stroke - initial) * gate / 255` - the suppressed
+    /// side falls back to its pre-stroke value, exactly like the
+    /// native's gated coverage. When the raster is unavailable the
+    /// stroke degrades to the plain stamp (the native behaves the
+    /// same when `AutoMaskGetRGB16` fails).
+    private func applyAutoMaskGateIfNeeded(layer: LayerBase, variant: VariantBase) {
+        let manager = BrushSettingsManager.shared
+        let settings = strokeMode == .draw ? manager.drawBrushSettings : manager.eraseBrushSettings
+        guard settings.autoMaskEnabled,
+              !strokePath.isEmpty,
+              strokeSourceDiameter > 0,
+              let image = variant.image,
+              let plane = RetouchEngine.shared.autoMaskPlane(for: image),
+              let initial = strokeInitialMask,
+              let mask = layer.mask,
+              mask.count == initial.count,
+              strokeMaskWidth > 0, strokeMaskHeight > 0,
+              mask.count == strokeMaskWidth * strokeMaskHeight else { return }
+
+        let longest = Double(max(plane.width, plane.height))
+        let referenceSize = Double(NativeAutoMask.reStampSize(
+            size: Float(strokeSourceDiameter), hardness: strokeHardness, variant: 0)) / longest
+        let regionSize = Double(NativeAutoMask.reStampSize(
+            size: Float(strokeSourceDiameter), hardness: strokeHardness, variant: 1)) / longest
+        let referenceDabs = NativeAutoMask.reStampedDabs(path: strokePath, size: referenceSize)
+        let regionDabs = NativeAutoMask.reStampedDabs(path: strokePath, size: regionSize)
+        guard !referenceDabs.isEmpty, !regionDabs.isEmpty else { return }
+        let referenceSamples = referenceDabs.flatMap {
+            NativeAutoMask.sampleBlock(plane: plane, dab: $0)
+        }
+        let regionSamples = regionDabs.flatMap {
+            NativeAutoMask.sampleBlock(plane: plane, dab: $0)
+        }
+        guard !referenceSamples.isEmpty else { return }
+        let gate = NativeAutoMask.gatePlanes(referenceSamples: referenceSamples,
+                                             regionSamples: regionSamples)
+
+        // The touched region in mask pixels: the path's dab footprints.
+        let sourceWidth = Double(plane.width)
+        let sourceHeight = Double(plane.height)
+        let radiusX = max(0.5, strokeSourceDiameter / sourceWidth * Double(strokeMaskWidth) * 0.5)
+        let radiusY = max(0.5, strokeSourceDiameter / sourceHeight * Double(strokeMaskHeight) * 0.5)
+        var minX = strokeMaskWidth
+        var minY = strokeMaskHeight
+        var maxX = 0
+        var maxY = 0
+        for dab in strokePath {
+            let centerX = dab.x * Double(strokeMaskWidth - 1)
+            let centerY = dab.y * Double(strokeMaskHeight - 1)
+            minX = min(minX, Int(floor(centerX - radiusX)))
+            maxX = max(maxX, Int(ceil(centerX + radiusX)))
+            minY = min(minY, Int(floor(centerY - radiusY)))
+            maxY = max(maxY, Int(ceil(centerY + radiusY)))
+        }
+        minX = max(0, minX)
+        minY = max(0, minY)
+        maxX = min(strokeMaskWidth - 1, maxX)
+        maxY = min(strokeMaskHeight - 1, maxY)
+        guard minX <= maxX, minY <= maxY else { return }
+
+        var result = mask
+        for y in minY...maxY {
+            for x in minX...maxX {
+                let index = y * strokeMaskWidth + x
+                let delta = result[index] - initial[index]
+                guard delta != 0 else { continue }
+                guard let color = plane.sample(
+                    normalizedX: Double(x) / Double(max(1, strokeMaskWidth - 1)),
+                    normalizedY: Double(y) / Double(max(1, strokeMaskHeight - 1))
+                ) else { continue }
+                let gateByte = gate.gate(for: color)
+                guard gateByte != 255 else { continue }
+                result[index] = initial[index] + delta * Float(gateByte) / 255
+            }
+        }
+        layer.setMask(result, width: strokeMaskWidth, height: strokeMaskHeight)
+        layer.objectWillChange.send()
+        AdjustmentToolController.shared.notifyMaskUpdated()
     }
     
     private func applyBrush(
@@ -172,6 +271,17 @@ public class COStandardBrushController: ObservableObject {
         let spacing = max(1, diameter * 0.2)
         let samples = interpolatedPoints(from: lastCanvasPoint, to: point, spacing: spacing)
         let display = displayGeometry(for: image, canvasSize: canvasSize, variant: variant)
+        // The auto-mask analysis (the stroke's EndPath) needs the
+        // path's source-space footprint: record the normalized dab
+        // centers and the brush's source-pixel diameter.
+        let displayedWidth = max(1, display.rect.width * display.zoom)
+        let sourcePixelDiameter = Double(diameter) / Double(displayedWidth)
+            * Double(display.mapping.outputSize.width)
+        strokeSourceDiameter = sourcePixelDiameter
+        strokeHardness = Float(settings.hardness)
+        strokeMode = mode
+        strokeMaskWidth = width
+        strokeMaskHeight = height
         var didApply = false
 
         for sample in samples {
@@ -180,6 +290,7 @@ public class COStandardBrushController: ObservableObject {
                 display: display,
                 canvasSize: canvasSize
             ) else { continue }
+            strokePath.append((x: Double(normalized.x), y: Double(normalized.y)))
             didApply = stamp(
                 normalizedPoint: normalized,
                 display: display,
@@ -341,8 +452,9 @@ public class COStandardBrushController: ObservableObject {
                 didApply = true
             }
         }
-        // TODO(original parity): Auto Mask uses ImageCore's edge-aware color sampler;
-        // keep the flag preserved but do not fake that proprietary segmentation path.
+        // The auto-mask gate (the decoded ImageCore segmentation) runs
+        // once at the stroke's end over this stamp's result; see
+        // applyAutoMaskGateIfNeeded.
         return didApply
     }
     

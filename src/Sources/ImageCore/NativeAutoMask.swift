@@ -31,16 +31,18 @@ import Foundation
 ///    rectangles (pre-marked, bit 7); pass 2 segments the REGION
 ///    hist (factor 0.75) and OR-paints 0x02; a bidirectional flood
 ///    then marks the 0x02 cells connected to a marked cell (up to
-///    ten iterations), and the extraction dilates the marked set
-///    with fixed kernels - a plus (±2 x, ±1 y) for the value-0
-///    region and a fixed point-symmetric cone (y-radius 9, x-radius
-///    18) for the value-1 band - leaving 2 elsewhere. The nested
-///    segmentation runs `AutoMaskSegment1` (0x125c81c) twice per
-///    pass (the y-axis sums, then per zone the 128-bin accumulated
-///    row), with the noise floor min(total/50, 500) and per interval
-///    the threshold trunc(mass * factor). The walk's exact zone-edge
-///    iteration semantics are still being pinned, so the plane
-///    construction is not implemented here.
+///    ten iterations), and the extraction builds TWO 16-bit chamfer
+///    distance grids over the map rows - grid `a` seeded from the
+///    flood-marked cells, grid `b` from the pass-2-painted cells -
+///    assigning 0 where `a < 9` (the radius-8 ball), 1 where `a <
+///    37`, 2 where `a > 75`, and carving the 37..75 band back to 2
+///    wherever `b <= 8`. The nested segmentation runs
+///    `AutoMaskSegment1` (0x125c81c) twice per pass (the y-axis
+///    sums, then per zone the 128-bin accumulated row), with the
+///    noise floor min(total/50, 500) and per interval the threshold
+///    trunc(mass * factor). Every stage is parity-proven
+///    byte-exact against the shipped binary's own dumped buffers
+///    (NativeAutoMaskPlaneTests).
 /// 3. `AutoMaskApply` (the 0x12650c4 loop) recomputes the per-pixel
 ///    projections, reads the six gate planes, OR-s the values and
 ///    indexes the literal table at 0x1aeb210 = [255, 128, 0, 0]
@@ -166,8 +168,10 @@ package enum NativeAutoMask {
 
     // MARK: - The plane construction (AutoMaskSegmentMap 0x125d9d0)
 
-    /// One pair's joint 128x75 histogram: `AutoMaskBuildHist` adds one
-    /// per re-stamped sample whose projections land in the cell.
+    /// One pair's joint 128x75 histogram: `AutoMaskBuildHist` adds
+    /// one per re-stamped sample whose projections land in the
+    /// cell - the pair `p` counts each sample's `(luma, axisP)`
+    /// cell (`Projections.cells[p]`).
     package struct JointHistogram: Sendable {
         let cells: [Int]
 
@@ -176,14 +180,13 @@ package enum NativeAutoMask {
             self.cells = cells
         }
 
-        /// The BuildHist law: each sample's six cells each gain one.
-        package init(samples: [Projections]) {
+        /// The BuildHist law for one pair.
+        package init(samples: [Projections], pair: Int) {
             var cells = [Int](repeating: 0,
                               count: NativeAutoMask.mapWidth * NativeAutoMask.mapHeight)
             for sample in samples {
-                for (pair, x, y) in sample.cells {
-                    cells[y * NativeAutoMask.mapWidth + x] += 1
-                }
+                let cell = sample.cells[pair]
+                cells[cell.y * NativeAutoMask.mapWidth + cell.x] += 1
             }
             self.init(cells: cells)
         }
@@ -509,5 +512,112 @@ package enum NativeAutoMask {
         paintPass(hist: region, factor: 0.75, fill: 0x02, into: &map)
         floodMark(map: &map)
         return extractPlane(map: map)
+    }
+
+    // MARK: - The stroke analysis (EndPathLocked's apply)
+
+    /// The image plane the analysis samples: interleaved RGB16, the
+    /// pixel at the integer position (the native's
+    /// `AutoMaskGetRGB16` fetches the rendered pixel; the app feeds
+    /// its developed raster).
+    package struct RGB16Plane: Sendable {
+        package let pixels: [UInt16]
+        package let width: Int
+        package let height: Int
+
+        package init?(rgba8: [UInt8], width: Int, height: Int) {
+            guard width > 0, height > 0, rgba8.count == width * height * 4 else { return nil }
+            var pixels = [UInt16](repeating: 0, count: width * height * 3)
+            var source = 0
+            var destination = 0
+            for _ in 0..<(width * height) {
+                // 8-bit scaled to the 16-bit domain the projections
+                // were decoded against.
+                pixels[destination] = UInt16(rgba8[source]) * 257
+                pixels[destination + 1] = UInt16(rgba8[source + 1]) * 257
+                pixels[destination + 2] = UInt16(rgba8[source + 2]) * 257
+                source += 4
+                destination += 3
+            }
+            self.pixels = pixels
+            self.width = width
+            self.height = height
+        }
+
+        /// Nearest-pixel sample at the normalized position; nil
+        /// outside the plane.
+        package func sample(normalizedX: Double, normalizedY: Double) -> Projections? {
+            guard normalizedX >= 0, normalizedX <= 1, normalizedY >= 0, normalizedY <= 1 else {
+                return nil
+            }
+            let x = min(width - 1, max(0, Int((normalizedX * Double(width)).rounded(.down))))
+            let y = min(height - 1, max(0, Int((normalizedY * Double(height)).rounded(.down))))
+            let index = (y * width + x) * 3
+            return Projections(r: pixels[index], g: pixels[index + 1], b: pixels[index + 2])
+        }
+    }
+
+    /// The gate planes for one finished stroke: the six opponent
+    /// pairs' planes built from the reference samples (the re-stamped
+    /// chain at `size / 3`, variant 0) and the region samples (the
+    /// chain at `size * (2.5 - 0.015 * hardness)`, variant 1). The
+    /// per-dab sample block's exact native geometry is open
+    /// (NATIVE_AUTO_MASK_NOTES.md); the observed law - small blocks
+    /// at the chain dabs' centers, the reference carrying the path's
+    /// colors and the region the chain's footprint - is what the
+    /// 4x4 block at each dab reproduces.
+    package static func gatePlanes(referenceSamples: [Projections],
+                                   regionSamples: [Projections]) -> GatePlanes {
+        var planes: [[UInt8]] = []
+        planes.reserveCapacity(6)
+        for pair in 0..<6 {
+            planes.append(segmentMapPlane(
+                region: JointHistogram(samples: regionSamples, pair: pair),
+                reference: JointHistogram(samples: referenceSamples, pair: pair)))
+        }
+        return GatePlanes(planes: planes)
+    }
+
+    /// The re-stamped dab chain (`AutoStroke`): the path's points
+    /// re-spaced at a fifth of the re-stamped size, matching the
+    /// brush stamping's spacing law.
+    package static func reStampedDabs(path: [(x: Double, y: Double)],
+                                      size: Double) -> [(x: Double, y: Double)] {
+        guard !path.isEmpty else { return [] }
+        let step = max(0.0001, size / 5)
+        var dabs: [(x: Double, y: Double)] = [path[0]]
+        for index in 1..<path.count {
+            let previous = path[index - 1]
+            let point = path[index]
+            let dx = point.x - previous.x
+            let dy = point.y - previous.y
+            var distance = (dx * dx + dy * dy).squareRoot()
+            var cursorX = previous.x
+            var cursorY = previous.y
+            while distance >= step {
+                let progress = step / distance
+                cursorX += dx * progress
+                cursorY += dy * progress
+                dabs.append((x: cursorX, y: cursorY))
+                distance -= step
+            }
+        }
+        return dabs
+    }
+
+    /// The 4x4 sample block at one dab center: the observed native
+    /// geometry sits at the dab's `+x +y` quadrant.
+    package static func sampleBlock(plane: RGB16Plane, dab: (x: Double, y: Double)) -> [Projections] {
+        var samples: [Projections] = []
+        for dy in 0..<4 {
+            for dx in 0..<4 {
+                let x = dab.x + (Double(dx) - 1.5) / Double(plane.width)
+                let y = dab.y + (Double(dy) - 1.5) / Double(plane.height)
+                if let sample = plane.sample(normalizedX: x, normalizedY: y) {
+                    samples.append(sample)
+                }
+            }
+        }
+        return samples
     }
 }

@@ -44,6 +44,15 @@ public final class RetouchEngine {
 
     private init() {}
 
+    /// The image as the auto-mask analysis plane (the native's
+    /// guide/AutoImage, `AutoMaskGetRGB16`'s source): the cached
+    /// developed raster's RGBA8 scaled to the RGB16 domain the
+    /// projections were decoded against.
+    package func autoMaskPlane(for provider: ICImageMetadataProvider) -> NativeAutoMask.RGB16Plane? {
+        guard let raster = raster(for: provider) else { return nil }
+        return NativeAutoMask.RGB16Plane(rgba8: raster.rgba, width: raster.width, height: raster.height)
+    }
+
     /// Finds the source the native automatic search would pick for a Heal or
     /// Clone spot at `targetPoint`.
     ///
