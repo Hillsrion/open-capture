@@ -395,6 +395,74 @@ final class MagicBrushCompoundTests: XCTestCase {
         XCTAssertFalse(COMagicBrushController.shared.isInteracting)
     }
 
+    func testFlatResolutionRedirectsToTheFirstAdjustmentLayer() throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("magic-brush-resolve-\(UUID().uuidString).png")
+        try writeLumaEdgePNG(at: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let image = ImageBase(imageUUID: UUID().uuidString, path: imageURL.path, context: nil)
+        image.mcImage = MCImage(dictionary: ["ZWIDTH": width, "ZHEIGHT": height])
+        let variant = VariantBase(variantUUID: UUID().uuidString, image: image, context: ObjectContext())
+        variant.mcVariant = MCVariant(dictionary: [:])
+        let background = LayerBase(uuid: UUID().uuidString, name: "Background", type: .background, context: nil)
+        let drawing = LayerBase(uuid: UUID().uuidString, name: "Drawing", type: .adjustment, context: nil)
+        let baseline = (0..<pixelCount).map { Float(($0 % width) < edgeX ? 0 : 0.25) }
+        drawing.setMask(baseline, width: width, height: height)
+        variant.layers = [background, drawing]
+        variant.activeLayerIndex = 0
+        AdjustmentToolController.shared.bind(to: variant)
+
+        COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image)
+        landSelectionPreview()
+        COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
+
+        // The measured find chain: the background is not appropriate, so
+        // the resolution REDIRECTS to the first adjustment-type layer - a
+        // plain drawing layer, not a Magic Brush-typed one - and the
+        // selection unions onto ITS existing coverage.
+        XCTAssertEqual(variant.activeLayerIndex, 1)
+        XCTAssertEqual(variant.layers.count, 2)
+        for (index, value) in (drawing.mask ?? []).enumerated() {
+            let expected: Float = (index % width) < edgeX ? 1.0 : 0.25
+            XCTAssertEqual(value, expected, accuracy: Float(0.001), "pixel \(index)")
+        }
+        XCTAssertTrue(variant.isModified)
+    }
+
+    func testFlatResolutionCreatesTheNamedMagicBrushMaskLayer() throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("magic-brush-resolve-\(UUID().uuidString).png")
+        try writeLumaEdgePNG(at: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let image = ImageBase(imageUUID: UUID().uuidString, path: imageURL.path, context: nil)
+        image.mcImage = MCImage(dictionary: ["ZWIDTH": width, "ZHEIGHT": height])
+        let variant = VariantBase(variantUUID: UUID().uuidString, image: image, context: ObjectContext())
+        variant.mcVariant = MCVariant(dictionary: [:])
+        let background = LayerBase(uuid: UUID().uuidString, name: "Background", type: .background, context: nil)
+        variant.layers = [background]
+        variant.activeLayerIndex = 0
+        AdjustmentToolController.shared.bind(to: variant)
+
+        COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image)
+        landSelectionPreview()
+        COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
+
+        // The measured create leg: no appropriate layer exists, so the
+        // gesture creates one named defaultLayerNameForCursorTool(0x1e) =
+        // MAGIC_BRUSH_MASK_LAYER_NAME and deposits onto it.
+        XCTAssertEqual(variant.layers.count, 2)
+        XCTAssertEqual(variant.activeLayerIndex, 1)
+        let created = variant.layers[1]
+        XCTAssertEqual(created.name, "Magic Brush Mask")
+        XCTAssertTrue(created is VariantMagicBrushLayer)
+        XCTAssertEqual(created.mask?.count, pixelCount)
+        for (index, value) in (created.mask ?? []).enumerated() {
+            let expected: Float = (index % width) < edgeX ? 1.0 : 0.0
+            XCTAssertEqual(value, expected, accuracy: Float(0.001), "pixel \(index)")
+        }
+        XCTAssertTrue(variant.isModified)
+    }
+
     func testFlatEraseSubtractsTheSelectionFromTheExistingMask() throws {
         let imageURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("magic-brush-flat-\(UUID().uuidString).png")

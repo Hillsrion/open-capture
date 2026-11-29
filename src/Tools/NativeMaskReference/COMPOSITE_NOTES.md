@@ -242,21 +242,45 @@ probed by the geometry oracle's `compound-combine-dng` mode:
    does not currently support nested composite masks" - so no combine
    ever nests or flattens a compound operand.
 
+6. THE LAYER RESOLUTION (measured): the gesture resolves its target
+   through `switchToOrCreateAppropriateLayerForCursorTool` ->
+   `findAppropriateLayerForCursorTool`, which takes the ACTIVE layer if
+   `isAppropriateLayer` holds (enabled +
+   `[CursorToolImageCoreUtil isCursorToolValid:forLayerType:]` - the
+   validity table: tools {29, 30, 32, 36, 37, 48, 49, 50, 51} are valid
+   ONLY for layer type 0, tool 45 for type 2, tool 46 for type 1, tool 31
+   for ANY type) and otherwise the FIRST appropriate local adjustment
+   layer - the resolution IS the redirect
+   (`setActiveLocalAdjustmentLayer`). With no appropriate layer the tool
+   creates a new one named `defaultLayerNameForCursorTool`: tool 0x1e
+   (the Magic Brush) = MAGIC_BRUSH_MASK_LAYER_NAME, tool 0x30 (AI
+   Select) = AI_MASK_LAYER_NAME, 0x24/0x25 the gradient names, 0x2d
+   HEAL_LAYER_NAME, 0x2e CLONE_LAYER_NAME. The submask names follow the
+   same table (`defaultSubmaskNameForCursor`: SUBMASK_MAGIC_BRUSH,
+   SUBMASK_AI_SELECT, ...). Note the tool-id distinction the names
+   reveal: 0x1e is the Magic Brush and 0x30 the AI Select - two separate
+   cursor tools that share the addMask commit and the adjustment-only
+   validity.
+
 Port status: COMagicBrushController now carries the measured arithmetic.
 The component path's draw is blend(selection, over: component, maximum)
 and its erase blend(selection, over: component, subtract), both through
 `NativeMaskCompositionParameters.blending` (the measured Gray8 law); the
 flat path's draw unions the resampled selection onto the layer's current
 coverage (maximum) instead of replacing it, and the flat erase keeps the
-subtract. The original's layer resolution (`switchToOrCreate...` with
-the AI Select tool ids) and the parametric-target rasterize alert remain
-unported (the port's own layer-resolution family stands in); the maskless
-destination layer keeps the port's deposit-on-create behavior.
+subtract. The measured layer resolution is ported: the gesture resolves
+the active adjustment-type layer, redirects to the first one when the
+active layer is not appropriate, and creates a "Magic Brush Mask" layer
+(the MAGIC_BRUSH_MASK_LAYER_NAME leg) when none exists; a resolved
+native target refuses the flat deposit (the parametric rasterize-alert
+flow stays unported). The original's layer enabled flag has no
+port-side counterpart yet.
 `MagicBrushCompoundTests` pins the compound draw/erase, the
 SelectedSubmaskIndex routing, the procedural refusal, the document
-persist/undo/redo round-trip and - new - the flat draw union and the
-flat erase subtract (the port's first flat Magic Brush interaction
-pins).
+persist/undo/redo round-trip, the flat draw union and erase subtract
+(the port's first flat Magic Brush interaction pins), and the measured
+resolution: the redirect to the first adjustment layer and the
+"Magic Brush Mask" create leg.
 
 ## The gradient tool's app-level commit (measured)
 

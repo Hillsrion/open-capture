@@ -16,7 +16,7 @@ public class COMagicBrushController: ObservableObject {
     private var selectionService = COSmartSelectionService.shared
     private var cancellables = Set<AnyCancellable>()
     private weak var interactionVariant: VariantBase?
-    private weak var interactionLayer: VariantMagicBrushLayer?
+    private weak var interactionLayer: LayerBase?
     private weak var interactionImage: ImageBase?
     private var interactionDatabaseGeneration: UUID?
     private var selectionRequestID: UUID?
@@ -45,8 +45,8 @@ public class COMagicBrushController: ObservableObject {
     /// Handle the initial mouse click.
     public func handleMouseDown(at point: CGPoint, in image: ImageBase) {
         guard let variant = AdjustmentToolController.shared.currentVariant else { return }
-        if let layer = variant.activeLayer, layer.type == .adjustment,
-           let target = try? LayerNativeMaskEditor.editableDrawingComponent(for: layer, in: variant) {
+        guard let layer = resolveMagicBrushTargetLayer(in: variant) else { return }
+        if let target = try? LayerNativeMaskEditor.editableDrawingComponent(for: layer, in: variant) {
             finishInteractionHistoryIfNeeded()
             COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Magic Brush")
             componentTarget = target
@@ -58,12 +58,14 @@ public class COMagicBrushController: ObservableObject {
             updateSelection(at: point, in: image)
             return
         }
-        guard legacyTargetIsAvailable(in: variant) else { return }
+        // The flat deposit refuses a native target: the original would
+        // route it through the parametric rasterize-alert flow, which the
+        // port does not have.
+        guard layer.nativeMaskAsset == nil else { return }
         finishInteractionHistoryIfNeeded()
         COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Magic Brush")
         interactionVariant = variant
-        ensureMagicBrushLayer()
-        interactionLayer = variant.activeLayer as? VariantMagicBrushLayer
+        interactionLayer = layer
         interactionImage = image
         interactionDatabaseGeneration = DataCoreManager.shared.databaseGeneration
         beginMaskOverlayIfNeeded()
@@ -109,8 +111,10 @@ public class COMagicBrushController: ObservableObject {
         
         print("[MagicBrush] Finalizing mask for variant: \(targetVariant.variantUUID)")
         
-        // Finalize the mask and apply to the variant's active layer
-        if let activeLayer = targetVariant.activeLayer as? VariantMagicBrushLayer {
+        // Finalize the mask and apply to the resolved interaction layer
+        // (hasValidInteraction already pinned it as the variant's active,
+        // native-free layer).
+        if let activeLayer = interactionLayer {
             let targetSize = activeLayer.resolvedMaskSize(imageSize: targetVariant.image?.size)
             let previewSize = targetVariant.image?.size
             if isErasing, let existing = activeLayer.mask {
@@ -164,21 +168,35 @@ public class COMagicBrushController: ObservableObject {
         print("[MagicBrush] Updating preview for tolerance change.")
     }
     
-    private func ensureMagicBrushLayer() {
-        guard let variant = AdjustmentToolController.shared.currentVariant else { return }
-        guard legacyTargetIsAvailable(in: variant) else { return }
-        if variant.activeLayer is VariantMagicBrushLayer { return }
-        if let index = variant.layers.firstIndex(where: { $0 is VariantMagicBrushLayer }) {
+    /// The measured magic-brush layer resolution (AppCoreShared dump,
+    /// -[MOVariant(LocalAdjustmentsLayer) switchToOrCreateAppropriateLayerForCursorTool:...]):
+    /// findAppropriateLayer checks isAppropriateLayer (enabled +
+    /// [CursorToolImageCoreUtil isCursorToolValid:forLayerType:] - the
+    /// magic brush tool 0x1e, like the AI Select 0x30/0x31, is valid ONLY
+    /// for the adjustment layer type), taking the ACTIVE layer first and
+    /// then the FIRST appropriate local adjustment layer, and the
+    /// resolution IS the redirect (setActiveLocalAdjustmentLayer). A
+    /// variant with no appropriate layer gets a NEW layer named
+    /// defaultLayerNameForCursorTool(0x1e) = MAGIC_BRUSH_MASK_LAYER_NAME,
+    /// and the magic eraser variant resolves identically here (its own
+    /// native tool id stays unprobed). The original's enabled flag has no
+    /// port-side counterpart yet, so every layer qualifies.
+    private func resolveMagicBrushTargetLayer(in variant: VariantBase) -> LayerBase? {
+        if let active = variant.activeLayer, active.type == .adjustment {
+            return active
+        }
+        if let index = variant.layers.firstIndex(where: { $0.type == .adjustment }) {
             variant.activeLayerIndex = index
-            return
+            return variant.layers[index]
         }
         let layer = VariantMagicBrushLayer(uuid: UUID().uuidString,
-                                           name: "Magic Brush",
+                                           name: "Magic Brush Mask",
                                            type: .adjustment,
                                            context: variant.managedObjectContext)
         variant.layers.append(layer)
         variant.activeLayerIndex = variant.layers.count - 1
         variant.isModified = true
+        return layer
     }
     
     private func beginMaskOverlayIfNeeded() {
@@ -221,13 +239,13 @@ public class COMagicBrushController: ObservableObject {
         componentGeneration = nil
     }
 
-    /// The compound commit - the standard brush's measured component loop:
-    /// the selection becomes the component's coverage (draw replaces, erase
-    /// subtracts - the flat Magic Brush's own semantics carried to the
-    /// component), then the surgical child rewrite publishes the recomposed
-    /// root through the atomic history/persistence transaction. A selection
-    /// whose grid does not match the component's (an unavailable analysis)
-    /// is a no-op, exactly like the native's degradation.
+    /// The compound commit - the measured component loop: the selection
+    /// UNIONS onto the selected component's coverage (draw, mode 3) or
+    /// subtracts from it (erase, mode 5), then the surgical child rewrite
+    /// publishes the recomposed root through the atomic history/persistence
+    /// transaction. A selection whose grid does not match the component's
+    /// (an unavailable analysis) is a no-op, exactly like the native's
+    /// degradation.
     private func commitComponentSelection(_ target: LayerNativeMaskEditor.NativeComponentEditTarget,
                                           variant: VariantBase, selection: [Float],
                                           isErasing: Bool) {
@@ -270,20 +288,6 @@ public class COMagicBrushController: ObservableObject {
         } catch {
             // The failed rewrite leaves the committed asset untouched.
         }
-    }
-
-    private func legacyTargetIsAvailable(in variant: VariantBase) -> Bool {
-        // MEASURED (geometry oracle compound-automask modes, see
-        // COMPOSITE_NOTES.md "The Magic Brush's compound modes"): BeginPath
-        // mode 2 - the auto-mask family the Magic Brush routes through - is
-        // REFUSED by ImageCore on a compound root (status 202), while the
-        // component-source loop is accepted and the gate carries over. The
-        // original's app-level mouse flow (which layer/handle it resolves)
-        // is not yet probed, so a native target still refuses here rather
-        // than bypassing to another Magic Brush layer.
-        guard variant.activeLayer?.nativeMaskAsset == nil else { return false }
-        if variant.activeLayer is VariantMagicBrushLayer { return true }
-        return variant.layers.first(where: { $0 is VariantMagicBrushLayer })?.nativeMaskAsset == nil
     }
 
     private var hasValidInteraction: Bool {

@@ -162,10 +162,20 @@ final class NativeMaskMutationGuardTests: XCTestCase {
                 }
                 COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 4, y: 4), in: image)
                 COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: true)
-                XCTAssertEqual(variant.activeLayerIndex, index)
+                // The measured resolution (switchToOrCreateAppropriateLayer
+                // -> findAppropriateLayer -> setActiveLocalAdjustmentLayer)
+                // REDIRECTS to the first adjustment-type layer when the
+                // active layer is not one: from the background the magic
+                // brush lands on the native layer (index 1). The redirected
+                // compound takes the component path but the previewless
+                // mouse-up commits nothing; the redirected luma/native
+                // target refuses the flat deposit outright.
+                XCTAssertEqual(variant.activeLayerIndex, index == 0 ? 1 : index)
                 XCTAssertEqual(variant.layers.count, 3)
                 XCTAssertEqual(history.currentItem?.id, baseline)
                 XCTAssertFalse(variant.isModified)
+                XCTAssertFalse(COMagicBrushController.shared.isInteracting)
+                XCTAssertNil(COMagicBrushController.shared.currentSelectionPreview)
             }
         }
     }
