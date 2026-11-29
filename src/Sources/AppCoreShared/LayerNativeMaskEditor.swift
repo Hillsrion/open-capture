@@ -100,6 +100,15 @@ public enum LayerNativeMaskEditor {
         /// the measured deposit asks the rasterize alert for such a target
         /// before the stroke begins.
         public let componentIsProcedural: Bool
+        /// The selected component's own native MaskType is the cached-Luma
+        /// (257): the measured deposit resolves it by its SELECTED INDEX
+        /// (selectedMaskForOperationClass's selection test block, ImageProcessing
+        /// 0x5b9c - the test is `index == selectedSubmaskIndex`, not a type
+        /// test), the compile takes the 257 operand directly (the luma-deposit
+        /// golden) and the flatten REPLACES the child with a drawing at the
+        /// commit - no rasterize alert fires (the measured isParametric is
+        /// maskType in {3, 4} only).
+        public let componentIsCachedLuma: Bool
 
         public struct Component {
             public let id: UUID
@@ -197,20 +206,43 @@ public enum LayerNativeMaskEditor {
         let index = (0..<composite.components.count).contains(selection) ? selection : 0
         guard composite.components.indices.contains(index) else { return nil }
         let component = composite.components[index]
-        let raster = try component.archive.raster(for: component.id)
-        // The surgical rewrite accepts only drawing children; a no-op rewrite
-        // with the component's own raster proves the component can take it.
-        _ = try asset.archive.settingComponentRaster(raster, for: component.id, in: asset.id)
+        // The measured selected-component coverage: a drawing child reads its
+        // own Map, a cached-Luma (257) child reads its cached raster (the plain
+        // raster(for:) refuses the 257 shape by design; the deposit's own
+        // conversion is its only reader).
+        let componentIsCachedLuma = component.maskType == 257
+        let raster: NativeMaskArchive.Raster
+        if componentIsCachedLuma {
+            guard let cached = try component.archive.cachedLumaMask(for: component.id) else { return nil }
+            raster = cached.raster
+            // The commit proof for the luma leg: the replace conversion must
+            // be able to take the child (the drawing rewrite's no-op proof
+            // does not apply to a 257 child).
+            _ = try asset.archive.convertingComponentRaster(raster, for: component.id, in: asset.id)
+        } else {
+            raster = try component.archive.raster(for: component.id)
+            // The surgical rewrite accepts only drawing children; a no-op rewrite
+            // with the component's own raster proves the component can take it.
+            _ = try asset.archive.settingComponentRaster(raster, for: component.id, in: asset.id)
+        }
         var components: [NativeComponentEditTarget.Component] = []
         for entry in composite.components {
-            guard let entryRaster = try? entry.archive.raster(for: entry.id) else { return nil }
+            let entryRaster: NativeMaskArchive.Raster
+            if entry.maskType == 257 {
+                guard let cached = try entry.archive.cachedLumaMask(for: entry.id) else { return nil }
+                entryRaster = cached.raster
+            } else {
+                guard let plain = try? entry.archive.raster(for: entry.id) else { return nil }
+                entryRaster = plain
+            }
             components.append(.init(id: entry.id, enabled: entry.composition.enabled,
                                     mode: entry.composition.mode, raster: entryRaster))
         }
         return NativeComponentEditTarget(archive: asset.archive, assetData: asset.data,
                                          rootID: asset.id, componentID: component.id,
                                          raster: raster, components: components,
-                                         componentIsProcedural: [1, 3, 4].contains(component.maskType))
+                                         componentIsProcedural: [1, 3, 4].contains(component.maskType),
+                                         componentIsCachedLuma: componentIsCachedLuma)
     }
 
     /// Attaches an already computed, source-grid Luma cache. The native user

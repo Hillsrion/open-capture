@@ -35,6 +35,10 @@ public class COMagicBrushController: ObservableObject {
     private weak var componentVariant: VariantBase?
     private var componentSnapshot: COVariantHistorySnapshot?
     private var componentGeneration: UUID?
+    /// Whether the mouse-down already opened the gesture's undo group (the
+    /// procedural conversion case). The re-fetched converted target reports a
+    /// drawing child, so the commit must consult THIS flag, not the target's.
+    private var componentGroupingOpen = false
     
     private init() {
         // Observer for tolerance changes during interaction
@@ -62,7 +66,17 @@ public class COMagicBrushController: ObservableObject {
             if target.componentIsProcedural,
                !LocalAdjustmentsAlertUserProvider.runRasterizeMaskAlert().proceed { return }
             finishInteractionHistoryIfNeeded()
-            COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Magic Brush")
+            // The undo group opens at the mouse-down ONLY when the mouse-down
+            // itself mutates (the alert-gated procedural conversion below,
+            // whose "Before" snapshot must predate it); a drawing or
+            // cached-Luma child converts nothing here, so its group opens at
+            // the COMMIT - the original records the deposit's undo when the
+            // deposit happens, and an aborted gesture leaves no history item
+            // at all.
+            componentGroupingOpen = target.componentIsProcedural
+            if componentGroupingOpen {
+                COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Magic Brush")
+            }
             // The snapshot predates the conversion, so undo reverts it with
             // the stroke.
             let snapshot = COVariantHistorySnapshot(variant: variant)
@@ -332,6 +346,7 @@ public class COMagicBrushController: ObservableObject {
         componentVariant = nil
         componentSnapshot = nil
         componentGeneration = nil
+        componentGroupingOpen = false
     }
 
     /// The compound commit - the measured component loop: the selection
@@ -365,12 +380,32 @@ public class COMagicBrushController: ObservableObject {
         guard let blended = try? NativeMaskCompositionParameters.blending(
             incoming, over: target.raster.pixels, mode: mode) else { return }
         let pixels = blended
-        guard pixels != target.raster.pixels else { return }
+        // The measured compound deposit tail (AppCoreShared 0x1cc000..0x1cc044):
+        // the flattened result - a type-0 drawing that inherited the child's
+        // UUID and name - REPLACES the resolved child. For a cached-Luma child
+        // the replace is a CONVERSION (the flatten destroys the 257 even when
+        // the blend leaves the coverage unchanged - a stroke inside the luma's
+        // saturated band still converts the child), so the no-change guard
+        // does not apply to it.
+        if !target.componentIsCachedLuma {
+            guard pixels != target.raster.pixels else { return }
+        }
         let raster = NativeMaskArchive.Raster(width: componentWidth, height: componentHeight,
                                               pixels: pixels)
+        // The drawing and cached-Luma children deferred their undo group to
+        // the commit (the mouse-down mutated nothing for them); the procedural
+        // child's group has been open since its alert-gated conversion - the
+        // re-fetched converted target reports a drawing child, so the open
+        // flag, not the target's kind, decides.
+        if !componentGroupingOpen {
+            COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Magic Brush")
+        }
         do {
-            let archive = try target.archive.settingComponentRaster(
-                raster, for: target.componentID, in: target.rootID)
+            let archive = try target.componentIsCachedLuma
+                ? target.archive.convertingComponentRaster(
+                    raster, for: target.componentID, in: target.rootID)
+                : target.archive.settingComponentRaster(
+                    raster, for: target.componentID, in: target.rootID)
             let asset = try NativeMaskAsset(archive: archive, id: target.rootID)
             layer.setNativeMaskAsset(asset)
             variant.isModified = true

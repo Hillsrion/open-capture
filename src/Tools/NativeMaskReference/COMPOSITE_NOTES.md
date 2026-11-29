@@ -214,9 +214,18 @@ probed by the geometry oracle's `compound-combine-dng` mode:
    (a failure calls `cancelTemporalChanges`).
 2. THE TARGET: `[layer.mask selectedMaskForOperationClass:10 error:]`
    resolves the edit target (class 10 = the auto-mask family; a failure
-   logs "Error getting mask for Auto Mask" and refuses). A parametric
-   target prompts `runRasterizeMaskAlert` first and takes
-   `maskByRasterizingMask:` on proceed.
+   logs "Error getting mask for Auto Mask" and refuses). The resolution
+   is now measured end to end (ImageProcessing 0x584c..0x5b1c): with
+   submasks AND a selection, the class-10 test block is `index ==
+   selectedSubmaskIndex` (the block invoke at 0x5b9c) - the SELECTED
+   child resolves REGARDLESS OF ITS TYPE, a cached-Luma (257) child
+   included; with NO submasks or NO selection the test block is
+   `MaskType < 255` (the topmost child passing it, skipping luma
+   children); a nil found (or a found equal to self) returns SELF - the
+   root mask itself - and a found child returns its OWN loaded mask
+   (loadMaskWithHandle). A parametric target prompts
+   `runRasterizeMaskAlert` first and takes `maskByRasterizingMask:` on
+   proceed.
 3. THE RECORD: the incoming selection mask gets
    `setMaskCompositionParameters:handle:` with the 16-byte record
    (enabled, opacity 1.0, mode = erase ? 5 : 3, opaque 0) - mode 3 is
@@ -393,6 +402,26 @@ original's by the CONSTANT kind (type 1) - unreachable in practice (the
 AI submasks are authored as drawings, and no menu kind creates a
 constant), but a foreign constant child selected in a compound would
 get the alert in the port where the original deposits silently.
+The compound's selected-LUMA-child leg is measured and ported too: the
+resolution accepts the selected 257 child by its INDEX (the selection
+test block above), the isParametric gate skips it (maskType in {3, 4}
+only), the compile takes the 257 operand directly (the luma-deposit
+golden) and the flatten REPLACES the child with a type-0 drawing at
+the commit - the addMask tail's isComposite fork (AppCoreShared
+0x1cc000..0x1cc044: maskByReplacingComponent:withComponent: with the
+flat that inherited the child's UUID and name) - so even a stroke that
+leaves the coverage unchanged (a selection inside the luma's saturated
+band) still converts the child. The port takes the same law:
+editableDrawingComponent accepts the 257 child (its target raster is
+the cached luma coverage, no rasterize alert),
+NativeMaskArchive.convertingComponentRaster is the archive-side
+replace (the child's LumaRange payload and cached Map are stripped,
+the type becomes 0 and the blended Map is appended, the identity and
+the CompParam record untouched), and the commit's no-change guard is
+skipped for the luma flag (the conversion is the change). Pinned by
+the MagicBrushCompoundTests luma-child draw/erase pair (the converted
+child's type/coverage, the untouched sibling, the recomposed root, the
+no-alert pin and the undo restore).
 
 ## The submask menu (measured)
 

@@ -2276,6 +2276,81 @@ public struct NativeMaskArchive {
         return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
     }
 
+    /// Converts one compound component's cached-LUMA (type-257) child copy into
+    /// a drawing child with the SUPPLIED coverage - the archive-side half of the
+    /// measured compound deposit leg (AppCoreShared addMask 0x1cc000..0x1cc044:
+    /// the layer mask's isComposite routes the flattened deposit result to
+    /// maskByReplacingComponent:withComponent:, and the flat - a type-0 drawing
+    /// that inherited the child's UUID and name - REPLACES the selected child).
+    /// The compile takes the 257 operand DIRECTLY (the oracle's luma-deposit
+    /// golden: IC_MaskCompositeBuild accepts it and the rasterize destroys the
+    /// 257), so the child converts only at the deposit, never before, and the
+    /// supplied raster is the flattened blend - already maximum/subtracted over
+    /// the cached coverage. The child's UUID, name, CompParam record, list
+    /// position and every other component stay untouched; only the child's own
+    /// type, the LumaRange parameters payload and the drawing map change. A
+    /// non-luma child is refused: a drawing child takes settingComponentRaster,
+    /// a procedural child takes rasterizingComponent.
+    public func convertingComponentRaster(_ raster: Raster, for componentID: UUID, in rootID: UUID,
+                                          maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
+        try Self.validate(raster, maximumPixels: maximumPixels)
+        let dimensions = try proceduralDimensions()
+        guard raster.width == dimensions.width, raster.height == dimensions.height else {
+            throw RasterError.unsupportedRaster
+        }
+        var converted = try maskChunk(for: componentID, containingRootID: rootID)
+        guard try Self.uint32(converted.onlyChild("MaskType").payload) == 257 else {
+            throw RasterError.unsupportedRaster
+        }
+        converted.children.removeAll { $0.isNamed("LumaRange") || $0.isNamed("Map") }
+        // The flattened replacement keeps the identity and the composition
+        // record only; anything else on a cached-Luma child is not a
+        // drawing's shape.
+        guard converted.children.allSatisfy({ ["UserInfo", "MaskType", "CompParam"].contains(where: $0.isNamed) }) else {
+            throw RasterError.unsupportedRaster
+        }
+        let typeIndex = try converted.onlyChildIndex("MaskType")
+        converted.children[typeIndex].payload = Self.uint32Data(0)
+        var blocks = try rasterBlocks()
+        guard let map = try Self.drawingMap(raster, blocks: &blocks, zeroPadEdges: false) else {
+            throw RasterError.malformedRaster
+        }
+        converted.children.append(Self.chunk("Map", map, alignment: 0))
+        var copy = root
+        let infoIndex = try copy.onlyChildIndex("MaskInfo")
+        var info = copy.children[infoIndex]
+        guard let rootIndex = try info.children.firstIndex(where: {
+            guard $0.isNamed("MaskIndex") else { return false }
+            return try Self.maskID($0.onlyChild("UserInfo").onlyChild("Info")) == rootID
+        }), try Self.uint32(info.children[rootIndex].onlyChild("MaskType").payload) == 255 else {
+            throw ArchiveError.maskNotFound(rootID)
+        }
+        var rootChunk = info.children[rootIndex]
+        let compositeIndex = try rootChunk.onlyChildIndex("CompositeMask")
+        var compositeChunk = rootChunk.children[compositeIndex]
+        guard let childIndex = try compositeChunk.children.firstIndex(where: {
+            guard $0.isNamed("MaskIndex") else { return false }
+            return try Self.maskID($0.onlyChild("UserInfo").onlyChild("Info")) == componentID
+        }) else { throw ArchiveError.maskNotFound(componentID) }
+        compositeChunk.children[childIndex] = converted.rebuilt()
+        rootChunk.children[compositeIndex] = compositeChunk.rebuilt()
+        info.children[rootIndex] = rootChunk.rebuilt()
+        copy.children[infoIndex] = info.rebuilt()
+        let blockIndex = try copy.onlyChildIndex("Blk")
+        let replacement = try Self.blockPack(blocks)
+        var pack = copy.children[blockIndex]
+        for name in ["Hdr", "Idx", "dat"] {
+            let index = try pack.onlyChildIndex(name)
+            let payload = try replacement.onlyChild(name).payload
+            pack.children[index].payload = name == "Hdr"
+                ? Data(payload.prefix(4)) + pack.children[index].payload.dropFirst(4)
+                : payload
+            pack.children[index] = pack.children[index].rebuilt()
+        }
+        copy.children[blockIndex] = pack.rebuilt()
+        return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
+    }
+
     private func settingDrawingMask(_ drawing: DrawingMask, copyingMetadataFrom sourceID: UUID?,
                                     maximumPixels: Int, coveringStroke: Bool) throws -> NativeMaskArchive? {
         try Self.validate(drawing.raster, maximumPixels: maximumPixels)

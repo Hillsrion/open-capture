@@ -231,6 +231,149 @@ final class MagicBrushCompoundTests: XCTestCase {
         XCTAssertEqual(layer.mask, expected.map { Float($0) / 255 })
     }
 
+    // MARK: - The measured selected-Luma child (the 257 accepts in a compound)
+
+    /// The compound fixture whose FIRST (selected) child is a cached-Luma copy
+    /// and whose second child is a drawing: the measured resolution accepts
+    /// the selected 257 child by its INDEX (selectedMaskForOperationClass's
+    /// selection test block, ImageProcessing 0x5b9c - `index ==
+    /// selectedSubmaskIndex`, not a type test), the compile takes the 257
+    /// operand directly (the luma-deposit golden) and the deposit's flatten
+    /// REPLACES the child with a drawing at the commit.
+    private let lumaChildRaster = NativeMaskArchive.Raster(
+        width: 200, height: 100,
+        pixels: (0..<(200 * 100)).map { ($0 % 200) < 120 ? 128 : 64 })
+
+    private func makeLumaCompoundVariant(imageURL: URL)
+    throws -> (ImageBase, VariantBase, LayerBase, NativeMaskAsset) {
+        let image = ImageBase(imageUUID: UUID().uuidString, path: imageURL.path, context: nil)
+        image.mcImage = MCImage(dictionary: ["ZWIDTH": width, "ZHEIGHT": height])
+        let variant = VariantBase(variantUUID: UUID().uuidString, image: image, context: ObjectContext())
+        variant.mcVariant = MCVariant(dictionary: [:])
+        let layer = LayerBase(uuid: UUID().uuidString, name: "Luma Compound", type: .adjustment,
+                              context: variant.managedObjectContext)
+        let lumaParameters = try NativeLumaRangeParameters(start: 64, end: 192, falloffStart: 0, falloffEnd: 255)
+        var base = try NativeMaskArchive.cachedLumaMasks([
+            .init(id: a, raster: lumaChildRaster, parameters: lumaParameters)
+        ])
+        let drawing = try NativeMaskArchive.drawingMasks([.init(id: b, raster: second)])
+        let imported = try base.importingMask(from: drawing, id: b)
+        let drawingID = try XCTUnwrap(imported.idMap[b])
+        let nameData = try NativeMaskMetadata.settingSelectedSubmaskIndex(0, in: Data())
+        let archive = try imported.archive.composingMask(root, components: [
+            .init(sourceID: a, id: c),
+            .init(sourceID: drawingID, id: d, composition: .init(opacity: 0.5, mode: .add))
+        ], nameData: nameData)
+        let asset = try NativeMaskAsset(archive: archive, id: root)
+        layer.setNativeMaskAsset(asset)
+        variant.layers = [layer]
+        variant.activeLayerIndex = 0
+        AdjustmentToolController.shared.bind(to: variant)
+        return (image, variant, layer, asset)
+    }
+
+    /// The selected child's own luma cache, through the component's isolated
+    /// archive (the plain raster(for:) refuses the 257 shape by design).
+    private func componentLumaCache(_ layer: LayerBase, index: Int, id: UUID) throws -> NativeMaskArchive.CachedLumaMask? {
+        let asset = try XCTUnwrap(layer.nativeMaskAsset)
+        let graph = try XCTUnwrap(asset.archive.compositeMask(for: asset.id))
+        let component = try XCTUnwrap(graph.components[index])
+        return try component.archive.cachedLumaMask(for: id)
+    }
+
+    func testCompoundMagicBrushDrawReplacesTheSelectedLumaComponentWithADrawing() throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("magic-brush-luma-compound-\(UUID().uuidString).png")
+        try writeLumaEdgePNG(at: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let (image, variant, layer, before) = try makeLumaCompoundVariant(imageURL: imageURL)
+
+        // The pre-stroke child IS the cached luma (a 257 with its parameters).
+        XCTAssertEqual(try componentLumaCache(layer, index: 0, id: c)?.raster.pixels, lumaChildRaster.pixels)
+
+        // The measured no-alert law: a 257 child is NOT parametric
+        // (isParametric = maskType in {3, 4}), so the deposit must never ask
+        // the rasterize provider.
+        var alertCalls = 0
+        LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = {
+            alertCalls += 1
+            return LocalAdjustmentsAlertResult(proceed: true, alertDisplayed: true)
+        }
+        defer { LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = nil }
+
+        COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image)
+        landSelectionPreview()
+        COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
+        XCTAssertEqual(alertCalls, 0, "the cached-Luma child must not fire the rasterize alert")
+
+        let after = try XCTUnwrap(layer.nativeMaskAsset)
+        XCTAssertNotEqual(after.data, before.data)
+        let graph = try XCTUnwrap(after.archive.compositeMask(for: after.id))
+        let child = try XCTUnwrap(graph.components[0])
+        // The flatten law: the child is now a DRAWING - the 257 record and its
+        // LumaRange parameters are destroyed, the identity stays.
+        XCTAssertEqual(child.maskType, 0)
+        XCTAssertNil(try componentLumaCache(layer, index: 0, id: c))
+        XCTAssertEqual(child.id, c)
+        // The coverage: the selection unions onto the cached raster (mode 3,
+        // maximum) - the white side saturates from 128, the off-band keeps 64.
+        let edited = try componentRaster(layer, index: 0, id: c)
+        XCTAssertEqual(edited.pixels, (0..<pixelCount).map {
+            ($0 % width) < edgeX ? UInt8(255) : lumaChildRaster.pixels[$0]
+        })
+        // The sibling drawing child is untouched.
+        XCTAssertEqual(try componentRaster(layer, index: 1, id: d).pixels, second.pixels)
+        XCTAssertEqual(graph.components[1].maskType, 0)
+        // The recomposed root and the layer follow the composed law.
+        let composed = try NativeMaskCompositionParameters.blending(
+            second.pixels, over: edited.pixels, mode: .add)
+        XCTAssertEqual(after.raster.pixels, composed)
+        XCTAssertEqual(layer.mask, composed.map { Float($0) / 255 })
+        XCTAssertTrue(variant.isModified)
+
+        // Undo reverts the replacement together with the stroke: the 257
+        // child and its cached raster come back.
+        COUndoRedoManager.shared.undo(for: variant)
+        let restoredLayer = try XCTUnwrap(variant.layers.first)
+        let restoredAsset = try XCTUnwrap(restoredLayer.nativeMaskAsset)
+        let restoredGraph = try XCTUnwrap(restoredAsset.archive.compositeMask(for: restoredAsset.id))
+        XCTAssertEqual(restoredGraph.components[0].maskType, 257)
+        XCTAssertEqual(try componentLumaCache(restoredLayer, index: 0, id: c)?.raster.pixels,
+                       lumaChildRaster.pixels)
+    }
+
+    func testCompoundMagicBrushEraseSubtractsFromTheSelectedLumaComponent() throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("magic-brush-luma-compound-\(UUID().uuidString).png")
+        try writeLumaEdgePNG(at: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let (image, variant, layer, _) = try makeLumaCompoundVariant(imageURL: imageURL)
+
+        COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image)
+        landSelectionPreview()
+        COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: true)
+
+        // Erase SUBTRACTS from the cached coverage and the replace is the
+        // same conversion: the white side goes to zero, the off-band keeps
+        // 64, the child becomes a drawing.
+        let after = try XCTUnwrap(layer.nativeMaskAsset)
+        let graph = try XCTUnwrap(after.archive.compositeMask(for: after.id))
+        XCTAssertEqual(graph.components[0].maskType, 0)
+        let edited = try componentRaster(layer, index: 0, id: c)
+        XCTAssertEqual(edited.pixels, (0..<pixelCount).map {
+            ($0 % width) < edgeX ? UInt8(0) : lumaChildRaster.pixels[$0]
+        })
+        XCTAssertEqual(try componentRaster(layer, index: 1, id: d).pixels, second.pixels)
+        let composed = try NativeMaskCompositionParameters.blending(
+            second.pixels, over: edited.pixels, mode: .add)
+        XCTAssertEqual(after.raster.pixels, composed)
+
+        COUndoRedoManager.shared.undo(for: variant)
+        let restoredLayer = try XCTUnwrap(variant.layers.first)
+        XCTAssertEqual(try componentLumaCache(restoredLayer, index: 0, id: c)?.raster.pixels,
+                       lumaChildRaster.pixels)
+    }
+
     // MARK: - The measured compound parametric gate (the rasterized child)
 
     /// A compound whose FIRST (default-selected) component is a procedural
