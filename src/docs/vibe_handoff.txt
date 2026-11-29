@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: d3620aaf (the retouch settings-key migration ported: SettingsKeys registry, Z-form writers/readers, per-feature mask UUID references)
+Checkpoint: e2db01d0 (the iris mask keys measured and registered; the RetouchingMaskType/ModelCore key plumbing recorded)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -163,6 +163,30 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- THE IRIS MASK KEYS + THE RETOUCH MASK PLUMBING is MEASURED (e2db01d0,
+  see COMPOSITE_NOTES.md "The retouch mask keys, the enum and the layer
+  creator"): the per-feature key block DOES carry iris mask keys
+  (zeyebright{left,right}iris{maskuuid,maskcrop}) - the "no iris mask
+  keys" note was a scan miss; SettingsKeys registers all four. The
+  MCRetouchingLayerKey singletons live in ModelCore (36 keys incl.
+  FaceSculptingHighlighting and the _MCRetouchingLayerKeys
+  collection). AppCoreShared.RetouchingMaskType is an 11-case
+  Int-rawValue enum (uuidKey/maskCropKey via lazy 11-entry tables at
+  0x5ccb08/0x5ccab0; the doubled blemish/skin-evening cases are the
+  face/neck pairs behind the include-neck flags;
+  imageCoreMaskType -> IC_RetouchingMaskType).
+  RetouchingMasksCreator: createRetouchingMasks(for:requests:) ->
+  [RetouchingFaceMasksResult] and createLayers(for:maskTypes:) ->
+  ([MCRetouchingLayer], [LocalAdjustmentMask]);
+  RetouchingFaceMasksResult = { face, masks:
+  [RetouchingMaskType: LocalAdjustmentMask], properties:
+  [MCRetouchingLayerKey: Any] }. MCRetouchingLayer is a dictionary
+  wrapper. GOTCHA: AppCoreShared is FAT - the earlier scans read the
+  x86_64 slice; the arm64 thin slice is extracted at
+  /tmp/co-appcore-arm64 (vm == file offset there). STILL OPEN in this
+  arc: the VALUE stored under the MaskCrop keys (the crop encoding);
+  promising leads: the properties-dict builder around 0x3a545c and
+  the createRetouchingMasks outlined dictionary helpers.
 - THE RETOUCH SETTINGS-KEY MIGRATION is PORTED (d3620aaf, see
   COMPOSITE_NOTES.md "The settings-key migration (ported)"): the
   measured Z-keys are now what the port WRITES. The registry is
