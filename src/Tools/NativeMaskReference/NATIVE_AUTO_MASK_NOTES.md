@@ -136,6 +136,48 @@ Sweeping the field with a single dab at (64,128):
 Values 8/9 look like a more tolerant boundary variant (the "inner /
 outer edge" pair of AutoMaskApply); their exact semantics are open.
 
+### The plain modes' storage law (the recon, settled)
+
+The `auto-mask-law-dng` probe now also strokes the PLAIN Draw Mask
+(mode 0) and its erase (mode 1) - brush 16/50/100/100, one dab at
+(64,128), the row, the column and the erase over a 128 prefill. The
+two families store DIFFERENT rasters:
+
+- **Mode 2/3 (the auto-mask family) store the UNDITHERED zone-replay
+  stamp**: the +0xec0c=7 sweep row [4, 15, 37, 73, 127, 183, 223,
+  247, 255...] equals `NativeCoverBrushDab.strokeMaskStamp` (the
+  `(weightQ20 * 255) >> 20` closed form) byte-exactly - no dither.
+- **Mode 0/1 (the plain draw/erase) store the DITHERED drawing**: the
+  plain row is [5, 16, 38, 74, 128, 183, 223, 247, 255...] - the same
+  profile lifted +1 at the five outer falloff positions, and the
+  COLUMN of the same dab reads 127 where the row reads 128 (a pure
+  radial law cannot do that; the per-pixel dither of
+  `BlendDither16` can). The row, the column and the erase row
+  reproduce BYTE-EXACT through `NativeCoverBrushDab.applying` - the
+  repair brush's EndPathLocked tile-blend deposit - at the stroke's
+  drawing-revision seeds (22/25/26 in the probe's first pass: the 11
+  auto strokes before them advance the process-wide counter by two
+  each; the exact per-mode advance of the plain strokes themselves
+  stays open, but the edge=1 twins land in the same law's seed range,
+  ~67-71). The erase row [125, 120, 109, 91, 64, 36, 16, 4, 0...] is
+  the subtractive branch over the 128 prefill - the Porter-Duff
+  destination-out of the same blend, rounding the outermost falloff
+  down to 2 where the draw's dither rounds its own up to 5.
+
+So the plain mode-0 deposit IS the repair brush's pipeline (the
+16-bit per-tile scratch accumulation, then the dithered
+`BlendDither16` onto the stored Gray8) - the origin question of the
+mode-0 rasterization is settled, pinned by
+`testPlainModeZeroDepositMatchesTheAutoMaskLawRows`. The remaining
+parity work is on the APP side: `COStandardBrushController`'s stamp
+still rasterizes an invented smoothstep with a footprint 1.75x
+smaller than the native's three-radii profile (the native's outer =
+0.875 * size at falloff 50); migrating it to the measured law (the
+profile, the Q20 weight, the quantized deposit) is the follow-up
+ticket, with the StandardBrushInteractionTests' value assertions
+re-derived under it.
+
+
 ## The RGB16 Internals (the LLDB dump)
 
 An LLDB probe (the anchor `_ZNK8CDrawBuf16AutoMaskGetRGB16EiiiiPti`,

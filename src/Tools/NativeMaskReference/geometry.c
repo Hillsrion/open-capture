@@ -1995,6 +1995,14 @@ static void runAutoMaskLawDNG(BitmapAPI api, const char *path, const unsigned ch
         {"step5000", 2, {100, 0, 0}, {64, 0, 0}, {100, 0, 0}, 1, -1, -1, 1, 12, 0},
         {"step100", 2, {100, 0, 0}, {84, 0, 0}, {100, 0, 0}, 1, -1, -1, 1, 12, 0},
         {"erase3", 3, {64, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, 128, -1, 0, 12, 0},
+        // The PLAIN Draw Mask (mode 0) and its erase (mode 1) - no
+        // auto-mask at all. The row, the column and the erase over a
+        // 128 prefill settle whether the plain stamp equals the
+        // auto-mask family's stamp (the +0xec0c=7 rows) or the +-1
+        // variant the edge cases hinted at.
+        {"plain0", 0, {64, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, -1, -1, 0, 12, 0},
+        {"plain0c", 0, {64, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, -1, -1, 1, 12, 0},
+        {"plain1", 1, {64, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, 128, -1, 0, 12, 0},
         {"offset", 2, {72, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, -1, -1, 0, 12, 0},
         {"field0", 2, {64, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, -1, 0, 0, 12, 0},
         {"field1", 2, {64, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, -1, 1, 0, 12, 0},

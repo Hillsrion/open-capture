@@ -277,4 +277,43 @@ final class NativeCoverBrushDabTests: XCTestCase {
             size: .nan, hardness: 50, opacity: 100, flow: 100,
             width: 48, height: 48, centerX: 24, centerY: 24), empty)
     }
+
+    /// The PLAIN Draw Mask (mode 0) and its erase (mode 1) store the
+    /// DITHERED drawing - the same EndPathLocked tile-blend deposit as the
+    /// repair brush - unlike the auto-mask family (mode 2/3), whose stored
+    /// coverage is the undithered zone-replay stamp (the +0xec0c=7 sweep row
+    /// equals `strokeMaskStamp` byte-exactly). The `auto-mask-law-dng`
+    /// probe's plain variants (brush 16/50/100/100, one dab at (64,128))
+    /// freeze the row, the column and the erase over a 128 prefill; the
+    /// dither seed is the probe's process-wide stroke-revision counter (the
+    /// 11 auto strokes before the first plain one advance it by two each,
+    /// so the draw row lands on seed 22, the column stroke on 25 and the
+    /// erase on 26 - each row byte-exact across both 64-px tiles it spans).
+    func testPlainModeZeroDepositMatchesTheAutoMaskLawRows() throws {
+        let drawRow = [5, 16, 38, 74, 128, 183, 223, 247, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+                       247, 223, 183, 128, 74, 38, 16, 5]
+        let column = [5, 16, 38, 74, 127, 183, 223, 247, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+                      247, 223, 183, 127, 74, 38, 16, 5]
+        let eraseRow = [125, 120, 109, 91, 64, 36, 16, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                       4, 16, 36, 64, 91, 109, 120, 126]
+        let dab = NativeCoverBrushDab(x: 64, y: 128, size: 16, hardness: 50, opacity: 100, flow: 100)
+        func deposit(seed: UInt32, prefill: UInt8, erasing: Bool) throws -> Raster {
+            try NativeCoverBrushDab.applying(
+                [dab], to: Raster(width: 320, height: 256,
+                                  pixels: [UInt8](repeating: prefill, count: 320 * 256)),
+                seed: seed, maximumPixels: 320 * 256, erasing: erasing)
+        }
+        func row(_ raster: Raster) -> [Int] {
+            (52...76).map { Int(raster.pixels[128 * 320 + $0]) }
+        }
+        func columnSamples(_ raster: Raster) -> [Int] {
+            (116...140).map { Int(raster.pixels[$0 * 320 + 64]) }
+        }
+        XCTAssertEqual(row(try deposit(seed: 22, prefill: 0, erasing: false)), drawRow,
+                       "the mode-0 draw row must be byte-exact")
+        XCTAssertEqual(columnSamples(try deposit(seed: 25, prefill: 0, erasing: false)), column,
+                       "the mode-0 column must be byte-exact")
+        XCTAssertEqual(row(try deposit(seed: 26, prefill: 128, erasing: true)), eraseRow,
+                       "the mode-1 erase row must be byte-exact")
+    }
 }

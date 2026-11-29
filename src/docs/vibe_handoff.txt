@@ -144,12 +144,19 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
-- The plain mode-0 draw/preview rasterization: the mode table's +0xec0c
-  selector value 7 is the plain stamp; NativeCoverBrushDab.swift's TODO
-  ("Match native compressed tile allocation and preview separately") is
-  the surface. The origin of the native's plain-stamp rasterization is
-  UNRESOLVED after an extensive search - treat this as a recon ticket:
-  either settle it with a fresh probe or park it explicitly and move on.
+- The standard brush's stamp migration: the plain mode-0 origin is
+  SETTLED (see NATIVE_AUTO_MASK_NOTES.md "The plain modes' storage
+  law") - mode 0/1 store the dithered BlendDither16 drawing (the
+  repair brush's EndPathLocked pipeline, byte-exact on the probe rows
+  and pinned by testPlainModeZeroDepositMatchesTheAutoMaskLawRows),
+  while the auto-mask family stores the undithered zone-replay stamp.
+  The remaining work is the app side: COStandardBrushController's
+  stamp still rasterizes an invented smoothstep with a footprint 1.75x
+  smaller than the native's three-radii profile (outer = 0.875 * size
+  at falloff 50). Migrate it to the measured law - the profile, the
+  Q20 weight, the quantized per-dab deposit - and re-derive the
+  StandardBrushInteractionTests' value assertions under it (the gate
+  test's outside-pixel index moves with the larger footprint).
 - The native component-editing cluster (the TODO(native component editing
   parity) markers): Refine/Feather must not flatten (MaskRefinementSession),
   a graph operand cannot be edited as a component (COMaskCompositionEngine),

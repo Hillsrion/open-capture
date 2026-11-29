@@ -11,6 +11,9 @@
 {"case":"auto-mask-law","variant":"step5000","mode":2,"spot":[100,64],"points":1,"field":-1,"begin":0,"draw":0,"end":0,"coverage":[4,15,37,73,127,183,223,247,255,255,255,255,255,255,255,255,255,247,223,183,127,73,37,15,4]}
 {"case":"auto-mask-law","variant":"step100","mode":2,"spot":[100,84],"points":1,"field":-1,"begin":0,"draw":0,"end":0,"coverage":[4,15,37,73,127,183,223,247,255,255,255,255,255,255,255,255,255,247,223,183,127,73,37,15,4]}
 {"case":"auto-mask-law","variant":"erase3","mode":3,"spot":[64,128],"points":1,"field":-1,"begin":0,"draw":0,"end":0,"coverage":[128,128,128,128,128,128,128,128,128,128,128,128,0,0,0,0,0,4,16,36,64,91,109,120,126]}
+{"case":"auto-mask-law","variant":"plain0","mode":0,"spot":[64,128],"points":1,"field":-1,"begin":0,"draw":0,"end":0,"coverage":[5,16,38,74,128,183,223,247,255,255,255,255,255,255,255,255,255,247,223,183,128,74,38,16,5]}
+{"case":"auto-mask-law","variant":"plain0c","mode":0,"spot":[64,128],"points":1,"field":-1,"begin":0,"draw":0,"end":0,"coverage":[5,16,38,74,127,183,223,247,255,255,255,255,255,255,255,255,255,247,223,183,128,74,38,16,5]}
+{"case":"auto-mask-law","variant":"plain1","mode":1,"spot":[64,128],"points":1,"field":-1,"begin":0,"draw":0,"end":0,"coverage":[125,120,109,91,64,36,16,4,0,0,0,0,0,0,0,0,0,4,16,36,64,91,109,120,126]}
 {"case":"auto-mask-law","variant":"offset","mode":2,"spot":[72,128],"points":1,"field":-1,"begin":0,"draw":0,"end":0,"coverage":[0,0,0,0,127,183,223,247,255,255,255,255,255,255,255,255,255,247,223,183,127,73,37,15,4]}
 {"case":"auto-mask-law","variant":"field0","mode":2,"spot":[64,128],"points":1,"field":0,"begin":0,"draw":0,"end":0,"coverage":[0,0,0,0,0,0,0,0,0,0,0,0,255,255,255,255,255,247,223,183,127,73,37,15,4]}
 {"case":"auto-mask-law","variant":"field1","mode":2,"spot":[64,128],"points":1,"field":1,"begin":0,"draw":0,"end":0,"coverage":[0,0,0,0,0,0,0,0,0,0,0,0,255,255,255,255,255,247,223,183,127,73,37,15,4]}
@@ -35,6 +38,9 @@
 {"case":"auto-mask-law","variant":"step5000","mode":2,"spot":[100,64],"points":1,"field":-1,"begin":0,"draw":0,"end":0,"coverage":[4,15,37,73,127,183,223,247,255,255,255,255,255,255,255,255,255,247,223,183,127,73,37,15,4]}
 {"case":"auto-mask-law","variant":"step100","mode":2,"spot":[100,84],"points":1,"field":-1,"begin":0,"draw":0,"end":0,"coverage":[4,15,37,73,127,183,223,247,255,255,255,255,255,255,255,255,255,247,223,183,127,73,37,15,4]}
 {"case":"auto-mask-law","variant":"erase3","mode":3,"spot":[64,128],"points":1,"field":-1,"begin":0,"draw":0,"end":0,"coverage":[128,128,128,128,128,128,128,128,128,128,128,128,0,0,0,0,0,4,16,36,64,91,109,120,126]}
+{"case":"auto-mask-law","variant":"plain0","mode":0,"spot":[64,128],"points":1,"field":-1,"begin":0,"draw":0,"end":0,"coverage":[5,16,38,74,128,183,223,247,255,255,255,255,255,255,255,255,255,247,223,183,127,74,38,16,5]}
+{"case":"auto-mask-law","variant":"plain0c","mode":0,"spot":[64,128],"points":1,"field":-1,"begin":0,"draw":0,"end":0,"coverage":[5,16,38,74,127,183,223,247,255,255,255,255,255,255,255,255,255,247,223,183,127,74,38,16,5]}
+{"case":"auto-mask-law","variant":"plain1","mode":1,"spot":[64,128],"points":1,"field":-1,"begin":0,"draw":0,"end":0,"coverage":[126,120,109,91,64,36,16,4,0,0,0,0,0,0,0,0,0,4,16,36,64,91,109,120,126]}
 {"case":"auto-mask-law","variant":"offset","mode":2,"spot":[72,128],"points":1,"field":-1,"begin":0,"draw":0,"end":0,"coverage":[0,0,0,0,127,183,223,247,255,255,255,255,255,255,255,255,255,247,223,183,127,73,37,15,4]}
 {"case":"auto-mask-law","variant":"field0","mode":2,"spot":[64,128],"points":1,"field":0,"begin":0,"draw":0,"end":0,"coverage":[0,0,0,0,0,0,0,0,0,0,0,0,255,255,255,255,255,247,223,183,127,73,37,15,4]}
 {"case":"auto-mask-law","variant":"field1","mode":2,"spot":[64,128],"points":1,"field":1,"begin":0,"draw":0,"end":0,"coverage":[0,0,0,0,0,0,0,0,0,0,0,0,255,255,255,255,255,247,223,183,127,73,37,15,4]}
