@@ -207,6 +207,47 @@ final class NativeRepairBrushGestureTests: XCTestCase {
         XCTAssertNotEqual(airbrushErase.raster, plainErase.raster)
     }
 
+    func testHoldFeedEmitsOnlyAfterTheDecodedMaxWaitingWindow() throws {
+        // COMouseEventGeneratorWithCursorTool: (0x10128436c) hands the
+        // Viewer a generator with maxWaitingTime 0.033 s (the f64 at
+        // 0x101638b10): a hold sample is due only after an idle window,
+        // a real sample resets it, and the feed dies with the gesture.
+        let (variant, layer, original, projection, viewport) = try fixture()
+        defer { COUndoRedoManager.shared.clearHistory(for: variant) }
+        var airbrush = BrushSettings()
+        airbrush.airbrushEnabled = true
+        airbrush.size = 3
+        var plain = BrushSettings()
+        plain.size = 3
+        let start = CGPoint(x: 0.2, y: 1.4), source = NativeCoverArrow.Point(x: 2, y: 1)
+
+        let erase = try XCTUnwrap(NativeRepairBrushGesture(
+            transaction: try NativeCoverArrowTransaction(variant: variant, layer: layer),
+            projection: projection, generation: 7, viewport: viewport, seed: 22,
+            target: .erasing, start: start, time: 10, settings: airbrush, tabletPressure: nil))
+        XCTAssertFalse(erase.holdSampleIsDue(now: 10.01))
+        XCTAssertTrue(erase.holdSampleIsDue(now: 10.05))
+        XCTAssertTrue(erase.appendHoldSample(now: 10.05, settings: airbrush))
+        XCTAssertFalse(erase.holdSampleIsDue(now: 10.06))
+        XCTAssertTrue(erase.holdSampleIsDue(now: 10.1))
+        // The feed's samples land at the last location with the press time
+        // advancing, so the clock law sees a stationary hold.
+        XCTAssertEqual(erase.lastLocation, start)
+        XCTAssertTrue(try erase.finish())
+        XCTAssertFalse(erase.holdSampleIsDue(now: 10.5))
+        XCTAssertFalse(erase.appendHoldSample(now: 10.5, settings: airbrush))
+
+        // Without the airbrush rate the feed never emits.
+        let plainGesture = try XCTUnwrap(NativeRepairBrushGesture(
+            transaction: try NativeCoverArrowTransaction(variant: variant, layer: layer),
+            projection: projection, generation: 7, viewport: viewport, seed: 22,
+            target: .manual(source: source, rawType: 2), start: start, time: 10,
+            settings: plain, tabletPressure: nil))
+        XCTAssertFalse(plainGesture.holdSampleIsDue(now: 10.1))
+        XCTAssertFalse(plainGesture.appendHoldSample(now: 10.1, settings: plain))
+        XCTAssertEqual(variant.activeLayer?.nativeMaskAsset, original)
+    }
+
     private func fixture() throws -> (VariantBase, LayerBase, NativeMaskAsset, NativeRepairViewportProjection,
                                       GradientMaskViewportState) {
         let bytes = try XCTUnwrap(Data(base64Encoded:

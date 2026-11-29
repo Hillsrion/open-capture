@@ -181,8 +181,8 @@ ImageCore dab clock.
 
 Port: `NativeRepairBrushGesture` passes the rate to
 `NativeCoverBrushStroke` (the clock law is already at byte parity);
-the synthetic event feed is not yet ported (a stationary hold in the
-reconstruction produces no new samples).
+the synthetic event feed is ported as the gesture's hold sample
+(airbrushHoldMaxWaitingTime 0.033 s, see COVER_BRUSH_NOTES).
 
 Port: `NativeRepairBrushToolRouting` (CaptureOneUI) encodes the gate -
 the repair Cover owns the Heal/Clone authoring presses and the Erase

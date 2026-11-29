@@ -49,6 +49,9 @@ public struct COViewerView: View {
     @State private var nativeRepairSourcePick: NativeRepairSourcePickGesture?
     @State private var nativeRepairManualSource: NativeRepairManualSource?
     @State private var nativeRepairBrushGesture: NativeRepairBrushGesture?
+    /// The airbrush hold feed's runloop timer (nil without an active
+    /// airbrush stroke).
+    @State private var nativeRepairHoldFeed: Timer?
     @State private var nativeRepairBrushRevision: UInt32 = 0
     private enum PointerOwner { case nativeRepair, legacyRetouch, other }
     @State private var pointerOwner: PointerOwner?
@@ -920,6 +923,7 @@ public struct COViewerView: View {
                     target: target, start: gesture.startLocation, time: time,
                     settings: settings, tabletPressure: tabletPressure)
                 isFocused = true
+                startNativeRepairHoldFeed(rate: settings.nativeAirbrushRate)
                 if !ending && gesture.location == gesture.startLocation { return true }
             }
         }
@@ -952,6 +956,7 @@ public struct COViewerView: View {
                 return true
             }
             if ending {
+                stopNativeRepairHoldFeed()
                 nativeRepairBrushGesture = nil
                 if (try? brush.finish()) == true, let installed = context.layer.nativeMaskAsset,
                    let index = brush.selection(in: installed) {
@@ -960,6 +965,7 @@ public struct COViewerView: View {
             } else if !brush.append(at: gesture.location, time: time, settings: settings,
                                     tabletPressure: tabletPressure,
                                     lockAxis: modifiers.contains(.shift) && !modifiers.contains(.option)) {
+                stopNativeRepairHoldFeed()
                 nativeRepairBrushGesture = nil
             }
             return true
@@ -1079,6 +1085,7 @@ public struct COViewerView: View {
     }
 
     private func cancelNativeRepairDrag() {
+        stopNativeRepairHoldFeed()
         if nativeRepairSourcePick != nil { nativeRepairSourcePick = nil }
         if let brush = nativeRepairBrushGesture {
             nativeRepairBrushGesture = nil
@@ -1094,6 +1101,36 @@ public struct COViewerView: View {
             nativeRepairDrag = nil
             drag.session.cancel()
         }
+    }
+
+    /// The airbrush hold feed, the port of the original's synthetic drag
+    /// events: -[VariantBrushLayer COMouseEventGeneratorWithCursorTool:
+    /// event:] (0x10128436c) returns a COMouseEventGenerator (maxWaitingTime
+    /// 0.033 s) only with the airbrush on, and the generator posts a drag
+    /// event whenever none arrives within the window - so a stationary hold
+    /// keeps the stroke sampling for the dab clock. The Viewer polls the
+    /// same law on a timer; during a drag the main runloop runs in
+    /// event-tracking mode, so the timer joins .common to keep firing.
+    private func startNativeRepairHoldFeed(rate: Int32) {
+        stopNativeRepairHoldFeed()
+        guard rate > 0 else { return }
+        let timer = Timer(timeInterval: NativeRepairBrushGesture.airbrushHoldMaxWaitingTime, repeats: true) {
+            timer in
+            guard let brush = nativeRepairBrushGesture, let settings = nativeRepairBrushSettings else {
+                timer.invalidate()
+                return
+            }
+            let now = Date().timeIntervalSinceReferenceDate
+            guard brush.holdSampleIsDue(now: now) else { return }
+            if !brush.appendHoldSample(now: now, settings: settings) { timer.invalidate() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        nativeRepairHoldFeed = timer
+    }
+
+    private func stopNativeRepairHoldFeed() {
+        nativeRepairHoldFeed?.invalidate()
+        nativeRepairHoldFeed = nil
     }
 
     @available(macOS 14.0, *)

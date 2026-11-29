@@ -189,7 +189,13 @@ Port: BrushSettings.airbrushEnabled (the panel checkbox) ->
 BrushSettings.nativeAirbrushRate (the 100/0 law) ->
 NativeRepairBrushGesture.rate -> the transaction/archive stroke
 publishers -> NativeCoverBrushStroke.deposits. The synthetic event
-feed itself (the 30 Hz generator) is not yet ported: a stationary hold
-in the reconstruction produces no new gesture samples, so the clock
-only fires between real pointer moves.
+feed is ported as the hold feed: NativeRepairBrushGesture tracks the
+last effective sample position and wall time,
+airbrushHoldMaxWaitingTime (0.033 s) plus holdSampleIsDue/appendHoldSample
+encode the generator's idle window, and COViewerView polls them on a
+Timer in the .common runloop mode (the drag runs the main runloop in
+event-tracking mode, where a default-mode timer would stall). A hold
+sample carries the press event's pen pressure - the original's
+generator clones the triggering event (it is stored at +0x8 in the
+COMouseEventGenerator init, 0x101010c1c).
 

@@ -68,6 +68,24 @@ final class NativeRepairBrushGesture {
     private var isActive = true
     private enum Axis { case horizontal, vertical }
     private var axis: Axis?
+    /// The last effective sample position (axis-clamped), where a synthetic
+    /// hold sample re-samples.
+    private(set) var lastLocation: CGPoint
+    /// The wall-clock time of the last accepted sample, for the hold feed's
+    /// idle gap.
+    private var lastSampleWall: TimeInterval
+    /// The press event's pen pressure. The original's synthetic events clone
+    /// the triggering event (COMouseEventGenerator stores it at +0x8), so a
+    /// hold sample carries the press pressure, not a neutral one.
+    private let pressTabletPressure: Float?
+
+    /// The synthetic drag-event feed's idle window: maxWaitingTime 0.033 s
+    /// (the f64 at 0x101638b10, passed to
+    /// +[COMouseEventGenerator mouseEventGeneratorWithEvent:mask:
+    /// maxWaitingTime:] 0x10147b3e0 by
+    /// -[VariantBrushLayer COMouseEventGeneratorWithCursorTool:event:]
+    /// 0x10128436c). A hold sample is due when no sample arrived within it.
+    static let airbrushHoldMaxWaitingTime: TimeInterval = 0.033
 
     let destination: NativeCoverArrow.Point
     var asset: NativeMaskAsset { transaction.source }
@@ -99,6 +117,9 @@ final class NativeRepairBrushGesture {
         self.destination = destination
         self.start = start
         firstTick = (time * 1000).rounded(.towardZero)
+        lastLocation = start
+        lastSampleWall = time
+        pressTabletPressure = tabletPressure
         guard append(at: start, time: time, settings: settings, tabletPressure: tabletPressure,
                      lockAxis: false) else { return nil }
     }
@@ -140,7 +161,28 @@ final class NativeRepairBrushGesture {
         let size = settings.size * (settings.penPressureEnabled ? (tabletPressure ?? 1) : 1)
         samples.append(.init(x: x, y: y, time: timestamp, size: size, hardness: settings.hardness,
                              opacity: settings.opacity, flow: settings.flow))
+        lastLocation = viewPoint
+        lastSampleWall = time
         return true
+    }
+
+    /// True when the hold feed should emit: the stroke is active, the
+    /// airbrush rate is on, and no sample arrived within the idle window.
+    func holdSampleIsDue(now: TimeInterval) -> Bool {
+        isActive && rate > 0 && now.isFinite
+            && now - lastSampleWall >= Self.airbrushHoldMaxWaitingTime
+    }
+
+    /// The synthetic drag-event feed (COMouseEventGeneratorWithCursorTool:,
+    /// 0x10128436c): with the airbrush on, the Viewer polls this on the
+    /// main runloop; an idle window without samples re-samples at the last
+    /// location with the press pressure, so a stationary hold keeps the
+    /// stroke timestamps advancing for the dab clock.
+    @discardableResult
+    func appendHoldSample(now: TimeInterval, settings: BrushSettings) -> Bool {
+        guard holdSampleIsDue(now: now) else { return false }
+        return append(at: lastLocation, time: now, settings: settings,
+                      tabletPressure: pressTabletPressure, lockAxis: false)
     }
 
     /// Mouse-up stops sampling (0x100f6b780..7a8); it is not another dab.
