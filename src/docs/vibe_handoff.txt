@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 7e4c00ab (the retouching engine contract measured: per-layer 248-byte IC structs with mask handles and opacity-normalized amounts)
+Checkpoint: 2c86c4ea (the RetouchingLayerKey enum pinned (36 keys) + the per-face mask-handle offsets in the 248-byte IC struct)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -163,6 +163,22 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- THE RETOUCHINGLAYERKEY ENUM + HANDLE MAP is MEASURED (2c86c4ea,
+  see COMPOSITE_NOTES.md "The RetouchingLayerKey enum and the
+  per-layer handle map"): the 36-key enum order is pinned (0 Face;
+  per-feature {MaskUUID, MaskCrop, Amount} triplets for Blemish,
+  DarkCircles, LeftIris, LeftSclera, RightIris, RightSclera;
+  BothIris=19/BothSclera=20; FaceSculpting{UUID,Crop,Contouring,
+  Highlighting}; IncludeNeck x2; SkinEvening{UUID,Crop,Amount,
+  Texture}; Teeth{UUID,Crop,Brightness,Desaturation}; Opacity=35).
+  GetValue<0> = the FACE RECT complex value; the nine per-feature
+  mask handles land at +0x14/+0x2c/+0x44/+0x60/+0x7c/+0x98/+0xb0/
+  +0xc8/+0xe0 in the 248-byte per-face struct. MCRetouchingLayerList
+  = one dictionary PER FACE (face rect + all features' UUID/Crop/
+  Amount); the engine re-derives per-feature segmentations per face
+  index. NEXT in this arc: finish the per-block byte layout (a
+  linear read of 0x41d778), then the port re-scope of
+  IC_RetouchingSettings to the measured per-face contract.
 - THE RETOUCHING ENGINE CONTRACT is MEASURED (7e4c00ab, see
   COMPOSITE_NOTES.md "The retouching engine contract"):
   fillRetouchingSettings -> TranslateToICRetouchingSettings
