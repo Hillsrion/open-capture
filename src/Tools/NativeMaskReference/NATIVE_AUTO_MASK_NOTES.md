@@ -253,10 +253,37 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
   (for hist1's 568 total the floor is 11, so clusters under 22
   counts drop as noise). The qualifying intervals carry their masses
   as the weights Segment2 thresholds.
-- Still open: Segment1's exact split state machine, the flood
-  fill's exact mark propagation, the softening pass's exact kernel
-  and trigger, and the fields 8/9 boundary leak (48/41 at x=63 -
-  likely the 128 gate: the leak pixels fall in a value-1 cell).
+- **The +0xec0c variants 8/9 (the leak decode)**: the LLDB dump of
+  the field sweep shows field 8 WIDENS THE REFERENCE - hist2's 16
+  samples straddle the edge (4 left-colored cells at x=87) and
+  hist1's 568 samples spread over the demosaic transition - while
+  field 9 keeps the DEFAULT reference (identical hist2) . Both
+  produce the boundary leak (x=63 -> 48 / 41) although their maps
+  still read "suppress" at the left-color cells: the leak comes from
+  a SOFTENING pass that runs only in these modes (the default's
+  x=63 is exactly 0). The leak values fit a +12-per-step decay from
+  the kept boundary (48 = 4 x 12); the exact kernel (the +12/+17
+  min-decay at 0x126690c and the mask passes at 0x126615c) is open.
+  The DEFAULT field (1300) - the one brushModeForCursorTool selects -
+  has NO softening, so the app port does not need it.
+- **The union law proven at the map level** (the LLDB dump of the
+  `auto-mask-law-dng` sweep, 42 strokes; the dump indices shift by
+  one stroke - am-2 = timing, am-7/8 = cross, am-15 = crossflat,
+  am-44 = step8500, am-48 = step5000, am-116/117 = field8,
+  am-122/123 = field9): the CROSS stroke's hist2 carries BOTH edge
+  colors (140 samples: 76 right + 64 left - the re-stamped dab
+  chain's footprint, about 35 spacing-law dabs x 4 samples each),
+  and its six map planes read 0 at BOTH clusters' cells - the gate
+  keeps both sides, matching the observed full paint. The
+  per-dab sample block sits at the dab center's +x+y quadrant (the
+  single edge dab's 16 samples all land on its own side); the exact
+  2x2-versus-1x4 geometry is open. The crossflat stroke's reference
+  is single-colored and its maps veto the far color - the offset
+  case's mirror.
+- Still open: Segment1's split state machine, the flood fill's mark
+  propagation, the map-painting pipeline (the 0x81/0x02 fills, the
+  mark strip), the per-dab sample block's exact geometry, and the
+  softening kernel (fields 8/9 only).
 
 ## App Port Status
 
