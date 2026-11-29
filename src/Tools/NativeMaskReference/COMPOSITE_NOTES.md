@@ -1066,3 +1066,59 @@ contract is per-retouching-layer {crop rect(s), mask handle,
 opacity-normalized per-feature amounts}. The port's per-role layer
 routing (the builder already routes per-feature amounts to the
 generated feature-mask layers) is the closest existing analogue.
+
+
+### The RetouchingLayerKey enum and the per-layer handle map (measured, pass 2)
+
+THE ENUM ORDER (pinned by the ModelCore key-singleton link order -
+one pointer per key at 0x1bbb18..0x1bbc30 - cross-checked against
+every template argument in the translation):
+
+  0 Face | 1 BlemishRemovalMaskUUID | 2 BlemishRemovalMaskCrop |
+  3 BlemishRemovalAmount | 4 DarkCirclesReductionMaskUUID |
+  5 DarkCirclesReductionMaskCrop | 6 DarkCirclesReductionAmount |
+  7 EyeBrightLeftIrisMaskUUID | 8 EyeBrightLeftIrisMaskCrop |
+  9 EyeBrightLeftIrisAmount | 10 EyeBrightLeftScleraMaskUUID |
+  11 EyeBrightLeftScleraMaskCrop | 12 EyeBrightLeftScleraAmount |
+  13 EyeBrightRightIrisMaskUUID | 14 EyeBrightRightIrisMaskCrop |
+  15 EyeBrightRightIrisAmount | 16 EyeBrightRightScleraMaskUUID |
+  17 EyeBrightRightScleraMaskCrop | 18 EyeBrightRightScleraAmount |
+  19 EyeBrightBothIrisAmount | 20 EyeBrightBothScleraAmount |
+  21 FaceSculptingMaskUUID | 22 FaceSculptingMaskCrop |
+  23 FaceSculptingContouring | 24 FaceSculptingHighlighting |
+  25 IncludeNeckInBlemishRemoval | 26 IncludeNeckInSkinEvening |
+  27 SkinEveningMaskUUID | 28 SkinEveningMaskCrop |
+  29 SkinEveningAmount | 30 SkinEveningTexture |
+  31 TeethWhiteningMaskUUID | 32 TeethWhiteningMaskCrop |
+  33 TeethWhiteningBrightness | 34 TeethWhiteningDesaturation |
+  35 Opacity
+
+Cross-checks that pin it: Opacity = key 35 (the <35,200> template
+read with default 100); GetValue<0> = Face (the face RECT complex
+value, {x,y,w,h + a fifth float at +0x48}); GetValue<1> =
+BlemishRemovalMaskUUID (the mask handle); GetValue<2> =
+BlemishRemovalMaskCrop; the 13 amount keys 3/6/9/12/15/18/19/20/23/
+29/30/33/34 pair with AdjLayerKey 185/186/187/191/192/193/190/194/
+195/196/197/198/199 respectively (BothIris is key 19 with adj 190 -
+an earlier scratchpad note misread it as <9,190>).
+
+THE PER-LAYER MASK HANDLES (measured stores in
+TranslateToICRetouchingSettings; each handle = the provider block's
+uint32 for that feature's mask UUID read via GetValue<key>):
+Blemish +0x14, DarkCircles +0x2c, FaceSculpting +0x44,
+SkinEvening +0x60, Teeth +0x7c, LeftIris +0x98, LeftSclera +0xb0,
+RightIris +0xc8, RightSclera +0xe0. The per-feature crops and the
+opacity-normalized amounts interleave around them (the rect at
++0x30 with the +0x40 amount belongs to the block following the
+DarkCircles handle; the exact per-block byte layout still needs a
+linear read). The trailing bytes of the 248-byte struct (after
++0xe0+0x1c) hold the remaining fields, likely the two include-neck
+flags.
+
+THE MODEL: MCRetouchingLayerList carries ONE dictionary PER FACE,
+each holding the face rect (key 0) and ALL features' {MaskUUID,
+MaskCrop, Amount} - so IC_RetouchingSettings is a PER-FACE array;
+the engine re-derives the per-feature segmentation masks per face
+(ICRetouchingMaskCreator.createSegmentationMask(faceIndex:
+maskType:processor:)) and the stored per-feature UUID/crop records
+are the persisted copies of those masks, not engine inputs.
