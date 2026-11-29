@@ -373,4 +373,36 @@ The two-level pyramid, validated end to end on the `big-dng` fixtures
   app-side layer model does not track drawing revisions yet (the
   counter's per-operation advance in a live document is not decoded),
   so the parity tests hardcode the probe revisions.
+- The ERASED-COVER law is DECODED (`heal-auto-erased-dng`, the
+  geometry.c scenario: a placed Heal analysed, its coverage erased at
+  the same spot with the odd mode-3 stroke - brush 12 falloff 100 - then
+  a deferred mode-101 stroke over the erased area - brush 16 falloff
+  50 - and the search dumped at the resolution): the archived vec STILL
+  RENDERS ITS SEALED RECT, and the erase vec subtracts its own soft
+  STAMP - not its rect - through the erase branch of the same
+  EndPathLocked blend (the Porter-Duff destination-out), before the new
+  stroke's dab draws. The clean probes could not separate the rect
+  render from the raw drawing (the vec's drawing WAS its rect there);
+  the erase broke the degeneracy. The frozen cover's decisive pixels:
+  the rect corner (92,44) = 234 - the new dab's deposit blended over
+  the erase's destination-out RESIDUE (255 -> 12 at the falloff weight
+  974/1024), not the rect-refilled 255 a saturating union would keep;
+  and the rect's half-open max-edge pixels (100,44), (92,52),
+  (100,52) = 233 - the dab over ZERO, proving the sealed rect is the
+  half-open [92,100) x [44,52) (the seeded 9x9 squareContains coverage
+  would give 234 there). The erase stroke's own seed is UNOBSERVABLE in
+  the cover (every erase residue union stays clear of a byte boundary,
+  so any revision reproduces the buffer), while the new dab's tile seed
+  solves to drawing revision 9. The full 81,920-byte buffer matches the
+  model byte-exact at revision 9 (`RetouchAutoSourceTests.
+  testCoverRasterMatchesErasedProbeCover`, the fixture
+  `heal-erased0-cover`), and the two-edge run resolves the auto source
+  [127,48] -> [96,48] on both edges. The port replays the committed
+  erase strokes through `RetouchEngine.NativeEraseStrokeInput`
+  (COViewerView's `NativeRepairEraseHistory` keeps the per-layer list;
+  the erase vecs live only in the drawBuf and are not serialized in
+  Cover). Remaining approximation: the VEC ORDER - a draw committed
+  after an erase refills its rect over the erased hole natively, while
+  the port subtracts every tracked erase stroke after the whole rect
+  union (exact for the erase-then-heal flow the probe froze).
 

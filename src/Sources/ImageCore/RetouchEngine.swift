@@ -85,14 +85,46 @@ public final class RetouchEngine {
         return fallbackSource(for: targetPoint)
     }
 
+    /// One committed erase vec for the automatic source search's
+    /// subtractive cover replay: the stroke's raw-pixel samples (the
+    /// signed integers the Viewer passed to the odd brush mode), its
+    /// drawing seed and its airbrush rate. The public mirror of the
+    /// package `NativeCoverBrushStroke.Sample` list the engine
+    /// re-deposits; the raw stamp survives unserialised Cover state.
+    public struct NativeEraseStrokeInput: Sendable {
+        public struct Sample: Sendable {
+            public let x: Int32
+            public let y: Int32
+            public let time: Int32
+            public let size: Float
+            public let hardness: Float
+            public let opacity: Float
+            public let flow: Float
+
+            public init(x: Int32, y: Int32, time: Int32, size: Float, hardness: Float,
+                        opacity: Float, flow: Float) {
+                self.x = x; self.y = y; self.time = time; self.size = size
+                self.hardness = hardness; self.opacity = opacity; self.flow = flow
+            }
+        }
+        public let samples: [Sample]
+        public let seed: UInt32
+        public let rate: Int32
+
+        public init(samples: [Sample], seed: UInt32, rate: Int32) {
+            self.samples = samples; self.seed = seed; self.rate = rate
+        }
+    }
+
     /// The mode-101 auto source for a NATIVE repair Cover (the deferred
     /// Heal stroke's resolution): the sealed rects come from the cover's
     /// stored zone boxes - the per-arrow ownership extents in raw top-down
     /// pixels - and the arrows enter as normalized source/destination
     /// pairs, because Cover Vecs carry no brush footprint of their own.
-    /// The search and the inpaint are the decoded byte-parity stages; the
-    /// live input cover keeps the probe-validated approximation status
-    /// (see nativeSearchSource(_:arrows:rawZoneBoxes:)).
+    /// The committed erase vecs replay subtractively (the
+    /// `heal-auto-erased-dng` probe). The search and the inpaint are the
+    /// decoded byte-parity stages; the remaining live-input approximation
+    /// is the VEC ORDER (see nativeSearchSource(_:arrows:rawZoneBoxes:)).
     public func autoPickNativeSource(
         for targetPoint: CGPoint,
         brushRadius: CGFloat,
@@ -101,6 +133,7 @@ public final class RetouchEngine {
         existingArrows: [(source: CGPoint, destination: CGPoint)],
         rawZoneBoxes: [SIMD4<Int32>],
         rawSize: CGSize,
+        eraseStrokes: [NativeEraseStrokeInput] = [],
         drawingRevision: UInt32 = 0,
         in image: Any
     ) -> CGPoint {
@@ -114,6 +147,7 @@ public final class RetouchEngine {
                arrows: existingArrows,
                rawZoneBoxes: rawZoneBoxes,
                rawSize: rawSize,
+               eraseStrokes: eraseStrokes,
                drawingRevision: drawingRevision,
                rgba: raster.rgba,
                width: raster.width,
@@ -175,11 +209,16 @@ public final class RetouchEngine {
     /// from the stored zone boxes (the per-arrow ownership, raw top-down
     /// pixels, [left, right, top, bottom]) scaled into the analysis raster,
     /// and the arrows enter as their normalized source/destination pairs -
-    /// the Cover Vecs carry no brush footprint of their own. The search and
-    /// the inpaint are the decoded byte-parity stages; the input cover for a
-    /// live document keeps the probe-validated approximation status (the
-    /// original feeds the drawBuf's actual coverage, whose downscale law is
-    /// not decoded).
+    /// the Cover Vecs carry no brush footprint of their own. The erase
+    /// strokes replay subtractively (the `heal-auto-erased-dng` probe: the
+    /// rect render minus the erase vec's soft stamp), their raw-pixel
+    /// samples scaled into the analysis raster the same proportional way.
+    /// The search and the inpaint are the decoded byte-parity stages; the
+    /// remaining live-input approximation is the VEC ORDER: a draw committed
+    /// after an erase refills its rect over the erased hole natively, while
+    /// this wiring subtracts every tracked erase stroke after the whole
+    /// rect union (exact for the common erase-then-heal flow the probe
+    /// froze).
     static func nativeSearchSource(
         target: CGPoint,
         brushRadius: CGFloat,
@@ -188,6 +227,7 @@ public final class RetouchEngine {
         arrows: [(source: CGPoint, destination: CGPoint)],
         rawZoneBoxes: [SIMD4<Int32>],
         rawSize: CGSize,
+        eraseStrokes: [NativeEraseStrokeInput] = [],
         drawingRevision: UInt32,
         rgba: [UInt8],
         width: Int,
@@ -219,13 +259,35 @@ public final class RetouchEngine {
             guard x1 > x0, y1 > y0 else { continue }
             sealedRects.append((x0, y0, x1 - x0, y1 - y0))
         }
+        // The erase vecs replay as their stamps: the raw-pixel sample list
+        // re-deposited, then scaled into the analysis raster - the centers
+        // proportionally per axis, the brush size by the longest-edge ratio
+        // (the same normalization the new stroke's own dab enters through).
+        var eraseDabs: [(dabs: [NativeCoverBrushDab], seed: UInt32)] = []
+        let longestEdge = max(rawSize.width, rawSize.height)
+        let sizeScale = CGFloat(max(width, height)) / longestEdge
+        for erase in eraseStrokes {
+            let samples = erase.samples.map {
+                NativeCoverBrushStroke.Sample(x: $0.x, y: $0.y, time: $0.time, size: $0.size,
+                                               hardness: $0.hardness, opacity: $0.opacity, flow: $0.flow)
+            }
+            guard let dabs = try? NativeCoverBrushStroke.deposits(
+                for: samples, rate: erase.rate, maximumDeposits: 65_536) else { continue }
+            eraseDabs.append((dabs.map {
+                NativeCoverBrushDab(x: $0.x * Float(width) / Float(rawSize.width),
+                                    y: $0.y * Float(height) / Float(rawSize.height),
+                                    size: $0.size * Float(sizeScale),
+                                    hardness: $0.hardness, opacity: $0.opacity, flow: $0.flow)
+            }, erase.seed))
+        }
         return searchWithSealedRects(
             layer: head.layer, width: width, height: height,
             centerPixelX: head.centerPixelX, centerPixelY: head.centerPixelY,
             pixelRadius: head.radius, hardness: hardness, opacity: opacity,
             strokeBox: head.strokeBox, strokeMask: head.strokeMask,
             arrowOffsets: arrowOffsets,
-            sealedRects: sealedRects, drawingRevision: drawingRevision)
+            sealedRects: sealedRects, eraseStrokes: eraseDabs,
+            drawingRevision: drawingRevision)
     }
 
     /// The analysis raster, the pixel-space stroke box and the stroke mask
@@ -305,6 +367,7 @@ public final class RetouchEngine {
         strokeMask: NativeAutoSourceSearch.Grey8Plane,
         arrowOffsets: [NativeAutoSourceSearch.ArrowOffset],
         sealedRects: [(x: Int, y: Int, w: Int, h: Int)],
+        eraseStrokes: [(dabs: [NativeCoverBrushDab], seed: UInt32)] = [],
         drawingRevision: UInt32
     ) -> CGPoint? {
         let (strokeX, strokeY, boxWidth, boxHeight) = (strokeBox.x, strokeBox.y,
@@ -327,6 +390,7 @@ public final class RetouchEngine {
         }
         let coverRaster = searchCoverRaster(
             sealedRects: sealedRects,
+            eraseStrokes: eraseStrokes,
             stroke: (NativeCoverBrushDab(
                 x: Float(centerPixelX), y: Float(centerPixelY),
                 size: Float(2) * Float(pixelRadius),
@@ -459,17 +523,32 @@ public final class RetouchEngine {
     }
 
     /// The layer's coverage raster the search scores against: the analysed
-    /// arrows' sealed rects filled solid, then the new stroke's dab drawn
-    /// through the decoded EndPathLocked blend at the drawing revision its
-    /// BeginPath captured. A live stroke blends onto the rects it overlaps
-    /// (the Q16 dithered union of `NativeCoverBrushDab.applying`). Verified
+    /// arrows' sealed rects filled solid, then the ERASE vecs' stamps
+    /// subtracted through the erase branch of the decoded EndPathLocked
+    /// blend (the Porter-Duff destination-out), then the new stroke's dab
+    /// drawn through the draw branch at the drawing revision its BeginPath
+    /// captured. A live stroke blends onto the rects it overlaps (the Q16
+    /// dithered union of `NativeCoverBrushDab.applying`). Verified
     /// byte-exact against the full frozen probe covers - every pixel of the
     /// 320x256 buffers, no region excluded (`RetouchAutoSourceTests`): the
     /// big probe's brush-26 cases (the bare (200,100) case at revision 5,
     /// the corner (10,10) case at 49) and the giant probe's brush-150 case
     /// (revision 27).
+    ///
+    /// The erase ordering is the `heal-auto-erased-dng` probe's law: the
+    /// archived vec renders its sealed rect (NOT its brush stamp), and the
+    /// erase vec subtracts its own soft STAMP - not its rect - from it.
+    /// The probe's residue chain is byte-exact: the rect's corner (92,44)
+    /// carries the erase's destination-out residue (255 -> 12 at the
+    /// weight 974/1024 falloff) under the new dab's deposit, and the
+    /// rect's half-open max-edge pixels (100,44), (92,52), (100,52) sit at
+    /// the dab-over-zero value 233 - the seeded 9x9 coverage model would
+    /// give 234 there. The erase stroke's own seed is unobservable in the
+    /// frozen cover (its residue unions never cross a byte boundary), so
+    /// any seed reproduces it; the new dab's revision is 9.
     static func searchCoverRaster(
         sealedRects: [(x: Int, y: Int, w: Int, h: Int)],
+        eraseStrokes: [(dabs: [NativeCoverBrushDab], seed: UInt32)] = [],
         stroke: (dab: NativeCoverBrushDab, revision: UInt32)? = nil,
         width: Int,
         height: Int
@@ -483,6 +562,12 @@ public final class RetouchEngine {
             }
         }
         var raster = NativeMaskArchive.Raster(width: width, height: height, pixels: pixels)
+        for erase in eraseStrokes {
+            guard let erased = try? NativeCoverBrushDab.applying(
+                erase.dabs, to: raster, seed: erase.seed,
+                maximumPixels: 64 * 1024 * 1024, erasing: true) else { continue }
+            raster = erased
+        }
         if let stroke,
            let blended = try? stroke.dab.applying(to: raster, seed: stroke.revision) {
             raster = blended

@@ -128,6 +128,14 @@ final class NativeRepairBrushGesture {
     /// the triggering event (COMouseEventGenerator stores it at +0x8), so a
     /// hold sample carries the press pressure, not a neutral one.
     private let pressTabletPressure: Float?
+    /// A committed `.erasing` stroke's raw samples, seed and airbrush rate,
+    /// stashed before the sample list clears: the layer's erase vecs replay
+    /// subtractively in the automatic source search's live cover (the
+    /// `heal-auto-erased-dng` probe - the sealed rect render minus the
+    /// erase vec's soft stamp), and the Viewer keeps the list for the next
+    /// mode-101 analysis on the same layer.
+    private(set) var finishedErase: (samples: [NativeCoverBrushStroke.Sample],
+                                    seed: UInt32, rate: Int32)?
 
     /// The synthetic drag-event feed's idle window: maxWaitingTime 0.033 s
     /// (the f64 at 0x101638b10, passed to
@@ -252,7 +260,9 @@ final class NativeRepairBrushGesture {
         case let .selected(index):
             return try transaction.extendStroke(samples: samples, seed: seed, rate: rate, index: index)
         case .erasing:
-            return try transaction.eraseStroke(samples: samples, seed: seed, rate: rate)
+            let erased = try transaction.eraseStroke(samples: samples, seed: seed, rate: rate)
+            if erased { finishedErase = (samples: samples, seed: seed, rate: rate) }
+            return erased
         }
     }
 

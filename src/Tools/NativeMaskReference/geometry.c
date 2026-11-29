@@ -1383,6 +1383,77 @@ static void runHealAutoSourceDNG(BitmapAPI api, const char *path, int edge, floa
     api.releaseSource(file);
 }
 
+// A mode-101 stroke over an ERASED Heal cover: does the search's live cover
+// keep the erased Vec's sealed rect (the vec-rect model, the hole refilled)
+// or carry the actual erased drawing (the drawing model, the hole present)?
+// The placed Heal is analysed, its coverage erased at the same spot, and the
+// mode-101 stroke then drawn on the erased area; the LLDB cover dump at the
+// search decides between the two models.
+static void runHealAutoErasedDNG(BitmapAPI api, const char *path, int edge) {
+    const Point placed = {32, 24};
+    const float eraseBrush[4] = {12, 100, 100, 100};
+    const float brush[4] = {16, 50, 100, 100};
+    const int32_t at[2] = {96, 48};
+    ICImageFile *file = api.createSource(path, NULL);
+    require(file != NULL, "auto-erased DNG file");
+    const uint32_t handle = createRepairMaskWithCoverage(api, NULL, placed, cloneDestination, 4, 2);
+    require(api.updateCover(handle, file) == 0, "auto-erased cover analysis");
+    Arrow records[4] = {0};
+    uint32_t count = 0;
+    require(api.getArrow(handle, 4, records, &count) == 0 && count == 1, "auto-erased placed arrow");
+    const int32_t arrowID = records[0].id;
+    int32_t grayPlaced = -1, grayErased = -1;
+    require(api.sampleMask(handle, at[0], at[1], &grayPlaced) == 0, "auto-erased before sample");
+    // The erase over the placed arrow's coverage (the odd blend, mode 3).
+    Guard eraseParameters = guarded(8, edge);
+    integer(eraseParameters.data, 0, 0);
+    integer(eraseParameters.data, 4, arrowID);
+    protect(&eraseParameters, 0);
+    int32_t redraw = 0;
+    int32_t ex = at[0], ey = at[1], time = 100;
+    const int32_t eraseBegin = api.beginPath(handle, 3, NULL, eraseParameters.data, NULL, 0);
+    int32_t eraseDraw = -1, eraseEnd = -1;
+    if (!eraseBegin)
+        eraseDraw = api.drawPath(handle, 3, 1, eraseBrush, &ex, &ey, &time, &redraw);
+    if (!eraseDraw && !eraseBegin) eraseEnd = api.endPath(handle);
+    release(&eraseParameters);
+    require(api.sampleMask(handle, at[0], at[1], &grayErased) == 0, "auto-erased after sample");
+    // The mode-101 stroke at the erased spot (deferred, arrow id 0).
+    Guard parameters = guarded(8, edge);
+    integer(parameters.data, 0, 0);
+    integer(parameters.data, 4, 0);
+    protect(&parameters, 0);
+    int32_t sx = at[0], sy = at[1];
+    const int32_t begin = api.beginPath(handle, 101, NULL, parameters.data, NULL, 0);
+    int32_t draw = -1, end = -1;
+    if (!begin) draw = api.drawPath(handle, 3, 1, brush, &sx, &sy, &time, &redraw);
+    if (!draw && !begin) end = api.endPath(handle);
+    release(&parameters);
+    int32_t refit = -1;
+    Arrow refitArrows[4] = {0};
+    uint32_t refitCount = 0;
+    if (!begin && !draw && !end) {
+        refit = api.updateCover(handle, file);
+        refitCount = (uint32_t)-1;
+        if (refit == 0) api.getArrow(handle, 4, refitArrows, &refitCount);
+    }
+    printf("{\"case\":\"heal-auto-erased\",\"edge\":%d,\"erase\":{\"begin\":%d,\"draw\":%d,\"end\":%d},"
+           "\"gray\":[%d,%d],\"stroke\":{\"begin\":%d,\"draw\":%d,\"end\":%d,\"redraw\":%d},"
+           "\"refit\":%d,\"refitCount\":%u,\"refitArrows\":[",
+           edge, eraseBegin, eraseDraw, eraseEnd, grayPlaced, grayErased,
+           begin, draw, end, redraw, refit, refitCount);
+    if (refit == 0 && refitCount != (uint32_t)-1 && refitCount <= 4) {
+        for (uint32_t i = 0; i < refitCount; ++i)
+            printf("%s{\"type\":%u,\"options\":%u,\"id\":%d,\"source\":[%g,%g],\"destination\":[%g,%g]}",
+                   i ? "," : "", refitArrows[i].type, refitArrows[i].options, refitArrows[i].id,
+                   refitArrows[i].source.x, refitArrows[i].source.y,
+                   refitArrows[i].destination.x, refitArrows[i].destination.y);
+    }
+    printf("]}\n");
+    require(api.freeMask(handle) == 0, "auto-erased mask release");
+    api.releaseSource(file);
+}
+
 
 // This is a marker in this specific native Save64 fixture, not a general
 // XCon parser. Match both the chunk prefix and the inspected 3x3 grid header.
@@ -2150,6 +2221,7 @@ int main(int argc, char **argv) {
     const int withClone = argc == 3 && !strcmp(argv[2], "clone-bitmap");
     const int healDNG = argc == 3 && !strcmp(argv[2], "heal-bitmap-dng");
     const int healAutoBigDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-big-dng");
+    const int healAutoErasedDNG = argc == 3 && !strcmp(argv[2], "heal-auto-erased-dng");
     const int healAutoHugeDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-huge-dng");
     const int healAutoGiantDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-giant-dng");
     const int healAutoBoxSweep = argc == 3 && !strcmp(argv[2], "heal-auto-source-box-sweep");
@@ -2158,7 +2230,7 @@ int main(int argc, char **argv) {
                            (argc == 3 && (!strcmp(argv[2], "heal-auto-source-dng") ||
                                           !strcmp(argv[2], "heal-auto-source-textured-dng"))) ||
                            healAutoBigDNG || healAutoHugeDNG || healAutoGiantDNG ||
-                           healAutoBoxSweep;
+                           healAutoBoxSweep || healAutoErasedDNG;
     const int healAutoTextured = healAutoDNG && !strcmp(argv[2], "heal-auto-source-textured-dng");
     const int multiLayerDNG = argc == 3 && !strcmp(argv[2], "multi-layer-dng");
     const int repairDiagonal = (healDNG || (healAutoDNG && !healAutoTextured) || multiLayerDNG) ||
@@ -2194,7 +2266,7 @@ int main(int argc, char **argv) {
                         "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|multi-heal-dng|heal-preview-dng|"
                         "heal-destination-move-dng|clone-destination-move-dng|repair-erase-dng|"
                         "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|multi-layer-dng|"
-                        "heal-auto-source-dng|heal-auto-source-big-dng|heal-auto-source-huge-dng|heal-auto-source-giant-dng|heal-auto-source-box-sweep|heal-inpaint-shapes|"
+                        "heal-auto-source-dng|heal-auto-source-big-dng|heal-auto-source-huge-dng|heal-auto-source-giant-dng|heal-auto-source-box-sweep|heal-auto-erased-dng|heal-inpaint-shapes|"
                         "cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone|cover-brush-airbrush]\n");
         return 2;
@@ -2238,6 +2310,7 @@ int main(int argc, char **argv) {
         } else if (brushControl) runCoverBrush(api.bitmap, edge, &baseBrush, 0, 0, NULL, 102);
         else if (healAutoBoxSweep) runHealAutoBoxSweep(api.bitmap, fixture, edge);
         else if (healInpaintShapes) runHealInpaintShapes(api.bitmap, fixture, edge);
+        else if (healAutoErasedDNG) runHealAutoErasedDNG(api.bitmap, fixture, edge);
         else if (healAutoDNG) runHealAutoSourceDNG(api.bitmap, fixture, edge,
                                                   healAutoBigDNG ? 26.0f :
                                                   (healAutoHugeDNG ? 70.0f :

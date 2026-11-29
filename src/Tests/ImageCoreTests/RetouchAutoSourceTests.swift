@@ -304,6 +304,48 @@ final class RetouchAutoSourceTests: XCTestCase {
         XCTAssertEqual(mismatches, 0, "the full giant cover must be byte-exact: \(examples.joined(separator: "; "))")
     }
 
+    /// The `heal-auto-erased-dng` probe: a placed Heal analysed, its
+    /// coverage erased at the same spot (brush 12 falloff 100, the odd
+    /// mode-3 stroke), then a mode-101 Heal drawn over the erased area
+    /// (brush 16 falloff 50). The search's live cover proves the erase
+    /// law: the archived vec still renders its SEALED RECT, and the erase
+    /// vec subtracts its own soft STAMP - not its rect - through the
+    /// Porter-Duff destination-out. The frozen buffer's decisive pixels:
+    /// the rect corner (92,44) = 234 (the new dab over the erase's
+    /// destination-out residue 255 -> 12, NOT the rect-refilled 255), and
+    /// the rect's half-open max-edge pixels (100,44), (92,52), (100,52)
+    /// = 233 (the dab over ZERO - the seeded 9x9 coverage or a rect
+    /// refill would give 234/255 there). The new dab's drawing revision
+    /// is 9 (solved by tile seed scan); the erase stroke's own seed is
+    /// unobservable - its residue unions never cross a byte boundary, so
+    /// ANY seed reproduces the buffer (0 used here). The FULL 320x256
+    /// buffer matches byte-for-byte.
+    func testCoverRasterMatchesErasedProbeCover() throws {
+        let cover = try inflate("heal-erased0-cover")
+        XCTAssertEqual(cover.count, 320 * 256)
+        let raster = RetouchEngine.searchCoverRaster(
+            sealedRects: [cloneRect],
+            eraseStrokes: [(dabs: [NativeCoverBrushDab(x: 96, y: 48, size: 12, hardness: 100,
+                                                       opacity: 100, flow: 100)], seed: 0)],
+            stroke: (NativeCoverBrushDab(x: 96, y: 48, size: 16, hardness: 50,
+                                         opacity: 100, flow: 100), 9),
+            width: 320, height: 256)
+        var mismatches = 0
+        var examples: [String] = []
+        for (index, value) in cover.enumerated() where raster.pixels[index] != value {
+            mismatches += 1
+            if examples.count < 8 {
+                examples.append("(\(index % 320),\(index / 320)) cover \(value) mine \(raster.pixels[index])")
+            }
+        }
+        XCTAssertEqual(mismatches, 0, "the full erased-probe cover must be byte-exact: \(examples.joined(separator: "; "))")
+        // The residue chain the law names, pinned pointwise.
+        XCTAssertEqual(Int(raster.pixels[44 * 320 + 92]), 234, "the rect corner keeps the erase residue")
+        XCTAssertEqual(Int(raster.pixels[44 * 320 + 100]), 233, "the max-edge column was never covered")
+        XCTAssertEqual(Int(raster.pixels[52 * 320 + 92]), 233, "the max-edge row was never covered")
+        XCTAssertEqual(Int(raster.pixels[48 * 320 + 96]), 255, "the center saturates through the dab")
+    }
+
     // MARK: - Fixtures
 
     func testNativeZoneBoxSearchMatchesTheRadiusRoute() throws {

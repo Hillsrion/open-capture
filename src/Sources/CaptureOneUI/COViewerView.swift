@@ -41,6 +41,23 @@ public struct COViewerView: View {
         let asset: NativeMaskAsset
         let settings: IC_ProcessSettings
     }
+    /// One repair layer's committed erase vecs. The automatic source
+    /// search's live cover replays them subtractively - the sealed rect
+    /// render minus each erase vec's soft stamp (the `heal-auto-erased-dng`
+    /// probe) - and the native keeps them only in the drawBuf: they are not
+    /// serialized in Cover, so the Viewer tracks the strokes of the layer
+    /// being painted on and drops them when the active layer changes.
+    private struct NativeRepairEraseHistory {
+        private weak var variant: VariantBase?
+        private weak var layer: LayerBase?
+        var strokes: [RetouchEngine.NativeEraseStrokeInput] = []
+        init(variant: VariantBase, layer: LayerBase) {
+            self.variant = variant; self.layer = layer
+        }
+        func matches(variant: VariantBase, layer: LayerBase) -> Bool {
+            self.variant === variant && self.layer === layer && variant.activeLayer === layer
+        }
+    }
     @State private var publishedNativeFrame: PublishedNativeFrame?
     @State private var nativeRepairDrag: NativeRepairSourceDrag?
     @State private var nativeRepairDestinationDrag: NativeRepairDestinationDrag?
@@ -52,6 +69,7 @@ public struct COViewerView: View {
     /// airbrush stroke).
     @State private var nativeRepairHoldFeed: Timer?
     @State private var nativeRepairBrushRevision: UInt32 = 0
+    @State private var nativeRepairEraseHistory: NativeRepairEraseHistory?
     private enum PointerOwner { case nativeRepair, legacyRetouch, other }
     @State private var pointerOwner: PointerOwner?
     @GestureState private var viewerDragActive = false
@@ -964,6 +982,17 @@ public struct COViewerView: View {
                    let index = brush.selection(in: installed) {
                     selectNativeRepairArrow(index, variant: context.variant, layer: context.layer, asset: installed)
                 }
+                if let erased = brush.finishedErase {
+                    if nativeRepairEraseHistory?.matches(variant: context.variant, layer: context.layer) != true {
+                        nativeRepairEraseHistory = NativeRepairEraseHistory(variant: context.variant, layer: context.layer)
+                    }
+                    nativeRepairEraseHistory?.strokes.append(RetouchEngine.NativeEraseStrokeInput(
+                        samples: erased.samples.map {
+                            .init(x: Int32($0.dab.x), y: Int32($0.dab.y), time: Int32($0.timestamp),
+                                  size: $0.dab.size, hardness: $0.dab.hardness,
+                                  opacity: $0.dab.opacity, flow: $0.dab.flow)
+                        }, seed: erased.seed, rate: erased.rate))
+                }
             } else if !brush.append(at: gesture.location, time: time, settings: settings,
                                     tabletPressure: tabletPressure,
                                     lockAxis: modifiers.contains(.shift) && !modifiers.contains(.option)) {
@@ -1094,6 +1123,8 @@ public struct COViewerView: View {
             existingArrows: existing,
             rawZoneBoxes: context.asset.storedRepairZoneBoxes(),
             rawSize: rawSize,
+            eraseStrokes: nativeRepairEraseHistory?.matches(variant: context.variant, layer: context.layer) == true
+                ? nativeRepairEraseHistory?.strokes ?? [] : [],
             drawingRevision: nativeRepairBrushRevision &+ 1,
             in: image)
         guard let sourceRaw = context.projection.rawPixel(fromNormalizedImagePoint: picked),
