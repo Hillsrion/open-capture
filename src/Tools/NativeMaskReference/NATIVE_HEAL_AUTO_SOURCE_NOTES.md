@@ -88,12 +88,18 @@ bridge without a viewer-sized projection). The Viewer's context-menu
 arrow's own zone box as the neutral full-falloff window, the OTHER
 arrows and their boxes as the sealed rects - the original's exact
 re-pick window is not decoded), and the move commits through
-`NativeCoverArrowSourceSession` as one history item. The search and
+`NativeCoverArrowSourceSession` as one history item - from BOTH the
+Viewer's context menu and the Layers inspector button: the selection
+state moved to `AdjustmentToolController.nativeRepairArrowSelection`
+(the original's selectedRepairArrowID surface, shared across the
+views), and the controller rebuilds the raw-canvas geometry exactly as
+the render pipeline does (the raster IS the raw grid; the orientation
+comes from the process settings, guarded by the pipeline's own
+native-geometry condition). The search and
 the inpaint stages are byte-exact; the LIVE input cover keeps
 the probe-validated approximation status (the original feeds the
 drawBuf's actual coverage, whose downscale law is not decoded). Still
-open: the Layers inspector button (it needs the selection state shared
-out of the Viewer), the multi-dab
+open: the multi-dab
 stroke footprint in the analysis (the engine models the press dab), and
 the drawing-revision tracking noted in the search notes. This file
 freezes the contract those changes must reproduce.

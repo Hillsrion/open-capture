@@ -42,7 +42,6 @@ public struct COViewerView: View {
         let settings: IC_ProcessSettings
     }
     @State private var publishedNativeFrame: PublishedNativeFrame?
-    @State private var nativeRepairSelection: NativeRepairArrowSelection?
     @State private var nativeRepairDrag: NativeRepairSourceDrag?
     @State private var nativeRepairDestinationDrag: NativeRepairDestinationDrag?
     @State private var nativeRepairNudge: NativeRepairSourceNudge?
@@ -419,10 +418,10 @@ public struct COViewerView: View {
         if commands.selectedCursorToolID == "Heal" || commands.selectedCursorToolID == "Clone" {
             Button("Auto-Pick Source") {
                 // The native repair layer re-picks the selected Cover arrow
-                // (the port's nativeRepairSelection, the original's
-                // selectedRepairArrowID surface); the legacy layer keeps
-                // its own first-arrow fallback.
-                if !autoPickNativeRepairSource(),
+                // (the controller's nativeRepairArrowSelection, the
+                // original's selectedRepairArrowID surface); the legacy
+                // layer keeps its own first-arrow fallback.
+                if !adjustmentController.autoPickNativeRepairSource(),
                    let arrow = adjustmentController.currentVariant?.activeLayer?.repairArrows.first {
                     adjustmentController.autoPickSource(for: arrow)
                 }
@@ -881,7 +880,7 @@ public struct COViewerView: View {
             // An erasing click is still a stroke: BeginPath at the press plus
             // EndPath at the release paints one erase dab.
             guard !ending || eraseTool || pickingSource || nativeRepairManualSource != nil
-                    || nativeRepairSelection != nil else {
+                    || adjustmentController.nativeRepairArrowSelection != nil else {
                 return true
             }
             adjustmentController.flushPendingAdjustments()
@@ -943,7 +942,7 @@ public struct COViewerView: View {
                 if pickingSource, let raw = context.projection.rawManualSource(at: gesture.location),
                    let source = NativeRepairManualSource(variant: context.variant, layer: context.layer,
                        asset: context.asset, frame: context.frame.frame, point: raw) {
-                    nativeRepairSelection = nil
+                    adjustmentController.nativeRepairArrowSelection = nil
                     nativeRepairManualSource = source
                 }
             } else {
@@ -1055,16 +1054,16 @@ public struct COViewerView: View {
         if let manual = nativeRepairManualSource {
             // The Add attempt consumes the manual pick, even if the path fails.
             nativeRepairManualSource = nil
-            nativeRepairSelection = nil
+            adjustmentController.nativeRepairArrowSelection = nil
             guard manual.matches(variant: context.variant, layer: context.layer),
                   let rawType = context.asset.coverMetadata?.type else { return nil }
             // Heal 102 / Clone 103 add Vec 2 / 1 respectively (0x100f6ae70..80).
             return .manual(source: manual.point, rawType: rawType)
         }
-        if let selection = nativeRepairSelection, selection.matches(variant: context.variant, layer: context.layer) {
+        if let selection = adjustmentController.nativeRepairArrowSelection, selection.matches(variant: context.variant, layer: context.layer) {
             return .selected(index: selection.index)
         }
-        nativeRepairSelection = nil
+        adjustmentController.nativeRepairArrowSelection = nil
         // Mode 101, the Heal default (brushModeForCursorTool: tool 45 ->
         // 101 without a source or selection, 0x101284038): the press runs
         // the auto-source analysis and the stroke commits the coverage with
@@ -1103,21 +1102,21 @@ public struct COViewerView: View {
     }
 
     private func selectNativeRepairArrow(_ index: Int, variant: VariantBase, layer: LayerBase, asset: NativeMaskAsset) {
-        nativeRepairSelection = NativeRepairArrowSelection(variant: variant, layer: layer, asset: asset, index: index)
+        adjustmentController.nativeRepairArrowSelection = NativeRepairArrowSelection(variant: variant, layer: layer, asset: asset, index: index)
     }
 
     private func canDeleteNativeRepairArrow(size: CGSize) -> Bool {
-        guard pointerOwner == nil, nativeRepairNudge == nil, let selection = nativeRepairSelection,
+        guard pointerOwner == nil, nativeRepairNudge == nil, let selection = adjustmentController.nativeRepairArrowSelection,
               let context = nativeRepairContext(size: size), !context.variant.isReadOnly else { return false }
         return selection.matches(variant: context.variant, layer: context.layer)
     }
 
     private func deleteNativeRepairArrow(size: CGSize) {
-        guard pointerOwner == nil, nativeRepairNudge == nil, let selection = nativeRepairSelection else { return }
+        guard pointerOwner == nil, nativeRepairNudge == nil, let selection = adjustmentController.nativeRepairArrowSelection else { return }
         adjustmentController.flushPendingAdjustments()
         guard let context = nativeRepairContext(size: size),
               (try? selection.delete(from: context.variant, layer: context.layer)) == true else { return }
-        nativeRepairSelection = nil
+        adjustmentController.nativeRepairArrowSelection = nil
     }
 
     private func cancelNativeRepairDrag() {
@@ -1169,45 +1168,6 @@ public struct COViewerView: View {
         nativeRepairHoldFeed = nil
     }
 
-    /// The native "Auto-Pick Source": re-run the decoded analysis for the
-    /// selected arrow's destination and move its Vec source in one history
-    /// item - the same source-move session a manual source drag commits.
-    /// Needs no viewer size: the normalized bridge lives on the frame's
-    /// raw-canvas geometry (NativeRawCanvasGeometry).
-    private func autoPickNativeRepairSource() -> Bool {
-        guard let selection = nativeRepairSelection,
-              let variant = adjustmentController.currentVariant, !variant.isReadOnly,
-              let layer = variant.activeLayer, selection.matches(variant: variant, layer: layer),
-              let asset = layer.nativeMaskAsset, selection.asset == asset,
-              let arrows = asset.coverMetadata?.arrows, arrows.indices.contains(selection.index),
-              let image,
-              let display = publishedNativeFrame,
-              display.image == ObjectIdentifier(image),
-              display.variant == ObjectIdentifier(variant),
-              display.layer == ObjectIdentifier(layer),
-              display.asset == asset,
-              display.frame.isCurrentSource() else { return false }
-        let geometry = display.frame.rawCanvas
-        guard let inputs = NativeRepairAutoPickInputs.rePick(arrowIndex: selection.index, arrows: arrows,
-                                                             zoneBoxes: asset.storedRepairZoneBoxes(),
-                                                             rawSize: geometry.rawSize,
-                                                             geometry: geometry) else { return false }
-        let picked = RetouchEngine.shared.autoPickNativeSource(
-            for: inputs.target, brushRadius: inputs.brushRadius, hardness: 1, opacity: 1,
-            existingArrows: inputs.existingArrows, rawZoneBoxes: inputs.rawZoneBoxes,
-            rawSize: inputs.rawSize, drawingRevision: 0, in: image)
-        guard let source = geometry.rawPixel(fromNormalizedImagePoint: picked),
-              let session = try? NativeCoverArrowSourceSession(variant: variant, layer: layer,
-                                                               index: selection.index) else { return false }
-        adjustmentController.flushPendingAdjustments()
-        guard (try? session.commitSource(source)) == true, let installed = layer.nativeMaskAsset else {
-            session.cancel()
-            return false
-        }
-        selectNativeRepairArrow(selection.index, variant: variant, layer: layer, asset: installed)
-        return true
-    }
-
     @available(macOS 14.0, *)
     private func handleNativeRepairKey(_ press: KeyPress, size: CGSize) -> KeyPress.Result {
         let direction: NativeRepairSourceNudge.Direction
@@ -1218,7 +1178,7 @@ public struct COViewerView: View {
         case .rightArrow: direction = .right
         default: return .ignored
         }
-        guard isFocused, pointerOwner == nil, let selection = nativeRepairSelection else {
+        guard isFocused, pointerOwner == nil, let selection = adjustmentController.nativeRepairArrowSelection else {
             cancelNativeRepairNudge()
             return .ignored
         }
@@ -1279,7 +1239,7 @@ public struct COViewerView: View {
     private func clearNativeRepairSelection() {
         cancelNativeRepairDrag()
         cancelNativeRepairNudge()
-        if nativeRepairSelection != nil { nativeRepairSelection = nil }
+        if adjustmentController.nativeRepairArrowSelection != nil { adjustmentController.nativeRepairArrowSelection = nil }
         if nativeRepairManualSource != nil { nativeRepairManualSource = nil }
     }
 
@@ -1334,8 +1294,8 @@ public struct COViewerView: View {
             arrows.append(NativeCoverArrow(rawType: 0, sourceXBits: source.xBits, sourceYBits: source.yBits,
                 destinationXBits: brush.destination.xBits, destinationYBits: brush.destination.yBits))
         }
-        let selection = nativeRepairSelection?.matches(variant: context.variant, layer: context.layer) == true
-            ? nativeRepairSelection?.index : nil
+        let selection = adjustmentController.nativeRepairArrowSelection?.matches(variant: context.variant, layer: context.layer) == true
+            ? adjustmentController.nativeRepairArrowSelection?.index : nil
         let manual = nativeRepairManualSource?.matches(variant: context.variant, layer: context.layer) == true
             ? nativeRepairManualSource?.point : nil
         return Canvas { graphics, _ in

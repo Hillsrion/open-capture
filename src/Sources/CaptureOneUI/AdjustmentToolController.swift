@@ -1795,6 +1795,11 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         print("[AdjustmentToolController] Reset retouching for \(activeLayer.name)")
     }
 
+    /// The selected native repair arrow (the original's selectedRepairArrowID
+    /// surface), owned here so the Layers inspector's actions share it with
+    /// the Viewer.
+    @Published var nativeRepairArrowSelection: NativeRepairArrowSelection?
+
     public func autoPickSource(for arrow: RepairArrow) {
         guard let variant = currentVariant,
               let image = variant.image,
@@ -1814,6 +1819,50 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             variant.isModified = true
         }
         NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
+    }
+
+    /// The native "Auto-Pick Source": re-run the decoded analysis for the
+    /// selected Cover arrow's destination and move its Vec source in one
+    /// history item - the same source-move session a manual drag commits.
+    /// The raw-canvas geometry is rebuilt exactly as the render pipeline
+    /// builds it (the raster IS the raw grid, and the orientation comes
+    /// from the process settings), guarded by the pipeline's own
+    /// native-geometry condition.
+    @discardableResult
+    public func autoPickNativeRepairSource() -> Bool {
+        guard let selection = nativeRepairArrowSelection,
+              let variant = currentVariant, !variant.isReadOnly,
+              let layer = variant.activeLayer, selection.matches(variant: variant, layer: layer),
+              let asset = layer.nativeMaskAsset, selection.asset == asset,
+              let arrows = asset.coverMetadata?.arrows, arrows.indices.contains(selection.index),
+              let image = variant.image else { return false }
+        let settings = toProcessSettings()
+        let orientation = settings.geometry.nativeCanvasOrientation
+        guard orientation != nil || (settings.geometry.rotation == 0 && !settings.flipHorizontal
+                && !settings.flipVertical),
+              let geometry = NativeRawCanvasGeometry(rawWidth: asset.raster.width,
+                                                     rawHeight: asset.raster.height,
+                                                     rotation: orientation?.rotation ?? 0,
+                                                     flip: orientation?.flip ?? .none),
+              let inputs = NativeRepairAutoPickInputs.rePick(arrowIndex: selection.index, arrows: arrows,
+                                                             zoneBoxes: asset.storedRepairZoneBoxes(),
+                                                             rawSize: geometry.rawSize,
+                                                             geometry: geometry) else { return false }
+        let picked = RetouchEngine.shared.autoPickNativeSource(
+            for: inputs.target, brushRadius: inputs.brushRadius, hardness: 1, opacity: 1,
+            existingArrows: inputs.existingArrows, rawZoneBoxes: inputs.rawZoneBoxes,
+            rawSize: inputs.rawSize, drawingRevision: 0, in: image)
+        guard let source = geometry.rawPixel(fromNormalizedImagePoint: picked),
+              let session = try? NativeCoverArrowSourceSession(variant: variant, layer: layer,
+                                                                index: selection.index) else { return false }
+        flushPendingAdjustments()
+        guard (try? session.commitSource(source)) == true, let installed = layer.nativeMaskAsset else {
+            session.cancel()
+            return false
+        }
+        nativeRepairArrowSelection = NativeRepairArrowSelection(variant: variant, layer: layer,
+                                                                asset: installed, index: selection.index)
+        return true
     }
 
     /// The arrow's own values for the native search's cover mask and reuse pass.

@@ -132,9 +132,12 @@ public struct LayerInspectorView: View {
                     Divider().background(Color.white.opacity(0.1))
                     HStack {
                         Button(action: {
-                            // TODO: Route this to the original selectedRepairArrowID once repair
-                            // arrow selection state is reconstructed; first is the current fallback.
-                            if let arrow = variant.activeLayer?.repairArrows.first {
+                            // The native repair layer re-picks the selected
+                            // Cover arrow (the controller's selection, the
+                            // original's selectedRepairArrowID surface); the
+                            // legacy layer keeps its first-arrow fallback.
+                            if !controller.autoPickNativeRepairSource(),
+                               let arrow = variant.activeLayer?.repairArrows.first {
                                 controller.autoPickSource(for: arrow)
                             }
                         }) {
