@@ -1443,3 +1443,66 @@ is closed:
   reads the per-face amounts with the measured precedence (record ->
   mirror -> default); applyRetouching applies each face's amounts
   within the face's rect (the per-face rendering milestone).
+
+### The per-face segmentation masks: the creator cache + the faceScale port (measured + ported, pass 9)
+
+- ICRetouchingMaskCreator (ImageProcessing, Swift) wraps ImageCore's
+  _IC_RetouchingNewMaskCreator(processor, IC_ProcessSettings*) /
+  _IC_RetouchingNewMaskCreatorWithFaces(settings, [AIFace]) /
+  _IC_RetouchingCreateMask(faceIndex, maskType, processor) /
+  _IC_RetouchingGetDetectedFace / _IC_RetouchingGetFaceCount. Its
+  surface: static create(processor:settings:), static
+  create(settings:retouchingFaces:), faceCount(),
+  getDetectedFace(faceIndex:) -> AIFace, createSegmentationMask
+  (faceIndex:maskType:processor:) -> ICSegmentationMask.
+- RetouchingMasksCreator (AppCoreShared, .shared) holds an NSCache
+  keyed by an ObjC key wrapping THE IMAGE (the variant settings'
+  image), the value a box holding the per-image ICRetouchingMask
+  Creator. The cache-miss closure (AppCoreShared 0x39695c):
+  POVariantSettingsFiller(initWithSettingsContainer:) ->
+  +[ImageCoreHelper imageCoreHelper:fillProcessSettings:
+  settingsFiller:result:error:] (the FULL IC settings from the
+  variant; error "Failed to fill process settings") ->
+  setSource:imageFileRef:proxyFileName:proxySize:error: on the
+  processor (the image plus its proxy) -> the creator (the witness
+  chain 0x394038/0x393e84/0x396d84). detectFaces (0x394c24) reads
+  the image UUID (MCImageKeyImageUUID), resolves the cache
+  (0x377624), then walks the creator through Swift-vtable dispatch
+  (metadata slots 0x78/0x80 = faceCount/getDetectedFace) building
+  the [AIFace] array. So THE FACE DETECTION AND THE PER-FACE
+  SEGMENTATIONS BOTH LIVE BEHIND THE PER-IMAGE CREATOR (the
+  compiled engine on the proxy).
+- THE PER-FACE MASKS ARE ENGINE SEGMENTATIONS: each record's
+  LocalAdjustmentMask is built per request entry (RetouchingFace
+  MasksRequest = a count at +0x10 plus 24-byte entries {flags, an
+  ICSegmentationMask, the mask type} from +0x20) via
+  -[ICSegmentationMask fullResolutionBitmap] ->
+  [maskHelper createMaskWithBitmap:bitmap error:] -> setUserData:
+  name:type:handle: -> loadMaskWithHandle (the per-mask core,
+  AppCoreShared 0x3941ec). -[ICSegmentationMask
+  fullResolutionBitmap] is the ONLY implementor of that selector;
+  ICSegmentationMask objects wrap the engine's C++ segmentation
+  output. The masks ride the same native archive system as repair
+  and clone masks; the record's per-feature crop = the segmentation
+  bitmap's bounds (face-local), the UUID the created mask's.
+- THE RECORD'S FACE VALUE IS AN MCFaceInfo (ModelCore):
+  initWithBoundingBox:eye1:eye2:nose:mouthLeft:mouthRight:head:
+  confidence:importance:faceSizeRatio: - built per detected face in
+  the retouch flow (AppCoreShared 0x30cf64), the mirror of AIFace
+  (rect, eye1, eye2, nose, mouthLeft, mouthRight, head, confidence,
+  importance, faceSizeRatio). The translation reads ONLY the
+  boundingBox (the per-face struct's int32 rect) and the
+  faceSizeRatio (the +0x10 faceScale float - the FaceInfo complex
+  value's fifth field); the landmark set has no render-side
+  consumer in the IC struct.
+- PORTED (the faceScale chain): IC_RetouchFace.faceScale (Float,
+  default 1); the record's flat expansion ZFACESIZERATIO (the
+  Face complex value's fifth field; the port writes the face
+  rect's normalized height as the approximation of the engine's
+  own face-size measure) written by installFeatureLayers and read
+  by the builder into every role's faces; the records test and the
+  routing test pin the write, the carry and the default. The
+  per-face SEGMENTATION masks stay BLOCKED (the compiled C++
+  engine, the same class as IC_MaskRefine): the per-face rect crop
+  plus the shared generated role masks remain the documented
+  approximation (the RawImageEngine TODO).

@@ -153,6 +153,12 @@ final class RetouchFaceDetectionTests: XCTestCase {
         let first = try XCTUnwrap(records.first)
         XCTAssertEqual(first[keys.face] as? CGRect, face.faceRect)
         XCTAssertEqual(records.last?[keys.face] as? CGRect, secondFace.faceRect)
+        // The record's Face complex value's fifth field (the faceSizeRatio,
+        // read into the per-face struct's +0x10 faceScale): the port writes
+        // the face rect's normalized height (the approximation of the
+        // engine's own face-size measure).
+        XCTAssertEqual(first[keys.faceSizeRatio] as? CGFloat, face.faceRect.height)
+        XCTAssertEqual(records.last?[keys.faceSizeRatio] as? CGFloat, secondFace.faceRect.height)
         // Every record references the same generated feature masks (the
         // port's rasters are shared across faces) with the full-frame crop.
         for record in records {

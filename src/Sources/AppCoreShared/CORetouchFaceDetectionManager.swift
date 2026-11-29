@@ -79,6 +79,17 @@ public final class CORetouchFaceDetectionManager {
         // (AppCoreShared 0x119b4) - the render GATE.
         public static let retouchingLayers = "ZRETOUCHINGLAYERS"
         public static let face = "ZFACE"
+        /// The record's Face complex value is an MCFaceInfo (measured:
+        /// +[MCFaceInfo initWithBoundingBox:eye1:eye2:nose:mouthLeft:
+        /// mouthRight:head:confidence:importance:faceSizeRatio:], built per
+        /// detected face in the retouch flow at AppCoreShared 0x30cf64).
+        /// The port's flat expansion: ZFACE carries the bounding box and
+        /// this column carries the faceSizeRatio (the normalized bounding
+        /// height - the port's approximation of the engine's own face-size
+        /// measure), the two fields the translation reads into the per-face
+        /// IC struct (the rect ints and the +0x10 faceScale float). The
+        /// landmark set has no render-side consumer in the IC struct.
+        public static let faceSizeRatio = "ZFACESIZERATIO"
         /// The per-face record's amount columns (the ZRETOUCHINGLAYER row
         /// schema; the measured RetouchingFace Swift struct carries
         /// exactly these fields).
@@ -314,7 +325,10 @@ public final class CORetouchFaceDetectionManager {
             // never go stale against the variant mirrors.
             var faceRecords: [[String: Any]] = []
             for face in faces.prefix(32) {
-                var record: [String: Any] = [SettingsKeys.face: face.faceRect]
+                var record: [String: Any] = [
+                    SettingsKeys.face: face.faceRect,
+                    SettingsKeys.faceSizeRatio: face.faceRect.height
+                ]
                 for (column, variantKey) in SettingsKeys.FaceRecord.variantKeysByColumn {
                     if let value = variant.mcVariant?.objectForKey(variantKey) {
                         record[column] = value

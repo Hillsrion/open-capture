@@ -1091,10 +1091,18 @@ internal class LocalAdjustmentsOperation: ImageOperation {
             output = blend(filtered, over: output, amount: max(iris, sclera))
         }
 
-        // TODO(original parity): 16.7 supplies independent generated masks for
-        // blemishes, cernes, sculpting, skin, teeth, each iris and each sclera.
-        // Until those mask UUID/crop records are represented by the model, this
-        // operation intentionally applies the recovered controls to the layer mask.
+        // TODO(original parity, BLOCKED): the per-face per-feature masks are
+        // ENGINE SEGMENTATIONS, not user masks. Measured: ImageProcessing's
+        // ICRetouchingMaskCreator (over ImageCore's _IC_RetouchingNewMaskCreator
+        // / _IC_RetouchingCreateMask) is cached per image by
+        // RetouchingMasksCreator; the per-face requests carry one
+        // ICSegmentationMask per feature type whose fullResolutionBitmap
+        // becomes each record's LocalAdjustmentMask (createMaskWithBitmap),
+        // and the records' per-feature mask handles resolve back through the
+        // UUID provider at fill time. Reproducing those segmentation bitmaps
+        // requires the compiled C++ engine (the same class as IC_MaskRefine),
+        // so the per-face rect crop plus the shared generated role masks
+        // stand as the documented approximation.
         return output
     }
 

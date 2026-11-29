@@ -351,6 +351,11 @@ public enum VariantProcessSettingsBuilder {
             func float(_ column: String) -> Float? {
                 (record[column] as? NSNumber)?.floatValue
             }
+            // The Face complex value's fifth field (the detected face's
+            // size ratio) lands in the per-face struct's +0x10 faceScale
+            // float; the records carry it as the flat ZFACESIZERATIO
+            // column next to ZFACE.
+            face.faceScale = float(CORetouchFaceDetectionManager.SettingsKeys.faceSizeRatio) ?? 1.0
             face.blemishRemovalAmount = float(faceColumns.blemishRemovalAmount)
             face.darkCirclesReductionAmount = float(faceColumns.darkCirclesReductionAmount)
             face.faceSculptingContouring = float(faceColumns.faceSculptingContouring)

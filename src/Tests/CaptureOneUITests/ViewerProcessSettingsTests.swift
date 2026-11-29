@@ -285,7 +285,10 @@ final class ViewerProcessSettingsTests: XCTestCase {
             "RetouchingOpacity": 70.0,
             "RetouchingLayers": [[
                 "ZFACE": CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.5),
-                "ZSKINEVENINGAMOUNT": 90.0
+                "ZSKINEVENINGAMOUNT": 90.0,
+                "ZFACESIZERATIO": 0.5
+            ], [
+                "ZFACE": CGRect(x: 0.6, y: 0.1, width: 0.2, height: 0.2)
             ]]
         ])
         for role in CORetouchFaceDetectionManager.FeatureRole.allCases {
@@ -320,12 +323,18 @@ final class ViewerProcessSettingsTests: XCTestCase {
         // bounds each effect by the face rects and applies each face's
         // own amounts (the measured GetRetouchingLayerValue precedence:
         // the per-face dictionary overrides the variant mirrors).
-        XCTAssertEqual(byID[0]?.faces.count, 1)
+        XCTAssertEqual(byID[0]?.faces.count, 2)
         XCTAssertEqual(byID[0]?.faces.first?.rect, CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.5))
         XCTAssertEqual(byID[0]?.faces.first?.skinEveningAmount, 90)
         XCTAssertEqual(byID[0]?.skinEveningAmount, 60)
-        XCTAssertEqual(byID[2]?.faces.count, 1)
+        XCTAssertEqual(byID[2]?.faces.count, 2)
         XCTAssertEqual(byID[2]?.faces.first?.skinEveningAmount, 90)
+        // The Face complex value's fifth field (the faceSizeRatio) travels
+        // into the per-face struct's +0x10 faceScale; a record without the
+        // column keeps the neutral default.
+        XCTAssertEqual(byID[0]?.faces.first?.faceScale, 0.5)
+        XCTAssertEqual(byID[0]?.faces.last?.faceScale, 1.0)
+        XCTAssertEqual(byID[2]?.faces.first?.faceScale, 0.5)
     }
 
     private func makeVariant(properties: [String: Any]) -> VariantBase {
