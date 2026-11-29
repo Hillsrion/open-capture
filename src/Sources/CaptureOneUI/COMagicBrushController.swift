@@ -20,6 +20,16 @@ public class COMagicBrushController: ObservableObject {
     private weak var interactionImage: ImageBase?
     private var interactionDatabaseGeneration: UUID?
     private var selectionRequestID: UUID?
+
+    // The compound component path (the measured law: ImageCore REFUSES a
+    // mode-2 BeginPath on a compound root with status 202, so the Magic
+    // Brush edits the selected drawing component through the same loop as
+    // the standard brush - the component-source stroke and the re-compose
+    // are measured accepted).
+    private var componentTarget: LayerNativeMaskEditor.NativeComponentEditTarget?
+    private weak var componentVariant: VariantBase?
+    private var componentSnapshot: COVariantHistorySnapshot?
+    private var componentGeneration: UUID?
     
     private init() {
         // Observer for tolerance changes during interaction
@@ -35,6 +45,19 @@ public class COMagicBrushController: ObservableObject {
     /// Handle the initial mouse click.
     public func handleMouseDown(at point: CGPoint, in image: ImageBase) {
         guard let variant = AdjustmentToolController.shared.currentVariant else { return }
+        if let layer = variant.activeLayer, layer.type == .adjustment,
+           let target = try? LayerNativeMaskEditor.editableDrawingComponent(for: layer, in: variant) {
+            finishInteractionHistoryIfNeeded()
+            COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Magic Brush")
+            componentTarget = target
+            componentVariant = variant
+            componentSnapshot = COVariantHistorySnapshot(variant: variant)
+            componentGeneration = DataCoreManager.shared.databaseGeneration
+            beginMaskOverlayIfNeeded()
+            isInteracting = true
+            updateSelection(at: point, in: image)
+            return
+        }
         guard legacyTargetIsAvailable(in: variant) else { return }
         finishInteractionHistoryIfNeeded()
         COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Magic Brush")
@@ -50,13 +73,27 @@ public class COMagicBrushController: ObservableObject {
     
     /// Handle mouse drag for real-time tolerance adjustment or position update.
     public func handleMouseDrag(at point: CGPoint, in image: ImageBase) {
-        guard isInteracting, hasValidInteraction else { return }
+        guard isInteracting, hasValidInteraction || hasValidComponentInteraction else { return }
         // Logic: horizontal drag often adjusts tolerance in Capture One
         self.updateSelection(at: point, in: image)
     }
     
     /// Handle mouse up to finalize the mask.
     public func handleMouseUp(to variant: VariantBase, isErasing: Bool) {
+        if let target = componentTarget, let componentVariant, componentVariant.isAlive {
+            defer {
+                isInteracting = false
+                currentSelectionPreview = nil
+                endMaskOverlayIfNeeded()
+                COUndoRedoManager.shared.endGrouping(for: componentVariant)
+                clearComponentInteraction()
+            }
+            guard isInteracting, hasValidComponentInteraction,
+                  let preview = currentSelectionPreview else { return }
+            commitComponentSelection(target, variant: componentVariant,
+                                    selection: preview, isErasing: isErasing)
+            return
+        }
         let targetVariant = interactionVariant ?? variant
         guard isInteracting else {
             finishInteractionHistoryIfNeeded()
@@ -97,7 +134,7 @@ public class COMagicBrushController: ObservableObject {
     }
     
     private func updateSelection(at point: CGPoint, in image: ImageBase) {
-        guard hasValidInteraction, interactionImage === image else { return }
+        guard hasValidComponentInteraction || (hasValidInteraction && interactionImage === image) else { return }
         let requestID = UUID()
         selectionRequestID = requestID
         let tolerance = Float(settings.tolerance / 100.0)
@@ -107,7 +144,8 @@ public class COMagicBrushController: ObservableObject {
                                                 settings: settings)
         
         DispatchQueue.main.async {
-            guard self.isInteracting, self.hasValidInteraction,
+            guard self.isInteracting,
+                  self.hasValidInteraction || self.hasValidComponentInteraction,
                   self.selectionRequestID == requestID else { return }
             self.currentSelectionPreview = mask
         }
@@ -157,6 +195,69 @@ public class COMagicBrushController: ObservableObject {
         interactionImage = nil
         interactionDatabaseGeneration = nil
         selectionRequestID = nil
+    }
+
+    private var hasValidComponentInteraction: Bool {
+        guard let variant = componentVariant, let target = componentTarget,
+              let layer = variant.activeLayer else { return false }
+        return variant.isAlive && AdjustmentToolController.shared.currentVariant === variant
+            && variant.layers.contains(where: { $0 === layer })
+            && layer.nativeMaskAsset?.data == target.assetData
+            && componentGeneration == DataCoreManager.shared.databaseGeneration
+    }
+
+    private func clearComponentInteraction() {
+        componentTarget = nil
+        componentVariant = nil
+        componentSnapshot = nil
+        componentGeneration = nil
+    }
+
+    /// The compound commit - the standard brush's measured component loop:
+    /// the selection becomes the component's coverage (draw replaces, erase
+    /// subtracts - the flat Magic Brush's own semantics carried to the
+    /// component), then the surgical child rewrite publishes the recomposed
+    /// root through the atomic history/persistence transaction. A selection
+    /// whose grid does not match the component's (an unavailable analysis)
+    /// is a no-op, exactly like the native's degradation.
+    private func commitComponentSelection(_ target: LayerNativeMaskEditor.NativeComponentEditTarget,
+                                          variant: VariantBase, selection: [Float],
+                                          isErasing: Bool) {
+        guard let layer = variant.activeLayer,
+              layer.nativeMaskAsset?.data == target.assetData,
+              variant.layers.contains(where: { $0 === layer }) else { return }
+        let componentWidth = target.raster.width, componentHeight = target.raster.height
+        guard let image = variant.image, !selection.isEmpty,
+              selection.count == componentWidth * componentHeight
+              || Int(image.lumaBufferSize.width) == componentWidth
+                 && Int(image.lumaBufferSize.height) == componentHeight else { return }
+        let updated: [Float]
+        if isErasing {
+            let existing = target.raster.pixels.map { Float($0) / 255 }
+            updated = COMaskCompositionEngine.combine(mask1: existing, mask2: selection,
+                                                      operation: .subtract) ?? existing
+        } else {
+            updated = selection
+        }
+        let pixels = updated.map { UInt8(min(255, max(0, ($0 * 255).rounded()))) }
+        guard pixels != target.raster.pixels else { return }
+        let raster = NativeMaskArchive.Raster(width: componentWidth, height: componentHeight,
+                                              pixels: pixels)
+        do {
+            let archive = try target.archive.settingComponentRaster(
+                raster, for: target.componentID, in: target.rootID)
+            let asset = try NativeMaskAsset(archive: archive, id: target.rootID)
+            layer.setNativeMaskAsset(asset)
+            variant.isModified = true
+            if let componentSnapshot {
+                MaskEditPersistence.commit(variant, restoring: componentSnapshot,
+                                           expectedDatabaseGeneration: componentGeneration)
+            }
+            AdjustmentToolController.shared.refreshToolValues()
+            AdjustmentToolController.shared.notifyMaskUpdated()
+        } catch {
+            // The failed rewrite leaves the committed asset untouched.
+        }
     }
 
     private func legacyTargetIsAvailable(in variant: VariantBase) -> Bool {

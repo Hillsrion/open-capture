@@ -1,0 +1,344 @@
+import XCTest
+import AppCoreShared
+import UniformTypeIdentifiers
+import DataCore
+import ImageCore
+@testable import CaptureOneUI
+
+/// The Magic Brush through the controller on a compound: the auto-mask
+/// family (BeginPath mode 2) is REFUSED by ImageCore on a compound root -
+/// the measured 202 law - so the gesture strokes the SELECTED drawing
+/// component through the same component loop as the standard brush
+/// (COMPOSITE_NOTES.md "The Magic Brush's compound modes"). The selection
+/// becomes the component's coverage: draw replaces it, erase subtracts
+/// from it (the flat Magic Brush's established port semantics carried to
+/// the component), and the surgical child rewrite re-composes the root.
+@MainActor
+final class MagicBrushCompoundTests: XCTestCase {
+    private let a = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+    private let b = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
+    private let c = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
+    private let d = UUID(uuidString: "44444444-4444-4444-4444-444444444444")!
+    private let root = UUID(uuidString: "55555555-5555-5555-5555-555555555555")!
+
+    // The compound sits at the luma analysis grid of the edge PNG (200x100,
+    // the color edge at x = 120), so the selection commits without resample.
+    private let width = 200, height = 100, edgeX = 120
+    private var pixelCount: Int { width * height }
+
+    private let first = NativeMaskArchive.Raster(
+        width: 200, height: 100,
+        pixels: (0..<(200 * 100)).map { UInt8(30 + $0 % 97) })
+    private let second = NativeMaskArchive.Raster(
+        width: 200, height: 100,
+        pixels: Array(repeating: 200, count: 200 * 100))
+
+    override func setUp() {
+        super.setUp()
+        let controller = AdjustmentToolController.shared
+        controller.zoomLevel = 1
+        controller.viewportRect = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+        controller.maskVisibilityMode = 0
+        // Tolerance 30 -> 0.3 over linearized luma: the white side (1.0) is
+        // selected from a white sample, the black side (0.0) is rejected.
+        COMagicBrushController.shared.settings.tolerance = 30
+        COMagicBrushController.shared.settings.refineEdge = 0
+    }
+
+    override func tearDown() {
+        COMagicBrushController.shared.settings.tolerance = 20
+        COMagicBrushController.shared.settings.refineEdge = 0
+        let controller = AdjustmentToolController.shared
+        controller.zoomLevel = 1
+        controller.viewportRect = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+        controller.bind(to: nil)
+        super.tearDown()
+    }
+
+    /// A hard color edge PNG at the component grid: x < edgeX is white
+    /// (linear luma 1.0), the rest black (0.0).
+    private func writeLumaEdgePNG(at url: URL) throws {
+        let pixels = UnsafeMutableRawPointer.allocate(byteCount: width * height * 4, alignment: 1)
+        defer { pixels.deallocate() }
+        for y in 0..<height {
+            for x in 0..<width {
+                let offset = (y * width + x) * 4
+                let value = UInt8(x < edgeX ? 255 : 0)
+                pixels.storeBytes(of: value, toByteOffset: offset, as: UInt8.self)
+                pixels.storeBytes(of: value, toByteOffset: offset + 1, as: UInt8.self)
+                pixels.storeBytes(of: value, toByteOffset: offset + 2, as: UInt8.self)
+                pixels.storeBytes(of: 255, toByteOffset: offset + 3, as: UInt8.self)
+            }
+        }
+        let context = try XCTUnwrap(CGContext(data: pixels, width: width, height: height,
+                                              bitsPerComponent: 8, bytesPerRow: width * 4,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try XCTUnwrap(context.makeImage())
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(
+            url as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+    }
+
+    private func makeCompoundVariant(imageURL: URL, selection: Int? = nil)
+    throws -> (ImageBase, VariantBase, LayerBase, NativeMaskAsset) {
+        let image = ImageBase(imageUUID: UUID().uuidString, path: imageURL.path, context: nil)
+        image.mcImage = MCImage(dictionary: ["ZWIDTH": width, "ZHEIGHT": height])
+        let variant = VariantBase(variantUUID: UUID().uuidString, image: image, context: ObjectContext())
+        variant.mcVariant = MCVariant(dictionary: [:])
+        let layer = LayerBase(uuid: UUID().uuidString, name: "Compound", type: .adjustment,
+                               context: variant.managedObjectContext)
+        let archive = try makeCompoundArchive(selection: selection)
+        let asset = try NativeMaskAsset(archive: archive, id: root)
+        layer.setNativeMaskAsset(asset)
+        variant.layers = [layer]
+        variant.activeLayerIndex = 0
+        AdjustmentToolController.shared.bind(to: variant)
+        return (image, variant, layer, asset)
+    }
+
+    private func makeCompoundArchive(selection: Int?) throws -> NativeMaskArchive {
+        let input = try NativeMaskArchive.drawingMasks([
+            .init(id: a, raster: first), .init(id: b, raster: second)
+        ])
+        let nameData = try NativeMaskMetadata.settingSelectedSubmaskIndex(selection, in: Data())
+        return try input.composingMask(root, components: [
+            .init(sourceID: a, id: c),
+            .init(sourceID: b, id: d, composition: .init(opacity: 0.5, mode: .add))
+        ], nameData: selection == nil ? nil : nameData)
+    }
+
+    /// The selection preview lands on the main queue (the controller's async
+    /// publish); the main run loop must spin before the mouse-up or the
+    /// commit correctly treats the gesture as previewless and no-ops.
+    private func landSelectionPreview() {
+        let deadline = Date().addingTimeInterval(2)
+        while COMagicBrushController.shared.currentSelectionPreview == nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+        }
+        XCTAssertNotNil(COMagicBrushController.shared.currentSelectionPreview,
+                        "the magic brush selection preview never landed on the main queue")
+    }
+
+    /// The expected selection coverage: the white side of the color edge.
+    private var edgeSelectionPixels: [UInt8] {
+        (0..<pixelCount).map { ($0 % width) < edgeX ? 255 : 0 }
+    }
+
+    private func componentRaster(_ layer: LayerBase, index: Int, id: UUID) throws -> NativeMaskArchive.Raster {
+        let asset = try XCTUnwrap(layer.nativeMaskAsset)
+        let graph = try XCTUnwrap(asset.archive.compositeMask(for: asset.id))
+        let component = try XCTUnwrap(graph.components[index])
+        return try component.archive.raster(for: id)
+    }
+
+    func testCompoundMagicBrushDrawReplacesTheSelectedComponentCoverage() throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("magic-brush-compound-\(UUID().uuidString).png")
+        try writeLumaEdgePNG(at: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let (image, variant, layer, before) = try makeCompoundVariant(imageURL: imageURL)
+        XCTAssertEqual(Int(image.lumaBufferSize.width), width)
+        XCTAssertEqual(Int(image.lumaBufferSize.height), height)
+        XCTAssertEqual(image.lumaBufferSize, layer.maskSize ?? .zero)
+
+        COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image)
+        landSelectionPreview()
+        COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
+
+        let after = try XCTUnwrap(layer.nativeMaskAsset)
+        XCTAssertNotEqual(after.data, before.data)
+        let graph = try XCTUnwrap(after.archive.compositeMask(for: root))
+        XCTAssertEqual(graph.components.map(\.id), [c, d])
+        XCTAssertEqual(graph.components.map(\.composition.opacity), [1, 0.5])
+        XCTAssertEqual(graph.components.map(\.composition.mode), [.add, .add])
+        // Draw REPLACES the selected component's coverage with the selection:
+        // the white side of the color edge, nothing else.
+        let edited = try componentRaster(layer, index: 0, id: c)
+        XCTAssertEqual(edited.width, width)
+        XCTAssertEqual(edited.height, height)
+        XCTAssertEqual(edited.pixels, edgeSelectionPixels)
+        // The other component's frozen copy is byte-identical.
+        XCTAssertEqual(try componentRaster(layer, index: 1, id: d).pixels, second.pixels)
+        // The layer's display cache is the recomposed coverage over the
+        // edited child (the measured blend law; opacity never multiplies).
+        let expected = try NativeMaskCompositionParameters.blending(
+            second.pixels, over: edited.pixels, mode: .add)
+        XCTAssertEqual(after.raster.pixels, expected)
+        XCTAssertEqual(layer.mask, expected.map { Float($0) / 255 })
+        // The gesture never created a Magic Brush layer or moved the selection.
+        XCTAssertEqual(variant.layers.count, 1)
+        XCTAssertTrue(variant.activeLayer === layer)
+        XCTAssertFalse(COMagicBrushController.shared.isInteracting)
+        XCTAssertNil(COMagicBrushController.shared.currentSelectionPreview)
+        XCTAssertTrue(variant.isModified)
+    }
+
+    func testCompoundMagicBrushEraseSubtractsTheSelectionFromTheSelectedComponent() throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("magic-brush-compound-\(UUID().uuidString).png")
+        try writeLumaEdgePNG(at: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let (image, variant, layer, before) = try makeCompoundVariant(imageURL: imageURL)
+
+        COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image)
+        landSelectionPreview()
+        COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: true)
+
+        let after = try XCTUnwrap(layer.nativeMaskAsset)
+        XCTAssertNotEqual(after.data, before.data)
+        // Erase SUBTRACTS the selection from the component's coverage: the
+        // white side goes to zero, the untouched side keeps the pre-stroke
+        // pattern exactly.
+        let edited = try componentRaster(layer, index: 0, id: c)
+        let expected = (0..<pixelCount).map { ($0 % width) < edgeX ? UInt8(0) : first.pixels[$0] }
+        XCTAssertEqual(edited.pixels, expected)
+        XCTAssertEqual(try componentRaster(layer, index: 1, id: d).pixels, second.pixels)
+        let composed = try NativeMaskCompositionParameters.blending(
+            second.pixels, over: edited.pixels, mode: .add)
+        XCTAssertEqual(after.raster.pixels, composed)
+        XCTAssertEqual(layer.mask, composed.map { Float($0) / 255 })
+        XCTAssertEqual(variant.layers.count, 1)
+        XCTAssertTrue(variant.activeLayer === layer)
+    }
+
+    func testCompoundMagicBrushFollowsTheSelectedSubmaskIndex() throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("magic-brush-compound-\(UUID().uuidString).png")
+        try writeLumaEdgePNG(at: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let (image, variant, layer, _) = try makeCompoundVariant(imageURL: imageURL, selection: 1)
+
+        COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image)
+        landSelectionPreview()
+        COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
+
+        // The SELECTED (second) component takes the selection; the first
+        // stays frozen.
+        XCTAssertEqual(try componentRaster(layer, index: 0, id: c).pixels, first.pixels)
+        let edited = try componentRaster(layer, index: 1, id: d)
+        XCTAssertEqual(edited.pixels, edgeSelectionPixels)
+        let asset = try XCTUnwrap(layer.nativeMaskAsset)
+        let expected = try NativeMaskCompositionParameters.blending(
+            edited.pixels, over: first.pixels, mode: .add)
+        XCTAssertEqual(asset.raster.pixels, expected)
+        XCTAssertEqual(layer.mask, expected.map { Float($0) / 255 })
+    }
+
+    func testCompoundMagicBrushRefusesAProceduralSelectionWithoutRedirect() throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("magic-brush-compound-\(UUID().uuidString).png")
+        try writeLumaEdgePNG(at: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let image = ImageBase(imageUUID: UUID().uuidString, path: imageURL.path, context: nil)
+        image.mcImage = MCImage(dictionary: ["ZWIDTH": width, "ZHEIGHT": height])
+        let variant = VariantBase(variantUUID: UUID().uuidString, image: image, context: ObjectContext())
+        variant.mcVariant = MCVariant(dictionary: [:])
+        let layer = LayerBase(uuid: UUID().uuidString, name: "Compound", type: .adjustment,
+                               context: variant.managedObjectContext)
+        // A procedural top-level source composed as the FIRST component: the
+        // default selection points at it. The target resolution accepts it
+        // (the no-op rewrite probe passes), but the commit's surgical rewrite
+        // refuses a non-drawing child - the gesture must no-op without
+        // creating a Magic Brush layer or touching the display cache.
+        let words: [Float] = [2, 3, 14, 9, 0.5]
+        let procedural = NativeMaskArchive.ProceduralParameters(
+            kind: .linear, data: Data(words.flatMap { value in (0..<4).map { UInt8(truncatingIfNeeded: value.bitPattern >> ($0 * 8)) } }))
+        var archive = try NativeMaskArchive.drawingMasks([.init(id: a, raster: first)])
+        archive = try archive.settingProceduralMask(.init(id: b, width: width, height: height,
+                                                          parameters: procedural))
+        archive = try archive.composingMask(root, components: [
+            .init(sourceID: b, id: d), .init(sourceID: a, id: c)
+        ])
+        let asset = try NativeMaskAsset(archive: archive, id: root)
+        layer.setNativeMaskAsset(asset)
+        variant.layers = [layer]
+        variant.activeLayerIndex = 0
+        AdjustmentToolController.shared.bind(to: variant)
+        let coverage = layer.mask
+
+        COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image)
+        XCTAssertTrue(COMagicBrushController.shared.isInteracting)
+        landSelectionPreview()
+        COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
+
+        XCTAssertEqual(layer.nativeMaskAsset?.data, asset.data)
+        XCTAssertEqual(layer.mask, coverage)
+        XCTAssertEqual(variant.layers.count, 1)
+        XCTAssertTrue(variant.activeLayer === layer)
+        XCTAssertFalse(variant.isModified)
+        XCTAssertFalse(COMagicBrushController.shared.isInteracting)
+        XCTAssertNil(COMagicBrushController.shared.currentSelectionPreview)
+    }
+
+    func testCompoundMagicBrushPersistsUndoRedoAndReopensThroughTheDocument() throws {
+        let sessionRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MagicBrushCompound-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: sessionRoot, withIntermediateDirectories: true)
+        let document = sessionRoot.appendingPathComponent("Session.cosessiondb")
+        // The document's registered image IS the luma edge file: the magic
+        // brush's selection analysis reads the developed source from the
+        // image file, so the registered frame must decode.
+        let original = sessionRoot.appendingPathComponent("frame.png")
+        try writeLumaEdgePNG(at: original)
+        try DataCoreManager.shared.createDatabase(at: document, for: 0)
+        defer { DataCoreManager.shared.closeDatabase(); try? FileManager.default.removeItem(at: sessionRoot) }
+        let writer = DataCoreManager.shared.writer()
+        let id = try writer.registerImportedImage(uuid: "magic-brush-image", path: original.path,
+                                                  fileName: original.lastPathComponent, copyIntoCatalog: false)
+        try writer.createVariant(uuid: "magic-brush-variant", imagePK: id)
+        let image = try XCTUnwrap(try DatabaseImageLoader.loadImages(
+            reader: DataCoreManager.shared.reader(), databaseURL: document, context: nil).first)
+        image.mcImage = MCImage(dictionary: ["ZWIDTH": width, "ZHEIGHT": height])
+        let variant = try XCTUnwrap(image.primaryVariant)
+        let layer = LayerBase(uuid: "magic-brush-layer", name: "Compound", context: nil)
+        layer.setNativeMaskAsset(try NativeMaskAsset(archive: makeCompoundArchive(selection: nil), id: root))
+        variant.layers.append(layer)
+        variant.activeLayerIndex = 1
+        AdjustmentToolController.shared.bind(to: variant)
+        // The compound exists in the document before the stroke, exactly like
+        // an existing compound the user brushes. Every publication re-UUIDs
+        // the stored asset, so the assertions compare DB forms only.
+        XCTAssertTrue(MaskEditPersistence.commit(variant, restoring: COVariantHistorySnapshot(variant: variant),
+                                                 expectedDatabaseGeneration: DataCoreManager.shared.databaseGeneration))
+        func reopened() throws -> LayerBase {
+            try XCTUnwrap(DatabaseImageLoader.loadImages(
+                reader: DataCoreManager.shared.reader(), databaseURL: document, context: nil)
+                .first?.primaryVariant?.layers.last)
+        }
+        func storedAsset() throws -> NativeMaskAsset {
+            try XCTUnwrap(try reopened().nativeMaskAsset)
+        }
+        let persistedBefore = try storedAsset()
+        let history = COUndoRedoManager.shared
+        history.clearHistory(for: variant)
+        defer { history.clearHistory(for: variant) }
+
+        COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image)
+        landSelectionPreview()
+        COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
+
+        let persistedAfter = try storedAsset()
+        XCTAssertNotEqual(persistedAfter.data, persistedBefore.data)
+        // Every publication of a native compound stores a fresh asset UUID
+        // (the storage's identity law); the layer row tracks the current one.
+        let graph = try XCTUnwrap(persistedAfter.archive.compositeMask(for: persistedAfter.id))
+        XCTAssertEqual(graph.components.map(\.composition.opacity), [1, 0.5])
+        XCTAssertEqual(graph.components.map(\.composition.mode), [.add, .add])
+        let editedComponent = try XCTUnwrap(graph.components.first)
+        XCTAssertNotEqual(try editedComponent.archive.raster(for: editedComponent.id).pixels, first.pixels)
+        XCTAssertEqual(try editedComponent.archive.raster(for: editedComponent.id).pixels, edgeSelectionPixels)
+        XCTAssertEqual(try graph.components.last?.archive.raster(for: graph.components.last!.id), second)
+        // The stored layer's display cache is the recomposed coverage.
+        XCTAssertEqual(try reopened().mask, persistedAfter.raster.pixels.map { Float($0) / 255 })
+        XCTAssertEqual(try reopened().maskUUID, persistedAfter.id.uuidString)
+
+        history.undo(for: variant)
+        XCTAssertEqual(try storedAsset(), persistedBefore)
+        XCTAssertEqual(try reopened().mask, persistedBefore.raster.pixels.map { Float($0) / 255 })
+        history.redo(for: variant)
+        XCTAssertEqual(try storedAsset(), persistedAfter)
+        XCTAssertEqual(try reopened().mask, persistedAfter.raster.pixels.map { Float($0) / 255 })
+    }
+}

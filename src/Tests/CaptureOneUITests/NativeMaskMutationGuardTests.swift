@@ -110,8 +110,15 @@ final class NativeMaskMutationGuardTests: XCTestCase {
                     COStandardBrushController.shared.handleMouseUp(to: variant)
                 }
             }
-            COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 4, y: 4), in: image)
-            COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
+            // The Magic Brush is likewise a measured PRODUCER on a
+            // compound: the auto-mask family is refused on the root (the
+            // 202 law), so the gesture strokes the selected drawing
+            // component instead (MagicBrushCompoundTests pins the commit).
+            // Only the non-compound roots keep the flat refusal here.
+            if !brushableCompound {
+                COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 4, y: 4), in: image)
+                COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
+            }
             // The gradient tool is now a measured PRODUCER on every native
             // asset in this fixture set: compounds take the update-or-add
             // dispatch and the flat Luma root composes into a compound

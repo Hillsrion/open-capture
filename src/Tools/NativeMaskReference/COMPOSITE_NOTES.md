@@ -182,9 +182,24 @@ the recomposed coverage differing from the pre-stroke compound). Freshly
 created handles carry no UUID until IC_MaskSetDataBlock64 names them, and
 the composed children snapshot the source identity at compose time - the
 sources must be named BEFORE composing or Save64 writes empty identities.
-The app-level Magic Brush flow (which layer/handle the original's mouse
-path resolves) remains unprobed; the port's native-target refusal is the
-measured IC parity for direct strokes.
+
+Port status: the app-level Magic Brush flow (which layer/handle the
+original's mouse path resolves) remains unprobed, but because the 202 law
+leaves the component loop as the ONLY accepted native stroke for the
+auto-mask family, the port's controller now takes it directly - a Magic
+Brush gesture on a compound resolves `editableDrawingComponent` and
+publishes through the same surgical child rewrite + re-compose +
+history/persistence transaction as the standard brush, wrapped in its own
+"Magic Brush" undo group. The selection becomes the selected component's
+coverage: draw replaces it, erase subtracts from it (the flat Magic
+Brush's established port semantics carried to the component - the
+original's exact component-level auto-mask coverage arithmetic is its own
+unprobed item, like the flat path's). A procedural selection resolves a
+target (the no-op rewrite probe passes) but the commit's surgical rewrite
+refuses the non-drawing child and the gesture no-ops without redirect.
+`MagicBrushCompoundTests` pins the draw replace, the erase subtract, the
+SelectedSubmaskIndex routing, the procedural refusal and the document
+persist/undo/redo round-trip.
 
 ## The gradient tool's app-level commit (measured)
 
