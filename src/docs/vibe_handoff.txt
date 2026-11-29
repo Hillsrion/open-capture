@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: b366deb7 (the faceScale chain ported: the record's Face complex's fifth field -> IC_RetouchFace.faceScale via the flat ZFACESIZERATIO column; the per-face segmentation masks measured as engine output and documented BLOCKED)
+Checkpoint: ba39aead (the synchronous first-stroke frame: the auto-created repair layer's first press now paints within the same press via the frame adoption/rebound + the re-render suppression)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
