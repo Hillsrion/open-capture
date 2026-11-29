@@ -238,21 +238,77 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
   a 10-iteration cap ("AutoMask: coloring stopped after %i
   iteration(s)"). The Segment2 edge law (how the hist pair defines
   the 0/1/2 cells) is the remaining piece.
-- **Segment2's structure** (0x125cf2c): it sums the joint hist's
-  rows (75 sums for the first pass, transposed for the second), calls
+- **Segment2's structure (decoded; 0x125cf2c)**: it sums the joint
+  hist's rows (75 sums for the first pass, transposed for the second), calls
   `AutoMaskSegment1(75, sums, &segments)` to find the populated
   intervals (each carrying a weight), and derives per interval a
   threshold `trunc(weight * s8)` - 0.9945 for the inner pass, 0.75
   for the outer - then walks the interval's sums to place the edges.
-  The segmentation is therefore 1D per axis; Segment1's interval and
-  weight law is the remaining disassembly.
-- **Segment1's law** (0x125c81c): prefix sums over the axis, then
-  the noise floor = `min(total/50, 500)` (2 percent capped; the
-  0x51eb851f magic with shift 36), and the populated range splits
-  into intervals whose mass must reach twice the floor to qualify
-  (for hist1's 568 total the floor is 11, so clusters under 22
-  counts drop as noise). The qualifying intervals carry their masses
-  as the weights Segment2 thresholds.
+  **The walk (decoded)**: an interval is skipped when the threshold
+  is 0 or the interval is degenerate. The walk sweeps the interval's
+  bins left to right, accumulating the sums until the running total
+  reaches the threshold (a two-bin warm-up offset and a second,
+  backward drain pass - `remaining = accumulated - sums[i]` while
+  `remaining >= threshold` - refine the exact edge bin; the exact
+  off-by-ones still want a runtime probe). Each edge k then makes
+  Segment2 SUM THE HIST'S ROWS between consecutive edges into a
+  per-zone 128-int accumulator (the row stride is 0x200 bytes in the
+  first pass's layout), and the resulting zone row arrays feed the
+  later map painting. The edge count per interval is capped at 0x49
+  (73) with the zone buffers sized accordingly. The segmentation is
+  1D per axis.
+- **Segment1's structure (decoded; 0x125c81c)**: the function's
+  signature is `Segment1(int n, const int* sums, Segments* out)` and
+  its output struct is three parallel int arrays - starts at +4,
+  ends at +0xcc, masses at +0x194, 50 slots each, with the interval
+  count at +0 (an interval count above 49 logs "Automask trimmed
+  due to overflow"). The full law:
+  1. Prefix sums (`prefix[i+1] = sums[0..i]`), `total = prefix[n]`,
+     `floor = min(total/50, 500)` (the 0x51eb851f magic, shift 36).
+  2. The populated range: `first` = the first index with a nonzero
+     sum, `last` = the last one. The single work candidate is
+     `[first, last+1)`.
+  3. The candidate qualifies iff it spans at least 9 bins
+     (`end >= start+9`) and its mass (`prefix[end]-prefix[start]`)
+     reaches `2*floor`.
+  4. A qualifying candidate runs the valley DP (below); if it finds
+     a gap (start, end) = (rightStart, leftEnd) around the deepest
+     valley, the cut is accepted iff BOTH pieces reach `floor`:
+     `prefix[leftEnd]-prefix[first] >= floor` and
+     `prefix[last+1]-prefix[rightStart] >= floor` (1x floor, not 2x).
+  5. The accepted cut is `mid = (rightStart + leftEnd) / 2` (the
+     midpoint of the gap, floor-rounded for non-negative sums) -
+     printed as "Cut: %i (zone: %i .. %i)" in debug builds.
+  6. The cut positions land in one array that always gets the pair
+     `(0, n)` appended and is then SORTED ASCENDING (a selection
+     sort), so the bounds 0 and n fall into place. The emission
+     loop then produces the intervals `(cuts[0], cuts[1])`,
+     `(cuts[1]+1, cuts[2])`, ... - every interval after the first
+     starts one bin PAST its cut, so the cut bin itself belongs to
+     neither side - each carrying `mass = prefix[end]-prefix[start]`.
+  7. The scan processes exactly ONE candidate (the queue slots
+     beyond the first are write-only parking for the right piece -
+     the retry bookkeeping always exits after the first), so
+     **Segment1 yields at most ONE cut: one or two intervals**.
+     A non-qualifying or non-cutting call yields the single
+     interval `(0, n)` with the full mass. Two clusters per axis
+     pass is the design's whole range.
+  The valley DP (steps still to decode exactly): pass A builds a
+  running max of 3-bin sliding-window sums from the left (with a
+  4-bin warm-up at the fourth bin), pass B walks 3-bin windows from
+  the right and overwrites the array with
+  `min(forwardMax, backwardMax)/3 - 2*window` - positive at valleys,
+  negative on clusters - and pass C runs a chain DP over the
+  overwritten array (best/alt accumulated values with back-pointers,
+  `best[i] = best[cur] + hyst[i]` by default, a second candidate
+  subtracting `hyst[cur-2]`, and a swap rule advancing the tail to
+  `i` or `i+1`), followed by the w13 state loop that re-runs the DP
+  over sub-intervals to refine the gap before the cut bookkeeping.
+- Still open: the valley DP's exact chain semantics (the w13 state
+  loop and the alt/back-pointer rules), the flood fill's mark
+  propagation, the map-painting pipeline (the 0x81/0x02 fills, the
+  mark strip), the per-dab sample block's exact geometry, and the
+  softening kernel (fields 8/9 only).
 - **The +0xec0c variants 8/9 (the leak decode)**: the LLDB dump of
   the field sweep shows field 8 WIDENS THE REFERENCE - hist2's 16
   samples straddle the edge (4 left-colored cells at x=87) and
@@ -280,23 +336,28 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
   2x2-versus-1x4 geometry is open. The crossflat stroke's reference
   is single-colored and its maps veto the far color - the offset
   case's mirror.
-- Still open: Segment1's split state machine, the flood fill's mark
-  propagation, the map-painting pipeline (the 0x81/0x02 fills, the
-  mark strip), the per-dab sample block's exact geometry, and the
-  softening kernel (fields 8/9 only).
 
 ## App Port Status
 
+The Swift-side foundation is in `src/Sources/ImageCore/NativeAutoMask.swift`
+(pinned by `src/Tests/ImageCoreTests/NativeAutoMaskTests.swift`): the
+exact quantization (verified against the dumped reference pixels and
+the observed map cells), the gate table and the OR-combine gate, and
+the AutoStroke re-stamp sizes. The plane construction is deliberately
+NOT implemented - it waits for the segmentation decode above.
+
 The app's layer-mask brush (`COStandardBrushController.stamp`) paints
 modes 0/1 only; `BrushSettingsManager.autoMaskEnabled` exists but
-never feeds the mode. The port needs:
+never feeds the mode. The remaining port steps:
 
 1. The mode selection: autoMaskEnabled -> mode 2 (draw) / 3 (erase).
-2. The gate: at the stroke's release, sample the image at the path
-   sample positions (the union), and keep the dab coverage only where
-   the pixel color is within the threshold of the sampled set - the
-   draw keeps the plain stamp values on the kept side and zeroes the
-   rest; the erase subtracts initial*(1-alpha) on the kept side only.
-3. The exact metric/threshold: the 128x75 joint histograms above -
-   the quantization loop in AutoMaskBuildHist (0x125b990..) and the
-   AutoStroke sampling widths are the remaining disassembly.
+2. The gate at the stroke's release (the EndPath analog): build the
+   two histograms over the re-stamped dab chains (the region at
+   `size*(2.5-0.015*hardness)`, the reference at `size/3`, both
+   forced neutral), segment them into the six gate planes, then apply
+   the OR-gate per pixel over the stroked region. The app's mask
+   raster is normalized (1024 long edge), not full RAW - the
+   reference sampling must scale accordingly.
+3. The missing decode for byte-exactness: Segment1's valley DP (the
+   chain and the w13 refinement loop), Segment2's edge walk, and the
+   flood fill / map painting.
