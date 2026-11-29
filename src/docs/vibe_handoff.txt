@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 2c86c4ea (the RetouchingLayerKey enum pinned (36 keys) + the per-face mask-handle offsets in the 248-byte IC struct)
+Checkpoint: 0f1da8f9 (the both-eyes fold measured (addition clamped to [0,100]) and ported into applyRetouching)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -163,6 +163,21 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- THE BOTH-EYES FOLD is MEASURED + PORTED (0f1da8f9): the per-eye
+  amount fed to the engine is min(100, max(0, perEyeAmount +
+  bothAmount)) - addition clamped to [0,100], measured at
+  0x41dc3c..0x41dc94 (fadd + fcsel against 100.0/0) and correcting
+  the port's invented max(both, avg(per-eye)). applyRetouching now
+  folds each iris/sclera by the measured rule (the whole-image
+  approximation carries the strongest folded eye), pinned by
+  RetouchRenderingTests.testBothIrisFoldsIntoEachEyeByAdditionClampedTo100.
+  The complete 248-byte per-face IC struct layout also closed
+  exactly at 0xF8 (701759a1): face header {rect, float} then nine
+  {uint32 handle, int32[4] crop, float amount [, float extra]}
+  blocks (0x18/0x1c); the amount key pairings corrected via llvm's
+  demangling: 3->185 .. 20->192, 23->193, 29->196, 30->197,
+  33->198, 34->199, 35->200. NEXT: the per-feature crop respect in
+  the port's rendering + the remaining invented effect constants.
 - THE RETOUCHINGLAYERKEY ENUM + HANDLE MAP is MEASURED (2c86c4ea,
   see COMPOSITE_NOTES.md "The RetouchingLayerKey enum and the
   per-layer handle map"): the 36-key enum order is pinned (0 Face;
