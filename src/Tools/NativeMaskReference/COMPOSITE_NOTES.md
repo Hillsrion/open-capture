@@ -224,8 +224,11 @@ probed by the geometry oracle's `compound-combine-dng` mode:
 4. THE COMMIT: `compileCompositeMask(@[targetHandle, incomingHandle])`
    builds a mini-compound, `rasterizeMask:` flattens it, so the coverage
    is blend(incoming, over: target, mode) on the native Gray8 lattice.
-   The rasterized result inherits the incoming mask's userData (type 0
-   UUID, type 1 name). Then:
+   The rasterized result inherits the TARGET's userData (AppCoreShared
+   0x1cbe68..0x1cbfd4: userDataForType:0 and :1 read from the resolved
+   target's handle - type 0 the UUID, type 1 the name - and are set on
+   the result; that is why the replaced child keeps the selected
+   submask's own identity). Then:
    - a COMPOUND layer mask: `maskByReplacingComponent:withComponent:`
      replaces the compound's SELECTED component with the rasterized
      combination (the layer keeps its compound; this flow is where the
@@ -272,8 +275,16 @@ subtract. The measured layer resolution is ported: the gesture resolves
 the active adjustment-type layer, redirects to the first one when the
 active layer is not appropriate, and creates a "Magic Brush Mask" layer
 (the MAGIC_BRUSH_MASK_LAYER_NAME leg) when none exists. A resolved
-native target still refuses the flat deposit (the repair covers and the
-compounds are not auto-mask deposit targets).
+COMPOUND target routes through the measured component loop (above); a
+resolved COVER target (a repair layer's drawing with Cover metadata)
+is still REFUSED by the port's flat deposit - a measured-but-unprobed
+gap: the original's selectedMaskForOperationClass:10 ACCEPTS a cover
+drawing (the class-10 test block is just "MaskType < 255",
+ImageProcessing 0x5bd8), so the original deposit proceeds onto the
+cover's underlying drawing with the target's UUID/name userData
+inherited; the open question is the engine-side fate of the Cover chunk
+(arrows) in the rasterized result, which the oracle has not probed.
+The refusal keeps the arrow records intact until that is measured.
 The measured parametric rasterize-alert flow is ported
 (`addMask:toLayer:erase:alertUserProvider:`, AppCoreShared 0x1cbc14..
 0x1cbc78): a deposit whose target mask is parametric asks the alert
@@ -304,6 +315,15 @@ evaluated coverage (the port's NativeMaskArchive.rasterizingComponent -
 the archive-side maskByRasterizingMask), so the deposit strokes the
 converted child through the ordinary component loop; cancel aborts the
 gesture, and undo reverts the conversion together with the stroke.
+The AI Select flows take the SAME gate: ICSegmentationMaskApplier's
+deposit (AppCoreShared 0x29da5c, its block context carrying the
+(provider, brushSettingsManager) pair captured from
+init(alertUserProvider:brushSettingsManager:)) calls the measured
+wrapper addToOrCreateLayerWithMask:erase:brushSettingsManager:
+alertUserProvider: (0x1cc288), which calls addMask:toLayer:erase:
+alertUserProvider: - one gate for the Magic Brush, the AI Eraser and
+the segmentation deposits alike; the port's single deposit path
+(COMagicBrushController) is that gate.
 The original's layer enabled flag (ZENABLED)
 is ported: persisted, the eye UI, undo, and the render pipeline all
 respect it.
