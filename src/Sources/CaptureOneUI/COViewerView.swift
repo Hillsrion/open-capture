@@ -30,17 +30,6 @@ public struct COViewerView: View {
     @State private var lastLoadedURL: URL? = nil
     @State private var renderPublication = ViewerRenderPublication()
     private var renderGeneration: UInt64 { renderPublication.generation }
-    private struct PublishedNativeFrame {
-        let frame: RawImageEngine.NativeViewerFrame
-        let generation: UInt64
-        let image: ObjectIdentifier
-        let variant: ObjectIdentifier
-        let layer: ObjectIdentifier
-        let documentGeneration: UUID
-        let pose: GradientMaskViewportState
-        let asset: NativeMaskAsset
-        let settings: IC_ProcessSettings
-    }
     @State private var publishedNativeFrame: PublishedNativeFrame?
     @State private var nativeRepairDrag: NativeRepairSourceDrag?
     @State private var nativeRepairDestinationDrag: NativeRepairDestinationDrag?
@@ -130,7 +119,14 @@ public struct COViewerView: View {
             cancelGradientInteraction()
             clearNativeRepairSelection()
             legacyRetouch.cancelIfTargetChanged(using: adjustmentController)
-            if nativeRepairLayer != nil || publishedNativeFrame != nil { requestCoalescedRender(forceQuality: .render) }
+            // A frame already serving the active repair layer needs no
+            // re-render: the freshly authored layer's synchronous
+            // first-stroke frame (the develop renders every visible Cover
+            // in layer order, so a pure selection change keeps the pixels).
+            if nativeRepairLayer != nil || publishedNativeFrame != nil,
+               publishedNativeFrame?.serves(layer: nativeRepairLayer, generation: renderGeneration) != true {
+                requestCoalescedRender(forceQuality: .render)
+            }
         }
         .onChange(of: commands.selectedCursorToolID) { _ in
             cancelGradientInteraction()
@@ -803,6 +799,39 @@ public struct COViewerView: View {
         }
     }
 
+    /// THE SYNCHRONOUS FIRST-STROKE FRAME: the freshly authored repair
+    /// layer's empty Cover leaves the displayed pixels untouched (the
+    /// develop renders every visible Cover in layer order), so the current
+    /// frame is adopted for the new layer; when no current frame exists one
+    /// frame is developed synchronously - the one-time cost the original
+    /// pays to paint the first stroke within the same press.
+    private func publishFirstStrokeNativeFrame() -> Bool {
+        guard let image, let variant = adjustmentController.currentVariant,
+              let layer = nativeRepairLayer, let asset = layer.nativeMaskAsset else { return false }
+        let settings = adjustmentController.toProcessSettings()
+        let documentGeneration = DataCoreManager.shared.databaseGeneration
+        let pose = nativeRenderPose(settings: settings, sourceSize: image.size)
+        if let display = publishedNativeFrame,
+           display.frame.sourceURL.path == image.path, display.frame.isCurrentSource(),
+           display.isCurrent(generation: renderGeneration,
+                            image: ObjectIdentifier(image),
+                            variant: ObjectIdentifier(variant),
+                            documentGeneration: documentGeneration,
+                            pose: pose) {
+            publishedNativeFrame = display.reboundForFirstStroke(layer: layer, asset: asset, settings: settings)
+            return true
+        }
+        guard let frame = RawImageEngine.shared.developNativeViewerFrame(
+            at: URL(fileURLWithPath: image.path), expectedRawSize: image.size, with: settings),
+            frame.sourceURL.path == image.path, frame.isCurrentSource(),
+            pose == nativeRenderPose(settings: settings, sourceSize: frame.rawCanvas.rawSize) else { return false }
+        publishedNativeFrame = PublishedNativeFrame(frame: frame, generation: renderGeneration,
+            image: ObjectIdentifier(image), variant: ObjectIdentifier(variant),
+            layer: ObjectIdentifier(layer), documentGeneration: documentGeneration,
+            pose: pose, asset: asset, settings: settings)
+        return true
+    }
+
     private var nativeRepairLayer: LayerBase? {
         guard let image, let variant = adjustmentController.currentVariant,
               variant.image === image, variant.isAlive,
@@ -864,17 +893,24 @@ public struct COViewerView: View {
         if pointerOwner == nil {
             cancelNativeRepairNudge()
             guard !adjustmentController.directColorEditorEnabled else { pointerOwner = .other; return false }
-            guard nativeRepairLayer != nil || autoCreateNativeRepairLayer() else {
-                pointerOwner = legacyRetouchMode == nil ? .other : .legacyRetouch
-                return false
+            var authoredFreshLayer = false
+            if nativeRepairLayer == nil {
+                guard autoCreateNativeRepairLayer() else {
+                    pointerOwner = legacyRetouchMode == nil ? .other : .legacyRetouch
+                    return false
+                }
+                authoredFreshLayer = true
             }
             pointerOwner = .nativeRepair
-            guard nativeRepairLayer != nil else {
-                // The auto-created layer owns a fresh empty Cover, but its
-                // first native stroke needs the frame published for that
-                // layer. The original paints within the same press.
-                // TODO(native parity): synchronous first-stroke frame.
-                return true
+            if authoredFreshLayer {
+                // THE SYNCHRONOUS FIRST-STROKE FRAME: the auto-created layer
+                // owns a fresh empty Cover and the develop renders every
+                // visible Cover in layer order, so the displayed pixels
+                // already depict the new layer exactly. The original paints
+                // the first stroke within the same press; without a frame
+                // the press is owned but swallowed (the async re-render
+                // would only serve the second press).
+                guard publishFirstStrokeNativeFrame() else { return true }
             }
             // An erasing click is still a stroke: BeginPath at the press plus
             // EndPath at the release paints one erase dab.
