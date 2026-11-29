@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 3f1229d0 (the MaskCrop VALUE measured: the mask bitmap's bounds rect, and the port writes the crop keys)
+Checkpoint: 7e4c00ab (the retouching engine contract measured: per-layer 248-byte IC structs with mask handles and opacity-normalized amounts)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -163,6 +163,22 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- THE RETOUCHING ENGINE CONTRACT is MEASURED (7e4c00ab, see
+  COMPOSITE_NOTES.md "The retouching engine contract"):
+  fillRetouchingSettings -> TranslateToICRetouchingSettings
+  (0x41d778) fills IC_RetouchingSettings as an ARRAY of one
+  248-byte struct per retouching layer (max 32): scaled crop rect
+  int32s at +0x0 (+float at +0x10), the IC mask HANDLE (uint32 at
+  +0x14, resolved from the layer's mask UUID through a
+  (UUID)->uint32 provider block), a second rect at +0x30, and
+  per-feature amounts from +0x40. Amounts are normalized: the layer
+  opacity (RetouchingLayerKey 35, default 100)/100 is multiplied
+  into each feature amount (keys {3,6,9,12,15,18,20,23,29,30,33,34},
+  AdjLayerKey aliases 185..199). OPEN for the next pass: the
+  RetouchingLayerKey enum ORDER (which key index is which feature),
+  the second rect at +0x30 (GetValue<2>), and the port re-scope
+  (the port's flat IC_RetouchingSettings + whole-image CI
+  approximation vs the native per-layer contract).
 - THE MASKCROP VALUE is MEASURED + PORTED (3f1229d0, see
   COMPOSITE_NOTES.md "The MaskCrop VALUE (measured) and the port"):
   the 19703 epilogue (0x394aec..0x394b40) boxes [maskImage bounds]
