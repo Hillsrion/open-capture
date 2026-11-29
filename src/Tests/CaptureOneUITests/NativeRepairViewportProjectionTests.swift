@@ -148,6 +148,31 @@ final class NativeRepairViewportProjectionTests: XCTestCase {
         XCTAssertNil(projection.firstSourceHit(at: invalidPointer, arrows: [arrow(x: 50, y: 50)]))
     }
 
+    func testNormalizedImageBridgeRoundTripsRawPixels() throws {
+        // The mode-101 analysis space: normalized points over the full
+        // canvas, origin top left, bridged through the same raw<->canvas
+        // transform the viewer-point paths use.
+        let projection = try identityProjection()
+        // The raw pixel is the Cover's top-down scanline space: (10, 25)
+        // raw is (0.10, 0.25) normalized on the identity 100x100 canvas.
+        let raw = NativeCoverArrow.Point(x: 10, y: 25)
+        let normalized = try XCTUnwrap(projection.normalizedImagePoint(fromRawPixel: raw))
+        XCTAssertEqual(normalized.x, 0.10, accuracy: 1e-6)
+        XCTAssertEqual(normalized.y, 0.25, accuracy: 1e-6)
+        let roundTrip = try XCTUnwrap(projection.rawPixel(fromNormalizedImagePoint: normalized))
+        XCTAssertEqual(roundTrip.x, raw.x, accuracy: 1e-4)
+        XCTAssertEqual(roundTrip.y, raw.y, accuracy: 1e-4)
+        XCTAssertEqual(projection.rawPixelSize, CGSize(width: 100, height: 100))
+        // The bridge stays inside the image for edge pixels.
+        let corner = try XCTUnwrap(projection.normalizedImagePoint(fromRawPixel: .init(x: 0, y: 0)))
+        XCTAssertEqual(corner.x, 0, accuracy: 1e-6)
+        XCTAssertEqual(corner.y, 0, accuracy: 1e-6)
+        // Out-of-range points transform without clamping (the caller gates
+        // on containsRawPixel); only non-finite inputs fail.
+        XCTAssertNil(projection.normalizedImagePoint(fromRawPixel: .init(x: .infinity, y: 0)))
+        XCTAssertNil(projection.rawPixel(fromNormalizedImagePoint: CGPoint(x: CGFloat.nan, y: 0.5)))
+    }
+
     private func identityProjection(zoom: Double = 1) throws -> NativeRepairViewportProjection {
         let geometry = try XCTUnwrap(NativeRawCanvasGeometry(rawWidth: 100, rawHeight: 100))
         return try XCTUnwrap(NativeRepairViewportProjection(

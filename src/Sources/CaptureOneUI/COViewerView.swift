@@ -911,7 +911,7 @@ public struct COViewerView: View {
                     viewport: context.viewport, start: gesture.startLocation)
             } else {
                 guard context.projection.containsImagePoint(gesture.startLocation) else { return true }
-                guard let target = nativeRepairBrushTarget(context: context),
+                guard let target = nativeRepairBrushTarget(context: context, start: gesture.startLocation),
                       let settings = nativeRepairBrushSettings,
                       let transaction = try? NativeCoverArrowTransaction(variant: context.variant, layer: context.layer),
                       transaction.source == context.asset else { return true }
@@ -1040,7 +1040,7 @@ public struct COViewerView: View {
         return BrushSettingsManager.shared.brushSettingsForCursorTool(tool)
     }
 
-    private func nativeRepairBrushTarget(context: NativeRepairContext) -> NativeRepairBrushGesture.Target? {
+    private func nativeRepairBrushTarget(context: NativeRepairContext, start: CGPoint) -> NativeRepairBrushGesture.Target? {
         // The Draw/Erase cursor-tool surface is decoded (see
         // NativeRepairBrushToolRouting): the erase tool selects the odd
         // (erasing) brush mode on a repair layer, so its presses route to
@@ -1062,8 +1062,41 @@ public struct COViewerView: View {
             return .selected(index: selection.index)
         }
         nativeRepairSelection = nil
-        // TODO(native parity): Heal without a source uses mode 101 and analysis.
-        return nil
+        // Mode 101, the Heal default (brushModeForCursorTool: tool 45 ->
+        // 101 without a source or selection, 0x101284038): the press runs
+        // the auto-source analysis and the stroke commits the coverage with
+        // the resolved Vec (options 0x08) as one item. The Clone tool keeps
+        // requiring an explicit source - mode 103 is never deferred.
+        guard context.asset.coverMetadata?.type == 2,
+              let settings = nativeRepairBrushSettings,
+              let destination = context.projection.rawPoint(fromViewerPoint: start),
+              let normalized = context.projection.normalizedImagePoint(fromRawPixel: destination),
+              let image else { return nil }
+        let rawSize = context.projection.rawPixelSize
+        let longestEdge = max(rawSize.width, rawSize.height)
+        guard longestEdge > 0 else { return nil }
+        let existing = (context.asset.coverMetadata?.arrows ?? []).compactMap {
+            arrow -> (source: CGPoint, destination: CGPoint)? in
+            guard let source = context.projection.normalizedImagePoint(
+                      fromRawPixel: NativeCoverArrow.Point(x: arrow.sourceX, y: arrow.sourceY)),
+                  let arrowDestination = context.projection.normalizedImagePoint(
+                      fromRawPixel: NativeCoverArrow.Point(x: arrow.destinationX, y: arrow.destinationY))
+            else { return nil }
+            return (source, arrowDestination)
+        }
+        let picked = RetouchEngine.shared.autoPickNativeSource(
+            for: normalized,
+            brushRadius: CGFloat(settings.size) / 2 / longestEdge,
+            hardness: settings.hardness / 100,
+            opacity: settings.opacity / 100,
+            existingArrows: existing,
+            rawZoneBoxes: context.asset.storedRepairZoneBoxes(),
+            rawSize: rawSize,
+            drawingRevision: nativeRepairBrushRevision &+ 1,
+            in: image)
+        guard let sourceRaw = context.projection.rawPixel(fromNormalizedImagePoint: picked),
+              context.projection.containsRawPixel(sourceRaw) else { return nil }
+        return .auto(source: sourceRaw)
     }
 
     private func selectNativeRepairArrow(_ index: Int, variant: VariantBase, layer: LayerBase, asset: NativeMaskAsset) {

@@ -70,7 +70,21 @@ goldens.
 The source-search algorithm inside `CMaskCover::Update` (0x127bc28,
 the analysis route that resolves the deferred stroke) is not yet traced:
 its search window (roughly +/-35 pixels on the probed fixtures), cost
-function and tie-breaking remain to be decoded before the Swift port. The Swift side also still needs the mode-101
-deferred stroke (coverage without a Vec) and the auto-pick after image
-analysis, plus the Layers inspector's "Auto-Pick Source" action. This
-file freezes the contract those changes must reproduce.
+function and tie-breaking remain to be decoded before the Swift port.
+The Swift side now commits the mode-101 stroke (the coverage plus the
+auto-resolved Vec, options 0x08, as one history item - the app's EndPath
+resolves synchronously): `NativeRepairBrushGesture.Target.auto(source:)`
+routes through `NativeCoverArrowTransaction.commitAutoStroke` ->
+`NativeMaskArchive.paintingExplicitRepairStroke(edit: .autoAppend)`,
+`RetouchEngine.autoPickNativeSource` runs the decoded search and inpaint
+with the stored zone boxes (the per-arrow ownership, exposed by
+`NativeMaskAsset.storedRepairZoneBoxes`) as the sealed rects, and
+COViewerView bridges the destination through
+`NativeRepairViewportProjection.normalizedImagePoint`/`rawPixel`. The
+search and the inpaint stages are byte-exact; the LIVE input cover keeps
+the probe-validated approximation status (the original feeds the
+drawBuf's actual coverage, whose downscale law is not decoded). Still
+open: the Layers inspector's "Auto-Pick Source" action, the multi-dab
+stroke footprint in the analysis (the engine models the press dab), and
+the drawing-revision tracking noted in the search notes. This file
+freezes the contract those changes must reproduce.

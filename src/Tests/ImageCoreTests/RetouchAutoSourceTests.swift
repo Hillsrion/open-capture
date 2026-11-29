@@ -306,6 +306,47 @@ final class RetouchAutoSourceTests: XCTestCase {
 
     // MARK: - Fixtures
 
+    func testNativeZoneBoxSearchMatchesTheRadiusRoute() throws {
+        // The mode-101 native entry (the stored zone boxes as the sealed
+        // rects) must agree with the radius route when the boxes carry the
+        // same rects the radius law derives - on the identity raw size the
+        // box [left, right, top, bottom] is the rect exactly.
+        let width = 96
+        let height = 64
+        let rgba = gradientRGBA(width: width, height: height)
+        let target = CGPoint(x: 40.0 / 96.0, y: 32.0 / 64.0)
+        let arrow = RetouchEngine.ExistingArrow(
+            source: CGPoint(x: 58.0 / 96.0, y: 24.0 / 64.0),
+            destination: CGPoint(x: 20.0 / 96.0, y: 28.0 / 64.0),
+            radius: 0.05,
+            hardness: 1,
+            opacity: 1
+        )
+        let radiusRoute = try XCTUnwrap(RetouchEngine.nativeSearchSource(
+            target: target, brushRadius: 0.08, hardness: 1, opacity: 1,
+            existingArrows: [arrow], drawingRevision: 0,
+            rgba: rgba, width: width, height: height
+        ))
+        let longestEdge = CGFloat(max(width, height))
+        let arrowRadius = max(1, arrow.radius * longestEdge)
+        let rect = try XCTUnwrap(RetouchEngine.sealedRect(
+            centerX: Float(arrow.destination.x * CGFloat(width)),
+            centerY: Float(arrow.destination.y * CGFloat(height)),
+            brushSize: Float(2) * Float(arrowRadius),
+            falloff: arrow.hardness * 100,
+            width: width, height: height))
+        let zoneRoute = try XCTUnwrap(RetouchEngine.nativeSearchSource(
+            target: target, brushRadius: 0.08, hardness: 1, opacity: 1,
+            arrows: [(source: arrow.source, destination: arrow.destination)],
+            rawZoneBoxes: [SIMD4(Int32(rect.x), Int32(rect.x + rect.w),
+                                 Int32(rect.y), Int32(rect.y + rect.h))],
+            rawSize: CGSize(width: width, height: height),
+            drawingRevision: 0, rgba: rgba, width: width, height: height
+        ))
+        XCTAssertEqual(zoneRoute.x, radiusRoute.x, accuracy: 1e-9)
+        XCTAssertEqual(zoneRoute.y, radiusRoute.y, accuracy: 1e-9)
+    }
+
     private func solidRGBA(width: Int, height: Int, value: UInt8) -> [UInt8] {
         var result = [UInt8](repeating: 255, count: width * height * 4)
         for index in 0..<(width * height) {

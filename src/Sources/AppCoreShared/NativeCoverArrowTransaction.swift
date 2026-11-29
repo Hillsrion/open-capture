@@ -123,6 +123,25 @@ public final class NativeCoverArrowTransaction {
                                 destinationPoint: destinationPoint)
     }
 
+    /// Commits a mode-101 resolution: the deferred stroke's coverage plus
+    /// the auto-resolved Vec (options 0x08) as one value. The app's EndPath
+    /// resolves the analysis synchronously (NATIVE_HEAL_AUTO_SOURCE_NOTES),
+    /// so the stroke and its resolved arrow publish as one history item.
+    /// Mode 101 is the Heal default; a Clone cover keeps the explicit path.
+    @discardableResult
+    package func commitAutoStroke(samples: [NativeCoverBrushStroke.Sample], seed: UInt32, rate: Int32 = 0,
+                                  sourcePoint: NativeCoverArrow.Point,
+                                  destinationPoint: NativeCoverArrow.Point) throws -> Bool {
+        try validateContext()
+        guard source.coverMetadata?.supportsExplicitRepairStroke == true,
+              source.coverMetadata?.type == 2 else {
+            throw Self.failure("An automatic repair stroke needs a Heal cover.")
+        }
+        let painted = try source.archive.paintingExplicitRepairStroke(for: source.id, samples: samples,
+            seed: seed, edit: .autoAppend(source: sourcePoint, destination: destinationPoint), rate: rate)
+        return try commit(painted, actionName: "Add Repair Stroke")
+    }
+
     /// Paints into the selected arrow, publishing one history item even when
     /// only ownership (not Gray8 coverage) changes.
     @discardableResult

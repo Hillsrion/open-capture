@@ -85,6 +85,45 @@ public final class RetouchEngine {
         return fallbackSource(for: targetPoint)
     }
 
+    /// The mode-101 auto source for a NATIVE repair Cover (the deferred
+    /// Heal stroke's resolution): the sealed rects come from the cover's
+    /// stored zone boxes - the per-arrow ownership extents in raw top-down
+    /// pixels - and the arrows enter as normalized source/destination
+    /// pairs, because Cover Vecs carry no brush footprint of their own.
+    /// The search and the inpaint are the decoded byte-parity stages; the
+    /// live input cover keeps the probe-validated approximation status
+    /// (see nativeSearchSource(_:arrows:rawZoneBoxes:)).
+    public func autoPickNativeSource(
+        for targetPoint: CGPoint,
+        brushRadius: CGFloat,
+        hardness: Float,
+        opacity: Float,
+        existingArrows: [(source: CGPoint, destination: CGPoint)],
+        rawZoneBoxes: [SIMD4<Int32>],
+        rawSize: CGSize,
+        drawingRevision: UInt32 = 0,
+        in image: Any
+    ) -> CGPoint {
+        if let provider = unwrapImageProvider(image),
+           let raster = raster(for: provider),
+           let source = Self.nativeSearchSource(
+               target: targetPoint,
+               brushRadius: brushRadius,
+               hardness: hardness,
+               opacity: opacity,
+               arrows: existingArrows,
+               rawZoneBoxes: rawZoneBoxes,
+               rawSize: rawSize,
+               drawingRevision: drawingRevision,
+               rgba: raster.rgba,
+               width: raster.width,
+               height: raster.height
+           ) {
+            return source
+        }
+        return fallbackSource(for: targetPoint)
+    }
+
     /// The decoded `SimpleSourceSearch` on an 8-bit RGBA raster.
     ///
     /// TODO(native parity): the native searches the pipeline's RGB16 image
@@ -103,6 +142,107 @@ public final class RetouchEngine {
         width: Int,
         height: Int
     ) -> CGPoint? {
+        guard let head = searchHead(target: target, brushRadius: brushRadius,
+                                    hardness: hardness, opacity: opacity,
+                                    rgba: rgba, width: width, height: height) else { return nil }
+        let longestEdge = max(width, height)
+        var arrowOffsets: [NativeAutoSourceSearch.ArrowOffset] = []
+        var sealedRects: [(x: Int, y: Int, w: Int, h: Int)] = []
+        for arrow in existingArrows {
+            let arrowRadius = max(1, arrow.radius * CGFloat(longestEdge))
+            let arrowX = arrow.destination.x * CGFloat(width)
+            let arrowY = arrow.destination.y * CGFloat(height)
+            if let rect = sealedRect(centerX: Float(arrowX), centerY: Float(arrowY),
+                                     brushSize: Float(2) * Float(arrowRadius),
+                                     falloff: arrow.hardness * 100,
+                                     width: width, height: height) {
+                sealedRects.append(rect)
+            }
+            arrowOffsets.append(.init(
+                dx: Float((arrow.source.x - arrow.destination.x) * CGFloat(width)),
+                dy: Float((arrow.source.y - arrow.destination.y) * CGFloat(height))))
+        }
+        return searchWithSealedRects(
+            layer: head.layer, width: width, height: height,
+            centerPixelX: head.centerPixelX, centerPixelY: head.centerPixelY,
+            pixelRadius: head.radius, hardness: hardness, opacity: opacity,
+            strokeBox: head.strokeBox, strokeMask: head.strokeMask,
+            arrowOffsets: arrowOffsets,
+            sealedRects: sealedRects, drawingRevision: drawingRevision)
+    }
+
+    /// The mode-101 search for a NATIVE repair Cover: the sealed rects come
+    /// from the stored zone boxes (the per-arrow ownership, raw top-down
+    /// pixels, [left, right, top, bottom]) scaled into the analysis raster,
+    /// and the arrows enter as their normalized source/destination pairs -
+    /// the Cover Vecs carry no brush footprint of their own. The search and
+    /// the inpaint are the decoded byte-parity stages; the input cover for a
+    /// live document keeps the probe-validated approximation status (the
+    /// original feeds the drawBuf's actual coverage, whose downscale law is
+    /// not decoded).
+    static func nativeSearchSource(
+        target: CGPoint,
+        brushRadius: CGFloat,
+        hardness: Float,
+        opacity: Float,
+        arrows: [(source: CGPoint, destination: CGPoint)],
+        rawZoneBoxes: [SIMD4<Int32>],
+        rawSize: CGSize,
+        drawingRevision: UInt32,
+        rgba: [UInt8],
+        width: Int,
+        height: Int
+    ) -> CGPoint? {
+        guard let head = searchHead(target: target, brushRadius: brushRadius,
+                                    hardness: hardness, opacity: opacity,
+                                    rgba: rgba, width: width, height: height),
+              rawSize.width > 0, rawSize.height > 0 else { return nil }
+        var arrowOffsets: [NativeAutoSourceSearch.ArrowOffset] = []
+        for arrow in arrows {
+            arrowOffsets.append(.init(
+                dx: Float((arrow.source.x - arrow.destination.x) * CGFloat(width)),
+                dy: Float((arrow.source.y - arrow.destination.y) * CGFloat(height))))
+        }
+        // The zone boxes are the raw-pixel ownership extents; the analysis
+        // raster's coverage uses each box's proportional window, coverage
+        // preserving (floor on the low edges, ceil on the high edges).
+        var sealedRects: [(x: Int, y: Int, w: Int, h: Int)] = []
+        for box in rawZoneBoxes {
+            let left = CGFloat(box[0]) / rawSize.width * CGFloat(width)
+            let right = CGFloat(box[1]) / rawSize.width * CGFloat(width)
+            let top = CGFloat(box[2]) / rawSize.height * CGFloat(height)
+            let bottom = CGFloat(box[3]) / rawSize.height * CGFloat(height)
+            let x0 = max(0, Int(floor(left)))
+            let x1 = min(width, Int(ceil(right)))
+            let y0 = max(0, Int(floor(top)))
+            let y1 = min(height, Int(ceil(bottom)))
+            guard x1 > x0, y1 > y0 else { continue }
+            sealedRects.append((x0, y0, x1 - x0, y1 - y0))
+        }
+        return searchWithSealedRects(
+            layer: head.layer, width: width, height: height,
+            centerPixelX: head.centerPixelX, centerPixelY: head.centerPixelY,
+            pixelRadius: head.radius, hardness: hardness, opacity: opacity,
+            strokeBox: head.strokeBox, strokeMask: head.strokeMask,
+            arrowOffsets: arrowOffsets,
+            sealedRects: sealedRects, drawingRevision: drawingRevision)
+    }
+
+    /// The analysis raster, the pixel-space stroke box and the stroke mask
+    /// patch shared by both search entries.
+    private static func searchHead(
+        target: CGPoint,
+        brushRadius: CGFloat,
+        hardness: Float,
+        opacity: Float,
+        rgba: [UInt8],
+        width: Int,
+        height: Int
+    ) -> (layer: NativeAutoSourceSearch.RGB16Plane,
+          radius: CGFloat,
+          centerPixelX: CGFloat, centerPixelY: CGFloat,
+          strokeBox: (x: Int, y: Int, w: Int, h: Int),
+          strokeMask: NativeAutoSourceSearch.Grey8Plane)? {
         guard width > 8,
               height > 8,
               rgba.count == width * height * 4,
@@ -150,42 +290,37 @@ public final class RetouchEngine {
             centerY: Float(centerPixelY) - Float(strokeY))
         let strokeMask = NativeAutoSourceSearch.Grey8Plane(
             data: patch, width: boxWidth, height: boxHeight, stride: boxWidth)
+        return (layer, radius, centerPixelX, centerPixelY, strokeBox, strokeMask)
+    }
 
-        // The cover mask: the layer's rasterized coverage. The native's
-        // drawBuf coverage includes the spot being placed: the analysed
-        // arrows' sealed rects first (an archived vec renders as its stroke
-        // footprint quantized to the zone grid, filled solid - the frozen
-        // covers' clone vec is exactly that rect of 255s), then the new
-        // stroke's dab on top of whatever they left, through the decoded
-        // EndPathLocked blend - the dithered Q16 Porter-Duff union with the
-        // per-tile seeded PRNG (`NativeCoverBrushDab.applying`) - at the
-        // drawing revision its BeginPath captured. Byte-exact against the
-        // frozen probe covers.
-        var arrowOffsets: [NativeAutoSourceSearch.ArrowOffset] = []
+    /// The shared search tail: the cover raster from the sealed rects plus
+    /// the new stroke's dab, the inpaint region and the search itself.
+    private static func searchWithSealedRects(
+        layer: NativeAutoSourceSearch.RGB16Plane,
+        width: Int, height: Int,
+        centerPixelX: CGFloat, centerPixelY: CGFloat,
+        pixelRadius: CGFloat,
+        hardness: Float, opacity: Float,
+        strokeBox: (x: Int, y: Int, w: Int, h: Int),
+        strokeMask: NativeAutoSourceSearch.Grey8Plane,
+        arrowOffsets: [NativeAutoSourceSearch.ArrowOffset],
+        sealedRects: [(x: Int, y: Int, w: Int, h: Int)],
+        drawingRevision: UInt32
+    ) -> CGPoint? {
+        let (strokeX, strokeY, boxWidth, boxHeight) = (strokeBox.x, strokeBox.y,
+                                                       strokeBox.w, strokeBox.h)
         // The zone bbox the arrow-reuse keep test runs against: the union of
         // the sealed rects and the new stroke's box (the un-analysed flow
         // grows the zone before the search). All arrows of the cover share
         // the zone.
+        var arrowOffsets = arrowOffsets
         var zoneMinX = strokeX, zoneMaxX = strokeX + boxWidth
         var zoneMinY = strokeY, zoneMaxY = strokeY + boxHeight
-        var sealedRects: [(x: Int, y: Int, w: Int, h: Int)] = []
-        for arrow in existingArrows {
-            let arrowRadius = max(1, arrow.radius * CGFloat(longestEdge))
-            let arrowX = arrow.destination.x * CGFloat(width)
-            let arrowY = arrow.destination.y * CGFloat(height)
-            if let rect = sealedRect(centerX: Float(arrowX), centerY: Float(arrowY),
-                                     brushSize: Float(2) * Float(arrowRadius),
-                                     falloff: arrow.hardness * 100,
-                                     width: width, height: height) {
-                sealedRects.append(rect)
-                zoneMinX = min(zoneMinX, rect.x)
-                zoneMaxX = max(zoneMaxX, rect.x + rect.w)
-                zoneMinY = min(zoneMinY, rect.y)
-                zoneMaxY = max(zoneMaxY, rect.y + rect.h)
-            }
-            arrowOffsets.append(.init(
-                dx: Float((arrow.source.x - arrow.destination.x) * CGFloat(width)),
-                dy: Float((arrow.source.y - arrow.destination.y) * CGFloat(height))))
+        for rect in sealedRects {
+            zoneMinX = min(zoneMinX, rect.x)
+            zoneMaxX = max(zoneMaxX, rect.x + rect.w)
+            zoneMinY = min(zoneMinY, rect.y)
+            zoneMaxY = max(zoneMaxY, rect.y + rect.h)
         }
         for index in arrowOffsets.indices {
             arrowOffsets[index].zone = (zoneMinX, zoneMaxX, zoneMinY, zoneMaxY)
@@ -194,7 +329,7 @@ public final class RetouchEngine {
             sealedRects: sealedRects,
             stroke: (NativeCoverBrushDab(
                 x: Float(centerPixelX), y: Float(centerPixelY),
-                size: Float(2) * Float(radius),
+                size: Float(2) * Float(pixelRadius),
                 hardness: hardness * 100,
                 opacity: opacity * 100,
                 flow: 100), drawingRevision),

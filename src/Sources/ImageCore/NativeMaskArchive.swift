@@ -705,6 +705,11 @@ public struct NativeMaskArchive {
     package enum ExplicitRepairStroke {
         case append(source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point)
         case extend(index: Int)
+        /// The mode-101 resolution (NATIVE_HEAL_AUTO_SOURCE_NOTES): the
+        /// deferred stroke's Vec is inserted by IC_MaskCoverUpdate with the
+        /// automatically computed source and options 0x08 - the golden's
+        /// resolved arrow, unlike the 0x10 of explicit placements.
+        case autoAppend(source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point)
     }
 
     /// Publish the drawing, Vecs and ownership map as one value. A new arrow
@@ -724,6 +729,15 @@ public struct NativeMaskArchive {
             selected = arrows.count
             arrows.append(.init(rawType: cover.type, sourceXBits: source.xBits, sourceYBits: source.yBits,
                                 destinationXBits: destination.xBits, destinationYBits: destination.yBits))
+        case let .autoAppend(source, destination):
+            guard [source.x, source.y, destination.x, destination.y].allSatisfy(\.isFinite)
+            else { throw RasterError.unsupportedRaster }
+            selected = arrows.count
+            // The auto-resolved Vec keeps options 0x08 (the golden's
+            // refit arrow), where an explicit placement keeps 0x10.
+            arrows.append(.init(rawType: cover.type, sourceXBits: source.xBits, sourceYBits: source.yBits,
+                                destinationXBits: destination.xBits, destinationYBits: destination.yBits,
+                                options: 0x08))
         case let .extend(index):
             guard arrows.indices.contains(index) else { throw RasterError.malformedRaster }
             selected = index

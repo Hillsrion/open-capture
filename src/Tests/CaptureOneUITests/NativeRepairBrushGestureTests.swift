@@ -248,6 +248,39 @@ final class NativeRepairBrushGestureTests: XCTestCase {
         XCTAssertEqual(variant.activeLayer?.nativeMaskAsset, original)
     }
 
+    func testAutoGestureCommitsCoverageWithTheResolvedArrowOptions() throws {
+        // Mode 101's resolution (NATIVE_HEAL_AUTO_SOURCE_NOTES): the golden's
+        // refit arrow keeps options 0x08 where an explicit placement keeps
+        // 0x10, with the auto-computed source and the stroke's destination.
+        let (variant, layer, original, projection, viewport) = try fixture()
+        let history = COUndoRedoManager.shared
+        defer { history.clearHistory(for: variant) }
+        var settings = BrushSettings()
+        settings.size = 3; settings.opacity = 85; settings.flow = 60
+        let start = CGPoint(x: 0.2, y: 1.4), source = NativeCoverArrow.Point(x: 2, y: 0)
+        let gesture = try XCTUnwrap(NativeRepairBrushGesture(
+            transaction: try NativeCoverArrowTransaction(variant: variant, layer: layer),
+            projection: projection, generation: 7, viewport: viewport, seed: 21,
+            target: .auto(source: source), start: start, time: 100,
+            settings: settings, tabletPressure: nil))
+        XCTAssertTrue(try gesture.finish())
+        let installed = try XCTUnwrap(layer.nativeMaskAsset)
+        XCTAssertNotEqual(installed.raster, original.raster)
+        let arrows = try XCTUnwrap(installed.coverMetadata?.arrows)
+        XCTAssertEqual(arrows.count, 1)
+        XCTAssertEqual(arrows[0].rawType, 2)
+        XCTAssertEqual(arrows[0].sourceXBits, source.xBits)
+        XCTAssertEqual(arrows[0].sourceYBits, source.yBits)
+        XCTAssertEqual(arrows[0].destinationXBits, gesture.destination.xBits)
+        XCTAssertEqual(arrows[0].destinationYBits, gesture.destination.yBits)
+        // The resolved Vec keeps the golden's options 0x08.
+        XCTAssertEqual(arrows[0].options, 0x08)
+        XCTAssertEqual(gesture.selection(in: installed), 0)
+        history.undo(for: variant)
+        XCTAssertEqual(variant.activeLayer?.nativeMaskAsset, original)
+        XCTAssertFalse(history.canUndo)
+    }
+
     private func fixture() throws -> (VariantBase, LayerBase, NativeMaskAsset, NativeRepairViewportProjection,
                                       GradientMaskViewportState) {
         let bytes = try XCTUnwrap(Data(base64Encoded:

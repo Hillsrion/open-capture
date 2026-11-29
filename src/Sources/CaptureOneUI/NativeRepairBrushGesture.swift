@@ -45,6 +45,10 @@ enum NativeRepairBrushToolRouting {
 final class NativeRepairBrushGesture {
     enum Target {
         case manual(source: NativeCoverArrow.Point, rawType: UInt32)
+        /// Mode 101, the Heal default without a source or selection: the
+        /// coverage publishes with the auto-resolved Vec (options 0x08),
+        /// the source computed by the analysis (NATIVE_HEAL_AUTO_SOURCE_NOTES).
+        case auto(source: NativeCoverArrow.Point)
         case selected(index: Int)
         /// The odd brush modes (1, 3, 5, 7): subtract from the Gray8
         /// drawing and drop the fitted gains; Vecs and the ownership
@@ -104,6 +108,8 @@ final class NativeRepairBrushGesture {
               time.isFinite else { return nil }
         switch target {
         case let .manual(source, _):
+            guard projection.containsRawPixel(source) else { return nil }
+        case let .auto(source):
             guard projection.containsRawPixel(source) else { return nil }
         case let .selected(index):
             guard transaction.source.coverMetadata?.arrows.indices.contains(index) == true else { return nil }
@@ -194,6 +200,9 @@ final class NativeRepairBrushGesture {
         case let .manual(source, rawType):
             return try transaction.commitStroke(samples: samples, seed: seed, rawType: rawType, rate: rate,
                                                  sourcePoint: source, destinationPoint: destination)
+        case let .auto(source):
+            return try transaction.commitAutoStroke(samples: samples, seed: seed, rate: rate,
+                                                    sourcePoint: source, destinationPoint: destination)
         case let .selected(index):
             return try transaction.extendStroke(samples: samples, seed: seed, rate: rate, index: index)
         case .erasing:
@@ -204,7 +213,7 @@ final class NativeRepairBrushGesture {
     func selection(in installed: NativeMaskAsset) -> Int? {
         guard installed != asset, let before = asset.coverMetadata, let after = installed.coverMetadata else { return nil }
         switch target {
-        case .manual:
+        case .manual, .auto:
             return after.arrows.count == before.arrows.count + 1 ? before.arrows.count : nil
         case let .selected(index):
             return after.arrows == before.arrows ? index : nil

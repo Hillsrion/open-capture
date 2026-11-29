@@ -21,6 +21,13 @@ public struct NativeMaskAsset: Equatable {
         return nil
     }
 
+    /// The stored repair zone's per-arrow ownership boxes - [left, right,
+    /// top, bottom] in raw top-down pixels - the mode-101 analysis input
+    /// (the deferred Heal stroke's auto-source search).
+    public func storedRepairZoneBoxes() -> [SIMD4<Int32>] {
+        (try? archive.storedRepairZoneMap(for: id))?.boxes ?? []
+    }
+
     public init(archive: NativeMaskArchive, id: UUID, maximumPixels: Int = 64 * 1024 * 1024) throws {
         let isolated = try archive.isolatingMask(id, maximumPixels: maximumPixels)
         if let cover = try isolated.coverMetadata(for: id) {
