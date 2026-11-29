@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 55fee3ec (the records-with-amounts + the per-face rendering ported: the records snapshot at detection and refresh on every retouch commit; per-face amounts override the mirrors within each face's rect)
+Checkpoint: b366deb7 (the faceScale chain ported: the record's Face complex's fifth field -> IC_RetouchFace.faceScale via the flat ZFACESIZERATIO column; the per-face segmentation masks measured as engine output and documented BLOCKED)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
