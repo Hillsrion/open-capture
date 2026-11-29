@@ -160,16 +160,34 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
   histogram per pair) plus a seventh aliasing the first.
 - The 2D cell layout: `index = y*128 + x`. In every pair's hist both
   fixture colors share x = 87 (left) / 88 (right): the **x axis is a
-  global luma-like quantity** (the two colors nearly collide on it),
-  and the y axis carries the pair's chroma difference. Green-Magenta
-  fits `y = round(37.5 + (G - M) * 38/65536)` exactly (left color 44,
-  right color 32.6 - observed as the 32/33 split). The remaining
-  pairs' exact difference formulas and the 1024.0f scale's role are
-  pending the AutoMaskBuildHist quantization loop (0x125b990..).
+  global log-luma** and the y axis carries the pair's chroma.
+- **The quantization (decoded and pixel-verified)** - the
+  AutoMaskBuildHist loop (0x125bdf4..0x125bf64) computes per sample,
+  from the RGB16 (R, G, B) plus a +1024 offset per channel:
+  - `x = clamp(trunc(6 * log2((R + 2G + B + 4096) / 4)), 0, 127)` -
+    six octaves of log2 luma (the constant 6/ln2 at 0x410a7fac;
+    fcvtzs truncation; the clamps are the map dims - 1).
+  - Blue-Yellow:   `y = clamp(trunc(37.5 + 30*(B - Y)/(B + Y + 2048)), 0, 74)`, `Y = (R+G)/2`
+  - Red-Cyan:      `y = clamp(trunc(37.5 + 30*(R - C)/(R + C + 2048)), 0, 74)`, `C = (G+B)/2`
+  - Green-Magenta: `y = clamp(trunc(37.5 + 30*(G - M)/(G + M + 2048)), 0, 74)`, `M = (R+B)/2`
+  - Red-Green:     `y = clamp(trunc(37.5 + 30*(R - G)/(R + G + B + 3072)), 0, 74)`
+  - Blue-Green:    `y = clamp(trunc(37.5 + 30*(B - G)/(R + G + B + 3072)), 0, 74)`
+  - Red-Blue:      `y = clamp(trunc(37.5 + 30*(R - B)/(R + G + B + 3072)), 0, 74)`
+
+  The +2048/+3072 are the per-channel +1024 offsets surviving in the
+  denominators (they do NOT cancel; Green-Magenta's observed 33/44
+  cells pin them). Applying the formulas to every pixel of the dumped
+  31x31 box places all 5766 pixel-pair projections inside the
+  observed hist1 cells with zero exceptions, and the 8x8's compatible
+  half is exactly the path point's own side of the edge (raw x
+  64..67): the reference samples are drawn from the point's side.
 - The segmentation output (`am-*-maps.bin`, six 128x75 byte planes
   in the order Blue-Yellow, Red-Cyan, Green-Magenta, Red-Green,
   Blue-Green, Red-Blue) is the apply's gate table: a pixel is kept
   when its six quantized projections land in the colored cells.
+- Still open: the AutoStroke sample selection (hist1's 568 weighted
+  samples over the box, hist2's 16 over the point's side), the
+  SegmentMap flood fill, and the AutoMaskApply gate.
 
 ## App Port Status
 
