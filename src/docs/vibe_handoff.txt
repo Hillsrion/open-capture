@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 7cb17882 (the Magic Brush's compound component path ported)
+Checkpoint: 0ad9718c (the measured AI Select commit modes ported)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -241,8 +241,25 @@ Next, in order of evidence anchoring:
   semantics carried over; a grid mismatch no-ops; a procedural selection
   refuses at the commit's rewrite). MagicBrushCompoundTests (5) pins the
   draw/erase/selection-routing/procedural-refusal/persist-undo-redo
-  behavior. The original's app-level Magic Brush mouse flow (which
-  layer/handle it resolves) remains unprobed from the Main dump.
+  behavior. The app-level commit is NOW MEASURED (AppCoreShared dump,
+  COMPOSITE_NOTES.md "The AI Select commit (measured)"): the incoming
+  selection carries the record (enabled, 1.0, mode = erase ? 5 : 3), is
+  composed with the layer's mask target into a mini-compound and
+  RASTERIZED - draw is mode 3 MAXIMUM (the selection unions onto the
+  existing coverage, never a replace), erase is mode 5 SUBTRACT; a
+  compound layer keeps its compound (the selected component is replaced
+  with the rasterized combination, which is the origin of the
+  replaced-child-carries-the-incoming-UUID storage law). The IC back-end
+  is probed by the oracle's compound-combine-dng mode: raw-handle
+  combines produce a new type-255 root under the default record, and a
+  compound operand is REFUSED (status 4, nested composites unsupported) -
+  retiring the legacy-combine TODO into a measured law. The port now
+  carries the modes (the compound draw is blend(selection, over:
+  component, maximum); the flat draw unions onto the layer's coverage),
+  and MagicBrushCompoundTests adds the flat draw-union and erase-subtract
+  pins (the port's first flat Magic Brush interaction tests). The
+  original's AI Select layer resolution and the parametric rasterize
+  alert remain unported.
 - The gradient TOOL's app-level commit is now MEASURED (Main-dump
   archaeology plus a new static trampoline-resolution technique - see
   COMPOSITE_NOTES.md "The gradient tool's app-level commit"): the
