@@ -1171,3 +1171,26 @@ an array of these per-face structs (max 32), filled from one
 MCRetouchingLayer dictionary per face, with every mask handle
 resolved through the (UUID)->uint32 provider block and every amount
 multiplied by the layer opacity (default 100)/100.
+
+
+### The per-feature opacity semantics (measured, pass 5)
+
+Which amounts carry the layer opacity (s14 = opacity/100, the
+<35,200> read with default 100): exactly FIVE `fmul s14` sites exist
+in TranslateToICRetouchingSettings - Blemish (+0x28 store),
+DarkCircles (+0x40), FaceSculptingContouring (+0x58), SkinEvening
+Amount (+0x74) and SkinEveningTexture (+0x78). The OTHERS go RAW
+into the struct with no opacity multiply:
+
+- TeethWhitening: <33,198> -> s12 and <34,199> -> s0 stored directly
+  as ONE `stp s12, s0` pair at +0x90/+0x94 - no opacity, no clamp.
+- The four eyes: per-eye + both folded by ADDITION then clamped to
+  [0, 100] (fcsel against 100.0 and 0) - but NO opacity multiply.
+
+So the layer opacity scales only the face-skin features (blemish,
+dark circles, sculpting, skin evening); the teeth and eye amounts
+are absolute. The eye folds DO clamp to [0,100]; the teeth pair does
+not clamp at the translation level. (The port's applyLayer blends
+the whole layer through its mask by opacity - a different
+composition; porting this split faithfully belongs to the per-face
+re-scope.)
