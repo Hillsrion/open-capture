@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 87fd5892 (the variant mask reshape chain measured end to end: the VariantGeometryTransformer flow -> VariantMaskCloner -> IC_MaskReshape -> CDrawBuf::Reshape - identity dims are a pure clone, clone/heal refuse with 1000, AI/Luma classes no-op (recalculated), gradients regenerate, compounds deep-reshape their children and recompile, and the LocalAdjustmentMask level re-stamps fresh submask UUIDs plus the caller's root UUID; the laws recorded in COMPOSITE_NOTES "The variant mask reshape chain (measured)")
+Checkpoint: 84e218fe (Segment1's recursive bisection ported: the right-first DFS re-read of AutoMaskSegment1 corrects the old "at most ONE cut" law - every qualifying piece bisects recursively up to 49 cuts, both sides re-queued, the sorted-cuts bookend assembly; pinned by three regression tests, suites 1534/0/75 both configs)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
