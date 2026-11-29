@@ -231,13 +231,88 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
   over the stroke box, and hist2's 16 = the size-5.33 re-stamp's
   footprint around the path points - which is why the reference is
   the path point's own side of the edge.
-- **SegmentMap's structure**: `AutoMaskSegmentMap` (0x125d9d0)
-  runs `AutoMaskSegment2` twice - once per map axis (the first with
-  threshold float 0x3f7eb852 (~0.9945) and 129 bins, the second with
-  0.75 and 2) - then a flood fill over the map with bit-7 marks and
-  a 10-iteration cap ("AutoMask: coloring stopped after %i
-  iteration(s)"). The Segment2 edge law (how the hist pair defines
-  the 0/1/2 cells) is the remaining piece.
+- **SegmentMap's structure (probe-decoded; 0x125d9d0)**: the two
+  `AutoMaskSegment2` calls are NOT "one per map axis" - they process
+  THE TWO HISTOGRAMS: the first call takes the REFERENCE hist
+  (variant 0) with factor 0.9945 and the fill byte 0x81 (bit 0 = the
+  value 1, bit 7 = pre-marked), the second takes the REGION hist
+  (variant 1) with factor 0.75 and the fill 0x02 (bit 1 = the value
+  2, unmarked). Each pass: sum the hist's 75 rows, Segment1 for the
+  y-intervals, per interval `threshold = trunc(mass * factor)`, the
+  edge walk places the zone edges, and per zone the inner Segment1
+  (128 bins) + walk on the zone's accumulated row places the x-range;
+  the pass then ORs its fill byte over `[xL, xR) x [yL, yR)` in the
+  128x75 byte map (the map lives at the caller's per-pair work
+  buffer + 0x80; the painting loop is the `orr.16b` at 0x125d614).
+  The six per-pair work buffers are the stack slots 0x78 (BY), 0x88
+  (GM), 0x80 (RC), 0x90 (RG), 0x98 (BG), 0xa0 (RB) in the caller
+  (the pair order: Blue-Yellow, Green-Magenta, Red-Cyan, Red-Green,
+  Blue-Green, Red-Blue), with x1 = the region hists array and x2 =
+  the reference hists array.
+- **The zone law (probe-verified on the edge stroke)**: with P = the
+  first y where the prefix sum reaches the threshold and S = the
+  first y where the suffix sum reaches it, a Segment1 interval's
+  zone is `[S-2, P+1)` - a single spike at c gives `[c-2, c+1)`
+  (BY's reference (88,37)x16, threshold 15 -> the zone [35,38)), and
+  a split spike tightens it (GM's reference (88,32)x5+(88,33)x11 ->
+  S=32, P=33 -> [30,34)). With Segment1's cut (the populated width
+  >= 9 and both pieces >= the floor), each interval yields its own
+  zone: GM's region hist (y-spikes 32:136, 33:196, 44:236) cuts at
+  mid 38 into intervals of mass 332 and 236, and the per-interval
+  thresholds 249/177 give the zones [30,34) and [42,45) - the
+  observed paintings. The per-zone x-range comes from the same walk
+  on the zone's row sum and is TIGHT (the single column of the
+  zone's cells); when the row never reaches the threshold the
+  degenerate x-range is the FULL width (BY's and RC's no-cut middle
+  zones paint 0..127). The no-cut case with far-apart crossings
+  splits into the zones `[S-2,S)`, `[S,P-1)`, `[P-1,P+1)` (BY:
+  [29,31)x87, [31,36)x full, [36,38)x88; RC the same shifted) - the
+  exact iteration semantics of that split (and the adjacent-S/P
+  case, where RB painted only [P-2,P+1)) still want a walk
+  breakpoint trace.
+- **The flood (probe-verified)**: after both passes, a bidirectional
+  flood marks (bit 7) every map byte whose value & 0x82 == 2 (bit 1
+  set, bit 7 clear) when the byte above or the byte before is
+  already marked (the 0x81 fills are pre-marked), then the mirrored
+  bottom-up/right-to-left pass, repeated up to 10 iterations until
+  stable ("AutoMask: coloring stopped after %i iteration(s)"). The
+  pass-2 cells connected to a pass-1 region get marked; isolated
+  pass-2 regions stay unmarked (GM's left-color cells at
+  (87,42..44) stay 0x02 - the gap rows 34..41 block the mark).
+- **The extraction (probe-verified)**: the final plane = a two-level
+  dilation of the MARKED set with FIXED, data-independent kernels:
+  the value-0 region is the marked set dilated by a plus kernel
+  (+-2 in x, +-1 in y); the value-1 region is the marked set dilated
+  by a fixed point-symmetric cone - the y-radius 9, the x-radius 18
+  at the zone rows, the upper-right/lower-left edges exactly
+  `dx + 2*|dy| <= 18`, the mirrored edges following the observed
+  table (17,16,15,13,12,11,10,8,3 for |dy| = 1..9), the 4-cell apex
+  rows at +-9; everything else is 2. The last row (y=74) is all 0
+  (a border artifact). Example (GM, the edge stroke): the marked set
+  = the pass-1 column (88,30..33) -> the value-0 ellipse rows
+  29..34 (x 86..90 at the interior, x 88 at the tips) = 150 cells,
+  the cone band rows 21..42 = 495 cells, and the far color
+  (87,44) = 2. For the pairs whose pass-2 flood-marked the wide
+  no-cut zones (BY: 641 cells marked -> the value-0 region 1034
+  cells), the dilation follows the bigger marked set.
+- **The authoritative plane readings (the edge stroke, probe-dumped
+  final planes)**: the reference cluster's cells read 0 in all six
+  planes; the left color reads 0 in BY, RC, RB and 2 in GM, RG, BG
+  - the OR is 0 (keep) vs 3 (&3 -> suppress). The value histograms:
+  BY {0:1034, 1:2066, 2:6500}, GM {0:150, 1:495, 2:8955},
+  RC {0:906, 1:2066, 2:6628}, RG {0:145, 1:451, 2:9004},
+  BG {0:145, 1:449, 2:9006}, RB {0:156, 1:514, 2:8930}.
+- **The probe recipe (dump_segmentmap.py)**: the anchor bp
+  `_ZNK8CDrawBuf16AutoMaskGetRGB16EiiiiPti` (slide = PC - 0x125b4d4)
+  arms the phase bps: the SegmentMap entry 0x125d9d0 (dump x0 = the
+  work map, x1 = the region hist, x2 = the reference hist, 38400
+  bytes each), post-pass-1 0x125da18 and post-pass-2 0x125da2c and
+  post-flood 0x125db38 (dump x19 = the work map, x20 = the scratch),
+  and the caller's return sites 0x12510bc/0x12510d8/0x12510f4/
+  0x1251110/0x125112c/0x1251148 (dump the work buffer from the
+  stack slots = the FINAL planes). NOTE: LLDB callbacks must be
+  module-level functions; the `dict` callback parameter shadows the
+  Python builtin - do not call dict() inside a callback.
 - **Segment2's structure (decoded; 0x125cf2c)**: it sums the joint
   hist's rows (75 sums for the first pass, transposed for the second), calls
   `AutoMaskSegment1(75, sums, &segments)` to find the populated
@@ -305,10 +380,11 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
   `i` or `i+1`), followed by the w13 state loop that re-runs the DP
   over sub-intervals to refine the gap before the cut bookkeeping.
 - Still open: the valley DP's exact chain semantics (the w13 state
-  loop and the alt/back-pointer rules), the flood fill's mark
-  propagation, the map-painting pipeline (the 0x81/0x02 fills, the
-  mark strip), the per-dab sample block's exact geometry, and the
-  softening kernel (fields 8/9 only).
+  loop and the alt/back-pointer rules inside Segment1), the edge
+  walk's exact zone-edge iteration (the no-cut `[S-2,S)/[S,P-1)/
+  [P-1,P+1)` split and the adjacent-crossing case), the extraction's
+  closed-form cone table, the per-dab sample block's exact geometry,
+  and the softening kernel (fields 8/9 only).
 - **The +0xec0c variants 8/9 (the leak decode)**: the LLDB dump of
   the field sweep shows field 8 WIDENS THE REFERENCE - hist2's 16
   samples straddle the edge (4 left-colored cells at x=87) and

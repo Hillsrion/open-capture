@@ -25,15 +25,22 @@ import Foundation
 ///    whole chain (a crossing stroke's reference carries both edge
 ///    colors and its gate keeps both sides).
 /// 2. The colors project onto six 128x75 opponent-pair histograms
-///    (`Projections`), and `AutoMaskSegmentMap` (0x125d9d0) segments
-///    each pair's joint map: two passes over the axes with the mass
-///    thresholds 0.9945 (the inner region) and 0.75 (the outer
-///    band), 1D interval splitting through `AutoMaskSegment1`
-///    (0x125c81c) with the noise floor min(total/50, 500), and a
-///    flood fill with a ten-iteration cap. The exact edge growth of
-///    the region (how the interval becomes the observed patch) is
-///    not yet decoded - the plane construction is therefore NOT
-///    implemented here.
+///    (`Projections`), and `AutoMaskSegmentMap` (0x125d9d0) builds
+///    each pair's gate plane: pass 1 segments the REFERENCE hist
+///    (factor 0.9945) and OR-paints the fill 0x81 over the zone
+///    rectangles (pre-marked, bit 7); pass 2 segments the REGION
+///    hist (factor 0.75) and OR-paints 0x02; a bidirectional flood
+///    then marks the 0x02 cells connected to a marked cell (up to
+///    ten iterations), and the extraction dilates the marked set
+///    with fixed kernels - a plus (±2 x, ±1 y) for the value-0
+///    region and a fixed point-symmetric cone (y-radius 9, x-radius
+///    18) for the value-1 band - leaving 2 elsewhere. The nested
+///    segmentation runs `AutoMaskSegment1` (0x125c81c) twice per
+///    pass (the y-axis sums, then per zone the 128-bin accumulated
+///    row), with the noise floor min(total/50, 500) and per interval
+///    the threshold trunc(mass * factor). The walk's exact zone-edge
+///    iteration semantics are still being pinned, so the plane
+///    construction is not implemented here.
 /// 3. `AutoMaskApply` (the 0x12650c4 loop) recomputes the per-pixel
 ///    projections, reads the six gate planes, OR-s the values and
 ///    indexes the literal table at 0x1aeb210 = [255, 128, 0, 0]
@@ -129,14 +136,15 @@ package enum NativeAutoMask {
 
     /// The six joint gate planes (one per opponent pair) as
     /// `AutoMaskSegmentMap` produces them: 0 = the reference's inner
-    /// region, 1 = the outer band, 2 = outside. The gate combines
+    /// region (the marked set dilated by the fixed plus kernel), 1 =
+    /// the fixed cone band around it, 2 = outside. The gate combines
     /// them per pixel (`gate`).
     ///
-    /// The plane construction itself - the interval edges' growth
-    /// from the mass thresholds and the flood fill's mark
-    /// propagation - is not yet decoded (NATIVE_AUTO_MASK_NOTES.md),
-    /// so planes enter from the outside (the LLDB dumps provide the
-    /// native's own for the probe cases).
+    /// The plane construction - the threshold walk's exact zone-edge
+    /// iteration semantics - is not yet fully pinned
+    /// (NATIVE_AUTO_MASK_NOTES.md), so planes enter from the outside
+    /// (the LLDB dumps provide the native's own for the probe
+    /// cases).
     package struct GatePlanes: Sendable {
         let planes: [[UInt8]]
 
