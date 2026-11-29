@@ -282,6 +282,57 @@ persist/undo/redo round-trip, the flat draw union and erase subtract
 resolution: the redirect to the first adjustment layer and the
 "Magic Brush Mask" create leg.
 
+## The submask menu (measured)
+
+The Layers tool's "Add Submask" menu, decoded from the Main dump's
+selector table, the relative method lists and the msgSend trampolines:
+
+1. THE MENU MODEL: 27 actions = 9 submask KINDS x 3 OPERATIONS
+   (submaskAdd/Subtract/Intersect<Kind>:). The kind enum (the
+   createSubmaskWithMaskType: stubs): 0 = LumaRange, 1 = Subject,
+   2 = Background, 3 = People, 4 = AiSelect, 5 = RadialGradient,
+   6 = LinearGradient, 7 = Brush, 8 = MagicBrush. The operation enum:
+   0 = Intersect, 1 = Add, 2 = Subtract.
+2. THE OPERATION-MODE TABLE (measured at 0x101549a6c): Intersect -> 2,
+   Add -> 0, Subtract -> 5 - VERBATIM the port's
+   NativeMaskCompositionParameters.Mode raw values; the UI's menu
+   operation maps onto the submask's CompParam mode with no translation.
+3. THE DISPATCH: every menu action is a 3-instruction stub passing
+   (kind, operation) to createSubmaskWithMaskType:maskOperation: on the
+   menu controller, which resolves [[self selection] primaryVariant] and
+   forwards to a factory singleton's
+   createSubmaskWithVariant:maskType:maskOperation:uiDelegate: (the
+   validation side calls validateSubmaskAction; the analytics tail is
+   trackSubmaskCreationWithMaskOperation:maskType:). The factory's kind
+   switch (0x100227d54):
+   - Brush (7) / MagicBrush (8) / RadialGradient (5) - and by the same
+     shape AiSelect (4) and LinearGradient (6) -
+     `createEmptySubmaskForCursorToolWithCursor:<tool> blendMode:<mode>`
+     with the tool ids 0x1d (Brush), 0x1e (MagicBrush), 0x25
+     (RadialGradient): an EMPTY submask for the tool's cursor, carrying
+     the operation's blend mode. The Magic Brush submask is exactly the
+     tool-0x1e empty-submask leg.
+   - LumaRange (0): `presentDialogForAddingNewLumaRangeSubmaskFor:
+     blendMode:analyticsReporter:` (the port's LumaRangeInspectorLauncher
+     family) - unless the image's mask already `isDrawingMask`.
+   - Subject (1) / Background (2) / People (3): the
+     `document.segmentationMaskingJobManager` arc
+     (createSkinMaskAsSubmaskFor:compositionMode:
+     shouldCreateSeparateMasks:) - the AI segmentation feature, a
+     separate track.
+4. createEmptySubmaskForCursorToolWithCursor:blendMode: itself is NOT in
+   the Main binary's method lists nor the dumped frameworks - its
+   implementation hunt (which grid the empty submask takes, whether the
+   compound requirement or the selection index moves) is the next arc.
+
+Port relevance: the port's component-path strokes (the standard brush,
+the Magic Brush) already edit the selected component of a compound; the
+measured menu confirms the Magic Brush is a first-class submask KIND
+created empty with the add/subtract/intersect mode record, then stroked
+by the tool. The port's addSubmask back-end (the graph add with the
+composition mode) is the attachment primitive; the missing surface is
+the empty-submask creation flow.
+
 ## The gradient tool's app-level commit (measured)
 
 The original's gradient overlay (`VariantLinearGradientLayer`, methods in
