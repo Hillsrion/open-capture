@@ -448,12 +448,14 @@ final class MagicBrushCompoundTests: XCTestCase {
         COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
 
         // The measured create leg: no appropriate layer exists, so the
-        // gesture creates one named defaultLayerNameForCursorTool(0x1e) =
-        // MAGIC_BRUSH_MASK_LAYER_NAME and deposits onto it.
+        // gesture creates one named with the uniquified
+        // defaultLayerNameForCursorTool(0x1e) template
+        // (createAndAddNewLocalAdjustmentLayerOfType: always uniquifies)
+        // and deposits onto it.
         XCTAssertEqual(variant.layers.count, 2)
         XCTAssertEqual(variant.activeLayerIndex, 1)
         let created = variant.layers[1]
-        XCTAssertEqual(created.name, "Magic Brush Mask")
+        XCTAssertEqual(created.name, "Magic Brush Mask 1")
         XCTAssertTrue(created is VariantMagicBrushLayer)
         XCTAssertEqual(created.mask?.count, pixelCount)
         for (index, value) in (created.mask ?? []).enumerated() {

@@ -29,6 +29,14 @@ public enum NativeMaskMetadata {
         dictionary(in: data)?["SubmaskName"] as? String
     }
 
+    /// metadataValueForKey (0x9448) reading "MaskGenerator": MOVariant's
+    /// defaultSubmaskNameForSubmask: maps the AI generators AISubject,
+    /// AIBackground and AISkin onto their own submask templates; any other
+    /// drawn mask falls back to the Brush template.
+    public static func maskGenerator(in data: Data) -> String? {
+        dictionary(in: data)?["MaskGenerator"] as? String
+    }
+
     public static func settingSelectedSubmaskIndex(_ index: Int?, in data: Data) throws -> Data {
         try settingValue(index.map { NSNumber(value: $0) }, forKey: "SelectedSubmaskIndex", in: data)
     }

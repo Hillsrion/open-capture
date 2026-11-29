@@ -320,18 +320,76 @@ selector table, the relative method lists and the msgSend trampolines:
      (createSkinMaskAsSubmaskFor:compositionMode:
      shouldCreateSeparateMasks:) - the AI segmentation feature, a
      separate track.
-4. createEmptySubmaskForCursorToolWithCursor:blendMode: itself is NOT in
-   the Main binary's method lists nor the dumped frameworks - its
-   implementation hunt (which grid the empty submask takes, whether the
-   compound requirement or the selection index moves) is the next arc.
+4. THE EMPTY-SUBMASK FLOW (found and measured - AppCoreShared, MOVariant;
+   the earlier miss was a transcription error: the imp is 0x39d1c0, not
+   0x39e0c0; the relative method-list scan is authoritative).
+   -[MOVariant createEmptySubmaskForCursorToolWithCursor:blendMode:]
+   (0x39d1c0 -> Swift 0x39d068): createEmptyMaskOfType:0 (an empty drawn
+   mask on geometryTransformer.rawSize - the RAW grid), the name from
+   +[MOVariant defaultSubmaskNameForCursor:], then
+   createAndSelectSubmaskWithMaskContents:newSubmaskName:blendMode:
+   selectNewSubmask:YES; on success the document's cursor manager re-arms
+   the SAME tool.
+   createAndSelectSubmaskWithMaskContents:... (Swift body 0x39d204), one
+   beginTemporalChanges group: layer = activeLocalAdjustmentLayer (nil ->
+   fail), layerMask = layer.mask, the record (enabled, opacity 1, mode,
+   0), imageCoreHelper setMaskCompositionParameters, maskByAddingComponent
+   (ImageProcessing 0x5cd4 - the port's graph add). submaskCount == 2
+   identifies the flat-to-compound PROMOTION:
+   - userRenamedLayer (not a default-stem name): the original submask
+     (index 0) gets uniqueNameForOriginalSubmaskBasedOnMask: - named by
+     its own MASK TYPE (defaultSubmaskNameForSubmask:, 0x1b6968: 257 ->
+     SUBMASK_LUMA, 3 -> SUBMASK_LINEAR_GRADIENT, 4 ->
+     SUBMASK_RADIAL_GRADIENT, type 0 with metadata MaskGenerator ->
+     AISubject/AIBackground/AISkin -> SUBJECT/BACKGROUND/PEOPLE, any other
+     drawn mask -> SUBMASK_BRUSH; uniquified).
+   - a default-named layer: the original submask takes the LAYER's name and
+     the layer is renamed to +[MOVariant uniqueLayerName:
+     defaultGroupName existingLayers:] (GROUP_MASK_LAYER_NAME).
+   Then the NEW submask (last index) gets +[MOVariant
+   uniqueSubmaskName:targetMask:] (0x1b6f00: the non-nil submask names,
+   uniqueName:existingNames:), setIsDirty:YES, the selection index
+   (selectNewSubmask ? count-1 : layer.mask.selectedSubmaskIndex) -
+   layer setMask: - changeActiveLocalAdjustmentLayer:newActiveSubmaskIndex:
+   updateCursor:NO - setExpandSubmasks:YES -
+   commitTemporalChangesWithUndoAction: with the RAW TEMPLATE name. Any
+   failure -> cancelTemporalChanges (no undo item).
+5. THE NAMING LAW (measured live: the probe binary in a bundle with the
+   real app's Resources, linking AppCoreShared; en values from en.lproj):
+   every COLocalizedStrings call site in this family passes the literal
+   argument @"{i}", so ALL default layer/submask names are TEMPLATES -
+   submasks: "Brush {i}", "Magic Brush {i}", "Linear Gradient {i}",
+   "Radial Gradient {i}", "AI Select {i}", "Luma Range {i}", "Submask {i}";
+   layers: "Brush Mask {i}", "Magic Brush Mask {i}", "Linear Gradient Mask
+   {i}", "Radial Gradient Mask {i}", "AI Mask {i}", "Heal Layer {i}",
+   "Clone Layer {i}", "Adjustment Layer {i}", "Filled Layer {i}",
+   "Subject Mask {i}", ... ; defaultGroupName = "Mask {i}".
+   uniqueNameWithTemplate:existingNames: (0x1b6b30): split at "{i}",
+   NSScanner over each existing name (prefix -> integer -> suffix ->
+   isAtEnd), MAX index + 1, starting at 1; a template without the marker
+   is returned verbatim (probed: ["Brush 10","Brush 2"] -> "Brush 11";
+   bare "Brush" never matches). uniqueName: (0x1b6dc4) appends " {i}" when
+   missing. userRenamedLayer: (0x1b6fe8): hasPrefix against the 26
+   default stems (the " {i}" stripped) - the group template is NOT in the
+   set (probed: "Masque" counts as renamed). The layer-CREATE leg
+   (createAndAddNewLocalAdjustmentLayerOfType:, 0x1cc988) ALWAYS runs
+   uniqueLayerName:existingLayers:, so the first Magic Brush layer is
+   "Magic Brush Mask 1" - a correction to the port's earlier
+   approximation.
 
-Port relevance: the port's component-path strokes (the standard brush,
-the Magic Brush) already edit the selected component of a compound; the
-measured menu confirms the Magic Brush is a first-class submask KIND
-created empty with the add/subtract/intersect mode record, then stroked
-by the tool. The port's addSubmask back-end (the graph add with the
-composition mode) is the attachment primitive; the missing surface is
-the empty-submask creation flow.
+Port relevance: PORTED. SubmaskMenuEditor (AppCoreShared) carries the
+menu model (Kind/Operation + the measured op->mode table), the naming
+law (SubmaskNaming - templates, the scanner uniquifier, the
+default-stem check), and the full createEmptySubmask flow over the
+addSubmask back-end: the promotion naming law, the layer rename, the
+selection index and the raw-template undo action.
+NativeMaskArchive.settingSubmaskName(_:at:for:) is the measured
+maskBySettingSubmaskName:submaskIndex:error: (bounds-checked, other
+type-1 keys preserved). The Magic Brush controller's create leg now
+uniquifies MAGIC_BRUSH_MASK_LAYER_NAME. Still open: the Luma Range kind
+is its inspector-dialog arc; Subject/Background/People are the
+segmentation arc; layer.expandSubmasks has no port-side layer model
+field yet.
 
 ## The gradient tool's app-level commit (measured)
 

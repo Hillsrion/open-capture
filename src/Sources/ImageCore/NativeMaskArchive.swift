@@ -20,6 +20,7 @@ public struct NativeMaskArchive {
         case invalidReplacementID
         case maskNotFound(UUID)
         case submaskSelectionUnsupported(UUID)
+        case submaskIndexOutOfBounds(UUID, Int)
     }
 
     public struct Mask: Equatable {
@@ -1306,6 +1307,45 @@ public struct NativeMaskArchive {
         var mask = info.children[rootIndex]
         let userIndex = try mask.onlyChildIndex("UserInfo")
         mask.children[userIndex] = try Self.replacingName(mask.children[userIndex], with: data)
+        info.children[rootIndex] = mask.rebuilt()
+        var copy = root
+        copy.children[infoIndex] = info.rebuilt()
+        return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
+    }
+
+    /// LocalAdjustmentMask maskBySettingSubmaskName:submaskIndex:error:
+    /// (ImageProcessing 0x1ff68 -> Swift 0x1fcb4): bounds-check the index
+    /// against the compound's submasks, then rewrite only that component's
+    /// type-1 Name bytes through the native metadata setter, keeping any
+    /// other keys. The compound root's own metadata is untouched.
+    public func settingSubmaskName(_ name: String, at index: Int, for id: UUID,
+                                    maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
+        guard let graph = try compositeMask(for: id, maximumPixels: maximumPixels) else {
+            throw ArchiveError.maskNotFound(id)
+        }
+        guard index >= 0, index < graph.components.count else {
+            throw ArchiveError.submaskIndexOutOfBounds(id, index)
+        }
+        let updated = try NativeMaskMetadata.settingSubmaskName(
+            name, in: graph.components[index].nameData)
+        if updated == graph.components[index].nameData { return self }
+        let infoIndex = try root.onlyChildIndex("MaskInfo")
+        var info = root.children[infoIndex]
+        let rootIndex = try info.children.firstIndex { child in
+            guard child.isNamed("MaskIndex") else { return false }
+            return try Self.maskID(child.onlyChild("UserInfo").onlyChild("Info")) == id
+        }!
+        var mask = info.children[rootIndex]
+        let listIndex = try mask.children.firstIndex { $0.isNamed("CompositeMask") }
+        guard let listIndex, mask.children[listIndex].children.indices.contains(index) else {
+            throw ArchiveError.invalidMaskTree
+        }
+        var list = mask.children[listIndex]
+        var child = list.children[index]
+        let userIndex = try child.onlyChildIndex("UserInfo")
+        child.children[userIndex] = try Self.replacingName(child.children[userIndex], with: updated)
+        list.children[index] = child.rebuilt()
+        mask.children[listIndex] = list.rebuilt()
         info.children[rootIndex] = mask.rebuilt()
         var copy = root
         copy.children[infoIndex] = info.rebuilt()

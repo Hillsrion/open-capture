@@ -189,8 +189,16 @@ public class COMagicBrushController: ObservableObject {
             variant.activeLayerIndex = index
             return variant.layers[index]
         }
+        // The measured create leg names the layer with the uniquified
+        // defaultLayerNameForCursorTool(0x1e) template: the original's
+        // createAndAddNewLocalAdjustmentLayerOfType: always runs
+        // uniqueLayerName:existingLayers:, so the first Magic Brush layer
+        // is "Magic Brush Mask 1".
+        let layerName = SubmaskNaming.uniqueLayerName(
+            SubmaskNaming.magicBrushLayerTemplate,
+            over: variant.layers.filter { $0.type == .adjustment }.map { $0.name })
         let layer = VariantMagicBrushLayer(uuid: UUID().uuidString,
-                                           name: "Magic Brush Mask",
+                                           name: layerName,
                                            type: .adjustment,
                                            context: variant.managedObjectContext)
         variant.layers.append(layer)
