@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: d00b4643 (the flat-Luma compose leg ported)
+Checkpoint: 7cb17882 (the Magic Brush's compound component path ported)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -232,11 +232,17 @@ Next, in order of evidence anchoring:
   carries over (the stroked source's dab starts exactly at the image's
   color edge; the far side falls back to the pre-stroke value). Captures
   frozen in Fixtures/NativeCompoundAutoMask and pinned by
-  NativeCompoundAutoMaskArchiveTests (3 tests). COMagicBrushController's
-  native-target refusal is therefore measured IC parity for direct strokes;
-  its TODO marker is retired into an evidence comment. The original's
-  app-level Magic Brush mouse flow (which layer/handle it resolves) remains
-  unprobed from the Main dump.
+  NativeCompoundAutoMaskArchiveTests (3 tests). The port now takes the
+  component path directly: COMagicBrushController resolves
+  editableDrawingComponent first and publishes through the same surgical
+  child rewrite + re-compose + history/persistence transaction as the
+  standard brush, wrapped in its own Magic Brush undo group (draw replaces
+  the selected component's coverage, erase subtracts - the flat port
+  semantics carried over; a grid mismatch no-ops; a procedural selection
+  refuses at the commit's rewrite). MagicBrushCompoundTests (5) pins the
+  draw/erase/selection-routing/procedural-refusal/persist-undo-redo
+  behavior. The original's app-level Magic Brush mouse flow (which
+  layer/handle it resolves) remains unprobed from the Main dump.
 - The gradient TOOL's app-level commit is now MEASURED (Main-dump
   archaeology plus a new static trampoline-resolution technique - see
   COMPOSITE_NOTES.md "The gradient tool's app-level commit"): the
