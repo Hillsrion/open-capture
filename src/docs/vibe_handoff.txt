@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 0ad9718c (the measured AI Select commit modes ported)
+Checkpoint: b61fcef4 (the measured Magic Brush layer resolution ported)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -257,9 +257,20 @@ Next, in order of evidence anchoring:
   carries the modes (the compound draw is blend(selection, over:
   component, maximum); the flat draw unions onto the layer's coverage),
   and MagicBrushCompoundTests adds the flat draw-union and erase-subtract
-  pins (the port's first flat Magic Brush interaction tests). The
-  original's AI Select layer resolution and the parametric rasterize
-  alert remain unported.
+  pins (the port's first flat Magic Brush interaction tests). The LAYER
+  RESOLUTION is now measured and ported (AppCoreShared dump,
+  switchToOrCreateAppropriateLayerForCursorTool -> findAppropriateLayer
+  -> isAppropriateLayer: the CursorToolImageCoreUtil validity table puts
+  the Magic Brush 0x1e and the AI Select 0x30/0x31 on the ADJUSTMENT
+  layer type only; the active layer, else the first appropriate local
+  adjustment layer - the resolution IS the redirect - else a new layer
+  named MAGIC_BRUSH_MASK_LAYER_NAME for the Magic Brush /
+  AI_MASK_LAYER_NAME for AI Select; the name table distinguishes the
+  two tools). The controller resolves through the chain before the
+  component/flat split, so a plain adjustment layer takes the flat
+  deposit and a redirected compound takes the component path; the
+  parametric rasterize alert and the layer enabled flag remain
+  unported.
 - The gradient TOOL's app-level commit is now MEASURED (Main-dump
   archaeology plus a new static trampoline-resolution technique - see
   COMPOSITE_NOTES.md "The gradient tool's app-level commit"): the
