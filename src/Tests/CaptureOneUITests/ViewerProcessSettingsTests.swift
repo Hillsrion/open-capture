@@ -283,7 +283,10 @@ final class ViewerProcessSettingsTests: XCTestCase {
             "RetouchingEyeBrightBothIrisAmount": 25.0,
             "RetouchingEyeBrightLeftIrisAmount": 55.0,
             "RetouchingOpacity": 70.0,
-            "RetouchingLayers": [["ZFACE": CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.5)]]
+            "RetouchingLayers": [[
+                "ZFACE": CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.5),
+                "ZSKINEVENINGAMOUNT": 90.0
+            ]]
         ])
         for role in CORetouchFaceDetectionManager.FeatureRole.allCases {
             let layer = LayerBase(uuid: role.rawValue, name: role.rawValue, type: .adjustment, context: nil)
@@ -314,10 +317,15 @@ final class ViewerProcessSettingsTests: XCTestCase {
         XCTAssertEqual(byID[2]?.layerOpacity, 70)
         XCTAssertEqual(byID[5]?.layerOpacity, 70)
         // The per-face records travel with every role layer: the engine
-        // bounds each effect by the face rects.
+        // bounds each effect by the face rects and applies each face's
+        // own amounts (the measured GetRetouchingLayerValue precedence:
+        // the per-face dictionary overrides the variant mirrors).
         XCTAssertEqual(byID[0]?.faces.count, 1)
         XCTAssertEqual(byID[0]?.faces.first?.rect, CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.5))
+        XCTAssertEqual(byID[0]?.faces.first?.skinEveningAmount, 90)
+        XCTAssertEqual(byID[0]?.skinEveningAmount, 60)
         XCTAssertEqual(byID[2]?.faces.count, 1)
+        XCTAssertEqual(byID[2]?.faces.first?.skinEveningAmount, 90)
     }
 
     private func makeVariant(properties: [String: Any]) -> VariantBase {

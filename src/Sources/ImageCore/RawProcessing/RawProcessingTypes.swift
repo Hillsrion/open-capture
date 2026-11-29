@@ -311,10 +311,31 @@ public struct IC_RetouchingSettings {
 
 /// One detected face's retouching record. The native's per-face struct
 /// header is {int32[4] rect, float} - the FaceInfo rect scaled by the
-/// raw-to-IC size ratio (fcvtas-rounded) plus FaceInfo's fifth float;
-/// the port carries the rect in the mask space (normalized top-left).
+/// raw-to-IC size ratio (fcvtas-rounded) plus faceScale; the port carries
+/// the rect in the mask space (normalized top-left). The per-face record
+/// also carries the fourteen amounts, the opacity and the two neck flags
+/// (the measured RetouchingFace Swift struct's field list). nil = the
+/// record does not hold the value; the variant-level mirror then applies
+/// (the measured GetRetouchingLayerValue precedence: per-face dictionary
+/// first, adj layer second, default last).
 public struct IC_RetouchFace {
     public var rect: CGRect = .zero
+    public var blemishRemovalAmount: Float?
+    public var darkCirclesReductionAmount: Float?
+    public var faceSculptingContouring: Float?
+    public var skinEveningAmount: Float?
+    public var skinEveningTexture: Float?
+    public var teethWhiteningBrightness: Float?
+    public var teethWhiteningDesaturation: Float?
+    public var eyeBrightLeftIrisAmount: Float?
+    public var eyeBrightRightIrisAmount: Float?
+    public var eyeBrightBothIrisAmount: Float?
+    public var eyeBrightLeftScleraAmount: Float?
+    public var eyeBrightRightScleraAmount: Float?
+    public var eyeBrightBothScleraAmount: Float?
+    public var opacity: Float?
+    public var includeNeckInBlemishRemoval: Bool?
+    public var includeNeckInSkinEvening: Bool?
 
     public init() {}
 }

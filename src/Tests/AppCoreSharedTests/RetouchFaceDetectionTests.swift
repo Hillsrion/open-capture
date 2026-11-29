@@ -169,6 +169,43 @@ final class RetouchFaceDetectionTests: XCTestCase {
         XCTAssertNil(variant.mcVariant?.objectForKey(keys.teethWhiteningMaskUUID))
     }
 
+    func testInstallingFeatureLayersSnapshotsTheVariantAmountsIntoTheRecords() throws {
+        // THE MEASURED DERIVED-STATE LAW: each per-face record snapshots
+        // the variant's current amounts + neck flags (the RetouchingFace
+        // Swift struct's fields); the slider commits refresh them.
+        let keys = CORetouchFaceDetectionManager.SettingsKeys.self
+        let variant = VariantBase(
+            variantUUID: UUID().uuidString,
+            image: nil,
+            context: ObjectContext()
+        )
+        variant.mcVariant = MCVariant(dictionary: [
+            keys.blemishRemovalAmount: 40.0,
+            keys.opacity: 60.0,
+            keys.skinEveningAmount: 55.0,
+            keys.includeNeckInSkinEvening: true
+        ])
+        let skin = ICMaskResult(samples: [Float](repeating: 1, count: 200 * 100), width: 200, height: 100)
+
+        CORetouchFaceDetectionManager.shared.installFeatureLayers(
+            for: variant,
+            faces: [makeFace()],
+            skinResult: skin
+        )
+
+        let records = try XCTUnwrap(
+            variant.mcVariant?.objectForKey(keys.retouchingLayers) as? [[String: Any]]
+        )
+        let record = try XCTUnwrap(records.first)
+        XCTAssertEqual(record[keys.FaceRecord.blemishRemovalAmount] as? Double, 40)
+        XCTAssertEqual(record[keys.FaceRecord.opacity] as? Double, 60)
+        XCTAssertEqual(record[keys.FaceRecord.skinEveningAmount] as? Double, 55)
+        XCTAssertEqual(record[keys.FaceRecord.includeNeckInSkinEvening] as? Bool, true)
+        // Mirrors the variant never set stay absent from the record.
+        XCTAssertNil(record[keys.FaceRecord.teethWhiteningBrightness])
+        XCTAssertNil(record[keys.FaceRecord.includeNeckInBlemishRemoval])
+    }
+
     func testSettingsKeysMatchMeasuredNativeKeyList() {
         // Pins the measured AppCoreShared key registry (COMPOSITE_NOTES.md
         // "The RetouchFaceSkinInspectorTool and the retouch settings model").

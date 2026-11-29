@@ -1,5 +1,6 @@
 import XCTest
 import AppCoreShared
+import ImageCore
 @testable import CaptureOneUI
 
 final class RetouchInteractionTests: XCTestCase {
@@ -58,6 +59,55 @@ final class RetouchInteractionTests: XCTestCase {
         // them. The plain layer here carries no role and no retouch keys,
         // so the retouching stays neutral.
         XCTAssertTrue(settings.localAdjustments[0].settings.retouching.isNeutral)
+    }
+
+    func testRetouchCommitRefreshesThePerFaceRecords() throws {
+        // THE MEASURED DERIVED-STATE LAW: the per-face records are kept
+        // fresh with the variant mirrors (retouchingValueObserver + the
+        // refresh flow re-apply them when the values change), so the
+        // per-face amounts never go stale against the sliders.
+        let variant = VariantBase(
+            variantUUID: UUID().uuidString,
+            image: nil,
+            context: ObjectContext()
+        )
+        variant.mcVariant = MCVariant(dictionary: [:])
+        let face = CORetouchFaceDetectionManager.FaceLandmarks(
+            faceRect: CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.5),
+            leftEye: CGPoint(x: 0.3, y: 0.4),
+            rightEye: CGPoint(x: 0.5, y: 0.4),
+            nose: CGPoint(x: 0.4, y: 0.5),
+            mouth: CGPoint(x: 0.4, y: 0.62),
+            blemishes: []
+        )
+        let skin = ICMaskResult(
+            samples: [Float](repeating: 1, count: 200 * 100),
+            width: 200,
+            height: 100
+        )
+        CORetouchFaceDetectionManager.shared.installFeatureLayers(
+            for: variant,
+            faces: [face],
+            skinResult: skin
+        )
+
+        let controller = AdjustmentToolController()
+        controller.bind(to: variant)
+        let committed = expectation(
+            forNotification: .COVariantProcessSettingsDidChange,
+            object: variant
+        )
+        controller.evenSkinAmount = 30
+        controller.retouchingOpacity = 45
+        wait(for: [committed], timeout: 1)
+
+        let keys = CORetouchFaceDetectionManager.SettingsKeys.self
+        let records = try XCTUnwrap(
+            variant.mcVariant?.objectForKey(keys.retouchingLayers) as? [[String: Any]]
+        )
+        let record = try XCTUnwrap(records.first)
+        XCTAssertEqual(record[keys.FaceRecord.skinEveningAmount] as? Double, 30)
+        XCTAssertEqual(record[keys.FaceRecord.opacity] as? Double, 45)
     }
 
     func testRepairArrowStoresNormalizedBrushSettingsAndIsUndoable() throws {

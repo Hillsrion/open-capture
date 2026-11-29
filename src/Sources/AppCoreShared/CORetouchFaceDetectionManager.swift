@@ -79,6 +79,48 @@ public final class CORetouchFaceDetectionManager {
         // (AppCoreShared 0x119b4) - the render GATE.
         public static let retouchingLayers = "ZRETOUCHINGLAYERS"
         public static let face = "ZFACE"
+        /// The per-face record's amount columns (the ZRETOUCHINGLAYER row
+        /// schema; the measured RetouchingFace Swift struct carries
+        /// exactly these fields).
+        public enum FaceRecord {
+            public static let blemishRemovalAmount = "ZBLEMISHREMOVALAMOUNT"
+            public static let darkCirclesReductionAmount = "ZDARKCIRCLESREDUCTIONAMOUNT"
+            public static let faceSculptingContouring = "ZFACESCULPTINGCONTOURING"
+            public static let skinEveningAmount = "ZSKINEVENINGAMOUNT"
+            public static let skinEveningTexture = "ZSKINEVENINGTEXTURE"
+            public static let teethWhiteningBrightness = "ZTEETHWHITENINGBRIGHTNESS"
+            public static let teethWhiteningDesaturation = "ZTEETHWHITENINGDESATURATION"
+            public static let eyeBrightLeftIrisAmount = "ZEYEBRIGHTLEFTIRISAMOUNT"
+            public static let eyeBrightRightIrisAmount = "ZEYEBRIGHTRIGHTIRISAMOUNT"
+            public static let eyeBrightBothIrisAmount = "ZEYEBRIGHTBOTHIRISAMOUNT"
+            public static let eyeBrightLeftScleraAmount = "ZEYEBRIGHTLEFTSCLERAAMOUNT"
+            public static let eyeBrightRightScleraAmount = "ZEYEBRIGHTRIGHTSCLERAAMOUNT"
+            public static let eyeBrightBothScleraAmount = "ZEYEBRIGHTBOTHSCLERAAMOUNT"
+            public static let opacity = "ZOPACITY"
+            public static let includeNeckInBlemishRemoval = "ZINCLUDENECKINBLEMISHREMOVAL"
+            public static let includeNeckInSkinEvening = "ZINCLUDENECKINSKINEVENING"
+
+            /// The variant mirror key for each record column (the derived-state
+            /// snapshot/refresh pairs).
+            public static let variantKeysByColumn: [String: String] = [
+                blemishRemovalAmount: SettingsKeys.blemishRemovalAmount,
+                darkCirclesReductionAmount: SettingsKeys.darkCirclesReductionAmount,
+                faceSculptingContouring: SettingsKeys.faceSculptingContouring,
+                skinEveningAmount: SettingsKeys.skinEveningAmount,
+                skinEveningTexture: SettingsKeys.skinEveningTexture,
+                teethWhiteningBrightness: SettingsKeys.teethWhiteningBrightness,
+                teethWhiteningDesaturation: SettingsKeys.teethWhiteningDesaturation,
+                eyeBrightLeftIrisAmount: SettingsKeys.eyeBrightLeftIrisAmount,
+                eyeBrightRightIrisAmount: SettingsKeys.eyeBrightRightIrisAmount,
+                eyeBrightBothIrisAmount: SettingsKeys.eyeBrightBothIrisAmount,
+                eyeBrightLeftScleraAmount: SettingsKeys.eyeBrightLeftScleraAmount,
+                eyeBrightRightScleraAmount: SettingsKeys.eyeBrightRightScleraAmount,
+                eyeBrightBothScleraAmount: SettingsKeys.eyeBrightBothScleraAmount,
+                opacity: SettingsKeys.opacity,
+                includeNeckInBlemishRemoval: SettingsKeys.includeNeckInBlemishRemoval,
+                includeNeckInSkinEvening: SettingsKeys.includeNeckInSkinEvening
+            ]
+        }
     }
 
     private init() {}
@@ -265,9 +307,19 @@ public final class CORetouchFaceDetectionManager {
             // fillRetouchingLayerProcessSettings 0x119b4) requires these
             // records: variant-level amounts alone never render.
             let fullFrame = CGRect(x: 0, y: 0, width: width, height: height)
+            // THE MEASURED DERIVED-STATE LAW: each record also snapshots
+            // the variant's current amounts + neck flags (the
+            // RetouchingFace Swift struct's fields); the slider commits
+            // refresh them (refreshRetouchingLayerRecords), so the records
+            // never go stale against the variant mirrors.
             var faceRecords: [[String: Any]] = []
             for face in faces.prefix(32) {
                 var record: [String: Any] = [SettingsKeys.face: face.faceRect]
+                for (column, variantKey) in SettingsKeys.FaceRecord.variantKeysByColumn {
+                    if let value = variant.mcVariant?.objectForKey(variantKey) {
+                        record[column] = value
+                    }
+                }
                 if let faceSkin = roleLayers[.faceSkin] {
                     record[SettingsKeys.blemishRemovalMaskUUID] = faceSkin.maskUUID
                     record[SettingsKeys.blemishRemovalMaskCrop] = fullFrame
@@ -295,6 +347,29 @@ public final class CORetouchFaceDetectionManager {
             variant.mcVariant?.setObject(faceRecords, forKey: SettingsKeys.retouchingLayers)
             variant.isModified = true
         }
+    }
+
+    /// THE MEASURED DERIVED-STATE LAW (retouchingValueObserver +
+    /// containerByApplyingRetouchingLayersList): the per-face records
+    /// refresh whenever the variant's retouch values change, so the
+    /// record amounts never go stale against the mirrors - which is
+    /// why the render precedence (per-face dictionary first) is safe.
+    /// Ported: after a retouch commit, rewrite every record's amount
+    /// columns from the committed values.
+    public static func refreshRetouchingLayerRecords(
+        on variant: VariantBase,
+        values: [String: Any]
+    ) {
+        guard let mcVariant = variant.mcVariant,
+              let records = mcVariant.objectForKey(SettingsKeys.retouchingLayers) as? [[String: Any]],
+              !records.isEmpty else { return }
+        var updated = records
+        for index in updated.indices {
+            for (column, variantKey) in SettingsKeys.FaceRecord.variantKeysByColumn {
+                updated[index][column] = values[variantKey] ?? updated[index][column]
+            }
+        }
+        mcVariant.setObject(updated, forKey: SettingsKeys.retouchingLayers)
     }
 
     private func featureLayer(for role: FeatureRole, in variant: VariantBase) -> LayerBase? {

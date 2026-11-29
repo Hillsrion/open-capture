@@ -1403,6 +1403,13 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         // The original MOVariant owns retouching amounts; generated feature masks
         // live in its retouching layer and are independent of the selected layer.
         applyRetouchingValues(to: mc)
+        // The per-face retouching records are DERIVED STATE (measured:
+        // retouchingValueObserver + the refresh flow re-apply them when
+        // the variant values change) - keep them fresh with the commit.
+        CORetouchFaceDetectionManager.refreshRetouchingLayerRecords(
+            on: variant,
+            values: retouchingValues
+        )
 
         // Color Balance is variant-global even while a local adjustment layer is active.
         ColorBalanceStorage.apply(colorBalanceSettings, to: mc)

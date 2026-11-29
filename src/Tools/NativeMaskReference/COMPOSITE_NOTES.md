@@ -1363,7 +1363,40 @@ record write/transport paths:
   reaction, or both). The CurrentValueSubject<(variant, faces)>
   pipeline suggests the records are DERIVED state rebuilt on
   variant changes; the ZRETOUCHINGLAYER amount columns persist the
-  last-applied values.
+  last-applied values. [CLOSED in pass 8 below.]
+
+PORTED (this pass, the records-with-amounts + the per-face render):
+- IC_RetouchFace now carries the fourteen amounts, the opacity and
+  the two neck flags as optionals (nil = the record does not hold
+  the value; the variant mirror then applies - the measured
+  GetRetouchingLayerValue precedence).
+- CORetouchFaceDetectionManager.SettingsKeys.FaceRecord holds the
+  ZRETOUCHINGLAYER row's amount columns; installFeatureLayers
+  SNAPSHOTS the variant's current amounts + flags into every record
+  (the derived-state write at detection), and
+  refreshRetouchingLayerRecords(on:values:) rewrites the record
+  columns after every retouch commit (the derived-state refresh -
+  called from AdjustmentToolController.commitChanges right after
+  applyRetouchingValues, porting the retouchingValueObserver + the
+  re-apply flow).
+- The builder reads the record columns into IC_RetouchFace's fields
+  (per-face dictionary first; the mirrors fill the flat settings).
+- RawImageEngine.applyRetouching renders PER FACE: each face's
+  effective amounts (record overrides over the flat mirrors),
+  applied within the face's rect and composited over the
+  accumulated result (the per-face crop + the per-face amounts in
+  one pass; the old union-of-rects mask is subsumed).
+- Pinned by testInstallingFeatureLayersSnapshotsTheVariantAmounts
+  IntoTheRecords, testRetouchCommitRefreshesThePerFaceRecords, the
+  routing test's per-face precedence assertions, and
+  testPerFaceAmountsOverrideTheMirrorsWithinTheirRects (a disabled
+  face record leaves its spike untouched while a strong face
+  record smooths its own).
+- REMAINING in the arc: per-face MASKS (the native generates
+  per-face per-feature segmentations via the mask handles; the
+  port's role masks remain shared across faces - documented
+  approximation), and the true per-effect algorithms inside the
+  ImageCore C++ engine (likely BLOCKED like IC_MaskRefine).
 
 
 ### The records-refresh trigger: derived state under KVO (measured, pass 8)

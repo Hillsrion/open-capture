@@ -947,6 +947,58 @@ internal class LocalAdjustmentsOperation: ImageOperation {
     }
 
     private func applyRetouching(_ settings: IC_RetouchingSettings, to image: CIImage) -> CIImage {
+        if settings.faces.isEmpty {
+            guard !settings.isNeutral else { return image }
+            return applyRetouchEffects(settings, to: image)
+        }
+
+        // THE MEASURED PER-FACE CONTRACT: each face's record amounts (the
+        // per-face dictionary values) override the variant mirrors - the
+        // GetRetouchingLayerValue precedence - and every effect is bounded
+        // by its face rect (the per-face struct's header rect / maskRoI).
+        // Each face renders with its own effective amounts, cropped to its
+        // rect, composited over the accumulated result.
+        var output = image
+        let extent = image.extent
+        for face in settings.faces.prefix(32) {
+            let rect = CGRect(
+                x: extent.minX + face.rect.minX * extent.width,
+                y: extent.minY + (1 - face.rect.maxY) * extent.height,
+                width: face.rect.width * extent.width,
+                height: face.rect.height * extent.height
+            ).intersection(extent)
+            guard !rect.isEmpty else { continue }
+
+            var perFace = settings
+            perFace.faces = []
+            if let amount = face.blemishRemovalAmount { perFace.blemishRemovalAmount = amount }
+            if let amount = face.darkCirclesReductionAmount { perFace.darkCirclesReductionAmount = amount }
+            if let amount = face.faceSculptingContouring { perFace.faceSculptingContouring = amount }
+            if let amount = face.skinEveningAmount { perFace.skinEveningAmount = amount }
+            if let amount = face.skinEveningTexture { perFace.skinEveningTexture = amount }
+            if let amount = face.teethWhiteningBrightness { perFace.teethWhiteningBrightness = amount }
+            if let amount = face.teethWhiteningDesaturation { perFace.teethWhiteningDesaturation = amount }
+            if let amount = face.eyeBrightLeftIrisAmount { perFace.eyeBrightLeftIrisAmount = amount }
+            if let amount = face.eyeBrightRightIrisAmount { perFace.eyeBrightRightIrisAmount = amount }
+            if let amount = face.eyeBrightBothIrisAmount { perFace.eyeBrightBothIrisAmount = amount }
+            if let amount = face.eyeBrightLeftScleraAmount { perFace.eyeBrightLeftScleraAmount = amount }
+            if let amount = face.eyeBrightRightScleraAmount { perFace.eyeBrightRightScleraAmount = amount }
+            if let amount = face.eyeBrightBothScleraAmount { perFace.eyeBrightBothScleraAmount = amount }
+            if let opacity = face.opacity { perFace.layerOpacity = opacity }
+            if let includeNeck = face.includeNeckInBlemishRemoval {
+                perFace.includeNeckInBlemishRemoval = includeNeck
+            }
+            if let includeNeck = face.includeNeckInSkinEvening {
+                perFace.includeNeckInSkinEvening = includeNeck
+            }
+
+            let adjusted = applyRetouchEffects(perFace, to: output)
+            output = adjusted.cropped(to: rect).composited(over: output)
+        }
+        return output
+    }
+
+    private func applyRetouchEffects(_ settings: IC_RetouchingSettings, to image: CIImage) -> CIImage {
         guard !settings.isNeutral else { return image }
         var output = image
 
@@ -1037,39 +1089,6 @@ internal class LocalAdjustmentsOperation: ImageOperation {
                 ])
             }
             output = blend(filtered, over: output, amount: max(iris, sclera))
-        }
-
-        // Measured in TranslateToICRetouchingSettings: every feature block
-        // carries the per-face crop and the face struct header carries the
-        // FaceInfo rect (scaled by the raw-to-IC size ratio, fcvtas-rounded)
-        // - the engine bounds each effect by its face. The port carries the
-        // rects in the mask space (normalized top-left) and constrains the
-        // whole retouched result to their union; the per-feature soft masks
-        // (the layer mask) refine within.
-        if !settings.faces.isEmpty {
-            let extent = output.extent
-            var regionMask = CIImage(color: CIColor.black).cropped(to: extent)
-            var hasRect = false
-            for face in settings.faces.prefix(32) {
-                let normalized = face.rect
-                let rect = CGRect(
-                    x: extent.minX + normalized.minX * extent.width,
-                    y: extent.minY + (1 - normalized.maxY) * extent.height,
-                    width: normalized.width * extent.width,
-                    height: normalized.height * extent.height
-                ).intersection(extent)
-                guard !rect.isEmpty else { continue }
-                regionMask = CIImage(color: CIColor.white)
-                    .cropped(to: rect)
-                    .composited(over: regionMask)
-                hasRect = true
-            }
-            if hasRect {
-                output = output.applyingFilter("CIBlendWithMask", parameters: [
-                    kCIInputBackgroundImageKey: image,
-                    kCIInputMaskImageKey: regionMask.cropped(to: extent)
-                ])
-            }
         }
 
         // TODO(original parity): 16.7 supplies independent generated masks for

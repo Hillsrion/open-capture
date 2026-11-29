@@ -338,13 +338,35 @@ public enum VariantProcessSettingsBuilder {
         // The per-face records (the variant's "RetouchingLayers" complex
         // value, ModelCore VariantKey 4 - one record per detected face,
         // max 32). The rects bound every retouch effect (the engine's
-        // per-face crop); the records are the render GATE - without them
-        // the retouching stays neutral everywhere.
+        // per-face crop) and the record amounts override the variant
+        // mirrors (the measured GetRetouchingLayerValue precedence:
+        // per-face dictionary first); the records are the render GATE -
+        // without them the retouching stays neutral everywhere.
         let records = (source.value("RetouchingLayers") ?? source.value("ZRETOUCHINGLAYERS")) as? [[String: Any]] ?? []
+        let faceColumns = CORetouchFaceDetectionManager.SettingsKeys.FaceRecord.self
         value.faces = records.prefix(32).compactMap { record in
             guard let rect = record["ZFACE"] as? CGRect, !rect.isEmpty else { return nil }
             var face = IC_RetouchFace()
             face.rect = rect
+            func float(_ column: String) -> Float? {
+                (record[column] as? NSNumber)?.floatValue
+            }
+            face.blemishRemovalAmount = float(faceColumns.blemishRemovalAmount)
+            face.darkCirclesReductionAmount = float(faceColumns.darkCirclesReductionAmount)
+            face.faceSculptingContouring = float(faceColumns.faceSculptingContouring)
+            face.skinEveningAmount = float(faceColumns.skinEveningAmount)
+            face.skinEveningTexture = float(faceColumns.skinEveningTexture)
+            face.teethWhiteningBrightness = float(faceColumns.teethWhiteningBrightness)
+            face.teethWhiteningDesaturation = float(faceColumns.teethWhiteningDesaturation)
+            face.eyeBrightLeftIrisAmount = float(faceColumns.eyeBrightLeftIrisAmount)
+            face.eyeBrightRightIrisAmount = float(faceColumns.eyeBrightRightIrisAmount)
+            face.eyeBrightBothIrisAmount = float(faceColumns.eyeBrightBothIrisAmount)
+            face.eyeBrightLeftScleraAmount = float(faceColumns.eyeBrightLeftScleraAmount)
+            face.eyeBrightRightScleraAmount = float(faceColumns.eyeBrightRightScleraAmount)
+            face.eyeBrightBothScleraAmount = float(faceColumns.eyeBrightBothScleraAmount)
+            face.opacity = float(faceColumns.opacity)
+            face.includeNeckInBlemishRemoval = record[faceColumns.includeNeckInBlemishRemoval] as? Bool
+            face.includeNeckInSkinEvening = record[faceColumns.includeNeckInSkinEvening] as? Bool
             return face
         }
         value.blemishRemovalAmount = source.float([

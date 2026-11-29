@@ -271,6 +271,48 @@ final class RetouchRenderingTests: XCTestCase {
         XCTAssertGreaterThan(bounded[13], unbounded[13] + 0.1)
     }
 
+    func testPerFaceAmountsOverrideTheMirrorsWithinTheirRects() {
+        // THE MEASURED PER-FACE CONTRACT: each face's record amounts
+        // override the variant mirrors (the GetRetouchingLayerValue
+        // precedence) and render within the face's rect. Face 1 carries
+        // skinEveningAmount 100; face 2 carries 0 - the flat mirror 80
+        // would smooth BOTH spikes, so an untouched second spike proves
+        // the per-face override.
+        var source = [Float](repeating: 0.2, count: 25)
+        source[11] = 1
+        source[13] = 1
+        let input = makeImage(redValues: source, width: 5)
+        var settings = IC_ProcessSettings()
+        settings.localAdjustments[0].maskData = [Float](repeating: 1, count: 25)
+        settings.localAdjustments[0].maskWidth = 5
+        settings.localAdjustments[0].maskHeight = 5
+        settings.localAdjustments[0].settings.retouching.skinEveningAmount = 80
+
+        var strongFace = IC_RetouchFace()
+        strongFace.rect = CGRect(x: 0, y: 0, width: 0.4, height: 1)
+        strongFace.skinEveningAmount = 100
+        var disabledFace = IC_RetouchFace()
+        disabledFace.rect = CGRect(x: 0.6, y: 0, width: 0.4, height: 1)
+        disabledFace.skinEveningAmount = 0
+        settings.localAdjustments[0].settings.retouching.faces = [strongFace, disabledFace]
+
+        let output = LocalAdjustmentsOperation().execute(
+            input: input,
+            settings: settings,
+            parameters: SImageOperationAllParameters(
+                settings: settings,
+                quality: .render,
+                fullSize: CGSize(width: 5, height: 5)
+            )
+        )
+        let values = renderRed(output, width: 5, height: 5)
+
+        // Column 1 (index 11) sits under the strong face: smoothed.
+        XCTAssertLessThan(values[11], 0.85)
+        // Column 3 (index 13) sits under the disabled face: untouched.
+        XCTAssertEqual(values[13], 1, accuracy: 0.03)
+    }
+
     private func makeImage(redValues: [Float], width: Int? = nil) -> CIImage {
         let imageWidth = width ?? redValues.count
         precondition(redValues.count.isMultiple(of: imageWidth))
