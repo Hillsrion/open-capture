@@ -94,8 +94,12 @@ public class COMagicBrushController: ObservableObject {
             guard LocalAdjustmentsAlertUserProvider.runRasterizeMaskAlert().proceed else { return }
             rasterizeParametricTarget = true
         }
-        // The flat deposit refuses a native target (the repair covers and
-        // the compounds are not auto-mask deposit targets).
+        // The flat deposit refuses a native target. The refusal is now
+        // MEASURED at the engine: the original's deposit onto a repair
+        // cover fails inside IC_MaskCompositeBuild (status 4, its own log
+        // line - "does not currently support clone/heal layers inside of a
+        // composite mask"; the geometry oracle's cover-deposit golden), so
+        // the port refuses earlier with the same untouched-layer outcome.
         guard layer.nativeMaskAsset == nil else { return }
         finishInteractionHistoryIfNeeded()
         COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Magic Brush")

@@ -275,16 +275,20 @@ subtract. The measured layer resolution is ported: the gesture resolves
 the active adjustment-type layer, redirects to the first one when the
 active layer is not appropriate, and creates a "Magic Brush Mask" layer
 (the MAGIC_BRUSH_MASK_LAYER_NAME leg) when none exists. A resolved
-COMPOUND target routes through the measured component loop (above); a
+COMPOUND target routes through the measured component loop (above). A
 resolved COVER target (a repair layer's drawing with Cover metadata)
-is still REFUSED by the port's flat deposit - a measured-but-unprobed
-gap: the original's selectedMaskForOperationClass:10 ACCEPTS a cover
-drawing (the class-10 test block is just "MaskType < 255",
-ImageProcessing 0x5bd8), so the original deposit proceeds onto the
-cover's underlying drawing with the target's UUID/name userData
-inherited; the open question is the engine-side fate of the Cover chunk
-(arrows) in the rasterized result, which the oracle has not probed.
-The refusal keeps the arrow records intact until that is measured.
+is REFUSED BY THE ENGINE, now measured by the geometry oracle's
+`cover-deposit` mode (cover-deposit-golden.ndjson): the original's
+selectedMaskForOperationClass:10 ACCEPTS a cover drawing (the class-10
+test block is just "MaskType < 255", ImageProcessing 0x5bd8), but the
+deposit's IC_MaskCompositeBuild on [cover, incoming-with-record]
+fails with status 4 and its own log line - "IC_MaskCompositeBuild does
+not currently support clone/heal layers inside of a composite mask" -
+so the rasterize never runs and the cover keeps its type and arrows.
+The port's flat refusal of cover targets is the faithful app-level
+analog of this engine refusal (the original fails the deposit at the
+compile step; the port refuses earlier with the same untouched-layer
+outcome).
 The measured parametric rasterize-alert flow is ported
 (`addMask:toLayer:erase:alertUserProvider:`, AppCoreShared 0x1cbc14..
 0x1cbc78): a deposit whose target mask is parametric asks the alert

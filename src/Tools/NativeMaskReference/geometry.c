@@ -83,6 +83,7 @@ typedef struct {
     int32_t (*getNextMask)(uint32_t, uint32_t *);
     int32_t (*composeMask)(uint32_t, uint32_t *, const void *);
     int32_t (*buildComposite)(const uint32_t *, int32_t, uint32_t *);
+    int32_t (*rasterizeMask)(uint32_t, uint32_t *);
 } BitmapAPI;
 typedef struct ICSegmentationSession ICSegmentationSession;
 typedef struct ICSegmentationMask ICSegmentationMask;
@@ -232,6 +233,7 @@ static API load(const char *path, int limitCrop, int bitmapControl, int brushCon
         BIND(getNextMask, "IC_GetNextMask", 0x11d902c);
         BIND(composeMask, "IC_MaskCompositionSet", 0x11dd43c);
         BIND(buildComposite, "IC_MaskCompositeBuild", 0x11dc744);
+        BIND(rasterizeMask, "IC_MaskRasterize", 0x11dd8d8);
         if (brushControl) {
             BIND(beginPath, "IC_MaskBeginPath", 0x11d625c);
             BIND(drawPath, "IC_MaskDrawPath", 0x11d639c);
@@ -2287,6 +2289,67 @@ static void runCompoundCombineDNG(BitmapAPI api, int edge) {
         require(api.freeMask(masks[i]) == 0, "combine source release");
 }
 
+// The auto-mask deposit onto a repair COVER (the measured addMask chain,
+// AppCoreShared 0x1cbb6c: selectedMaskForOperationClass:10 ACCEPTS a
+// cover-carrying drawing - the class-10 test block is just "MaskType <
+// 255", ImageProcessing 0x5bd8 - then the deposit compiles
+// [target, incoming-with-record] via IC_MaskCompositeBuild and flattens
+// it with IC_MaskRasterize, ImageCoreHelper rasterizeMask: 0xb4f4). The
+// measurements: whether the cover operand survives the compile and the
+// rasterize at all, and whether the flat result keeps the Cover (the
+// arrow records) - which decides whether the original's deposit
+// preserves or destroys a repair layer's cover.
+static void runCoverDeposit(BitmapAPI api, int edge) {
+    const Point source = {32, 112}, destination = {160, 144};
+    uint32_t target = createRepairMaskWithCoverage(api, NULL, source, destination, 32, 2);
+    require(api.setMaskData(target, 0, 36, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee") == 0,
+            "name cover deposit target");
+    ICBitmap *blank = api.createBitmap(bitmapWidth, bitmapHeight, gray8);
+    require(blank != NULL, "cover deposit incoming Gray8 allocation");
+    int32_t stride = 0;
+    unsigned char *pixels = bitmapPixels(api, blank, gray8, 1, &stride);
+    memset(pixels, 100, (size_t)stride * bitmapHeight);
+    uint32_t incoming = 0;
+    require(api.createMask(blank, &incoming) == 0 && incoming, "cover deposit incoming mask");
+    require(api.setMaskData(incoming, 0, 36, "ffffffff-ffff-4fff-8fff-ffffffffffff") == 0,
+            "name cover deposit incoming");
+    api.releaseBitmap(blank);
+    // The measured deposit record: enabled 1, opacity 1.0, mode 3.
+    static const unsigned char record[16] = {1, 0, 0, 0, 0x00, 0x00, 0x80, 0x3f,
+                                             3, 0, 0, 0, 0, 0, 0, 0};
+    uint32_t recorded = 0;
+    require(api.composeMask(incoming, &recorded, record) == 0 && recorded && recorded != incoming,
+            "composition record on the cover deposit incoming");
+    const uint32_t operands[2] = {target, recorded};
+    uint32_t composite = 0;
+    const int32_t buildStatus = api.buildComposite(operands, 2, &composite);
+    uint32_t flat = 0;
+    int32_t rasterizeStatus = -1;
+    if (buildStatus == 0 && composite) rasterizeStatus = api.rasterizeMask(composite, &flat);
+    uint32_t flatType = 0, targetType = 0;
+    const int32_t flatTypeStatus = flat ? api.coverType(flat, &flatType) : -1;
+    require(api.coverType(target, &targetType) == 0 && targetType == 2,
+            "the cover deposit target keeps its cover type");
+    printf("{\"case\":\"cover-deposit\",\"edge\":%d,"
+           "\"buildStatus\":%d,\"compositeHandle\":%u,"
+           "\"rasterizeStatus\":%d,\"flatHandle\":%u,"
+           "\"flatCoverTypeStatus\":%d,\"flatCoverType\":%u,"
+           "\"targetCoverType\":%u}\n",
+           edge, buildStatus, composite, rasterizeStatus, flat,
+           flatTypeStatus, flatType, targetType);
+    if (!rasterizeStatus && flat) {
+        require(api.setMaskData(flat, 0, 36, "77777777-7777-4777-8777-777777777777") == 0,
+                "name cover deposit flat");
+        captureMask(api, "cover-deposit-flat", edge, flat);
+    }
+    captureMask(api, "cover-deposit-target", edge, target);
+    if (flat) require(api.freeMask(flat) == 0, "cover deposit flat release");
+    if (composite) require(api.freeMask(composite) == 0, "cover deposit composite release");
+    require(api.freeMask(recorded) == 0, "cover deposit recorded release");
+    require(api.freeMask(incoming) == 0, "cover deposit incoming release");
+    require(api.freeMask(target) == 0, "cover deposit target release");
+}
+
 static void runHealAutoErasedReloadDNG(BitmapAPI api, const char *path, int edge) {
     const Point placed = {32, 24};
     const float eraseBrush[4] = {12, 100, 100, 100};
@@ -3703,6 +3766,7 @@ int main(int argc, char **argv) {
         argc == 3 && !strcmp(argv[2], "compound-automask-source-dng");
     const int compoundCombineDNG =
         argc == 3 && !strcmp(argv[2], "compound-combine-dng");
+    const int coverDeposit = argc == 3 && !strcmp(argv[2], "cover-deposit");
     const int healAutoBoxSweep = argc == 3 && !strcmp(argv[2], "heal-auto-source-box-sweep");
     const int healInpaintShapes = argc == 3 && !strcmp(argv[2], "heal-inpaint-shapes");
     const int healAutoDNG = healInpaintShapes ||
@@ -3747,10 +3811,12 @@ int main(int argc, char **argv) {
     const int pixelAxes = argc == 3 && !strcmp(argv[2], "pixel-axes");
     const int cameraAxesDNG = argc == 3 && !strcmp(argv[2], "camera-axes-dng");
     const int bitmapControl = withClone || withRepairDNG || cameraAxesDNG || segmentationDNG ||
+                              coverDeposit ||
                               (argc == 3 && !strcmp(argv[2], "bitmap-control"));
     if ((argc != 2 && !limitCrop && !bitmapControl && !brushControl && !pixelAxes && !segmentationDNG &&
          !compoundBrushDNG && !compoundBrushReversedDNG && !compoundBrushRecomposeDNG
-         && !compoundAutoMaskDNG && !compoundAutoMaskSourceDNG && !compoundCombineDNG) ||
+         && !compoundAutoMaskDNG && !compoundAutoMaskSourceDNG && !compoundCombineDNG
+         && !coverDeposit) ||
          argv[1][0] != '/') {
         fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore "
                         "[crop-limit|pixel-axes|camera-axes-dng|bitmap-control|clone-bitmap|clone-bitmap-dng|clone-bitmap-dng-diagonal|heal-bitmap-dng|"
@@ -3759,7 +3825,7 @@ int main(int argc, char **argv) {
                         "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|multi-layer-dng|mixed-vec-dng|"
                         "heal-auto-source-dng|heal-auto-source-big-dng|heal-auto-source-huge-dng|heal-auto-source-giant-dng|heal-auto-source-box-sweep|heal-auto-erased-dng|heal-auto-erased-reload-dng|heal-auto-multi-dab-dng|auto-mask-dng|auto-mask-law-dng|heal-inpaint-shapes|compound-brush-dng|compound-brush-reversed-dng|"
                         "compound-brush-recompose-dng|compound-automask-dng|compound-automask-source-dng|"
-                        "compound-combine-dng|cover-brush|cover-brush-sweep|"
+                        "compound-combine-dng|cover-deposit|cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone|cover-brush-airbrush|"
                         "segmentation-subject-dng]\n");
         return 2;
@@ -3850,6 +3916,7 @@ int main(int argc, char **argv) {
         else if (compoundAutoMaskSourceDNG)
             runCompoundAutoMaskSourceDNG(api.bitmap, fixture, seed, edge);
         else if (compoundCombineDNG) runCompoundCombineDNG(api.bitmap, edge);
+        else if (coverDeposit) runCoverDeposit(api.bitmap, edge);
         else if (healAutoDNG) runHealAutoSourceDNG(api.bitmap, fixture, edge,
                                                   (healAutoOddDNG || healAutoCropDNG) ? 150.0f :
                                                   (healAutoBigDNG ? 26.0f :
