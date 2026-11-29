@@ -74,6 +74,11 @@ final class LumaRangeSession {
     private var requestID: UUID?
     private(set) var isFinished = false
     private(set) var isApplying = false
+    /// The measured apply's promotion trigger: an Add on a layer whose
+    /// original mask is NOT composite promotes it into a compound (the native
+    /// asks isComposite after maskByAddingComponent, AppCoreShared
+    /// 0x3d27cc..0x3d27d8) and then names submask 0 and the layer.
+    private let promotesFlatMask: Bool
 
     init(variant: VariantBase, layer: LayerBase, operation: Operation,
          guideSource: MaskRefineGuideRenderer.Source? = nil, guideRGB16: [UInt16]? = nil) throws {
@@ -101,6 +106,7 @@ final class LumaRangeSession {
         case let .add(mode):
             guard mode == .add || mode == .intersect || mode == .subtract else { throw Self.failure("Unsupported Luma attachment mode.") }
             initialParameters = nil
+            promotesFlatMask = (try? source.compositeMask(for: source.masks[0].id)) == nil
         case let .edit(component):
             guard let graph = try source.compositeMask(for: source.masks[0].id),
                   let child = graph.components.first(where: { $0.id == component }),
@@ -111,6 +117,7 @@ final class LumaRangeSession {
                 throw Self.failure("Select an existing Luma component in a compound mask.")
             }
             initialParameters = luma.parameters
+            promotesFlatMask = false
         }
         self.variant = variant; self.layer = layer; self.image = variant.image; imagePath = variant.image?.path
         self.operation = operation; self.guideSource = guideSource; self.guideRGB16 = guideRGB16
@@ -152,8 +159,45 @@ final class LumaRangeSession {
         guard hasValidTarget, let variant, let layer else { cancel(); return false }
         layer.clearMaskPreview(owner: previewOwner)
         defer { finish() }
-        return try LayerNativeMaskEditor.publish(result.asset, replacing: source, to: layer, in: variant,
-                                                 expectedDatabaseGeneration: databaseGeneration)
+        var asset = result.asset
+        var layerRename: String?
+        if promotesFlatMask {
+            (asset, layerRename) = try promoted(result, layer: layer, variant: variant)
+        }
+        return try LayerNativeMaskEditor.publish(asset, replacing: source,
+                                                 to: layer, in: variant,
+                                                 expectedDatabaseGeneration: databaseGeneration,
+                                                 renamingLayerTo: layerRename)
+    }
+
+    /// The measured apply's promotion naming (AppCoreShared 0x3d2ca0..0x3d2e38,
+    /// keyed on MOVariant userRenamedLayer:, 0x3d24cc): a DEFAULT-named layer
+    /// hands its name to the original submask (maskBySettingSubmaskName:
+    /// submaskIndex:0) and becomes a fresh uniquified group layer
+    /// (defaultGroupName + uniqueLayerName:existingLayers:); a USER-RENAMED
+    /// layer keeps its name and the original submask takes its own mask
+    /// type's template (uniqueNameForOriginalSubmaskBasedOnMask:) - the same
+    /// law as the submask flow's promotion.
+    private func promoted(_ result: Processed, layer: LayerBase,
+                           variant: VariantBase) throws -> (asset: NativeMaskAsset, layerRename: String?) {
+        guard let graph = try result.asset.archive.compositeMask(for: result.asset.id),
+              graph.components.count == 2 else {
+            throw Self.failure("The Luma apply did not produce a two-component compound.")
+        }
+        let userRenamed = SubmaskNaming.isUserRenamedLayerName(layer.name)
+        let submaskZeroName: String
+        if userRenamed {
+            let template = SubmaskNaming.submaskTemplate(for: graph.components[0])
+                ?? SubmaskNaming.fallbackSubmaskTemplate
+            submaskZeroName = SubmaskNaming.uniqueSubmaskName(template, over: graph.components)
+        } else {
+            submaskZeroName = layer.name
+        }
+        let renamed = try result.asset.archive.settingSubmaskName(submaskZeroName, at: 0, for: result.asset.id)
+        let layerRename = userRenamed ? nil : SubmaskNaming.uniqueLayerName(
+            SubmaskNaming.groupLayerTemplate,
+            over: variant.layers.filter { $0.type == .adjustment }.map { $0.name })
+        return (try NativeMaskAsset(archive: renamed, id: result.asset.id), layerRename)
     }
 
     func fail(_ request: Request) -> Bool {

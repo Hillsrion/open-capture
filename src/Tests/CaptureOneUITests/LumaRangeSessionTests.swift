@@ -230,6 +230,74 @@ final class LumaRangeSessionTests: XCTestCase {
         session.cancel()
     }
 
+    // MARK: - The apply's promotion naming (measured, AppCoreShared 0x3d2ca0..0x3d2e38)
+
+    /// The apply on a DEFAULT-named layer: the original mask hands the layer's
+    /// name to submask 0 and the layer becomes a fresh uniquified group layer
+    /// (defaultGroupName + uniqueLayerName:existingLayers:), both inside the
+    /// one "Luma Range Mask" transaction.
+    func testApplyPromotesADefaultNamedLayerIntoAGroupLayer() throws {
+        layer.name = "Brush Mask 1"
+        let session = try makeSession()
+        let applying = try request(session, applying: true)
+        XCTAssertEqual(try session.apply(applying.process(), for: applying), true)
+
+        let asset = try XCTUnwrap(layer.nativeMaskAsset)
+        let graph = try XCTUnwrap(try asset.archive.compositeMask(for: asset.id))
+        XCTAssertEqual(graph.components.count, 2)
+        XCTAssertEqual(NativeMaskMetadata.submaskName(in: graph.components[0].nameData), "Brush Mask 1")
+        XCTAssertEqual(NativeMaskMetadata.submaskName(in: graph.components[1].nameData), "Luma Range 1")
+        XCTAssertEqual(layer.name, "Mask 1")
+        XCTAssertEqual(try savedLayer().name, "Mask 1")
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, asset)
+
+        // One undo reverts the rename and the mask together.
+        COUndoRedoManager.shared.undo(for: variant)
+        XCTAssertEqual(variant.layers.last?.name, "Brush Mask 1")
+        XCTAssertNil(variant.layers.last?.nativeMaskAsset)
+    }
+
+    /// A USER-RENAMED layer keeps its name; the original submask takes its
+    /// own mask type's template (uniqueNameForOriginalSubmaskBasedOnMask:) -
+    /// the fixture's flat drawn original is a Brush submask.
+    func testApplyOnAUserRenamedLayerNamesSubmaskZeroByItsOwnMaskType() throws {
+        layer.name = "My Holiday"
+        let session = try makeSession()
+        let applying = try request(session, applying: true)
+        XCTAssertEqual(try session.apply(applying.process(), for: applying), true)
+
+        let asset = try XCTUnwrap(layer.nativeMaskAsset)
+        let graph = try XCTUnwrap(try asset.archive.compositeMask(for: asset.id))
+        XCTAssertEqual(NativeMaskMetadata.submaskName(in: graph.components[0].nameData), "Brush 1")
+        XCTAssertEqual(NativeMaskMetadata.submaskName(in: graph.components[1].nameData), "Luma Range 1")
+        XCTAssertEqual(layer.name, "My Holiday")
+        XCTAssertEqual(try savedLayer().name, "My Holiday")
+    }
+
+    /// An apply on a layer that already holds a compound never promotes: the
+    /// native's isComposite branch restores the selection and no naming leg
+    /// runs - submask 0 and the layer keep their names.
+    func testApplyOnACompoundNeverRenamesSubmaskZeroOrTheLayer() throws {
+        let first = try makeSession()
+        let firstApply = try request(first, applying: true)
+        XCTAssertEqual(try first.apply(firstApply.process(), for: firstApply), true)
+        let firstAsset = try XCTUnwrap(layer.nativeMaskAsset)
+        let firstGraph = try XCTUnwrap(try firstAsset.archive.compositeMask(for: firstAsset.id))
+        let zeroName = try XCTUnwrap(NativeMaskMetadata.submaskName(in: firstGraph.components[0].nameData))
+        XCTAssertEqual(zeroName, "Brush 1")
+
+        let second = try makeSession(operation: .add(.add))
+        let applying = try request(second, applying: true)
+        XCTAssertEqual(try second.apply(applying.process(), for: applying), true)
+
+        let asset = try XCTUnwrap(layer.nativeMaskAsset)
+        let graph = try XCTUnwrap(try asset.archive.compositeMask(for: asset.id))
+        XCTAssertEqual(graph.components.count, 3)
+        XCTAssertEqual(NativeMaskMetadata.submaskName(in: graph.components[0].nameData), zeroName)
+        XCTAssertEqual(NativeMaskMetadata.submaskName(in: graph.components[2].nameData), "Luma Range 2")
+        XCTAssertEqual(layer.name, "Drawing")
+    }
+
     private func makeSession(operation: LumaRangeSession.Operation = .add(.intersect)) throws -> LumaRangeSession {
         try LumaRangeSession(variant: variant, layer: layer, operation: operation, guideRGB16: guide)
     }

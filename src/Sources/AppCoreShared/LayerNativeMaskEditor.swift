@@ -9,10 +9,14 @@ public enum LayerNativeMaskEditor {
     /// Publish an already validated worker result (preview and Apply use the same
     /// owned graph). Reacquire the source binding, but never redevelop the guide
     /// or rerasterize the graph on the UI thread merely to save it.
+    /// `renamingLayerTo` carries the apply's measured layer rename (the
+    /// flat-to-compound promotion's defaultGroupName leg) INTO the same
+    /// "Luma Range Mask" transaction.
     @discardableResult
     public static func publish(_ asset: NativeMaskAsset, replacing original: NativeMaskArchive,
                                to layer: LayerBase, in variant: VariantBase,
-                               expectedDatabaseGeneration: UUID) throws -> Bool {
+                               expectedDatabaseGeneration: UUID,
+                               renamingLayerTo: String? = nil) throws -> Bool {
         let current = try source(for: layer, in: variant, expectedDatabaseGeneration: expectedDatabaseGeneration)
         let size = try GradientMaskGeometry.dimensions(layer: layer, image: variant.image)
         guard current.masks.first?.id == asset.id, original.masks.count == 1,
@@ -24,6 +28,7 @@ public enum LayerNativeMaskEditor {
         let previous = COVariantHistorySnapshot(variant: variant)
         var committed = false
         COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Luma Range Mask") {
+            if let renamingLayerTo { layer.name = renamingLayerTo }
             layer.setNativeMaskAsset(asset)
             variant.isModified = true
             committed = MaskEditPersistence.commit(variant, restoring: previous,

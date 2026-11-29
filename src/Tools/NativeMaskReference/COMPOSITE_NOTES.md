@@ -451,24 +451,44 @@ selector table, the relative method lists and the msgSend trampolines:
      0x15/21 proxy open error, 0x23/35 settings-null (image under the
      proxy size, or the processor missing from the registry).
 
-7. THE LUMA APPLY'S NAMING LAW (measured this pass, AppCoreShared
-   0x3d2404..0x3d2810 - the dialog's publish for BOTH the add and the
-   replace/edit attachment): the incoming Luma mask is NAMED BEFORE the
-   graph add - uniqueSubmaskName:targetMask: (0x3d2724) over the
-   COLocalizedStrings SUBMASK_LUMA template ("Luma Range {i}"), then
+7. THE LUMA APPLY'S NAMING LAW (measured, AppCoreShared 0x3d2280 - the
+   dialog's publish for BOTH the add and the replace/edit attachment):
+   the incoming Luma mask is NAMED BEFORE the graph add -
+   uniqueSubmaskName:targetMask: (0x3d2724) over the COLocalizedStrings
+   SUBMASK_LUMA template ("Luma Range {i}"), then
    setSubmaskNameOnMaskHandle:newSubmaskName:error: (0x3d274c) on the
-   incoming handle, THEN maskByAddingComponent (0x3d279c). After the add:
-   if the result isComposite, selectedSubmaskIndex ->
-   setSelectedSubmaskIndex: restores the NUMERIC selection
-   (0x3d27f0..0x3d280c). The function also carries a layer-rename leg
-   keyed on userRenamedLayer: (0x3d24cc): the NOT-renamed side runs
-   defaultGroupName + uniqueLayerName:existingLayers: (0x3d2dcc..0x3d2e18)
-   while the renamed side reads the layer's name (0x3d2a2c..0x3d2a4c) -
-   its exact trigger (the flat-to-compound promotion vs the function's
-   new-layer creation path, which also names through defaultGroupName) is
-   NOT yet fully traced, so the port does not rename layers on the Luma
-   apply. The replace path (topmostMaskPassingTest: +
-   maskByReplacingComponent:withComponent:error:) never renames.
+   incoming handle, THEN maskByAddingComponent (0x3d279c). After the
+   add: isComposite (asked on the ORIGINAL mask, 0x3d27cc..0x3d27d8)
+   routes - if the ORIGINAL was already composite,
+   selectedSubmaskIndex -> setSelectedSubmaskIndex: restores the NUMERIC
+   selection (0x3d27f0..0x3d280c) and no naming leg runs; if the
+   ORIGINAL was NOT composite (the flat-to-compound PROMOTION), the
+   apply names submask 0 and the layer keyed on +[MOVariant
+   userRenamedLayer:] (0x3d24cc): a DEFAULT-named layer hands its name
+   to submask 0 (maskBySettingSubmaskName:submaskIndex:0 at 0x3d2d40)
+   and becomes a fresh uniquified group layer (defaultGroupName +
+   uniqueLayerName:existingLayers:, 0x3d2dcc..0x3d2e18); a USER-RENAMED
+   layer keeps its name (the 0x3d2a2c leg reads it) and submask 0
+   takes its own mask type's template
+   (uniqueNameForOriginalSubmaskBasedOnMask:, 0x3d2ca8) - the SAME law
+   as the submask flow's promotion. The replace path
+   (topmostMaskPassingTest: + maskByReplacingComponent:withComponent:
+   error:, "Warning: It seems the luma mask we are editing has been
+   deleted?" when the component vanished) never renames. The error
+   strings anchor the function: "Unable to find the layer on which the
+   Luma Range Window was open." / "Error replacing a Luma Range
+   submask in a composite mask: ".
+
+Port relevance: PORTED (this pass). LumaRangeSession captures the
+promotion trigger at init (an .add on a non-composite source) and its
+apply runs the measured naming legs: submask 0 = the layer's name
+(default-named layer) or its own type template uniquified over the
+compound (user-renamed layer); the layer rename rides INTO the same
+"Luma Range Mask" transaction through LayerNativeMaskEditor.publish's
+renamingLayerTo parameter. The edit/replace path and the compound-add
+path never rename. Tests: LumaRangeSessionTests (the default-named
+promotion + one-undo-both, the user-renamed own-type naming, the
+compound no-rename).
 
 8. THE MENU'S UI SURFACE (measured this pass). The 27 items live in the
    Layers tool's xib, wired to the submask<Op><Kind>: selectors and
