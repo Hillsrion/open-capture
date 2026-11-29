@@ -114,6 +114,97 @@ final class RetouchFaceDetectionTests: XCTestCase {
         XCTAssertTrue(featureLayers.allSatisfy { $0.mask?.count == 20_000 })
     }
 
+    func testSettingsKeysMatchMeasuredNativeKeyList() {
+        // Pins the measured AppCoreShared key registry (COMPOSITE_NOTES.md
+        // "The RetouchFaceSkinInspectorTool and the retouch settings model").
+        let keys = CORetouchFaceDetectionManager.SettingsKeys.self
+        XCTAssertEqual(keys.blemishRemovalAmount, "ZRETOUCHINGBLEMISHREMOVALAMOUNT")
+        XCTAssertEqual(keys.darkCirclesReductionAmount, "ZRETOUCHINGDARKCIRCLESREDUCTIONAMOUNT")
+        XCTAssertEqual(keys.faceSculptingContouring, "ZRETOUCHINGFACESCULPTINGCONTOURING")
+        XCTAssertEqual(keys.opacity, "ZRETOUCHINGOPACITY")
+        XCTAssertEqual(keys.skinEveningAmount, "ZRETOUCHINGSKINEVENINGAMOUNT")
+        XCTAssertEqual(keys.skinEveningTexture, "ZRETOUCHINGSKINEVENINGTEXTURE")
+        XCTAssertEqual(keys.teethWhiteningBrightness, "ZRETOUCHINGTEETHWHITENINGBRIGHTNESS")
+        XCTAssertEqual(keys.teethWhiteningDesaturation, "ZRETOUCHINGTEETHWHITENINGDESATURATION")
+        XCTAssertEqual(keys.eyeBrightLeftIrisAmount, "ZRETOUCHINGEYEBRIGHTLEFTIRISAMOUNT")
+        XCTAssertEqual(keys.eyeBrightLeftScleraAmount, "ZRETOUCHINGEYEBRIGHTLEFTSCLERAAMOUNT")
+        XCTAssertEqual(keys.eyeBrightRightIrisAmount, "ZRETOUCHINGEYEBRIGHTRIGHTIRISAMOUNT")
+        XCTAssertEqual(keys.eyeBrightRightScleraAmount, "ZRETOUCHINGEYEBRIGHTRIGHTSCLERAAMOUNT")
+        XCTAssertEqual(keys.eyeBrightBothIrisAmount, "ZRETOUCHINGEYEBRIGHTBOTHIRISAMOUNT")
+        XCTAssertEqual(keys.eyeBrightBothScleraAmount, "ZRETOUCHINGEYEBRIGHTBOTHSCLERAAMOUNT")
+        XCTAssertEqual(keys.blemishProtectionMaskUUID, "ZRETOUCHINGBLEMISHPROTECTIONMASKUUID")
+        XCTAssertEqual(keys.includeNeckInBlemishRemoval, "ZRETOUCHINGINCLUDENECKINBLEMISHREMOVAL")
+        XCTAssertEqual(keys.includeNeckInSkinEvening, "ZRETOUCHINGINCLUDENECKINSKINEVENING")
+        XCTAssertEqual(keys.blemishRemovalMaskUUID, "ZBLEMISHREMOVALMASKUUID")
+        XCTAssertEqual(keys.blemishRemovalMaskCrop, "ZBLEMISHREMOVALMASKCROP")
+        XCTAssertEqual(keys.darkCirclesReductionMaskUUID, "ZDARKCIRCLESREDUCTIONMASKUUID")
+        XCTAssertEqual(keys.darkCirclesReductionMaskCrop, "ZDARKCIRCLESREDUCTIONMASKCROP")
+        XCTAssertEqual(keys.skinEveningMaskUUID, "ZSKINEVENINGMASKUUID")
+        XCTAssertEqual(keys.skinEveningMaskCrop, "ZSKINEVENINGMASKCROP")
+        XCTAssertEqual(keys.faceSculptingMaskUUID, "ZFACESCULPTINGMASKUUID")
+        XCTAssertEqual(keys.faceSculptingMaskCrop, "ZFACESCULPTINGMASKCROP")
+        XCTAssertEqual(keys.faceSculptingHighlighting, "ZFACESCULPTINGHIGHLIGHTING")
+        XCTAssertEqual(keys.teethWhiteningMaskUUID, "ZTEETHWHITENINGMASKUUID")
+        XCTAssertEqual(keys.teethWhiteningMaskCrop, "ZTEETHWHITENINGMASKCROP")
+        XCTAssertEqual(keys.eyeBrightLeftScleraMaskUUID, "ZEYEBRIGHTLEFTSCLERAMASKUUID")
+        XCTAssertEqual(keys.eyeBrightLeftScleraMaskCrop, "ZEYEBRIGHTLEFTSCLERAMASKCROP")
+        XCTAssertEqual(keys.eyeBrightRightScleraMaskUUID, "ZEYEBRIGHTRIGHTSCLERAMASKUUID")
+        XCTAssertEqual(keys.eyeBrightRightScleraMaskCrop, "ZEYEBRIGHTRIGHTSCLERAMASKCROP")
+        XCTAssertEqual(keys.retouchingLayer, "ZRETOUCHINGLAYER")
+        XCTAssertEqual(keys.surfaceSmoothnessAmount, "ZSURFACESMOOTHNESSAMOUNT")
+    }
+
+    func testInstallingFeatureLayersWritesPerFeatureMaskReferences() {
+        let variant = VariantBase(
+            variantUUID: UUID().uuidString,
+            image: nil,
+            context: ObjectContext()
+        )
+        variant.mcVariant = MCVariant(dictionary: [:])
+        let skin = ICMaskResult(samples: [Float](repeating: 1, count: 200 * 100), width: 200, height: 100)
+
+        CORetouchFaceDetectionManager.shared.installFeatureLayers(
+            for: variant,
+            faces: [makeFace()],
+            skinResult: skin
+        )
+
+        let keys = CORetouchFaceDetectionManager.SettingsKeys.self
+        func featureLayer(_ role: CORetouchFaceDetectionManager.FeatureRole) -> LayerBase? {
+            variant.layers.first {
+                $0.mcLayer?.objectForKey(CORetouchFaceDetectionManager.featureRoleKey) as? String == role.rawValue
+            }
+        }
+        let faceSkin = featureLayer(.faceSkin)
+        let darkCircles = featureLayer(.darkCircles)
+        let teeth = featureLayer(.teeth)
+        let leftEye = featureLayer(.leftEye)
+        let rightEye = featureLayer(.rightEye)
+
+        // The face-skin mask serves both blemish removal and skin evening.
+        XCTAssertEqual(variant.mcVariant?.objectForKey(keys.blemishRemovalMaskUUID) as? String, faceSkin?.maskUUID)
+        XCTAssertEqual(variant.mcVariant?.objectForKey(keys.skinEveningMaskUUID) as? String, faceSkin?.maskUUID)
+        XCTAssertEqual(variant.mcVariant?.objectForKey(keys.darkCirclesReductionMaskUUID) as? String, darkCircles?.maskUUID)
+        XCTAssertEqual(variant.mcVariant?.objectForKey(keys.teethWhiteningMaskUUID) as? String, teeth?.maskUUID)
+        XCTAssertEqual(variant.mcVariant?.objectForKey(keys.eyeBrightLeftScleraMaskUUID) as? String, leftEye?.maskUUID)
+        XCTAssertEqual(variant.mcVariant?.objectForKey(keys.eyeBrightRightScleraMaskUUID) as? String, rightEye?.maskUUID)
+        // The neck has no mask key: native models it via the include-neck flags.
+        XCTAssertNil(variant.mcVariant?.objectForKey("ZNECKMASKUUID"))
+        // The referenced UUIDs are distinct masks.
+        var referenced = Set<String>()
+        for key in [
+            keys.blemishRemovalMaskUUID,
+            keys.skinEveningMaskUUID,
+            keys.darkCirclesReductionMaskUUID,
+            keys.teethWhiteningMaskUUID,
+            keys.eyeBrightLeftScleraMaskUUID,
+            keys.eyeBrightRightScleraMaskUUID
+        ] {
+            if let uuid = variant.mcVariant?.objectForKey(key) as? String { referenced.insert(uuid) }
+        }
+        XCTAssertEqual(referenced.count, 5)
+    }
+
     private func makeFace() -> CORetouchFaceDetectionManager.FaceLandmarks {
         CORetouchFaceDetectionManager.FaceLandmarks(
             faceRect: CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.5),

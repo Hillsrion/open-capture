@@ -1127,21 +1127,24 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         updateIfChanged(&bwSplitToneShadowHue, getDouble("ZBW_ST_SH_HUE", 0.0))
         updateIfChanged(&bwSplitToneShadowSaturation, getDouble("ZBW_ST_SH_SAT", 0.0))
         
-        updateIfChanged(&blemishAmount, getVariantDouble(["RetouchingBlemishRemovalAmount", "ZBLEMISH_AMOUNT"], 0))
-        updateIfChanged(&includeNeckInBlemishRemoval, getVariantBool(["RetouchingIncludeNeckInBlemishRemoval"], false))
-        updateIfChanged(&darkCirclesAmount, getVariantDouble(["RetouchingDarkCirclesReductionAmount", "ZRETOUCH_FACE_SMOOTHING"], 0))
-        updateIfChanged(&faceSculptingContouring, getVariantDouble(["RetouchingFaceSculptingContouring", "ZRETOUCH_FACE_UNIFORMITY"], 0))
-        updateIfChanged(&evenSkinAmount, getVariantDouble(["RetouchingSkinEveningAmount", "ZEVEN_SKIN_AMOUNT"], 0))
-        updateIfChanged(&evenSkinTexture, getVariantDouble(["RetouchingSkinEveningTexture", "ZEVEN_SKIN_TEXTURE"], 0))
-        updateIfChanged(&includeNeckInSkinEvening, getVariantBool(["RetouchingIncludeNeckInSkinEvening"], false))
-        updateIfChanged(&retouchTeethBrightness, getVariantDouble(["RetouchingTeethWhiteningBrightness", "ZRETOUCH_TEETH_IMPACT"], 0))
-        updateIfChanged(&retouchTeethDesaturation, getVariantDouble(["RetouchingTeethWhiteningDesaturation", "ZRETOUCH_TEETH_IMPACT"], 0))
-        updateIfChanged(&retouchEyesBothIris, getVariantDouble(["RetouchingEyeBrightBothIrisAmount"], 0))
-        updateIfChanged(&retouchEyesBothSclera, getVariantDouble(["RetouchingEyeBrightBothScleraAmount"], 0))
-        updateIfChanged(&retouchEyesLeftIris, getVariantDouble(["RetouchingEyeBrightLeftIrisAmount", "ZRETOUCH_EYES_L_IMPACT"], 0))
-        updateIfChanged(&retouchEyesLeftSclera, getVariantDouble(["RetouchingEyeBrightLeftScleraAmount", "ZRETOUCH_EYES_L_IMPACT"], 0))
-        updateIfChanged(&retouchEyesRightIris, getVariantDouble(["RetouchingEyeBrightRightIrisAmount", "ZRETOUCH_EYES_R_IMPACT"], 0))
-        updateIfChanged(&retouchEyesRightSclera, getVariantDouble(["RetouchingEyeBrightRightScleraAmount", "ZRETOUCH_EYES_R_IMPACT"], 0))
+        // The measured Z-forms come first; the CamelCase and legacy keys
+        // stay as fallbacks for documents written by earlier builds.
+        let retouchKeys = CORetouchFaceDetectionManager.SettingsKeys.self
+        updateIfChanged(&blemishAmount, getVariantDouble([retouchKeys.blemishRemovalAmount, "RetouchingBlemishRemovalAmount", "ZBLEMISH_AMOUNT"], 0))
+        updateIfChanged(&includeNeckInBlemishRemoval, getVariantBool([retouchKeys.includeNeckInBlemishRemoval, "RetouchingIncludeNeckInBlemishRemoval"], false))
+        updateIfChanged(&darkCirclesAmount, getVariantDouble([retouchKeys.darkCirclesReductionAmount, "RetouchingDarkCirclesReductionAmount", "ZRETOUCH_FACE_SMOOTHING"], 0))
+        updateIfChanged(&faceSculptingContouring, getVariantDouble([retouchKeys.faceSculptingContouring, "RetouchingFaceSculptingContouring", "ZRETOUCH_FACE_UNIFORMITY"], 0))
+        updateIfChanged(&evenSkinAmount, getVariantDouble([retouchKeys.skinEveningAmount, "RetouchingSkinEveningAmount", "ZEVEN_SKIN_AMOUNT"], 0))
+        updateIfChanged(&evenSkinTexture, getVariantDouble([retouchKeys.skinEveningTexture, "RetouchingSkinEveningTexture", "ZEVEN_SKIN_TEXTURE"], 0))
+        updateIfChanged(&includeNeckInSkinEvening, getVariantBool([retouchKeys.includeNeckInSkinEvening, "RetouchingIncludeNeckInSkinEvening"], false))
+        updateIfChanged(&retouchTeethBrightness, getVariantDouble([retouchKeys.teethWhiteningBrightness, "RetouchingTeethWhiteningBrightness", "ZRETOUCH_TEETH_IMPACT"], 0))
+        updateIfChanged(&retouchTeethDesaturation, getVariantDouble([retouchKeys.teethWhiteningDesaturation, "RetouchingTeethWhiteningDesaturation", "ZRETOUCH_TEETH_IMPACT"], 0))
+        updateIfChanged(&retouchEyesBothIris, getVariantDouble([retouchKeys.eyeBrightBothIrisAmount, "RetouchingEyeBrightBothIrisAmount"], 0))
+        updateIfChanged(&retouchEyesBothSclera, getVariantDouble([retouchKeys.eyeBrightBothScleraAmount, "RetouchingEyeBrightBothScleraAmount"], 0))
+        updateIfChanged(&retouchEyesLeftIris, getVariantDouble([retouchKeys.eyeBrightLeftIrisAmount, "RetouchingEyeBrightLeftIrisAmount", "ZRETOUCH_EYES_L_IMPACT"], 0))
+        updateIfChanged(&retouchEyesLeftSclera, getVariantDouble([retouchKeys.eyeBrightLeftScleraAmount, "RetouchingEyeBrightLeftScleraAmount", "ZRETOUCH_EYES_L_IMPACT"], 0))
+        updateIfChanged(&retouchEyesRightIris, getVariantDouble([retouchKeys.eyeBrightRightIrisAmount, "RetouchingEyeBrightRightIrisAmount", "ZRETOUCH_EYES_R_IMPACT"], 0))
+        updateIfChanged(&retouchEyesRightSclera, getVariantDouble([retouchKeys.eyeBrightRightScleraAmount, "RetouchingEyeBrightRightScleraAmount", "ZRETOUCH_EYES_R_IMPACT"], 0))
         
         updateIfChanged(&dehazeAmount, getDouble("ZDEHAZE_AMOUNT", 0.0))
         let loadedHue = getDouble("ZDEHAZE_SHADOW_HUE", 0.0)
@@ -1696,23 +1699,28 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
 
     // MARK: - Retouching (ENG-005)
 
+    /// The measured retouch settings keys (see
+    /// CORetouchFaceDetectionManager.SettingsKeys): native Capture One
+    /// writes the amount flags onto the variant's Z-settings, so the
+    /// sliders commit the uppercase Z-forms.
     private var retouchingValues: [String: Any] {
-        [
-            "RetouchingBlemishRemovalAmount": blemishAmount,
-            "RetouchingIncludeNeckInBlemishRemoval": includeNeckInBlemishRemoval,
-            "RetouchingDarkCirclesReductionAmount": darkCirclesAmount,
-            "RetouchingFaceSculptingContouring": faceSculptingContouring,
-            "RetouchingSkinEveningAmount": evenSkinAmount,
-            "RetouchingSkinEveningTexture": evenSkinTexture,
-            "RetouchingIncludeNeckInSkinEvening": includeNeckInSkinEvening,
-            "RetouchingTeethWhiteningBrightness": retouchTeethBrightness,
-            "RetouchingTeethWhiteningDesaturation": retouchTeethDesaturation,
-            "RetouchingEyeBrightBothIrisAmount": retouchEyesBothIris,
-            "RetouchingEyeBrightBothScleraAmount": retouchEyesBothSclera,
-            "RetouchingEyeBrightLeftIrisAmount": retouchEyesLeftIris,
-            "RetouchingEyeBrightLeftScleraAmount": retouchEyesLeftSclera,
-            "RetouchingEyeBrightRightIrisAmount": retouchEyesRightIris,
-            "RetouchingEyeBrightRightScleraAmount": retouchEyesRightSclera
+        let keys = CORetouchFaceDetectionManager.SettingsKeys.self
+        return [
+            keys.blemishRemovalAmount: blemishAmount,
+            keys.includeNeckInBlemishRemoval: includeNeckInBlemishRemoval,
+            keys.darkCirclesReductionAmount: darkCirclesAmount,
+            keys.faceSculptingContouring: faceSculptingContouring,
+            keys.skinEveningAmount: evenSkinAmount,
+            keys.skinEveningTexture: evenSkinTexture,
+            keys.includeNeckInSkinEvening: includeNeckInSkinEvening,
+            keys.teethWhiteningBrightness: retouchTeethBrightness,
+            keys.teethWhiteningDesaturation: retouchTeethDesaturation,
+            keys.eyeBrightBothIrisAmount: retouchEyesBothIris,
+            keys.eyeBrightBothScleraAmount: retouchEyesBothSclera,
+            keys.eyeBrightLeftIrisAmount: retouchEyesLeftIris,
+            keys.eyeBrightLeftScleraAmount: retouchEyesLeftSclera,
+            keys.eyeBrightRightIrisAmount: retouchEyesRightIris,
+            keys.eyeBrightRightScleraAmount: retouchEyesRightSclera
         ]
     }
 

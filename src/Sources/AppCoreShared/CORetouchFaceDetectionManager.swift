@@ -20,6 +20,51 @@ public final class CORetouchFaceDetectionManager {
 
     public static let featureRoleKey = "ZRETOUCH_FEATURE_ROLE"
 
+    /// The measured retouch settings keys (AppCoreShared's contiguous key
+    /// list + the per-feature mask keys, uppercased to the port's column
+    /// convention). Each retouch feature is { maskUUID + maskCrop +
+    /// amount(s) } stored on the VARIANT - see COMPOSITE_NOTES.md "The
+    /// RetouchFaceSkinInspectorTool and the retouch settings model".
+    public enum SettingsKeys {
+        // The amounts (the RetouchFaceSkin tool's affectedVariantKeys family).
+        public static let blemishRemovalAmount = "ZRETOUCHINGBLEMISHREMOVALAMOUNT"
+        public static let darkCirclesReductionAmount = "ZRETOUCHINGDARKCIRCLESREDUCTIONAMOUNT"
+        public static let faceSculptingContouring = "ZRETOUCHINGFACESCULPTINGCONTOURING"
+        public static let opacity = "ZRETOUCHINGOPACITY"
+        public static let skinEveningAmount = "ZRETOUCHINGSKINEVENINGAMOUNT"
+        public static let skinEveningTexture = "ZRETOUCHINGSKINEVENINGTEXTURE"
+        public static let teethWhiteningBrightness = "ZRETOUCHINGTEETHWHITENINGBRIGHTNESS"
+        public static let teethWhiteningDesaturation = "ZRETOUCHINGTEETHWHITENINGDESATURATION"
+        public static let eyeBrightLeftIrisAmount = "ZRETOUCHINGEYEBRIGHTLEFTIRISAMOUNT"
+        public static let eyeBrightLeftScleraAmount = "ZRETOUCHINGEYEBRIGHTLEFTSCLERAAMOUNT"
+        public static let eyeBrightRightIrisAmount = "ZRETOUCHINGEYEBRIGHTRIGHTIRISAMOUNT"
+        public static let eyeBrightRightScleraAmount = "ZRETOUCHINGEYEBRIGHTRIGHTSCLERAAMOUNT"
+        public static let eyeBrightBothIrisAmount = "ZRETOUCHINGEYEBRIGHTBOTHIRISAMOUNT"
+        public static let eyeBrightBothScleraAmount = "ZRETOUCHINGEYEBRIGHTBOTHSCLERAAMOUNT"
+        public static let blemishProtectionMaskUUID = "ZRETOUCHINGBLEMISHPROTECTIONMASKUUID"
+        public static let includeNeckInBlemishRemoval = "ZRETOUCHINGINCLUDENECKINBLEMISHREMOVAL"
+        public static let includeNeckInSkinEvening = "ZRETOUCHINGINCLUDENECKINSKINEVENING"
+        // The per-feature mask references ({ maskUUID + maskCrop }).
+        public static let blemishRemovalMaskUUID = "ZBLEMISHREMOVALMASKUUID"
+        public static let blemishRemovalMaskCrop = "ZBLEMISHREMOVALMASKCROP"
+        public static let darkCirclesReductionMaskUUID = "ZDARKCIRCLESREDUCTIONMASKUUID"
+        public static let darkCirclesReductionMaskCrop = "ZDARKCIRCLESREDUCTIONMASKCROP"
+        public static let skinEveningMaskUUID = "ZSKINEVENINGMASKUUID"
+        public static let skinEveningMaskCrop = "ZSKINEVENINGMASKCROP"
+        public static let faceSculptingMaskUUID = "ZFACESCULPTINGMASKUUID"
+        public static let faceSculptingMaskCrop = "ZFACESCULPTINGMASKCROP"
+        public static let faceSculptingHighlighting = "ZFACESCULPTINGHIGHLIGHTING"
+        public static let teethWhiteningMaskUUID = "ZTEETHWHITENINGMASKUUID"
+        public static let teethWhiteningMaskCrop = "ZTEETHWHITENINGMASKCROP"
+        public static let eyeBrightLeftScleraMaskUUID = "ZEYEBRIGHTLEFTSCLERAMASKUUID"
+        public static let eyeBrightLeftScleraMaskCrop = "ZEYEBRIGHTLEFTSCLERAMASKCROP"
+        public static let eyeBrightRightScleraMaskUUID = "ZEYEBRIGHTRIGHTSCLERAMASKUUID"
+        public static let eyeBrightRightScleraMaskCrop = "ZEYEBRIGHTRIGHTSCLERAMASKCROP"
+        // The retouching layer link and the surface smoothness.
+        public static let retouchingLayer = "ZRETOUCHINGLAYER"
+        public static let surfaceSmoothnessAmount = "ZSURFACESMOOTHNESSAMOUNT"
+    }
+
     private init() {}
 
     public struct FaceLandmarks: Equatable, Sendable {
@@ -178,6 +223,7 @@ public final class CORetouchFaceDetectionManager {
         ]
 
         COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Detect Retouch Faces") {
+            var roleLayers: [FeatureRole: LayerBase] = [:]
             for (role, name, mask) in masks where mask.contains(where: { $0 > 0 }) {
                 let layer = self.featureLayer(for: role, in: variant) ?? COLayerManager.shared.createLayer(
                     for: variant,
@@ -187,6 +233,34 @@ public final class CORetouchFaceDetectionManager {
                 if layer.mcLayer == nil { layer.mcLayer = MCAdjLayer(dictionary: [:]) }
                 layer.mcLayer?.setObject(role.rawValue, forKey: Self.featureRoleKey)
                 layer.setMask(mask, width: width, height: height)
+                if layer.maskUUID == nil { layer.maskUUID = UUID().uuidString }
+                roleLayers[role] = layer
+            }
+            // Native Capture One stores each retouch feature as { maskUUID +
+            // maskCrop } on the VARIANT settings, not as independent layers:
+            // the face-skin mask serves both blemish removal and skin
+            // evening, and the neck has no mask key (it is driven by the
+            // include-neck flags). The mask CROP encoding is not measured
+            // yet, so only the mask UUID references are written.
+            var references: [(String, LayerBase)] = []
+            if let faceSkin = roleLayers[.faceSkin] {
+                references.append((SettingsKeys.blemishRemovalMaskUUID, faceSkin))
+                references.append((SettingsKeys.skinEveningMaskUUID, faceSkin))
+            }
+            if let darkCircles = roleLayers[.darkCircles] {
+                references.append((SettingsKeys.darkCirclesReductionMaskUUID, darkCircles))
+            }
+            if let teeth = roleLayers[.teeth] {
+                references.append((SettingsKeys.teethWhiteningMaskUUID, teeth))
+            }
+            if let leftEye = roleLayers[.leftEye] {
+                references.append((SettingsKeys.eyeBrightLeftScleraMaskUUID, leftEye))
+            }
+            if let rightEye = roleLayers[.rightEye] {
+                references.append((SettingsKeys.eyeBrightRightScleraMaskUUID, rightEye))
+            }
+            for (key, layer) in references {
+                variant.mcVariant?.setObject(layer.maskUUID, forKey: key)
             }
             variant.isModified = true
         }

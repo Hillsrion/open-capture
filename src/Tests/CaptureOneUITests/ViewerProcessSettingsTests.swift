@@ -154,6 +154,36 @@ final class ViewerProcessSettingsTests: XCTestCase {
         XCTAssertEqual(settings.filmGrain.type, IC_FilmGrainType.silverRich.rawValue)
     }
 
+    func testRetouchSlidersCommitMeasuredSettingsKeys() {
+        let variant = makeVariant(properties: [:])
+        let controller = AdjustmentToolController()
+        controller.bind(to: variant)
+        let committed = expectation(
+            forNotification: .COVariantProcessSettingsDidChange,
+            object: variant
+        )
+
+        controller.darkCirclesAmount = 55
+        controller.blemishAmount = 40
+        controller.includeNeckInBlemishRemoval = true
+        wait(for: [committed], timeout: 1)
+
+        // The sliders commit the measured Z-form keys, not the legacy
+        // CamelCase ones (see CORetouchFaceDetectionManager.SettingsKeys).
+        let keys = CORetouchFaceDetectionManager.SettingsKeys.self
+        XCTAssertEqual(variant.mcVariant?.objectForKey(keys.darkCirclesReductionAmount) as? Double, 55)
+        XCTAssertEqual(variant.mcVariant?.objectForKey(keys.blemishRemovalAmount) as? Double, 40)
+        XCTAssertEqual(variant.mcVariant?.objectForKey(keys.includeNeckInBlemishRemoval) as? Bool, true)
+        XCTAssertNil(variant.mcVariant?.objectForKey("RetouchingDarkCirclesReductionAmount"))
+
+        // The refresh path reads the same keys back.
+        let reloaded = AdjustmentToolController()
+        reloaded.bind(to: variant)
+        XCTAssertEqual(reloaded.darkCirclesAmount, 55)
+        XCTAssertEqual(reloaded.blemishAmount, 40)
+        XCTAssertTrue(reloaded.includeNeckInBlemishRemoval)
+    }
+
     func testBuilderAcceptsOriginalDatabaseAliasesForLocalAdjustments() {
         let variant = makeVariant(properties: [:])
         let local = LayerBase(uuid: "legacy-local", name: "Legacy Local", type: .adjustment, context: nil)

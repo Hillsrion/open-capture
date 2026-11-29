@@ -845,3 +845,32 @@ list to its owning class):
   neck) correspond to measured adjustments (darkcirclesreduction,
   teethwhitening, eyebright per-eye, the includeneck flags), and
   faceSkin corresponds to the blemish-removal/skin-evening pair.
+
+### The settings-key migration (ported)
+
+The port now writes the measured model: the key registry lives in
+CORetouchFaceDetectionManager.SettingsKeys (AppCoreShared), whose
+constants are the measured Z-string keys uppercased to the port's
+column convention (the native values are lowercase, e.g.
+zretouchingdarkcirclesreductionamount ->
+ZRETOUCHINGDARKCIRCLESREDUCTIONAMOUNT; there are no iris MASK keys
+measured, only iris AMOUNT keys, and the neck has NO mask key). The
+slider writers in AdjustmentToolController (retouchingValues) commit
+the measured Z-forms; the refresh readers put the measured key first
+with the legacy CamelCase/ZRETOUCH_* forms kept as fallbacks for
+documents written by earlier builds. installFeatureLayers keeps the
+structural per-role layers (their masks are runtime rasters, so the
+port assigns each feature layer a maskUUID that persists as
+ZVARIANTLAYER.ZMASKUUID) and additionally writes the measured
+per-feature mask UUID references onto the variant settings: the
+face-skin mask serves BOTH blemish removal (ZBLEMISHREMOVALMASKUUID)
+and skin evening (ZSKINEVENINGMASKUUID), darkCircles ->
+ZDARKCIRCLESREDUCTIONMASKUUID, teeth -> ZTEETHWHITENINGMASKUUID,
+leftEye -> ZEYEBRIGHTLEFTSCLERAMASKUUID, rightEye ->
+ZEYEBRIGHTRIGHTSCLERAMASKUUID, neck -> none (the include-neck flags
+drive it). The maskCrop encoding is still unmeasured, so the crop
+keys are registered but never written. Pinned by
+RetouchFaceDetectionTests.testSettingsKeysMatchMeasuredNativeKeyList,
+testInstallingFeatureLayersWritesPerFeatureMaskReferences and
+RetouchInteractionTests.testRecoveredFaceControlsPersistWithOriginalModelKeys
+plus ViewerProcessSettingsTests.testRetouchSlidersCommitMeasuredSettingsKeys.

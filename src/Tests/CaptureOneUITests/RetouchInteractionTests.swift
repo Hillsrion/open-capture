@@ -37,14 +37,18 @@ final class RetouchInteractionTests: XCTestCase {
         wait(for: [committed], timeout: 1)
 
         let model = try XCTUnwrap(variant.mcVariant)
-        XCTAssertEqual(model.objectForKey("RetouchingBlemishRemovalAmount") as? Double, 40)
-        XCTAssertEqual(model.objectForKey("RetouchingDarkCirclesReductionAmount") as? Double, 30)
-        XCTAssertEqual(model.objectForKey("RetouchingSkinEveningAmount") as? Double, 55)
-        XCTAssertEqual(model.objectForKey("RetouchingSkinEveningTexture") as? Double, 65)
-        XCTAssertEqual(model.objectForKey("RetouchingTeethWhiteningBrightness") as? Double, 25)
-        XCTAssertEqual(model.objectForKey("RetouchingTeethWhiteningDesaturation") as? Double, 45)
-        XCTAssertEqual(model.objectForKey("RetouchingEyeBrightBothIrisAmount") as? Double, 35)
-        XCTAssertEqual(model.objectForKey("RetouchingEyeBrightBothScleraAmount") as? Double, 20)
+        // The commit writes the measured native key forms
+        // (CORetouchFaceDetectionManager.SettingsKeys), not the legacy
+        // CamelCase ones.
+        let keys = CORetouchFaceDetectionManager.SettingsKeys.self
+        XCTAssertEqual(model.objectForKey(keys.blemishRemovalAmount) as? Double, 40)
+        XCTAssertEqual(model.objectForKey(keys.darkCirclesReductionAmount) as? Double, 30)
+        XCTAssertEqual(model.objectForKey(keys.skinEveningAmount) as? Double, 55)
+        XCTAssertEqual(model.objectForKey(keys.skinEveningTexture) as? Double, 65)
+        XCTAssertEqual(model.objectForKey(keys.teethWhiteningBrightness) as? Double, 25)
+        XCTAssertEqual(model.objectForKey(keys.teethWhiteningDesaturation) as? Double, 45)
+        XCTAssertEqual(model.objectForKey(keys.eyeBrightBothIrisAmount) as? Double, 35)
+        XCTAssertEqual(model.objectForKey(keys.eyeBrightBothScleraAmount) as? Double, 20)
 
         let settings = VariantProcessSettingsBuilder.makeSettings(for: variant)
         XCTAssertEqual(settings.localAdjustments[0].settings.retouching.skinEveningAmount, 55)
