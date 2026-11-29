@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 05e760f4 (the measured rasterize-alert provider law: the WarnWhenRasterizingParametricMask default gates the alert - the real copy with a suppression button while on, a silent proceed while off, the factory registration ON out of the box)
+Checkpoint: 10b09d7c (the compound leg of the measured rasterize gate: a compound's selected procedural submask converts into a drawing child with its evaluated coverage on proceed, the recomposed coverage unchanged, undo reverting the conversion with the stroke)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
