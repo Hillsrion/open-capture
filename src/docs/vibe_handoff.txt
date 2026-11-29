@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 1c36204d (the retouching per-face data model, the render gate and the value precedence measured; the per-face re-scope fully specified)
+Checkpoint: 9fa58149 (the retouching render gate + the per-face records + the per-face crop ported: variant amounts alone never render; the faces bound every effect)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -124,7 +124,7 @@ Relevant files:
   src/Sources/CaptureOneUI/COViewerView.swift
   src/Sources/CaptureOneUI/COStandardBrushController.swift
 
-The full Debug suite at this checkpoint: 1507 tests, 0 failures, 75
+The full Debug suite at this checkpoint: 1510 tests, 0 failures, 75
 skipped (the one skip beyond the baseline is the env-gated original-oracle
 interop test, verified green with CAPTURE_NATIVE_COMPOSITE_REFERENCE
 configured). The full Release suite is green at the same counts and exit 0. The
@@ -163,6 +163,19 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- THE PER-FACE RE-SCOPE'S FIRST HALF is MEASURED + PORTED (9fa58149,
+  see COMPOSITE_NOTES.md "The per-face data model, the render gate
+  and the value precedence"): installFeatureLayers writes ONE
+  PER-FACE RECORD PER FACE under ZRETOUCHINGLAYERS (ZFACE + the
+  per-feature {maskUUID, maskCrop}); the invented global fallback is
+  REMOVED (THE RENDER GATE: variant-level amounts alone never render
+  retouch effects - only the feature-mask layers and a layer's own
+  retouch keys contribute); the builder reads the records into
+  IC_RetouchingSettings.faces and the role routing carries them;
+  applyRetouching bounds every effect by the UNION OF THE FACE RECTS
+  (the per-face crop). REMAINING: per-face AMOUNTS (precedence level
+  1) once the UI can write them, and the true per-effect algorithms
+  (ImageCore C++ engine, likely BLOCKED).
 - THE PER-FACE DATA MODEL + THE RENDER GATE + THE VALUE PRECEDENCE
   is MEASURED (1c36204d, see COMPOSITE_NOTES.md "The per-face data
   model, the render gate and the value precedence"): VariantKey 4
