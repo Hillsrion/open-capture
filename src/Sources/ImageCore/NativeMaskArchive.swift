@@ -718,19 +718,23 @@ public struct NativeMaskArchive {
     package func paintingExplicitRepairStroke(for id: UUID, samples: [NativeCoverBrushStroke.Sample],
                                               seed: UInt32, edit: ExplicitRepairStroke,
                                               rate: Int32 = 0, maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
-        guard let cover = try coverMetadata(for: id), cover.supportsExplicitRepairStroke
-        else { throw RasterError.unsupportedRaster }
+        guard let cover = try coverMetadata(for: id) else { throw RasterError.unsupportedRaster }
         let selected: Int
         var arrows = cover.arrows
         switch edit {
         case let .append(source, destination):
-            guard [source.x, source.y, destination.x, destination.y].allSatisfy(\.isFinite)
+            // The append composes a NEW cover-typed arrow; the
+            // homogeneous requirement stays (a mixed cover's append
+            // is not probe-verified).
+            guard cover.supportsExplicitRepairStroke,
+                  [source.x, source.y, destination.x, destination.y].allSatisfy(\.isFinite)
             else { throw RasterError.unsupportedRaster }
             selected = arrows.count
             arrows.append(.init(rawType: cover.type, sourceXBits: source.xBits, sourceYBits: source.yBits,
                                 destinationXBits: destination.xBits, destinationYBits: destination.yBits))
         case let .autoAppend(source, destination):
-            guard [source.x, source.y, destination.x, destination.y].allSatisfy(\.isFinite)
+            guard cover.supportsExplicitRepairStroke,
+                  [source.x, source.y, destination.x, destination.y].allSatisfy(\.isFinite)
             else { throw RasterError.unsupportedRaster }
             selected = arrows.count
             // The auto-resolved Vec keeps options 0x08 (the golden's
@@ -739,7 +743,15 @@ public struct NativeMaskArchive {
                                 destinationXBits: destination.xBits, destinationYBits: destination.yBits,
                                 options: 0x08))
         case let .extend(index):
-            guard arrows.indices.contains(index) else { throw RasterError.malformedRaster }
+            // The mixed-Vec probe (mixed-vec-dng): the native ACCEPTS
+            // the weighted mode-102 stroke against a mixed cover, but
+            // the result carries NO zone map - the zone composition
+            // does not run for mixed covers at stroke time (the fit
+            // regenerates it separately). The mixed extend therefore
+            // routes to the RAW path in the transaction, and this
+            // explicit path requires the homogeneous cover.
+            guard cover.supportsExplicitRepairStroke,
+                  arrows.indices.contains(index) else { throw RasterError.malformedRaster }
             selected = index
         }
         guard !samples.isEmpty else { return self }
@@ -914,9 +926,14 @@ public struct NativeMaskArchive {
         let arrowCount = cover.arrows.count
         // Deleting the sole active zone can leave empty Vecs and a
         // ZoneMap with only zero references. Native then omits ZoneBlk.
+        // The mixed-Vec probe (mixed-vec-dng): the native's fit builds
+        // and saves a zone map over MIXED arrow types (a Clone arrow in
+        // a Heal cover and the mirror), so the zone geometry accepts
+        // every numeric repair type, not just the cover's own.
         let pack = try zonePack() ?? .empty
         guard (1...(0xffff - NativeRepairStoredZone.idBase)).contains(arrowCount),
-              cover.type == 1 || cover.type == 2, cover.arrows.allSatisfy({ $0.rawType == cover.type }),
+              cover.type == 1 || cover.type == 2,
+              cover.arrows.allSatisfy({ $0.rawType == 1 || $0.rawType == 2 }),
               map.flags == 0, map.alignment == 0x22, map.payload.isEmpty,
               map.children.count == 3 else { throw RasterError.unsupportedRaster }
         let hdr = try map.onlyChild("Hdr"), bounds = try map.onlyChild("BBox"), refs = try map.onlyChild("Map")

@@ -61,6 +61,31 @@ It also creates a genuinely empty Clone and draws its first brush stroke.
 
 The production transactions use the same atomic drawing/vector/map
 publication for Clone and Heal. A .cosessiondb test checks paint, drag
-and Delete with a single Undo entry per edit, Redo and reopen. Mixed Vec
-roles, destination edits, repair erasing and ordering multiple active
-repair layers still require distinct original controls.
+and Delete with a single Undo entry per edit, Redo and reopen.
+
+**The mixed-Vec probe (mixed-vec-dng, decoded)**: the original
+ACCEPTS a foreign-type arrow in both directions (a Clone arrow in a
+Heal cover and the mirror). The cover keeps its OWN type; the foreign
+record carries the requested type with OPTIONS 0 (the cover-typed
+arrows' 0x10 belongs to explicit placements). The weighted mode-102
+stroke against the foreign arrow SUCCEEDS but paints ONLY the
+coverage - the capture carries NO zone map, so the zone composition
+does not run for mixed covers at stroke time: the app's raw-only
+fallback IS the native semantics, not a placeholder. The fit
+(IC_MaskCoverUpdate) then regenerates the zone map over the MIXED
+arrow pair. The save is ASYMMETRIC: the mixed HEAL cover's saveMask
+fails with status 60 until the fit regenerates the zone map (the
+native logs "zone-map arrow count did not match arrow count"), while
+the mixed CLONE cover saves immediately. The gains attach to the
+HEAL-TYPED arrows regardless of the cover's own type: the mixed
+Clone cover caches its gain at the foreign Heal arrow's ordinal
+(1), the mixed Heal cover at its own arrow's (0). The captures are
+the mixed-*.comask fixtures; NativeMixedVecTests replays the insert
+byte-exactly and parses the fitted state. STILL OPEN: the mode-102
+dab on a CLONE cover paints its deposit at the probe x+8 (the peak
+at (192,156) for the drawPath x=184) with a changed region taller
+than the dab footprint (x[176,205] y[136,177]) - the Clone-cover
+stroke's coordinate and residue semantics need their own probe (the
+Heal-cover replay is already byte-exact). Destination edits, repair
+erasing on mixed covers and ordering multiple active repair layers
+still require distinct original controls.

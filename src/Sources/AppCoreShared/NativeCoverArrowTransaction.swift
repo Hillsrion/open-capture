@@ -116,8 +116,13 @@ public final class NativeCoverArrowTransaction {
                 seed: seed, edit: .append(source: sourcePoint, destination: destinationPoint), rate: rate)
             return try commit(painted, actionName: "Add Repair Stroke")
         }
-        // TODO(native parity): mixed Vec roles retain their raw-only path
-        // until their zone composition and fitting are verified separately.
+        // The mixed-Vec probe (mixed-vec-dng) DECODED this fallback as
+        // the native's own behavior: the original accepts the
+        // weighted stroke against a mixed cover but paints ONLY the
+        // coverage - no zone rewrite (the fit regenerates the zone
+        // map separately, and the mixed save stays asymmetric until
+        // then). The raw-only path is the correct mixed semantics,
+        // not a placeholder.
         let coverage = try NativeCoverBrushStroke.applying(samples, to: source.raster, seed: seed, rate: rate)
         return try commitStroke(coverage: coverage, rawType: rawType, sourcePoint: sourcePoint,
                                 destinationPoint: destinationPoint)
@@ -143,7 +148,9 @@ public final class NativeCoverArrowTransaction {
     }
 
     /// Paints into the selected arrow, publishing one history item even when
-    /// only ownership (not Gray8 coverage) changes.
+    /// only ownership (not Gray8 coverage) changes. A mixed cover keeps the
+    /// raw path - the probe-decoded native semantics (no zone rewrite at
+    /// stroke time).
     @discardableResult
     package func extendStroke(samples: [NativeCoverBrushStroke.Sample], seed: UInt32, rate: Int32 = 0,
                               index: Int) throws -> Bool {

@@ -2044,6 +2044,88 @@ static void runRepairEraseDNG(BitmapAPI api, const char *path, const unsigned ch
     api.releaseSource(file);
 }
 
+// Mixed Vec roles: a Clone arrow inserted into a Heal cover and the
+// mirror. Every fixture carries one numeric arrow type throughout, so
+// the original's acceptance, the arrow records, the zone composition
+// of a weighted stroke against a mixed cover and the fit are untested;
+// this probe reports each status without aborting - a rejection is
+// itself the decode.
+static void runMixedVecDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge) {
+    (void)seed;
+    const Point healSource = {32, 112}, healDestination = {160, 144};
+    const Point cloneSource = {250, 46}, cloneDestination = {184, 156};
+    const float appendBrush[4] = {22, 25, 100, 100};
+    ICImageFile *file = api.createSource(path, NULL);
+    require(file != NULL, "mixed cover analysis source");
+    for (int mirror = 0; mirror < 2; ++mirror) {
+        const uint32_t coverType = mirror ? 1u : 2u;
+        const uint32_t arrowType = mirror ? 2u : 1u;
+        const char *label = mirror ? "mixed-clone" : "mixed-heal";
+        char kind[40];
+        uint32_t base = createRepairMaskWithCoverage(api, NULL, healSource, healDestination, 32, coverType);
+        require(api.setMaskData(base, 0, 36, mirror
+                                ? "99999999-9999-4999-8999-999999999999"
+                                : "88888888-8888-4888-8888-888888888888") == 0, "mixed mask id");
+        require(api.updateCover(base, file) == 0, "analysed mixed base");
+        snprintf(kind, sizeof(kind), "%s-base", label);
+        captureMask(api, kind, edge, base);
+        uint32_t mixed = 0;
+        int32_t insertedID = 0;
+        const int32_t insertStatus = api.insertArrow(base, &mixed, (int32_t)arrowType,
+                                                      cloneSource, cloneDestination, &insertedID);
+        printf("{\"case\":\"%s-insert\",\"edge\":%d,\"status\":%d,\"handle\":%u,\"id\":%d}\n",
+               label, edge, insertStatus, mixed, insertedID);
+        if (insertStatus || !mixed) continue;
+        uint32_t type = 0;
+        const int32_t typeStatus = api.coverType(mixed, &type);
+        printf("{\"case\":\"%s-cover-type\",\"edge\":%d,\"status\":%d,\"type\":%u}\n",
+               label, edge, typeStatus, type);
+        Arrow arrows[4] = {0};
+        uint32_t count = 0;
+        const int32_t getStatus = api.getArrow(mixed, 4, arrows, &count);
+        printf("{\"case\":\"%s-arrows\",\"edge\":%d,\"status\":%d,\"count\":%u}\n",
+               label, edge, getStatus, count);
+        for (uint32_t i = 0; !getStatus && i < count && i < 4; ++i)
+            printf("{\"case\":\"%s-arrow\",\"edge\":%d,\"index\":%u,\"id\":%d,\"type\":%u,"
+                   "\"options\":%u,\"sx\":%d,\"sy\":%d,\"dx\":%d,\"dy\":%d}\n",
+                   label, edge, i, arrows[i].id, arrows[i].type, arrows[i].options,
+                   (int)arrows[i].source.x, (int)arrows[i].source.y,
+                   (int)arrows[i].destination.x, (int)arrows[i].destination.y);
+        snprintf(kind, sizeof(kind), "%s-insert", label);
+        recordIntermediateStroke(api, mixed, kind, edge);
+        // The weighted stroke targets the FOREIGN arrow: mode 102 with
+        // its ID. Each status reports; a rejection is data.
+        Guard parameters = guarded(8, edge);
+        integer(parameters.data, 0, 0);
+        integer(parameters.data, 4, insertedID);
+        protect(&parameters, 0);
+        const int32_t x = (int32_t)cloneDestination.x, y = (int32_t)cloneDestination.y, time = 100;
+        int32_t redraw = 0;
+        const int32_t beginStatus = api.beginPath(mixed, 102, NULL, parameters.data, NULL, 0);
+        int32_t drawStatus = -1, endStatus = -1;
+        if (!beginStatus) {
+            drawStatus = api.drawPath(mixed, 3, 1, appendBrush, &x, &y, &time, &redraw);
+            if (!drawStatus) endStatus = api.endPath(mixed);
+        }
+        printf("{\"case\":\"%s-dab\",\"edge\":%d,\"begin\":%d,\"draw\":%d,\"end\":%d,\"redraw\":%d}\n",
+               label, edge, beginStatus, drawStatus, endStatus, redraw);
+        release(&parameters);
+        if (!beginStatus && !drawStatus && !endStatus) {
+            snprintf(kind, sizeof(kind), "%s-dab", label);
+            recordIntermediateStroke(api, mixed, kind, edge);
+            const int32_t fitStatus = api.updateCover(mixed, file);
+            printf("{\"case\":\"%s-fit\",\"edge\":%d,\"status\":%d}\n", label, edge, fitStatus);
+            if (!fitStatus) {
+                snprintf(kind, sizeof(kind), "%s-fitted", label);
+                captureMask(api, kind, edge, mixed);
+            }
+        }
+        require(api.freeMask(mixed) == 0, "release mixed cover");
+        require(api.freeMask(base) == 0, "release mixed base");
+    }
+    api.releaseSource(file);
+}
+
 static void runHealStrokeZonesDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge) {
     const Point origin = {32, 112}, destination = {160, 144};
     const Point source = {250, 46}, overlap = {184, 156};
@@ -2659,7 +2741,8 @@ int main(int argc, char **argv) {
     const int healDeleteDNG = argc == 3 && !strcmp(argv[2], "heal-delete-dng");
     const int repairEraseDNG = argc == 3 && !strcmp(argv[2], "repair-erase-dng");
     const int healStrokeZonesDNG = argc == 3 && !strcmp(argv[2], "heal-stroke-zones-dng");
-    const int multiHealDNG = healPreviewDNG || healDeleteDNG || healStrokeZonesDNG || zonedCloneDNG ||
+    const int mixedVecDNG = argc == 3 && !strcmp(argv[2], "mixed-vec-dng");
+    const int multiHealDNG = mixedVecDNG || healPreviewDNG || healDeleteDNG || healStrokeZonesDNG || zonedCloneDNG ||
                              healDestinationMoveDNG || repairEraseDNG ||
                              (argc == 3 && !strcmp(argv[2], "multi-heal-dng"));
     const int healGainDNG = healProfileDNG || healArchivesDNG || multiHealDNG ||
@@ -2678,7 +2761,7 @@ int main(int argc, char **argv) {
                         "[crop-limit|bitmap-control|clone-bitmap|clone-bitmap-dng|clone-bitmap-dng-diagonal|heal-bitmap-dng|"
                         "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|multi-heal-dng|heal-preview-dng|"
                         "heal-destination-move-dng|clone-destination-move-dng|repair-erase-dng|"
-                        "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|multi-layer-dng|"
+                        "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|multi-layer-dng|mixed-vec-dng|"
                         "heal-auto-source-dng|heal-auto-source-big-dng|heal-auto-source-huge-dng|heal-auto-source-giant-dng|heal-auto-source-box-sweep|heal-auto-erased-dng|heal-auto-erased-reload-dng|heal-auto-multi-dab-dng|auto-mask-dng|auto-mask-law-dng|heal-inpaint-shapes|"
                         "cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone|cover-brush-airbrush]\n");
@@ -2733,6 +2816,7 @@ int main(int argc, char **argv) {
                                                   (healAutoHugeDNG ? 70.0f :
                                                    (healAutoGiantDNG ? 150.0f : 7.0f)));
         else if (multiLayerDNG) runMultiLayerDNG(api.bitmap, fixture, seed, edge);
+        else if (mixedVecDNG) runMixedVecDNG(api.bitmap, fixture, seed, edge);
         else if (healStrokeZonesDNG) runHealStrokeZonesDNG(api.bitmap, fixture, seed, edge);
         else if (zonedCloneDNG) {
             runZonedCloneDNG(api.bitmap, fixture, seed, edge, 0, cloneEditsDNG, cloneDestinationMoveDNG);
