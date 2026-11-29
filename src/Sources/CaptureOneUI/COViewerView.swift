@@ -1065,41 +1065,49 @@ public struct COViewerView: View {
         }
         adjustmentController.nativeRepairArrowSelection = nil
         // Mode 101, the Heal default (brushModeForCursorTool: tool 45 ->
-        // 101 without a source or selection, 0x101284038): the press runs
-        // the auto-source analysis and the stroke commits the coverage with
-        // the resolved Vec (options 0x08) as one item. The Clone tool keeps
-        // requiring an explicit source - mode 103 is never deferred.
+        // 101 without a source or selection, 0x101284038): the press starts
+        // the deferred stroke and the RELEASE resolves it - the native's
+        // EndPath flow (`heal-auto-multi-dab-dng`: the search sees the
+        // FULL path, and the auto Vec's destination is the stroke box's
+        // center). The press captures the analysis context; the gesture's
+        // finish runs the decoded search on the committed samples. The
+        // Clone tool keeps requiring an explicit source - mode 103 is
+        // never deferred.
         guard context.asset.coverMetadata?.type == 2,
               let settings = nativeRepairBrushSettings,
               let destination = context.projection.rawPoint(fromViewerPoint: start),
-              let normalized = context.projection.normalizedImagePoint(fromRawPixel: destination),
               let image else { return nil }
         let rawSize = context.projection.rawPixelSize
         let longestEdge = max(rawSize.width, rawSize.height)
         guard longestEdge > 0 else { return nil }
-        let existing = (context.asset.coverMetadata?.arrows ?? []).compactMap {
+        let projection = context.projection
+        let asset = context.asset
+        let existing = (asset.coverMetadata?.arrows ?? []).compactMap {
             arrow -> (source: CGPoint, destination: CGPoint)? in
-            guard let source = context.projection.normalizedImagePoint(
+            guard let source = projection.normalizedImagePoint(
                       fromRawPixel: NativeCoverArrow.Point(x: arrow.sourceX, y: arrow.sourceY)),
-                  let arrowDestination = context.projection.normalizedImagePoint(
+                  let arrowDestination = projection.normalizedImagePoint(
                       fromRawPixel: NativeCoverArrow.Point(x: arrow.destinationX, y: arrow.destinationY))
             else { return nil }
             return (source, arrowDestination)
         }
-        let picked = RetouchEngine.shared.autoPickNativeSource(
-            for: normalized,
-            brushRadius: CGFloat(settings.size) / 2 / longestEdge,
-            hardness: settings.hardness / 100,
-            opacity: settings.opacity / 100,
-            existingArrows: existing,
-            rawZoneBoxes: context.asset.storedRepairZoneBoxes(),
-            rawSize: rawSize,
-            drawing: context.asset.raster,
-            drawingRevision: nativeRepairBrushRevision &+ 1,
-            in: image)
-        guard let sourceRaw = context.projection.rawPixel(fromNormalizedImagePoint: picked),
-              context.projection.containsRawPixel(sourceRaw) else { return nil }
-        return .auto(source: sourceRaw)
+        let zoneBoxes = asset.storedRepairZoneBoxes()
+        let revision = nativeRepairBrushRevision &+ 1
+        return .auto(resolver: { samples, rate in
+            guard let picked = RetouchEngine.shared.autoPickNativeSource(
+                forStroke: samples, rate: rate,
+                existingArrows: existing,
+                rawZoneBoxes: zoneBoxes,
+                rawSize: rawSize,
+                drawing: asset.raster,
+                drawingRevision: revision,
+                in: image) else { return nil }
+            guard let sourceRaw = projection.rawPixel(fromNormalizedImagePoint: picked.source),
+                  projection.containsRawPixel(sourceRaw),
+                  let destinationRaw = projection.rawPixel(fromNormalizedImagePoint: picked.destination),
+                  projection.containsRawPixel(destinationRaw) else { return nil }
+            return (sourceRaw, destinationRaw)
+        })
     }
 
     private func selectNativeRepairArrow(_ index: Int, variant: VariantBase, layer: LayerBase, asset: NativeMaskAsset) {

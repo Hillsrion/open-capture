@@ -173,9 +173,11 @@ public final class RetouchEngine {
         let drawing = searchCoverRaster(sealedRects: sealedRects, width: width, height: height)
         return searchWithSealedRects(
             layer: head.layer, width: width, height: height,
-            centerPixelX: head.centerPixelX, centerPixelY: head.centerPixelY,
-            pixelRadius: head.radius, hardness: hardness, opacity: opacity,
             strokeBox: head.strokeBox, strokeMask: head.strokeMask,
+            strokeDabs: [NativeCoverBrushDab(
+                x: Float(head.centerPixelX), y: Float(head.centerPixelY),
+                size: Float(2) * Float(head.radius), hardness: hardness * 100,
+                opacity: opacity * 100, flow: 100)],
             arrowOffsets: arrowOffsets,
             sealedRects: sealedRects, drawing: drawing,
             drawingRevision: drawingRevision)
@@ -255,12 +257,133 @@ public final class RetouchEngine {
         }
         return searchWithSealedRects(
             layer: head.layer, width: width, height: height,
-            centerPixelX: head.centerPixelX, centerPixelY: head.centerPixelY,
-            pixelRadius: head.radius, hardness: hardness, opacity: opacity,
             strokeBox: head.strokeBox, strokeMask: head.strokeMask,
+            strokeDabs: [NativeCoverBrushDab(
+                x: Float(head.centerPixelX), y: Float(head.centerPixelY),
+                size: Float(2) * Float(head.radius), hardness: hardness * 100,
+                opacity: opacity * 100, flow: 100)],
             arrowOffsets: arrowOffsets,
             sealedRects: sealedRects, drawing: coverDrawing,
             drawingRevision: drawingRevision)
+    }
+
+    /// The mode-101 auto source for a FULL multi-sample stroke - the
+    /// native's EndPath flow: the deferred stroke resolves at the RELEASE,
+    /// after the whole path was drawn, so the search sees the full stroke
+    /// (the `heal-auto-multi-dab-dng` probe). The raw-pixel samples are
+    /// deposited through the decoded spacing law, scaled into the analysis
+    /// raster (the centers proportionally per axis, the brush size by the
+    /// longest-edge ratio), and the footprint drives the search: the
+    /// stroke box is the union of the per-dab stroke-box laws, the mask
+    /// patch is the full list's zone replay, and the returned DESTINATION
+    /// - the auto Vec's destination - is the stroke box's CENTER. Both the
+    /// source and the destination come back in the analysis image's
+    /// normalized space.
+    package func autoPickNativeSource(
+        forStroke samples: [NativeCoverBrushStroke.Sample],
+        rate: Int32,
+        existingArrows: [(source: CGPoint, destination: CGPoint)],
+        rawZoneBoxes: [SIMD4<Int32>],
+        rawSize: CGSize,
+        drawing: NativeMaskArchive.Raster,
+        drawingRevision: UInt32,
+        in image: Any
+    ) -> (source: CGPoint, destination: CGPoint)? {
+        guard let provider = unwrapImageProvider(image),
+              let raster = raster(for: provider) else { return nil }
+        return Self.nativeStrokeSearchSource(
+            samples: samples, rate: rate, arrows: existingArrows,
+            rawZoneBoxes: rawZoneBoxes, rawSize: rawSize, drawing: drawing,
+            drawingRevision: drawingRevision, rgba: raster.rgba,
+            width: raster.width, height: raster.height)
+    }
+
+    /// The multi-sample stroke's search: the footprint (the box union, the
+    /// zone-replay patch, the box-center destination) over the scaled dab
+    /// list, the drawing-mask cover with the full list's deposits, and the
+    /// decoded search itself.
+    static func nativeStrokeSearchSource(
+        samples: [NativeCoverBrushStroke.Sample],
+        rate: Int32,
+        arrows: [(source: CGPoint, destination: CGPoint)],
+        rawZoneBoxes: [SIMD4<Int32>],
+        rawSize: CGSize,
+        drawing: NativeMaskArchive.Raster,
+        drawingRevision: UInt32,
+        rgba: [UInt8],
+        width: Int,
+        height: Int
+    ) -> (source: CGPoint, destination: CGPoint)? {
+        guard width > 8, height > 8, rgba.count == width * height * 4,
+              rawSize.width > 0, rawSize.height > 0,
+              drawing.width > 0, drawing.height > 0,
+              drawing.pixels.count == drawing.width * drawing.height,
+              let dabs = try? NativeCoverBrushStroke.deposits(
+                  for: samples, rate: rate, maximumDeposits: 65_536),
+              !dabs.isEmpty else { return nil }
+        var rgb16 = [UInt16](repeating: 0, count: width * height * 3)
+        for pixel in 0..<(width * height) {
+            for channel in 0..<3 {
+                rgb16[pixel * 3 + channel] = UInt16(rgba[pixel * 4 + channel]) * 257
+            }
+        }
+        let layer = NativeAutoSourceSearch.RGB16Plane(data: rgb16, width: width, height: height)
+        // The raw-grid dabs scaled into the analysis raster: the centers
+        // proportionally per axis, the size by the longest-edge ratio (the
+        // same normalization the press route's single dab enters through).
+        let sizeScale = CGFloat(max(width, height)) / max(rawSize.width, rawSize.height)
+        let scaled = dabs.map {
+            NativeCoverBrushDab(x: $0.x * Float(width) / Float(rawSize.width),
+                                y: $0.y * Float(height) / Float(rawSize.height),
+                                size: $0.size * Float(sizeScale),
+                                hardness: $0.hardness, opacity: $0.opacity, flow: $0.flow)
+        }
+        guard let footprint = strokeFootprint(dabs: scaled, width: width, height: height) else { return nil }
+        var arrowOffsets: [NativeAutoSourceSearch.ArrowOffset] = []
+        for arrow in arrows {
+            arrowOffsets.append(.init(
+                dx: Float((arrow.source.x - arrow.destination.x) * CGFloat(width)),
+                dy: Float((arrow.source.y - arrow.destination.y) * CGFloat(height))))
+        }
+        var sealedRects: [(x: Int, y: Int, w: Int, h: Int)] = []
+        for box in rawZoneBoxes {
+            let left = CGFloat(box[0]) / rawSize.width * CGFloat(width)
+            let right = CGFloat(box[1]) / rawSize.width * CGFloat(width)
+            let top = CGFloat(box[2]) / rawSize.height * CGFloat(height)
+            let bottom = CGFloat(box[3]) / rawSize.height * CGFloat(height)
+            let x0 = max(0, Int(floor(left)))
+            let x1 = min(width, Int(ceil(right)))
+            let y0 = max(0, Int(floor(top)))
+            let y1 = min(height, Int(ceil(bottom)))
+            guard x1 > x0, y1 > y0 else { continue }
+            sealedRects.append((x0, y0, x1 - x0, y1 - y0))
+        }
+        var coverDrawing = drawing
+        if drawing.width != width || drawing.height != height {
+            let plane = NativeAutoSourceSearch.Grey8Plane(
+                data: drawing.pixels, width: drawing.width, height: drawing.height,
+                stride: drawing.width)
+            let resampled = NativeAutoSourceSearch.resizeSuper(plane, toWidth: width, toHeight: height)
+            var pixels = [UInt8](repeating: 0, count: width * height)
+            for row in 0..<height {
+                pixels.replaceSubrange(
+                    row * width..<(row + 1) * width,
+                    with: resampled.data[row * resampled.stride..<(row * resampled.stride + width)])
+            }
+            coverDrawing = NativeMaskArchive.Raster(width: width, height: height, pixels: pixels)
+        }
+        let strokeMask = NativeAutoSourceSearch.Grey8Plane(
+            data: footprint.mask, width: footprint.box.w, height: footprint.box.h,
+            stride: footprint.box.w)
+        guard let source = searchWithSealedRects(
+            layer: layer, width: width, height: height,
+            strokeBox: footprint.box, strokeMask: strokeMask,
+            strokeDabs: scaled,
+            arrowOffsets: arrowOffsets,
+            sealedRects: sealedRects, drawing: coverDrawing,
+            drawingRevision: drawingRevision) else { return nil }
+        return (source, CGPoint(x: CGFloat(footprint.destination.x) / CGFloat(width),
+                                y: CGFloat(footprint.destination.y) / CGFloat(height)))
     }
 
     /// The analysis raster, the pixel-space stroke box and the stroke mask
@@ -328,16 +451,14 @@ public final class RetouchEngine {
         return (layer, radius, centerPixelX, centerPixelY, strokeBox, strokeMask)
     }
 
-    /// The shared search tail: the cover raster from the sealed rects plus
-    /// the new stroke's dab, the inpaint region and the search itself.
+    /// The shared search tail: the cover raster from the drawing plus the
+    /// new stroke's DAB LIST, the inpaint region and the search itself.
     private static func searchWithSealedRects(
         layer: NativeAutoSourceSearch.RGB16Plane,
         width: Int, height: Int,
-        centerPixelX: CGFloat, centerPixelY: CGFloat,
-        pixelRadius: CGFloat,
-        hardness: Float, opacity: Float,
         strokeBox: (x: Int, y: Int, w: Int, h: Int),
         strokeMask: NativeAutoSourceSearch.Grey8Plane,
+        strokeDabs: [NativeCoverBrushDab],
         arrowOffsets: [NativeAutoSourceSearch.ArrowOffset],
         sealedRects: [(x: Int, y: Int, w: Int, h: Int)],
         drawing: NativeMaskArchive.Raster,
@@ -363,12 +484,7 @@ public final class RetouchEngine {
         }
         let coverRaster = searchCoverRaster(
             drawing: drawing,
-            stroke: (NativeCoverBrushDab(
-                x: Float(centerPixelX), y: Float(centerPixelY),
-                size: Float(2) * Float(pixelRadius),
-                hardness: hardness * 100,
-                opacity: opacity * 100,
-                flow: 100), drawingRevision))
+            stroke: (strokeDabs, drawingRevision))
         let cover = NativeAutoSourceSearch.Grey8Plane(
             data: coverRaster.pixels, width: width, height: height, stride: width)
 
@@ -512,8 +628,17 @@ public final class RetouchEngine {
           mask: [UInt8],
           destination: (x: Float, y: Float))? {
         guard let dabs = try? NativeCoverBrushStroke.deposits(
-                  for: samples, rate: rate, maximumDeposits: 65_536),
-              !dabs.isEmpty else { return nil }
+                  for: samples, rate: rate, maximumDeposits: 65_536) else { return nil }
+        return strokeFootprint(dabs: dabs, width: width, height: height)
+    }
+
+    /// The footprint core over an already-deposited dab list.
+    static func strokeFootprint(
+        dabs: [NativeCoverBrushDab], width: Int, height: Int
+    ) -> (box: (x: Int, y: Int, w: Int, h: Int),
+          mask: [UInt8],
+          destination: (x: Float, y: Float))? {
+        guard !dabs.isEmpty else { return nil }
         var minX = Int.max, minY = Int.max, maxX = Int.min, maxY = Int.min
         for dab in dabs {
             guard let box = strokeBox(centerX: dab.x, centerY: dab.y, brushSize: dab.size,
@@ -550,11 +675,13 @@ public final class RetouchEngine {
     /// the half-open rect [92,100) x [44,52).
     static func searchCoverRaster(
         drawing: NativeMaskArchive.Raster,
-        stroke: (dab: NativeCoverBrushDab, revision: UInt32)? = nil
+        stroke: (dabs: [NativeCoverBrushDab], revision: UInt32)? = nil
     ) -> NativeMaskArchive.Raster {
         var raster = drawing
         if let stroke,
-           let blended = try? stroke.dab.applying(to: raster, seed: stroke.revision) {
+           let blended = try? NativeCoverBrushDab.applying(
+               stroke.dabs, to: raster, seed: stroke.revision,
+               maximumPixels: 64 * 1024 * 1024) {
             raster = blended
         }
         return raster
@@ -566,7 +693,7 @@ public final class RetouchEngine {
     /// for callers that carry no drawing mask.
     static func searchCoverRaster(
         sealedRects: [(x: Int, y: Int, w: Int, h: Int)],
-        stroke: (dab: NativeCoverBrushDab, revision: UInt32)? = nil,
+        stroke: (dabs: [NativeCoverBrushDab], revision: UInt32)? = nil,
         width: Int,
         height: Int
     ) -> NativeMaskArchive.Raster {

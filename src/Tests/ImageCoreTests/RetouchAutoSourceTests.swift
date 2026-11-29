@@ -250,8 +250,8 @@ final class RetouchAutoSourceTests: XCTestCase {
         XCTAssertEqual(rect.h, 8)
         let raster = RetouchEngine.searchCoverRaster(
             sealedRects: [cloneRect],
-            stroke: (NativeCoverBrushDab(x: 200, y: 100, size: 26, hardness: 50,
-                                         opacity: 100, flow: 100), 5),
+            stroke: ([NativeCoverBrushDab(x: 200, y: 100, size: 26, hardness: 50,
+                                          opacity: 100, flow: 100)], 5),
             width: 320, height: 256)
         var mismatches = 0
         for (index, value) in cover.enumerated() where raster.pixels[index] != value {
@@ -268,8 +268,8 @@ final class RetouchAutoSourceTests: XCTestCase {
         XCTAssertEqual(cover.count, 320 * 256)
         let raster = RetouchEngine.searchCoverRaster(
             sealedRects: [cloneRect],
-            stroke: (NativeCoverBrushDab(x: 10, y: 10, size: 26, hardness: 50,
-                                         opacity: 100, flow: 100), 49),
+            stroke: ([NativeCoverBrushDab(x: 10, y: 10, size: 26, hardness: 50,
+                                          opacity: 100, flow: 100)], 49),
             width: 320, height: 256)
         var mismatches = 0
         for (index, value) in cover.enumerated() where raster.pixels[index] != value {
@@ -290,8 +290,8 @@ final class RetouchAutoSourceTests: XCTestCase {
         XCTAssertEqual(cover.count, 320 * 256)
         let raster = RetouchEngine.searchCoverRaster(
             sealedRects: [cloneRect],
-            stroke: (NativeCoverBrushDab(x: 100, y: 180, size: 150, hardness: 50,
-                                         opacity: 100, flow: 100), 27),
+            stroke: ([NativeCoverBrushDab(x: 100, y: 180, size: 150, hardness: 50,
+                                          opacity: 100, flow: 100)], 27),
             width: 320, height: 256)
         var mismatches = 0
         var examples: [String] = []
@@ -325,8 +325,8 @@ final class RetouchAutoSourceTests: XCTestCase {
             .erasing(from: rectUnionDrawing(), seed: 0)
         let raster = RetouchEngine.searchCoverRaster(
             drawing: erased,
-            stroke: (NativeCoverBrushDab(x: 96, y: 48, size: 16, hardness: 50,
-                                         opacity: 100, flow: 100), 9))
+            stroke: ([NativeCoverBrushDab(x: 96, y: 48, size: 16, hardness: 50,
+                                          opacity: 100, flow: 100)], 9))
         assertCover(raster, matches: cover)
         // The residue chain the law names, pinned pointwise.
         XCTAssertEqual(Int(raster.pixels[44 * 320 + 92]), 234, "the rect corner keeps the erase residue")
@@ -352,8 +352,31 @@ final class RetouchAutoSourceTests: XCTestCase {
             .erasing(from: rectUnionDrawing(), seed: 0)
         let raster = RetouchEngine.searchCoverRaster(
             drawing: erased,
-            stroke: (NativeCoverBrushDab(x: 96, y: 48, size: 16, hardness: 50,
-                                         opacity: 100, flow: 100), 16))
+            stroke: ([NativeCoverBrushDab(x: 96, y: 48, size: 16, hardness: 50,
+                                          opacity: 100, flow: 100)], 16))
+        assertCover(raster, matches: cover)
+    }
+
+    /// The `heal-auto-multi-dab-dng` symmetric stroke's COVER: the drawing
+    /// plus the FULL dab list's accumulated Q8 scratch (the per-dab
+    /// `((weight >> 8) * (65280 - current)) >> 12` accumulation, blended
+    /// once per tile through the dithered EndPath blend). The stroke's
+    /// drawing revision is 7 (solved by the tile seed scan over the four
+    /// touched tiles). The FULL 320x256 buffer matches byte-for-byte.
+    func testCoverRasterMatchesMultiDabProbeCover() throws {
+        let cover = try inflate("heal-multidab0-cover")
+        XCTAssertEqual(cover.count, 320 * 256)
+        let samples: [NativeCoverBrushStroke.Sample] = [
+            .init(x: 96, y: 48, time: 100, size: 16, hardness: 50, opacity: 100, flow: 100),
+            .init(x: 104, y: 52, time: 130, size: 16, hardness: 50, opacity: 100, flow: 100),
+            .init(x: 112, y: 56, time: 160, size: 16, hardness: 50, opacity: 100, flow: 100),
+            .init(x: 120, y: 60, time: 190, size: 16, hardness: 50, opacity: 100, flow: 100)
+        ]
+        let dabs = try NativeCoverBrushStroke.deposits(for: samples, maximumDeposits: 65_536)
+        XCTAssertEqual(dabs.count, 5)
+        let raster = RetouchEngine.searchCoverRaster(
+            drawing: rectUnionDrawing(),
+            stroke: (dabs, 7))
         assertCover(raster, matches: cover)
     }
 

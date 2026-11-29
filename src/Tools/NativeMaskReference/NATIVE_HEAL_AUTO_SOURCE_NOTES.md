@@ -121,10 +121,13 @@ per-dab stroke-box laws over the dab list, the mask patch is the full
 dab list's zone replay (both frozen patches byte-exact), and the auto
 Vec's destination is THE STROKE BOX'S CENTER (the offset variant
 falsifies the samples' mean and the dabs' centroid). The port models
-it in `RetouchEngine.strokeFootprint`. OPEN: the application's Viewer
-resolves the auto source at the PRESS, before the samples exist, so
-the app wiring keeps the press-dab model; the faithful port moves the
-resolution to the stroke's commit (the native's EndPath flow). Also
-still open: the
-drawing-revision tracking noted in the search notes. This file
-freezes the contract those changes must reproduce.
+it in `RetouchEngine.strokeFootprint`, and the resolution follows the
+native's EndPath flow end to end: the Viewer's press starts the
+deferred stroke and captures the analysis context, the gesture's
+release runs `RetouchEngine.autoPickNativeSource(forStroke:)` on the
+committed samples, and `commitAutoStroke` publishes the auto Vec with
+the BOX-CENTER destination (the multi-dab cover - the drawing plus the
+full dab list's deposits at revision 7 - is frozen byte-exact in
+`RetouchAutoSourceTests.testCoverRasterMatchesMultiDabProbeCover`).
+Still open: the drawing-revision tracking noted in the search notes.
+This file freezes the contract those changes must reproduce.

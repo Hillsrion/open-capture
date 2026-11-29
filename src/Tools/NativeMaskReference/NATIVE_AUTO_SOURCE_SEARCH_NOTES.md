@@ -453,10 +453,19 @@ The two-level pyramid, validated end to end on the `big-dng` fixtures
     centroid ~(110.0,54.6). Both runs resolve the source on the seeded
     diagonal ([163,54] -> [108,54] symmetric, [167,56] -> [110,56]
     offset), the y tracking the box center.
+  - The symmetric stroke's COVER is the drawing plus the FULL dab
+    list's accumulated Q8 scratch (the per-dab
+    `((weight >> 8) * (65280 - current)) >> 12` accumulation, blended
+    once per tile through the dithered EndPath blend): the stroke's
+    drawing revision is 7 (solved by the four-tile seed scan), and the
+    FULL 320x256 buffer matches byte-for-byte (the fixture
+    `heal-multidab0-cover`).
   The port models the footprint in `RetouchEngine.strokeFootprint`
   (the dab list, the box union, the mask patch, the box-center
-  destination). OPEN: the application's Viewer still resolves the
-  auto source at the PRESS (before the samples exist), so the app
-  wiring keeps the press-dab model; the faithful port needs the
-  resolution moved to the stroke's commit (the native's EndPath flow),
-  where the full-path footprint applies.
+  destination) and the resolution follows the native's EndPath flow:
+  the Viewer's press starts the deferred stroke and captures the
+  analysis context, the gesture's release runs
+  `RetouchEngine.autoPickNativeSource(forStroke:)` on the committed
+  samples (the scaled dab list, the footprint's box and patch, the
+  drawing-mask cover with the full list's deposits), and the commit
+  publishes the auto Vec with the BOX-CENTER destination.

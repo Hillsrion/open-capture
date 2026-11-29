@@ -92,15 +92,23 @@ final class NativeRepairBrushGesture {
     enum Target {
         case manual(source: NativeCoverArrow.Point, rawType: UInt32)
         /// Mode 101, the Heal default without a source or selection: the
-        /// coverage publishes with the auto-resolved Vec (options 0x08),
-        /// the source computed by the analysis (NATIVE_HEAL_AUTO_SOURCE_NOTES).
-        case auto(source: NativeCoverArrow.Point)
+        /// press starts the deferred stroke and the RELEASE resolves it -
+        /// the native's EndPath flow (the `heal-auto-multi-dab-dng` probe:
+        /// the search sees the FULL path, and the auto Vec's destination
+        /// is the stroke box's center). The resolver, built at the press
+        /// with the analysis context, runs the decoded search on the
+        /// committed samples and returns the auto Vec's source and
+        /// destination in raw pixels.
+        case auto(resolver: AutoSourceResolver)
         case selected(index: Int)
         /// The odd brush modes (1, 3, 5, 7): subtract from the Gray8
         /// drawing and drop the fitted gains; Vecs and the ownership
         /// map stay untouched, so the arrow selection cannot change.
         case erasing
     }
+
+    typealias AutoSourceResolver = ([NativeCoverBrushStroke.Sample], Int32) ->
+        (source: NativeCoverArrow.Point, destination: NativeCoverArrow.Point)?
 
     private let transaction: NativeCoverArrowTransaction
     private let projection: NativeRepairViewportProjection
@@ -155,8 +163,8 @@ final class NativeRepairBrushGesture {
         switch target {
         case let .manual(source, _):
             guard projection.containsRawPixel(source) else { return nil }
-        case let .auto(source):
-            guard projection.containsRawPixel(source) else { return nil }
+        case .auto:
+            break
         case let .selected(index):
             guard transaction.source.coverMetadata?.arrows.indices.contains(index) == true else { return nil }
         case .erasing:
@@ -246,9 +254,15 @@ final class NativeRepairBrushGesture {
         case let .manual(source, rawType):
             return try transaction.commitStroke(samples: samples, seed: seed, rawType: rawType, rate: rate,
                                                  sourcePoint: source, destinationPoint: destination)
-        case let .auto(source):
+        case let .auto(resolver):
+            // The release resolves the deferred stroke: the search runs on
+            // the FULL path (the native's EndPath flow), and the commit
+            // publishes the coverage plus the auto-resolved Vec (options
+            // 0x08) with the box-center destination as one item.
+            guard let resolved = resolver(samples, rate) else { return false }
             return try transaction.commitAutoStroke(samples: samples, seed: seed, rate: rate,
-                                                    sourcePoint: source, destinationPoint: destination)
+                                                    sourcePoint: resolved.source,
+                                                    destinationPoint: resolved.destination)
         case let .selected(index):
             return try transaction.extendStroke(samples: samples, seed: seed, rate: rate, index: index)
         case .erasing:

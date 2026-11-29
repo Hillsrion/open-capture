@@ -252,16 +252,25 @@ final class NativeRepairBrushGestureTests: XCTestCase {
         // Mode 101's resolution (NATIVE_HEAL_AUTO_SOURCE_NOTES): the golden's
         // refit arrow keeps options 0x08 where an explicit placement keeps
         // 0x10, with the auto-computed source and the stroke's destination.
+        // The release resolves the deferred stroke (the native's EndPath
+        // flow): the resolver runs on the committed samples and the commit
+        // publishes the RESOLVED source and destination - not the press
+        // point.
         let (variant, layer, original, projection, viewport) = try fixture()
         let history = COUndoRedoManager.shared
         defer { history.clearHistory(for: variant) }
         var settings = BrushSettings()
         settings.size = 3; settings.opacity = 85; settings.flow = 60
         let start = CGPoint(x: 0.2, y: 1.4), source = NativeCoverArrow.Point(x: 2, y: 0)
+        let resolvedDestination = NativeCoverArrow.Point(x: 7, y: 9)
         let gesture = try XCTUnwrap(NativeRepairBrushGesture(
             transaction: try NativeCoverArrowTransaction(variant: variant, layer: layer),
             projection: projection, generation: 7, viewport: viewport, seed: 21,
-            target: .auto(source: source), start: start, time: 100,
+            target: .auto(resolver: { samples, rate in
+                XCTAssertFalse(samples.isEmpty)
+                XCTAssertGreaterThanOrEqual(rate, 0)
+                return (source: source, destination: resolvedDestination)
+            }), start: start, time: 100,
             settings: settings, tabletPressure: nil))
         XCTAssertTrue(try gesture.finish())
         let installed = try XCTUnwrap(layer.nativeMaskAsset)
@@ -271,8 +280,10 @@ final class NativeRepairBrushGestureTests: XCTestCase {
         XCTAssertEqual(arrows[0].rawType, 2)
         XCTAssertEqual(arrows[0].sourceXBits, source.xBits)
         XCTAssertEqual(arrows[0].sourceYBits, source.yBits)
-        XCTAssertEqual(arrows[0].destinationXBits, gesture.destination.xBits)
-        XCTAssertEqual(arrows[0].destinationYBits, gesture.destination.yBits)
+        XCTAssertEqual(arrows[0].destinationXBits, resolvedDestination.xBits)
+        XCTAssertEqual(arrows[0].destinationYBits, resolvedDestination.yBits)
+        XCTAssertNotEqual(arrows[0].destinationXBits, gesture.destination.xBits,
+                          "the commit must use the resolver's destination, not the press point")
         // The resolved Vec keeps the golden's options 0x08.
         XCTAssertEqual(arrows[0].options, 0x08)
         XCTAssertEqual(gesture.selection(in: installed), 0)
