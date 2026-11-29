@@ -1989,8 +1989,12 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     }
 
     private func previewGradient(_ make: (LayerBase, GradientMaskGeometry.Dimensions) throws -> NativeMaskArchive.ProceduralParameters) {
-        // TODO(native component editing parity): previews must not imply that a
-        // native compound/Luma root can be replaced by the legacy gradient tool.
+        // MEASURED (COMPOSITE_NOTES.md "The gradient tool's app-level
+        // commit"): the original's tool commit routes through the mask
+        // object's component API (maskByUpdatingOrAddingComponent:error:),
+        // never flattening a native compound/Luma root. The implementer's
+        // update-vs-add policy is not yet located, so the legacy preview
+        // still refuses native targets until that policy is pinned.
         guard currentVariant?.activeLayer?.nativeMaskAsset == nil else { return }
         guard let variant = currentVariant, variant.isAlive, !variant.isReadOnly,
               let layer = variant.activeLayer, layer.type == .adjustment else {

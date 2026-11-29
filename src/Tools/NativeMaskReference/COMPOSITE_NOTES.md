@@ -186,6 +186,46 @@ The app-level Magic Brush flow (which layer/handle the original's mouse
 path resolves) remains unprobed; the port's native-target refusal is the
 measured IC parity for direct strokes.
 
+## The gradient tool's app-level commit (measured)
+
+The original's gradient overlay (`VariantLinearGradientLayer`, methods in
+the dumped range at 0x1013b660c..0x1013b9xxx) commits the tool drag through
+`refreshMask:` (0x1013b6fe0), whose call chain was decoded by resolving the
+objc_msgSend$selector trampolines past the dumped range (lldb disassembly
+plus the chained-fixup selref decode; the technique is recorded in the
+session notes):
+
+- `activeLocalAdjustmentLayer` -> `mask` (the active layer's mask model
+  object) -> `maskByRemovingAIMetadata:` ->
+  **`[mask maskByUpdatingOrAddingComponent:<gradient> error:&err]`** ->
+  `setEditedMaskClonedHandle:`/`editedMaskClonedHandle` -> `setMask:` on the
+  layer -> `markAsNewInLAMaskCache` -> `drawControlLayer`/`invalidate`; an
+  error path formats a localized user-facing string
+  (localizedStringForKey:value:table:).
+- `feedCreateLinearOperation:` (0x1013b8990) is only the live drag-state
+  capture (dragStart/EndPointInViewCoordinate, shift key, rotation,
+  convertViewPointsToRawPoints:shouldFlip:, updateLinearGradientParameters:).
+
+THE LAW: the gradient TOOL never flattens or refuses a compound at the
+commit - it routes through the MASK OBJECT'S copy-with-transform component
+API, exactly the app-level mirror of the port's `NativeMaskArchive`
+copy-on-write graph edits. The selector family (the mask model's API,
+decoded from the binary's method-name section):
+`maskByRemovingAIMetadata:`, `maskByRemovingComponent:error:`,
+`maskByReplacingComponent:withComponent:error:`,
+`maskByUpdatingOrAddingComponent:error:`,
+`maskByUpdatingOrAddingSubmask:error:`,
+`maskByUpdatingArrowsOnFileRef:updateMode:error:` - the last one is the
+submask menu family's back-end (the port's `LayerNativeMaskEditor.addSubmask`
+is its reconstruction).
+
+REMAINING OPEN: the update-vs-add component-selection policy inside
+`maskByUpdatingOrAddingComponent:error:`'s implementer (which component a
+tool-drag gradient updates, and with which composition mode when it adds)
+is not yet located in the binary; the port's tool refusal stays until that
+policy is pinned, but its "unprobed" status is retired - the routing is
+measured.
+
 ## Complete Regression Verification
 
 Final committed implementation verified on 2026-10-23 with all eleven original

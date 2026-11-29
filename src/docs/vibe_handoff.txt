@@ -237,6 +237,27 @@ Next, in order of evidence anchoring:
   its TODO marker is retired into an evidence comment. The original's
   app-level Magic Brush mouse flow (which layer/handle it resolves) remains
   unprobed from the Main dump.
+- The gradient TOOL's app-level commit is now MEASURED (Main-dump
+  archaeology plus a new static trampoline-resolution technique - see
+  COMPOSITE_NOTES.md "The gradient tool's app-level commit"): the
+  original's VariantLinearGradientLayer commits the drag through
+  refreshMask: = [layer.mask maskByRemovingAIMetadata:] ->
+  [mask maskByUpdatingOrAddingComponent:<gradient> error:&err] ->
+  setEditedMaskClonedHandle: -> setMask: -> markAsNewInLAMaskCache. The
+  tool NEVER refuses or flattens a compound at the commit - it routes
+  through the mask object's copy-with-transform component API, the
+  app-level mirror of the port's editingGraph/addSubmask family (the
+  decoded selector family: maskByRemoving/Replacing/UpdatingOrAddingComponent
+  + maskByUpdatingOrAddingSubmask: - the submask menu family's back-end).
+  The update-vs-add component-selection policy inside the implementer is
+  still open, so the port's tool refusal stays, but the two
+  TODO(native component editing parity) markers at GradientMaskEditor and
+  AdjustmentToolController.previewGradient are retired into evidence
+  comments. The trampoline technique: lldb-disassemble the
+  objc_msgSend$selector trampolines past the dumped range, decode the
+  chained-fixup selref (raw & 0xFFFFFFFF + the 0x100000000 base) with the
+  arm64 slice offset from lipo - works for any dumped code that calls
+  past-the-dump helpers.
 - The native component-editing cluster (the TODO(native component editing
   parity) markers) is EVIDENCE-COMPLETE at the IC level: the compound-brush
   probes (geometry's compound-brush-dng / -reversed-dng / -recompose-dng)
@@ -256,9 +277,7 @@ Next, in order of evidence anchoring:
   rawRaster matching the native Gray8 renders). REMAINING for the cluster:
   wire this loop into the app classes (MaskRefinementSession,
   COMaskCompositionEngine, CORetouchFaceDetectionManager,
-  AdjustmentToolController previews, COViewerView synchronous first-stroke
-  frame; the gradient TOOL's drag-on-compound behavior is unprobed) - the
-  per-call refusal
+  COViewerView synchronous first-stroke frame) - the per-call refusal
   guards stay correct for direct compound-root strokes, which the original
   accepts but silently orphans outside the composition.
 - Composite-mask gaps in NativeMaskArchive.swift: the nested-component

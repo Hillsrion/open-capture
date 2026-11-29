@@ -95,8 +95,15 @@ public enum GradientMaskEditor {
                 NSLocalizedDescriptionKey: "Select an editable adjustment layer before drawing a gradient."
             ])
         }
-        // TODO(native component editing parity): edit a selected graph component,
-        // never replace a compound or cached Luma asset with a legacy gradient.
+        // MEASURED (the original's gradient overlay commit path, see
+        // COMPOSITE_NOTES.md "The gradient tool's app-level commit"): the
+        // tool drag never refuses or flattens a compound at the commit - it
+        // routes through the mask object's copy-with-transform API
+        // (maskByUpdatingOrAddingComponent:error:). The update-vs-add
+        // component-selection policy inside that implementer is not yet
+        // located, so the flat tool still refuses native assets here; the
+        // submask family (applyLinearSubmask/applyRadialSubmask) is the
+        // measured component-add surface.
         guard layer.nativeMaskAsset == nil else {
             throw NSError(domain: "NativeGradientMask", code: 2, userInfo: [
                 NSLocalizedDescriptionKey: "Native compound and Luma masks require component editing."
