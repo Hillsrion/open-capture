@@ -1194,3 +1194,15 @@ not clamp at the translation level. (The port's applyLayer blends
 the whole layer through its mask by opacity - a different
 composition; porting this split faithfully belongs to the per-face
 re-scope.)
+
+PORTED (settings-level): IC_RetouchingSettings gained layerOpacity
+(default 100); the builder reads ZRETOUCHINGOPACITY (with the
+RetouchingOpacity/ZRETOUCHING_OPACITY aliases) on the flat path and
+carries the global value into every generated feature-mask role;
+AdjustmentToolController exposes retouchingOpacity (default 100)
+which commits/reads keys.opacity, and RawImageEngine.applyRetouching
+multiplies exactly the five skin amounts by layerOpacity/100
+(unclamped, mirroring the single fmul) while teeth and the eye folds
+stay absolute. Pinned by
+RetouchRenderingTests.testLayerOpacityScalesSkinFieldsButLeavesTeethAndEyesAbsolute
+and the ViewerProcessSettingsTests opacity assertions.

@@ -280,6 +280,10 @@ public struct IC_RetouchingSettings {
     public var eyeBrightBothScleraAmount: Float = 0
     public var includeNeckInBlemishRemoval = false
     public var includeNeckInSkinEvening = false
+    /// The layer-level opacity (ZRETOUCHINGOPACITY, default 100). Measured
+    /// in TranslateToICRetouchingSettings: it scales only the five skin
+    /// fields, never teeth or the eye amounts.
+    public var layerOpacity: Float = 100
 
     public init() {}
 

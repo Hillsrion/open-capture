@@ -166,6 +166,7 @@ final class ViewerProcessSettingsTests: XCTestCase {
         controller.darkCirclesAmount = 55
         controller.blemishAmount = 40
         controller.includeNeckInBlemishRemoval = true
+        controller.retouchingOpacity = 35
         wait(for: [committed], timeout: 1)
 
         // The sliders commit the measured Z-form keys, not the legacy
@@ -174,6 +175,7 @@ final class ViewerProcessSettingsTests: XCTestCase {
         XCTAssertEqual(variant.mcVariant?.objectForKey(keys.darkCirclesReductionAmount) as? Double, 55)
         XCTAssertEqual(variant.mcVariant?.objectForKey(keys.blemishRemovalAmount) as? Double, 40)
         XCTAssertEqual(variant.mcVariant?.objectForKey(keys.includeNeckInBlemishRemoval) as? Bool, true)
+        XCTAssertEqual(variant.mcVariant?.objectForKey(keys.opacity) as? Double, 35)
         XCTAssertNil(variant.mcVariant?.objectForKey("RetouchingDarkCirclesReductionAmount"))
 
         // The refresh path reads the same keys back.
@@ -182,6 +184,7 @@ final class ViewerProcessSettingsTests: XCTestCase {
         XCTAssertEqual(reloaded.darkCirclesAmount, 55)
         XCTAssertEqual(reloaded.blemishAmount, 40)
         XCTAssertTrue(reloaded.includeNeckInBlemishRemoval)
+        XCTAssertEqual(reloaded.retouchingOpacity, 35)
     }
 
     func testBuilderAcceptsOriginalDatabaseAliasesForLocalAdjustments() {
@@ -221,6 +224,7 @@ final class ViewerProcessSettingsTests: XCTestCase {
         XCTAssertEqual(adjustment.retouching.skinEveningTexture, 39)
         XCTAssertEqual(adjustment.retouching.teethWhiteningDesaturation, 31)
         XCTAssertTrue(adjustment.retouching.includeNeckInSkinEvening)
+        XCTAssertEqual(adjustment.retouching.layerOpacity, 100)
     }
 
     func testBuilderUsesToolDefaultsWhenLegacyVariantOmitsDetailKeys() {
@@ -242,7 +246,8 @@ final class ViewerProcessSettingsTests: XCTestCase {
             "RetouchingDarkCirclesReductionAmount": 45.0,
             "RetouchingTeethWhiteningBrightness": 30.0,
             "RetouchingEyeBrightBothIrisAmount": 25.0,
-            "RetouchingEyeBrightLeftIrisAmount": 55.0
+            "RetouchingEyeBrightLeftIrisAmount": 55.0,
+            "RetouchingOpacity": 70.0
         ])
         for role in CORetouchFaceDetectionManager.FeatureRole.allCases {
             let layer = LayerBase(uuid: role.rawValue, name: role.rawValue, type: .adjustment, context: nil)
@@ -267,6 +272,11 @@ final class ViewerProcessSettingsTests: XCTestCase {
         XCTAssertEqual(byID[5]?.skinEveningAmount, 60)
         XCTAssertEqual(byID[5]?.skinEveningTexture, 40)
         XCTAssertEqual(byID[5]?.blemishRemovalAmount, 0)
+        // The layer opacity is variant-wide, so every generated role layer
+        // carries it (the engine scales only the five skin fields).
+        XCTAssertEqual(byID[0]?.layerOpacity, 70)
+        XCTAssertEqual(byID[2]?.layerOpacity, 70)
+        XCTAssertEqual(byID[5]?.layerOpacity, 70)
     }
 
     private func makeVariant(properties: [String: Any]) -> VariantBase {

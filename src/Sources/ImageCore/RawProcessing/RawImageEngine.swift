@@ -950,8 +950,15 @@ internal class LocalAdjustmentsOperation: ImageOperation {
         guard !settings.isNeutral else { return image }
         var output = image
 
+        // Measured in TranslateToICRetouchingSettings: the layer opacity
+        // (ZRETOUCHINGOPACITY, default 100) scales ONLY the five skin
+        // fields - blemish, dark circles, sculpting, skin evening amount
+        // and texture - by a single unclamped multiply of opacity/100.
+        // Teeth and the eye amounts bypass the opacity entirely.
+        let layerOpacity = settings.layerOpacity / 100
+
         if settings.blemishRemovalAmount > 0 {
-            let amount = unitAmount(settings.blemishRemovalAmount)
+            let amount = unitAmount(settings.blemishRemovalAmount * layerOpacity)
             let filtered = output
                 .applyingFilter("CIMedianFilter")
                 .cropped(to: output.extent)
@@ -959,8 +966,8 @@ internal class LocalAdjustmentsOperation: ImageOperation {
         }
 
         if settings.skinEveningAmount > 0 {
-            let amount = unitAmount(settings.skinEveningAmount)
-            let texture = unitAmount(settings.skinEveningTexture)
+            let amount = unitAmount(settings.skinEveningAmount * layerOpacity)
+            let texture = unitAmount(settings.skinEveningTexture * layerOpacity)
             let centerWeight = 0.2 + 0.7 * texture
             let surroundingWeight = (1 - centerWeight) / 8
             let weights: [CGFloat] = [
@@ -983,7 +990,7 @@ internal class LocalAdjustmentsOperation: ImageOperation {
         }
 
         if settings.darkCirclesReductionAmount > 0 {
-            let amount = unitAmount(settings.darkCirclesReductionAmount)
+            let amount = unitAmount(settings.darkCirclesReductionAmount * layerOpacity)
             let filtered = output.applyingFilter("CIExposureAdjust", parameters: [
                 kCIInputEVKey: amount * 0.55
             ])
@@ -991,7 +998,7 @@ internal class LocalAdjustmentsOperation: ImageOperation {
         }
 
         if settings.faceSculptingContouring != 0 {
-            let amount = signedUnitAmount(settings.faceSculptingContouring)
+            let amount = signedUnitAmount(settings.faceSculptingContouring * layerOpacity)
             let filtered = output.applyingFilter("CIColorControls", parameters: [
                 kCIInputContrastKey: 1 + amount * 0.22,
                 kCIInputBrightnessKey: -amount * 0.035

@@ -280,6 +280,9 @@ public enum VariantProcessSettingsBuilder {
         for role: CORetouchFaceDetectionManager.FeatureRole
     ) -> IC_RetouchingSettings {
         var value = IC_RetouchingSettings()
+        // The layer opacity travels with every role; the engine applies it
+        // only to the five skin fields it was measured to scale.
+        value.layerOpacity = source.layerOpacity
         switch role {
         case .faceSkin:
             value.blemishRemovalAmount = source.blemishRemovalAmount
@@ -325,6 +328,9 @@ public enum VariantProcessSettingsBuilder {
 
     private static func retouching(_ source: PropertySource) -> IC_RetouchingSettings {
         var value = IC_RetouchingSettings()
+        value.layerOpacity = source.float([
+            "RetouchingOpacity", "ZRETOUCHINGOPACITY", "ZRETOUCHING_OPACITY"
+        ], default: 100)
         value.blemishRemovalAmount = source.float([
             "RetouchingBlemishRemovalAmount", "ZRETOUCHINGBLEMISHREMOVALAMOUNT",
             "ZRETOUCHING_BLEMISH_REMOVAL_AMOUNT", "ZBLEMISH_AMOUNT"

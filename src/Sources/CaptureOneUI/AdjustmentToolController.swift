@@ -384,6 +384,9 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     @Published public var retouchEyesLeftSclera: Double = 0.0
     @Published public var retouchEyesRightIris: Double = 0.0
     @Published public var retouchEyesRightSclera: Double = 0.0
+    /// The retouch layer opacity. Measured as the RetouchFaceSkin tool's
+    /// first affectedVariantKey with default 100 (ZRETOUCHINGOPACITY).
+    @Published public var retouchingOpacity: Double = 100.0
     @Published public private(set) var isDetectingRetouchFaces = false
     @Published public private(set) var detectedRetouchFaceCount = 0
 
@@ -698,7 +701,8 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             observe($retouchEyesLeftIris.map { _ in }.eraseToAnyPublisher()),
             observe($retouchEyesLeftSclera.map { _ in }.eraseToAnyPublisher()),
             observe($retouchEyesRightIris.map { _ in }.eraseToAnyPublisher()),
-            observe($retouchEyesRightSclera.map { _ in }.eraseToAnyPublisher())
+            observe($retouchEyesRightSclera.map { _ in }.eraseToAnyPublisher()),
+            observe($retouchingOpacity.map { _ in }.eraseToAnyPublisher())
         ]
 
         
@@ -1145,6 +1149,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         updateIfChanged(&retouchEyesLeftSclera, getVariantDouble([retouchKeys.eyeBrightLeftScleraAmount, "RetouchingEyeBrightLeftScleraAmount", "ZRETOUCH_EYES_L_IMPACT"], 0))
         updateIfChanged(&retouchEyesRightIris, getVariantDouble([retouchKeys.eyeBrightRightIrisAmount, "RetouchingEyeBrightRightIrisAmount", "ZRETOUCH_EYES_R_IMPACT"], 0))
         updateIfChanged(&retouchEyesRightSclera, getVariantDouble([retouchKeys.eyeBrightRightScleraAmount, "RetouchingEyeBrightRightScleraAmount", "ZRETOUCH_EYES_R_IMPACT"], 0))
+        updateIfChanged(&retouchingOpacity, getVariantDouble([retouchKeys.opacity, "RetouchingOpacity"], 100))
         
         updateIfChanged(&dehazeAmount, getDouble("ZDEHAZE_AMOUNT", 0.0))
         let loadedHue = getDouble("ZDEHAZE_SHADOW_HUE", 0.0)
@@ -1706,6 +1711,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     private var retouchingValues: [String: Any] {
         let keys = CORetouchFaceDetectionManager.SettingsKeys.self
         return [
+            keys.opacity: retouchingOpacity,
             keys.blemishRemovalAmount: blemishAmount,
             keys.includeNeckInBlemishRemoval: includeNeckInBlemishRemoval,
             keys.darkCirclesReductionAmount: darkCirclesAmount,

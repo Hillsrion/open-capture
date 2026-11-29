@@ -158,6 +158,74 @@ final class RetouchRenderingTests: XCTestCase {
         XCTAssertGreaterThan(folded[0], 0.28)
     }
 
+    func testLayerOpacityScalesSkinFieldsButLeavesTeethAndEyesAbsolute() {
+        // Measured in TranslateToICRetouchingSettings: ZRETOUCHINGOPACITY
+        // (default 100) multiplies only the five skin amounts; teeth and
+        // the eye amounts keep their absolute values at any opacity.
+        func renderSkin(opacity: Float) -> Float {
+            var source = [Float](repeating: 0.2, count: 25)
+            source[12] = 1
+            let input = makeImage(redValues: source, width: 5)
+            var settings = IC_ProcessSettings()
+            settings.localAdjustments[0].maskData = [Float](repeating: 1, count: 25)
+            settings.localAdjustments[0].maskWidth = 5
+            settings.localAdjustments[0].maskHeight = 5
+            settings.localAdjustments[0].settings.retouching.skinEveningAmount = 80
+            settings.localAdjustments[0].settings.retouching.layerOpacity = opacity
+
+            let output = LocalAdjustmentsOperation().execute(
+                input: input,
+                settings: settings,
+                parameters: SImageOperationAllParameters(
+                    settings: settings,
+                    quality: .render,
+                    fullSize: CGSize(width: 5, height: 5)
+                )
+            )
+            return renderRed(output, width: 5, height: 5)[12]
+        }
+
+        let full = renderSkin(opacity: 100)
+        let half = renderSkin(opacity: 50)
+        let zero = renderSkin(opacity: 0)
+
+        XCTAssertLessThan(full, 0.85)
+        XCTAssertGreaterThan(half, full + 0.02)
+        XCTAssertEqual(zero, 1, accuracy: 0.03)
+
+        func renderFlat(teeth: Float, iris: Float, opacity: Float) -> [Float] {
+            let input = makeImage(redValues: [0.25, 0.25])
+            var settings = IC_ProcessSettings()
+            settings.localAdjustments[0].maskData = [1, 1]
+            settings.localAdjustments[0].maskWidth = 2
+            settings.localAdjustments[0].maskHeight = 1
+            settings.localAdjustments[0].settings.retouching.teethWhiteningBrightness = teeth
+            settings.localAdjustments[0].settings.retouching.eyeBrightBothIrisAmount = iris
+            settings.localAdjustments[0].settings.retouching.layerOpacity = opacity
+
+            let output = LocalAdjustmentsOperation().execute(
+                input: input,
+                settings: settings,
+                parameters: SImageOperationAllParameters(
+                    settings: settings,
+                    quality: .render,
+                    fullSize: CGSize(width: 2, height: 1)
+                )
+            )
+            return renderRed(output, width: 2)
+        }
+
+        let teethFull = renderFlat(teeth: 100, iris: 0, opacity: 100)
+        let teethZero = renderFlat(teeth: 100, iris: 0, opacity: 0)
+        XCTAssertGreaterThan(teethFull[0], 0.5)
+        XCTAssertEqual(teethFull[0], teethZero[0], accuracy: 0.01)
+
+        let irisFull = renderFlat(teeth: 0, iris: 100, opacity: 100)
+        let irisZero = renderFlat(teeth: 0, iris: 100, opacity: 0)
+        XCTAssertGreaterThan(irisFull[0], 0.28)
+        XCTAssertEqual(irisFull[0], irisZero[0], accuracy: 0.01)
+    }
+
     private func makeImage(redValues: [Float], width: Int? = nil) -> CIImage {
         let imageWidth = width ?? redValues.count
         precondition(redValues.count.isMultiple(of: imageWidth))
