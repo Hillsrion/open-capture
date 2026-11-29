@@ -92,6 +92,47 @@ be appended to a shared pack without replacing its source. Generic drawing
 APIs still reject compound roots so existing application paths cannot silently
 flatten editable submasks. Unknown/face/nested graph semantics fail explicitly.
 
+## Component editing (measured)
+
+The geometry oracle's `compound-brush-dng`,
+`compound-brush-reversed-dng` and `compound-brush-recompose-dng` modes drive a
+plain mode-0 brush stroke (one dab, size 16, flow 50, hardness 100 at 8,2)
+against a loaded synthetic compound (two 16x5 drawing primitives `a`/`b`
+composed into a type-255 root; `a` gradient +37, `b` gradient +173). The
+fixtures are frozen in `src/Tests/ImageCoreTests/Fixtures/NativeCompoundBrush/`
+and pinned by `NativeCompoundBrushArchiveTests` (structure, component records
+and the exact native Gray8 renders).
+
+- `IC_MaskBeginPath` on the compound ROOT succeeds (status 0, redraw 1).
+  `IC_MaskSampleInt` on the root SEGFAULTS (a type-255 mask has no Gray8
+  drawing raster), so the saved archive is the observation.
+- The stroke paints the raw dab into the FIRST materialized drawing handle
+  (the loader chain head, archive index 0), not into a graph-resolved
+  component: with the component list reversed ([d source b, c source a]) the
+  dab still lands in `a` and `b` stays pristine. The component list order
+  never redirects the stroke.
+- The composition is blind to the stroke: the root's render is byte-identical
+  to the authored compound's (`compound-root-render.gray8`), because the
+  composition reads the frozen component copies stored inside the root, and
+  those stay pristine in the saved archive.
+- The app-level edit loop is therefore: resolve the selected component to its
+  SOURCE mask handle, stroke that handle, then re-compose the root from the
+  updated sources - `IC_MaskCompositionSet` per source (the children RETAIN
+  their source UUIDs) + `IC_MaskCompositeBuild`, then name the new root with
+  `IC_MaskSetDataBlock64(root, 0, 36, uuid)`. Only the recomposed root's
+  component copies - and its render - include the stroke
+  (`compound-recomposed-render.gray8` differs in 79 of 80 pixels).
+- `IC_MaskCompositionSet` preserves the caller's 16-byte CompParam record
+  verbatim (the wrong-endian opacity experiment rendered identically,
+  re-confirming that the raw coverage path never multiplies component
+  opacity). Records in archives are little-endian Float32 opacity at +4.
+
+The application's brush controllers (the `TODO(native component editing
+parity)` cluster) must implement source-resolution + re-compose on top of
+these IC-level laws; the per-call refusal guards the port already has remain
+correct for direct compound-root strokes, which the original accepts but
+silently orphans outside the composition.
+
 ## Complete Regression Verification
 
 Final committed implementation verified on 2026-10-23 with all eleven original

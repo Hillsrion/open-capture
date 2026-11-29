@@ -124,16 +124,18 @@ Relevant files:
   src/Sources/CaptureOneUI/COViewerView.swift
   src/Sources/CaptureOneUI/COStandardBrushController.swift
 
-The full Debug suite at this checkpoint: 1425 tests, 0 failures, 74
-skipped. The full Release suite is green at the same counts and exit 0
-(5e665dde). Since the stamp migration: the nested-component refusal
-proven as the original loader's behavior (968c8371, the composite
-oracle's list operation), the Heal-analysis TODO retired with the
-verified chain (a7a60632), the unsupported delta categories measured -
-the original ABORTS on the crafted category-6 probe where the port
-refuses explicitly (eff87d6c), and the fields-8/9 softening constants
-anchored in the measured rows with the clone TODO rescoped to the
-app-level flow (5e665dde).
+The full Debug suite at this checkpoint: 1430 tests, 0 failures, 74
+skipped. The full Release suite is green at the same counts and exit 0.
+Since the stamp migration: the nested-component refusal proven as the
+original loader's behavior (968c8371, the composite oracle's list
+operation), the Heal-analysis TODO retired with the verified chain
+(a7a60632), the unsupported delta categories measured - the original
+ABORTS on the crafted category-6 probe where the port refuses explicitly
+(eff87d6c), the fields-8/9 softening constants anchored in the measured
+rows with the clone TODO rescoped to the app-level flow (5e665dde), and
+the compound-brush component-editing laws measured with the frozen
+NativeCompoundBrush fixtures + NativeCompoundBrushArchiveTests (this
+checkpoint; see COMPOSITE_NOTES.md "Component editing").
 
 3. Next ticket
 
@@ -162,15 +164,29 @@ Next, in order of evidence anchoring:
   Gray8 deposit) and the whole StandardBrushInteractionTests suite
   passes unchanged.
 - The native component-editing cluster (the TODO(native component editing
-  parity) markers): Refine/Feather must not flatten (MaskRefinementSession),
-  a graph operand cannot be edited as a component (COMaskCompositionEngine),
-  do not bypass a native target (COMagicBrushController), edit a selected
-  graph component (GradientMaskEditor), replace a feature graph
-  (CORetouchFaceDetectionManager), do not redirect a graph edit
-  (BrushSettingsManager), previews must not imply native support
-  (AdjustmentToolController), cached graph pixels are not a drawing
-  surface (COStandardBrushController), synchronous first-stroke frame
-  (COViewerView).
+  parity) markers) is EVIDENCE-COMPLETE at the IC level: the compound-brush
+  probes (geometry's compound-brush-dng / -reversed-dng / -recompose-dng)
+  measured the laws - see COMPOSITE_NOTES.md "Component editing". The
+  original ACCEPTS a mode-0 stroke on the compound root (begin/draw/end all
+  0, redraw 1) but paints the dab into the FIRST materialized drawing handle
+  (the reversed-components probe pins that component order never redirects
+  it), and the composition is blind to the stroke (the root renders its
+  frozen component copies byte-identically; sampleMask on the root
+  SEGFAULTS). The app-level edit loop is measured: stroke the selected
+  component's SOURCE handle, then re-compose via IC_MaskCompositionSet (the
+  children RETAIN their source UUIDs; the 16-byte CompParam record is
+  preserved verbatim) + IC_MaskCompositeBuild + IC_MaskSetDataBlock64(root,
+  0, 36, uuid) - only the recomposed root's render includes the stroke (79
+  of 80 pixels). Captures frozen in Fixtures/NativeCompoundBrush and pinned
+  by NativeCompoundBrushArchiveTests (5 tests, includes the port's
+  rawRaster matching the native Gray8 renders). REMAINING for the cluster:
+  wire this loop into the app classes (MaskRefinementSession,
+  COMaskCompositionEngine, COMagicBrushController, GradientMaskEditor,
+  CORetouchFaceDetectionManager, BrushSettingsManager,
+  AdjustmentToolController, COStandardBrushController cached graph pixels,
+  COViewerView synchronous first-stroke frame) - the per-call refusal
+  guards stay correct for direct compound-root strokes, which the original
+  accepts but silently orphans outside the composition.
 - Composite-mask gaps in NativeMaskArchive.swift: the nested-component
   refusal is now MEASURED native parity (the loader materializes only
   the top-level masks - `composite ... list` shows the primitives and
