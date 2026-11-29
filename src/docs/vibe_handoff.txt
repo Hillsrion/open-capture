@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: d0b51d79 (the measured parametric rasterize-alert flow: a Magic Brush deposit onto a parametric mask asks the alert provider, and on proceed rasterizes the target before the deposit continues; cancel aborts, a nil provider rasterizes silently)
+Checkpoint: 05e760f4 (the measured rasterize-alert provider law: the WarnWhenRasterizingParametricMask default gates the alert - the real copy with a suppression button while on, a silent proceed while off, the factory registration ON out of the box)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
