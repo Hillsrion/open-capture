@@ -94,12 +94,19 @@ public class COMagicBrushController: ObservableObject {
             guard LocalAdjustmentsAlertUserProvider.runRasterizeMaskAlert().proceed else { return }
             rasterizeParametricTarget = true
         }
-        // The flat deposit refuses a native target. The refusal is now
-        // MEASURED at the engine: the original's deposit onto a repair
-        // cover fails inside IC_MaskCompositeBuild (status 4, its own log
-        // line - "does not currently support clone/heal layers inside of a
-        // composite mask"; the geometry oracle's cover-deposit golden), so
-        // the port refuses earlier with the same untouched-layer outcome.
+        // The flat deposit refuses a native target - and the port's asset
+        // model makes that the measured matrix exactly: NativeMaskAsset
+        // only exists for covers, compounds and cached lumas (a flat
+        // drawing or procedural loads as SAMPLES plus a ZMASKUUID binding,
+        // never a runtime asset), so the reachable refusals are the COVER
+        // (measured: the engine's IC_MaskCompositeBuild refuses it with
+        // status 4 - "does not currently support clone/heal layers inside
+        // of a composite mask"), the compound that failed the component
+        // resolution above, and the cached luma (unmeasured - fail
+        // closed). A flat drawing or procedural target passes this guard
+        // with a nil asset and deposits onto the samples, with the
+        // persistence re-binding the changed pixels as a new archive
+        // version.
         guard layer.nativeMaskAsset == nil else { return }
         finishInteractionHistoryIfNeeded()
         COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Magic Brush")

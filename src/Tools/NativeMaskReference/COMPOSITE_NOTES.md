@@ -342,6 +342,26 @@ procedural child: the alert-gated rasterize on proceed, the silent
 nil-provider branch, the cancel abort, the child-conversion archive law
 with the unchanged recomposed coverage, and undo reverting the
 conversion with the stroke).
+The deposit target matrix's last corner is pinned by the port's own
+asset model: NativeMaskAsset.init only accepts covers, compounds and
+cached lumas - a flat drawing or procedural archive throws
+unsupportedRaster (the reader, measured) - so a flat native layer loads
+as SAMPLES plus its ZMASKUUID binding and never carries a runtime
+asset. The flat deposit guard (nativeMaskAsset == nil) therefore
+refuses exactly the cover (the engine refusal above), a compound that
+failed its component resolution, and the cached luma (unmeasured - fail
+closed), and PASSES every flat drawing or procedural target (a nil
+asset) onto the samples deposit, with the persistence re-binding the
+changed pixels as a new archive version. The measured class-10
+resolution agrees (selectedMaskForOperationClass, ImageProcessing
+0x584c): a flat layer resolves to its OWN mask (the class-10 test block
+is just "MaskType < 255"), so the original's deposit onto a flat drawing
+is the samples blend the port implements. The one remaining unmeasured
+corner: a cached-LUMA (type-257) target - the original's class-10 test
+FAILS for 257 (>= 255), so topmostMaskPassingTest returns nil and the
+deposit proceeds onto the luma mask itself; whether IC_MaskCompositeBuild
+accepts a type-257 operand is not yet probed (the port refuses it, fail
+closed).
 
 ## The submask menu (measured)
 
