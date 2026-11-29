@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 77695949 (the AI segmentation arc measured, the three menu kinds ported)
+Checkpoint: f6e4ab26 (the Luma Range menu kind and the apply's naming law ported)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -163,6 +163,19 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- The Luma Range menu kind is DONE (f6e4ab26): the measured kind-0
+  dispatch - the MOImage isDrawingMask silent guard (ImageBase.
+  isDrawingMask), the UI-delegate
+  presentDialogForAddingNewLumaRangeSubmaskFor: seam
+  (SubmaskMenuEditor.lumaRangeDialogPresenter carries the op-to-mode
+  blend mode), no analytics on the dialog path - and the apply's naming
+  law (AppCoreShared 0x3d2724..0x3d274c): the incoming Luma mask is
+  named with the uniquified SUBMASK_LUMA template BEFORE the graph add,
+  in NativeLumaRangeMask.attaching(newSubmaskName:) for both addLuma and
+  the LumaRangeSession apply. Open from this arc: the apply's
+  layer-rename leg (defaultGroupName + uniqueLayerName at 0x3d2dcc - its
+  trigger, promotion vs new-layer creation, is not fully traced) and the
+  Layers-tool submask MENU VIEW.
 - The AI segmentation arc is DONE (77695949): the geometry oracle's
   segmentation-subject-dng mode measured the ImageCore C engine end to
   end (see COMPOSITE_NOTES.md "The submask menu (measured)" item 6) -
