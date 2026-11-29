@@ -678,6 +678,111 @@ final class MagicBrushCompoundTests: XCTestCase {
         XCTAssertFalse(COMagicBrushController.shared.isInteracting)
     }
 
+    // MARK: - The measured cached-luma flat deposit (the oracle's luma-deposit golden)
+
+    /// The loaded cached-Luma layer fixture (a type-257 root): the asset
+    /// kind .luma with its samples bound from the cached raster and its
+    /// UUID the archive root's - the loader's binding for a 257 mask.
+    private func makeLumaVariant(imageURL: URL) throws -> (ImageBase, VariantBase, LayerBase) {
+        let image = ImageBase(imageUUID: UUID().uuidString, path: imageURL.path, context: nil)
+        image.mcImage = MCImage(dictionary: ["ZWIDTH": width, "ZHEIGHT": height])
+        let variant = VariantBase(variantUUID: UUID().uuidString, image: image, context: ObjectContext())
+        variant.mcVariant = MCVariant(dictionary: [:])
+        let layer = LayerBase(uuid: UUID().uuidString, name: "Luma", type: .adjustment,
+                               context: variant.managedObjectContext)
+        let raster = NativeMaskArchive.Raster(width: width, height: height,
+                                               pixels: (0..<pixelCount).map { ($0 % width) < edgeX ? 128 : 64 })
+        let archive = try NativeMaskArchive.cachedLumaMasks([
+            .init(id: root, raster: raster,
+                  parameters: try NativeLumaRangeParameters(start: 64, end: 192, falloffStart: 0, falloffEnd: 255))
+        ])
+        layer.setNativeMaskAsset(try NativeMaskAsset(archive: archive, id: root))
+        variant.layers = [layer]
+        variant.activeLayerIndex = 0
+        AdjustmentToolController.shared.bind(to: variant)
+        return (image, variant, layer)
+    }
+
+    /// The measured luma-deposit law (the oracle's luma-deposit golden):
+    /// the engine's IC_MaskCompositeBuild ACCEPTS the type-257 operand in
+    /// both orders and the IC_MaskRasterize flatten REPLACES the 257 with
+    /// a type-0 drawing - the deposit converts the cached luma into a
+    /// plain drawing carrying the union (mode 3, maximum) of the cached
+    /// raster and the selection, with NO rasterize alert (the measured
+    /// isParametric is maskType in {3, 4} - the gradient types only).
+    func testLumaDepositDrawUnionsTheSelectionAndDestroysTheLumaAsset() throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("magic-brush-luma-\(UUID().uuidString).png")
+        try writeLumaEdgePNG(at: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let (image, variant, layer) = try makeLumaVariant(imageURL: imageURL)
+        let bindingUUID = layer.maskUUID
+
+        COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image)
+        landSelectionPreview()
+        COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
+
+        // The flatten outcome: the 257 asset is destroyed, the ZMASKUUID
+        // binding keeps the root's identity, and the samples carry the
+        // union - the white side saturates from the cached 128/255 to
+        // 1.0, the off-band keeps the cached 64/255 exactly.
+        XCTAssertNil(layer.nativeMaskAsset)
+        XCTAssertEqual(layer.maskUUID, bindingUUID)
+        XCTAssertEqual(layer.mask?.count, pixelCount)
+        for (index, value) in (layer.mask ?? []).enumerated() {
+            let expected: Float = (index % width) < edgeX ? 1.0 : Float(64) / 255
+            XCTAssertEqual(value, expected, accuracy: Float(0.001), "pixel \(index)")
+        }
+        XCTAssertTrue(variant.isModified)
+        XCTAssertFalse(COMagicBrushController.shared.isInteracting)
+
+        // Undo reverts the conversion together with the stroke (the
+        // snapshot application rebuilds the layer, so the assertions go
+        // through the variant's restored layer): the luma asset comes
+        // back and the cached raster is restored (the white side back to
+        // 128/255).
+        COUndoRedoManager.shared.undo(for: variant)
+        let restoredLayer = try XCTUnwrap(variant.layers.first)
+        let restored = try XCTUnwrap(restoredLayer.nativeMaskAsset)
+        XCTAssertEqual(restored.kind, .luma)
+        XCTAssertEqual(restored.id, root)
+        XCTAssertEqual(restoredLayer.maskUUID, bindingUUID)
+        for (index, value) in (restoredLayer.mask ?? []).enumerated() {
+            let expected: Float = (index % width) < edgeX ? Float(128) / 255 : Float(64) / 255
+            XCTAssertEqual(value, expected, accuracy: Float(0.001), "restored pixel \(index)")
+        }
+    }
+
+    /// The erase leg of the same measured flatten: the selection SUBTRACTS
+    /// from the cached raster (the flat erase law), the 257 is still
+    /// destroyed, and undo still restores the luma.
+    func testLumaDepositEraseSubtractsAndDestroysTheLumaAsset() throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("magic-brush-luma-\(UUID().uuidString).png")
+        try writeLumaEdgePNG(at: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let (image, variant, layer) = try makeLumaVariant(imageURL: imageURL)
+
+        COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image)
+        landSelectionPreview()
+        COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: true)
+
+        XCTAssertNil(layer.nativeMaskAsset)
+        for (index, value) in (layer.mask ?? []).enumerated() {
+            // The white side is erased to zero, the off-band keeps 64/255.
+            let expected: Float = (index % width) < edgeX ? 0 : Float(64) / 255
+            XCTAssertEqual(value, expected, accuracy: Float(0.001), "pixel \(index)")
+        }
+
+        COUndoRedoManager.shared.undo(for: variant)
+        let restoredLayer = try XCTUnwrap(variant.layers.first)
+        XCTAssertEqual(try XCTUnwrap(restoredLayer.nativeMaskAsset).kind, .luma)
+        for (index, value) in (restoredLayer.mask ?? []).enumerated() {
+            let expected: Float = (index % width) < edgeX ? Float(128) / 255 : Float(64) / 255
+            XCTAssertEqual(value, expected, accuracy: Float(0.001), "restored pixel \(index)")
+        }
+    }
+
     // MARK: - The measured production runner (Main's provider law)
 
     func testProductionRasterizeRunnerSilentlyProceedsWhenTheWarningIsDisabled() throws {

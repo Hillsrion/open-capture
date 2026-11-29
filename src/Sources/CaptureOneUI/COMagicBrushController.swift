@@ -19,6 +19,11 @@ public class COMagicBrushController: ObservableObject {
     private weak var interactionLayer: LayerBase?
     private weak var interactionImage: ImageBase?
     private var interactionDatabaseGeneration: UUID?
+    /// The flat interaction's cached-luma target (the measured luma-deposit
+    /// law): the deposit converts the 257 into a plain drawing at the
+    /// COMMIT, so the asset stays on the layer during the gesture and the
+    /// undo group opens only when the deposit actually happens.
+    private var interactionLumaConversion = false
     private var selectionRequestID: UUID?
 
     // The compound component path (the measured law: ImageCore REFUSES a
@@ -94,25 +99,42 @@ public class COMagicBrushController: ObservableObject {
             guard LocalAdjustmentsAlertUserProvider.runRasterizeMaskAlert().proceed else { return }
             rasterizeParametricTarget = true
         }
-        // The flat deposit refuses a native target - and the port's asset
-        // model makes that the measured matrix exactly: NativeMaskAsset
-        // only exists for covers, compounds and cached lumas (a flat
-        // drawing or procedural loads as SAMPLES plus a ZMASKUUID binding,
-        // never a runtime asset), so the reachable refusals are the COVER
-        // (measured: the engine's IC_MaskCompositeBuild refuses it with
-        // status 4 - "does not currently support clone/heal layers inside
-        // of a composite mask"), the compound that failed the component
-        // resolution above, and the cached luma (unmeasured - fail
-        // closed). A flat drawing or procedural target passes this guard
-        // with a nil asset and deposits onto the samples, with the
-        // persistence re-binding the changed pixels as a new archive
-        // version.
-        guard layer.nativeMaskAsset == nil else { return }
+        // The measured flat-deposit target matrix (the port's asset model:
+        // NativeMaskAsset only exists for covers, compounds and cached
+        // lumas - a flat drawing or procedural loads as SAMPLES plus a
+        // ZMASKUUID binding, never a runtime asset): the COVER is refused
+        // BY THE ENGINE (IC_MaskCompositeBuild status 4 - "does not
+        // currently support clone/heal layers inside of a composite
+        // mask"; the oracle's cover-deposit golden), the compound that
+        // failed the component resolution above stays refused, and the
+        // cached-LUMA target IS deposited onto (the oracle's
+        // luma-deposit golden): the engine's build ACCEPTS the type-257
+        // operand in both orders and the rasterize flatten REPLACES the
+        // 257 with a type-0 drawing. The deposit fires NO rasterize alert
+        // for it: LocalAdjustmentMask's isParametric is measured
+        // (initWithHandle:..., ImageProcessing 0x3d1c) as maskType in
+        // {3, 4} - the gradient types only - so a 257 luma is not
+        // parametric, and selectedMaskForOperationClass:10 resolves the
+        // layer to its own mask (SELF) for the direct deposit.
+        var convertingLumaTarget = false
+        if let asset = layer.nativeMaskAsset {
+            guard asset.kind == .luma else { return }
+            convertingLumaTarget = true
+        }
         finishInteractionHistoryIfNeeded()
-        COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Magic Brush")
+        // The luma target's undo group opens at the COMMIT, not here: the
+        // original records the deposit's undo when the deposit happens
+        // (the build/flatten run at the commit), so an aborted gesture -
+        // no selection, no mouse-up commit - leaves no history item at
+        // all. Every other flat target keeps the port's gesture-long
+        // grouping.
+        if !convertingLumaTarget {
+            COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Magic Brush")
+        }
         if rasterizeParametricTarget {
             _ = try? LayerNativeMaskEditor.rasterizeProceduralMask(of: layer)
         }
+        interactionLumaConversion = convertingLumaTarget
         interactionVariant = variant
         interactionLayer = layer
         interactionImage = image
@@ -164,6 +186,21 @@ public class COMagicBrushController: ObservableObject {
         // (hasValidInteraction already pinned it as the variant's active,
         // native-free layer).
         if let activeLayer = interactionLayer {
+            if interactionLumaConversion {
+                // The measured flatten outcome, at the commit: the deposit
+                // converts the cached luma into a plain drawing. The undo
+                // group opens here - the "Before" snapshot still carries
+                // the luma asset, so undo reverts the conversion together
+                // with the stroke - then the asset is dropped (the layer
+                // keeps its samples and its ZMASKUUID binding), the stroke
+                // deposits onto the samples, and the persistence re-binds
+                // the changed pixels as a DRAWING archive under the same
+                // UUID (the 257 record and its LumaRange parameters are
+                // destroyed exactly like the engine's IC_MaskRasterize
+                // flatten).
+                COUndoRedoManager.shared.beginGrouping(for: targetVariant, actionName: "Magic Brush")
+                LayerNativeMaskEditor.convertingLumaMaskToDrawing(on: activeLayer)
+            }
             let targetSize = activeLayer.resolvedMaskSize(imageSize: targetVariant.image?.size)
             let previewSize = targetVariant.image?.size
             if isErasing, let existing = activeLayer.mask {
@@ -277,6 +314,7 @@ public class COMagicBrushController: ObservableObject {
         interactionLayer = nil
         interactionImage = nil
         interactionDatabaseGeneration = nil
+        interactionLumaConversion = false
         selectionRequestID = nil
     }
 
@@ -351,7 +389,8 @@ public class COMagicBrushController: ObservableObject {
         guard let variant = interactionVariant, let layer = interactionLayer else { return false }
         return variant.isAlive && AdjustmentToolController.shared.currentVariant === variant
             && variant.activeLayer === layer && variant.layers.contains(where: { $0 === layer })
-            && layer.nativeMaskAsset == nil && variant.image === interactionImage
+            && (layer.nativeMaskAsset == nil || interactionLumaConversion)
+            && variant.image === interactionImage
             && interactionDatabaseGeneration == DataCoreManager.shared.databaseGeneration
     }
 }

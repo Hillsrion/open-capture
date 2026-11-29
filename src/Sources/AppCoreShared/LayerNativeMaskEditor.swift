@@ -151,6 +151,22 @@ public enum LayerNativeMaskEditor {
         return true
     }
 
+    /// The cached-luma leg of the measured flat deposit (the oracle's
+    /// luma-deposit golden): the engine's IC_MaskCompositeBuild ACCEPTS a
+    /// type-257 operand in both orders, and the IC_MaskRasterize flatten
+    /// REPLACES the 257 with a type-0 drawing. The deposit therefore
+    /// converts its luma target into a plain drawing: the asset is
+    /// dropped - the samples (the cached raster) and the ZMASKUUID
+    /// binding stay - so the stroke deposits onto the samples and the
+    /// persistence re-binds the changed pixels as a drawing archive under
+    /// the same UUID, destroying the 257 record and its LumaRange
+    /// parameters exactly like the flatten. No rasterize alert fires for
+    /// this target (the measured isParametric is maskType in {3, 4}).
+    public static func convertingLumaMaskToDrawing(on layer: LayerBase) {
+        guard let asset = layer.nativeMaskAsset, asset.kind == .luma else { return }
+        layer.nativeMaskAsset = nil
+    }
+
     /// The compound leg of the measured rasterize: the SELECTED component (the
     /// deposit's target submask) is a procedural child copy, and
     /// `maskByRasterizingMask:` converts it into a drawing child with its

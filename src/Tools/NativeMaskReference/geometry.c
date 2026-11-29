@@ -2363,6 +2363,100 @@ static void runCoverDeposit(BitmapAPI api, int edge) {
     }
 }
 
+// The Magic Brush deposit onto a cached-LUMA (type-257) target - the last
+// unmeasured corner of the flat-deposit target matrix. The original's
+// selectedMaskForOperationClass:10 FAILS the class-10 test for 257
+// ("MaskType < 255", ImageProcessing 0x5bd8), so topmostMaskPassingTest
+// returns nil and the resolution returns SELF - the luma mask itself -
+// and the deposit compiles [target, incoming-with-record] via
+// IC_MaskCompositeBuild exactly like the cover deposit. The
+// measurements: whether the engine's build accepts a type-257 operand
+// at all (the covers are refused with status 4), whether the rasterize
+// then runs, and what the flat result's type reads. The operand is a
+// REAL archived cached luma authored by the luma oracle's compute mode
+// (a LumaRange record with a real coverage band), reloaded fresh for
+// each variant so an attaching composition cannot pollute the second
+// operand order.
+static void runLumaDeposit(BitmapAPI api, int edge, const char *archivePath) {
+    FILE *file = fopen(archivePath, "rb");
+    require(file != NULL, "luma deposit archive open");
+    require(fseek(file, 0, SEEK_END) == 0, "luma deposit archive seek");
+    const long size = ftell(file);
+    require(size > 0 && size < 64 * 1024 * 1024 && fseek(file, 0, SEEK_SET) == 0,
+            "luma deposit archive size");
+    unsigned char *bytes = malloc((size_t)size);
+    require(bytes != NULL, "luma deposit archive allocation");
+    require(fread(bytes, 1, (size_t)size, file) == (size_t)size && fclose(file) == 0,
+            "luma deposit archive read");
+    // The measured deposit record: enabled 1, opacity 1.0, mode 3.
+    static const unsigned char record[16] = {1, 0, 0, 0, 0x00, 0x00, 0x80, 0x3f,
+                                             3, 0, 0, 0, 0, 0, 0, 0};
+    int32_t band = -1, offBand = -1;
+    uint32_t lumaType = 0;
+    int32_t lumaTypeStatus = -1;
+    uint32_t probed = 0;
+    // Both operand orders, like the cover deposit breadth.
+    for (int variant = 0; variant < 2; ++variant) {
+        const int lumaFirst = (variant & 1) == 0;
+        uint32_t luma = 0;
+        require(api.loadMask((uint64_t)size, bytes, &luma, 0) == 0 && luma,
+                "luma deposit archive load");
+        uint32_t next = 0;
+        require(api.getNextMask(luma, &next) == 0 && next == 0, "luma deposit single root");
+        if (!probed) {
+            probed = 1;
+            require(api.sampleMask(luma, 64, 48, &band) == 0, "luma deposit band sample");
+            require(api.sampleMask(luma, 4, 4, &offBand) == 0, "luma deposit off-band sample");
+            lumaTypeStatus = api.coverType(luma, &lumaType);
+            captureMask(api, "luma-deposit-target", edge, luma);
+        }
+        ICBitmap *blank = api.createBitmap(bitmapWidth, bitmapHeight, gray8);
+        require(blank != NULL, "luma deposit incoming Gray8 allocation");
+        int32_t stride = 0;
+        unsigned char *pixels = bitmapPixels(api, blank, gray8, 1, &stride);
+        memset(pixels, 100, (size_t)stride * bitmapHeight);
+        uint32_t incoming = 0;
+        require(api.createMask(blank, &incoming) == 0 && incoming, "luma deposit incoming mask");
+        api.releaseBitmap(blank);
+        uint32_t recorded = 0;
+        require(api.composeMask(incoming, &recorded, record) == 0 && recorded && recorded != incoming,
+                "composition record on the luma deposit incoming");
+        const uint32_t operands[2] = {lumaFirst ? luma : recorded,
+                                       lumaFirst ? recorded : luma};
+        uint32_t composite = 0;
+        const int32_t buildStatus = api.buildComposite(operands, 2, &composite);
+        uint32_t flat = 0;
+        int32_t rasterizeStatus = -1;
+        if (buildStatus == 0 && composite) rasterizeStatus = api.rasterizeMask(composite, &flat);
+        uint32_t flatType = 0;
+        const int32_t flatTypeStatus = flat ? api.coverType(flat, &flatType) : -1;
+        int32_t flatBand = -1;
+        const int32_t flatBandStatus = flat ? api.sampleMask(flat, 64, 48, &flatBand) : -1;
+        printf("{\"case\":\"luma-deposit\",\"edge\":%d,\"variant\":%d,"
+               "\"lumaFirst\":%d,\"lumaTypeStatus\":%d,\"lumaType\":%u,"
+               "\"band\":%d,\"offBand\":%d,"
+               "\"buildStatus\":%d,\"compositeHandle\":%u,"
+               "\"rasterizeStatus\":%d,\"flatHandle\":%u,"
+               "\"flatTypeStatus\":%d,\"flatType\":%u,"
+               "\"flatBandStatus\":%d,\"flatBand\":%d}\n",
+               edge, variant, lumaFirst, lumaTypeStatus, lumaType,
+               band, offBand, buildStatus, composite, rasterizeStatus, flat,
+               flatTypeStatus, flatType, flatBandStatus, flatBand);
+        char flatLabel[40];
+        require(snprintf(flatLabel, sizeof(flatLabel), "luma-deposit-flat-v%d", variant) > 0,
+                "bounded flat label");
+        if (flat) {
+            captureMask(api, flatLabel, edge, flat);
+            require(api.freeMask(flat) == 0, "luma deposit flat release");
+        }
+        if (composite) require(api.freeMask(composite) == 0, "luma deposit composite release");
+        require(api.freeMask(recorded) == 0, "luma deposit recorded release");
+        require(api.freeMask(incoming) == 0, "luma deposit incoming release");
+        require(api.freeMask(luma) == 0, "luma deposit target release");
+    }
+    free(bytes);
+}
+
 static void runHealAutoErasedReloadDNG(BitmapAPI api, const char *path, int edge) {
     const Point placed = {32, 24};
     const float eraseBrush[4] = {12, 100, 100, 100};
@@ -3780,6 +3874,7 @@ int main(int argc, char **argv) {
     const int compoundCombineDNG =
         argc == 3 && !strcmp(argv[2], "compound-combine-dng");
     const int coverDeposit = argc == 3 && !strcmp(argv[2], "cover-deposit");
+    const int lumaDeposit = argc == 4 && !strcmp(argv[2], "luma-deposit");
     const int healAutoBoxSweep = argc == 3 && !strcmp(argv[2], "heal-auto-source-box-sweep");
     const int healInpaintShapes = argc == 3 && !strcmp(argv[2], "heal-inpaint-shapes");
     const int healAutoDNG = healInpaintShapes ||
@@ -3824,7 +3919,7 @@ int main(int argc, char **argv) {
     const int pixelAxes = argc == 3 && !strcmp(argv[2], "pixel-axes");
     const int cameraAxesDNG = argc == 3 && !strcmp(argv[2], "camera-axes-dng");
     const int bitmapControl = withClone || withRepairDNG || cameraAxesDNG || segmentationDNG ||
-                              coverDeposit ||
+                              coverDeposit || lumaDeposit ||
                               (argc == 3 && !strcmp(argv[2], "bitmap-control"));
     if ((argc != 2 && !limitCrop && !bitmapControl && !brushControl && !pixelAxes && !segmentationDNG &&
          !compoundBrushDNG && !compoundBrushReversedDNG && !compoundBrushRecomposeDNG
@@ -3838,7 +3933,7 @@ int main(int argc, char **argv) {
                         "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|multi-layer-dng|mixed-vec-dng|"
                         "heal-auto-source-dng|heal-auto-source-big-dng|heal-auto-source-huge-dng|heal-auto-source-giant-dng|heal-auto-source-box-sweep|heal-auto-erased-dng|heal-auto-erased-reload-dng|heal-auto-multi-dab-dng|auto-mask-dng|auto-mask-law-dng|heal-inpaint-shapes|compound-brush-dng|compound-brush-reversed-dng|"
                         "compound-brush-recompose-dng|compound-automask-dng|compound-automask-source-dng|"
-                        "compound-combine-dng|cover-deposit|cover-brush|cover-brush-sweep|"
+                        "compound-combine-dng|cover-deposit|luma-deposit|cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone|cover-brush-airbrush|"
                         "segmentation-subject-dng]\n");
         return 2;
@@ -3930,6 +4025,7 @@ int main(int argc, char **argv) {
             runCompoundAutoMaskSourceDNG(api.bitmap, fixture, seed, edge);
         else if (compoundCombineDNG) runCompoundCombineDNG(api.bitmap, edge);
         else if (coverDeposit) runCoverDeposit(api.bitmap, edge);
+        else if (lumaDeposit) runLumaDeposit(api.bitmap, edge, argv[3]);
         else if (healAutoDNG) runHealAutoSourceDNG(api.bitmap, fixture, edge,
                                                   (healAutoOddDNG || healAutoCropDNG) ? 150.0f :
                                                   (healAutoBigDNG ? 26.0f :

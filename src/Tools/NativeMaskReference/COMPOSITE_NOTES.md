@@ -356,12 +356,43 @@ changed pixels as a new archive version. The measured class-10
 resolution agrees (selectedMaskForOperationClass, ImageProcessing
 0x584c): a flat layer resolves to its OWN mask (the class-10 test block
 is just "MaskType < 255"), so the original's deposit onto a flat drawing
-is the samples blend the port implements. The one remaining unmeasured
-corner: a cached-LUMA (type-257) target - the original's class-10 test
-FAILS for 257 (>= 255), so topmostMaskPassingTest returns nil and the
-deposit proceeds onto the luma mask itself; whether IC_MaskCompositeBuild
-accepts a type-257 operand is not yet probed (the port refuses it, fail
-closed).
+is the samples blend the port implements.
+The cached-LUMA corner is now MEASURED (the oracle's luma-deposit
+mode, luma-deposit-golden.ndjson, 4 records: a real archived 257 root
+authored by the luma oracle's compute mode - the SetType 0x1256efc
+chain, regenerated with `luma <ImageCore> compute rgb16.bin 128 96
+parameters.bin out.comask out.gray8` over a diagonal RGB16 ramp guide
+and the byte-range parameters start 64/end 191/falloff 10/245/radius
+0/sensitivity 50 (the LumaRange record's units are 0-255 bytes, not
+0-1 floats - the port's default 20/235/0/255), reloaded fresh per
+variant): IC_MaskCompositeBuild ACCEPTS the
+type-257 operand in BOTH operand orders (buildStatus 0, unlike the
+covers' status 4), the IC_MaskRasterize flatten runs, and the flat
+result is a TYPE-0 DRAWING (the archive's MaskType chunk reads 0; the
+257 record and its LumaRange parameters are destroyed) with the blended
+coverage flowing (the band sample 255 = max(luma, incoming)). The
+app-level chain fires NO rasterize alert for this target:
+LocalAdjustmentMask's isParametric is now measured at its initialization
+(initWithHandle:..., ImageProcessing 0x3d04..0x3d24) as `maskType in {3,
+4}` - the LINEAR and RADIAL GRADIENT types only (`subs w8, w27, #3; cmp
+w8, #2; cset lo` on the maskType argument; the sibling ivars pin the
+same table: type 255 -> isComposite, 257 -> hasLumaRange, 3 ->
+isLinearGradient, 4 -> isRadialGradient) - so a 257 luma is NOT
+parametric, and selectedMaskForOperationClass:10 resolves the layer to
+its own mask (SELF) for the direct deposit. The port's Magic Brush now
+takes this leg (COMagicBrushController: the guard admits the .luma asset
+and LayerNativeMaskEditor.convertingLumaMaskToDrawing drops the asset
+after the "Before" snapshot - the samples and the ZMASKUUID binding
+stay, the stroke deposits onto the samples, the persistence re-binds
+the changed pixels as a drawing archive under the same UUID, and undo
+reverts the conversion with the stroke; pinned by
+MagicBrushCompoundTests' luma draw/erase pair). A side note of the same
+measurement: the port's compound parametric gate
+(componentIsProcedural = maskType in [1, 3, 4]) is broader than the
+original's by the CONSTANT kind (type 1) - unreachable in practice (the
+AI submasks are authored as drawings, and no menu kind creates a
+constant), but a foreign constant child selected in a compound would
+get the alert in the port where the original deposits silently.
 
 ## The submask menu (measured)
 

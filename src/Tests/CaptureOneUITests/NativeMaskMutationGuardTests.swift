@@ -114,7 +114,11 @@ final class NativeMaskMutationGuardTests: XCTestCase {
             // compound: the auto-mask family is refused on the root (the
             // 202 law), so the gesture strokes the selected drawing
             // component instead (MagicBrushCompoundTests pins the commit).
-            // Only the non-compound roots keep the flat refusal here.
+            // The cached-Luma root is a measured PRODUCER too (the
+            // luma-deposit golden: the deposit converts the 257 into a
+            // drawing at the COMMIT), but this previewless abort leaves
+            // no history item, no dirty flag and no mutation - only the
+            // cover keeps the flat refusal here.
             if !brushableCompound {
                 COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 4, y: 4), in: image)
                 COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
@@ -167,9 +171,11 @@ final class NativeMaskMutationGuardTests: XCTestCase {
                 // REDIRECTS to the first adjustment-type layer when the
                 // active layer is not one: from the background the magic
                 // brush lands on the native layer (index 1). The redirected
-                // compound takes the component path but the previewless
-                // mouse-up commits nothing; the redirected luma/native
-                // target refuses the flat deposit outright.
+                // compound takes the component path, the redirected luma
+                // takes the commit-gated conversion (the luma-deposit
+                // golden), and the redirected cover refuses - and this
+                // previewless mouse-up commits nothing on every one of
+                // them, leaving no history item at all.
                 XCTAssertEqual(variant.activeLayerIndex, index == 0 ? 1 : index)
                 XCTAssertEqual(variant.layers.count, 3)
                 XCTAssertEqual(history.currentItem?.id, baseline)
