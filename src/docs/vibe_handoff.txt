@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 1d2400d1 (the retouch face tools' first-pass measurement: the tool registry, the ten feature-mask templates, the byte-per-feature set)
+Checkpoint: a4e354c6 (the retouch settings model measured: the RetouchFaceSkinInspectorTool and the per-feature {maskUUID, maskCrop, amounts} Z-keys)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -163,6 +163,25 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- THE RETOUCH SETTINGS MODEL is MEASURED (a4e354c6, see
+  COMPOSITE_NOTES.md "The RetouchFaceSkinInspectorTool and the retouch
+  settings model"): the native does NOT create one layer per retouch
+  feature - each feature is { maskUUID + maskCrop + amount(s) } in the
+  variant's Z-settings (blemishremoval, darkcirclesreduction,
+  skinevening amount/texture/includeneck, facesculpting
+  contouring/highlighting, teethwhitening brightness/desaturation,
+  eyebright per-eye/per-part iris/sclera) plus retouchingopacity,
+  retouchinglayer, retouchingblemishprotectionmaskuuid and
+  surfacesmoothnessamount, over the segmentation feature masks. The
+  tool class is _TtC10CaptureOne28RetouchFaceSkinInspectorTool with its
+  identity on the metaclass (+toolIdentifier "RetouchFaceSkin",
+  +displayName, +helpId "retouch-face-skin", +styleSource "Retouch
+  Face", +affectedVariantKeys) and the instance surface
+  ("Tools_RetouchFaceSkin", "tool_retouch_face_skin",
+  localSettingsKeys, keysToResetForVariant:isTemporaryReset:). The
+  port's per-feature-layer installFeatureLayers is the documented
+  re-scope for the NEXT retouch arc (migrate to the Z-key model). New
+  tools: /tmp/scan-adrp.py + /tmp/find-class-by-list.py.
 - THE RETOUCH FACE TOOLS' first measurement pass is DONE (1d2400d1, see
   COMPOSITE_NOTES.md "The retouch face tools"): three inspector tools
   ("Retouch Face Skin"/"Retouch Teeth"/"Retouch Eyes"), the "Impact"
