@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 2569138a (the Luma apply's promotion naming ported from the fully traced AppCoreShared apply)
+Checkpoint: 44dd2d90 (the live gradient drag preview on native compounds ported on the measured update-or-add dispatch)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -163,6 +163,17 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- The LIVE GRADIENT DRAG PREVIEW on native compounds is DONE (44dd2d90):
+  the drag preview used to refuse native targets while the update-or-add
+  policy was unmeasured; now GradientMaskEditor.toolPreviewRaster builds
+  the SAME dispatch in memory over the frozen committed asset (the
+  selected replace / the matching-kind replace / the add with the
+  default record / the flat cached-Luma root's compose under the old
+  UUID) and AdjustmentToolController.previewGradient shows its composed
+  coverage through setMaskPreview - never publishing, never touching
+  the history; covers still refuse exactly like the commit's
+  toolTarget. Tests pin the preview raster EQUALS the commit's
+  published raster on every leg, plus the controller-level async test.
 - The Luma apply's PROMOTION NAMING is DONE (2569138a): the AppCoreShared
   apply (0x3d2280) traced fully - after maskByAddingComponent,
   isComposite on the ORIGINAL mask routes: an already-composite source
