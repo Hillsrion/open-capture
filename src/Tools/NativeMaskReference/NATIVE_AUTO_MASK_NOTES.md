@@ -196,10 +196,32 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
   AutoMaskApply fetches each tile EXPANDED by 12 px
   (0x126509c: `sub w1, w8, #0xc`, w/h + 0x18) and recomputes the
   per-pixel projections before consulting the maps.
+- **The apply gate (decoded and end-to-end verified)**: for each
+  pixel the apply recomputes the seven projections (the identical
+  constants; the per-pixel scratch is int16, stride 14), reads the six
+  map planes at `(luma, pair)` cells, OR-s the six values, masks with
+  3 and looks up a four-byte literal table at 0x1aeb210 =
+  **[255, 128, 0, 0]** (0x1265b18..0x1265b80):
+  - all six planes 0 -> 255 (keep the plain stamp)
+  - any plane 1 (none 2) -> 128 (the half-keep band)
+  - any plane 2 -> 0 (suppress)
+
+  The gate byte then scales the coverage. Applying the whole law to
+  the dumped box RGB16 (the quantization, the six dumped maps, the
+  OR, the table) predicts the edge stroke's stored coverage: the gate
+  boundary lands exactly at the color edge x=64, the kept side
+  matches byte-exactly from x=64..71, and the five falloff positions
+  differ only by the known mode-0-vs-mode-2 stamp quantization (+-1).
+  A boundary-softening pass follows the gate (a 1-2-1-style min decay
+  over the gate buffer, 0x126690c..0x1266a98); it did not move this
+  case's sharp boundary. The tile borders outside the image are
+  padded with 0xff (keep).
 - Still open: the AutoStroke sample selection (hist1's 568 weighted
   samples over the box, hist2's 16 over the point's side), the
-  SegmentMap flood fill's exact edge law, and the AutoMaskApply
-  gate's combination rule over the six planes.
+  SegmentMap flood fill's exact edge law, the softening pass's exact
+  kernel and trigger, and the fields 8/9 boundary leak (48/41 at
+  x=63 - likely the 128 gate: the leak pixels fall in a value-1
+  cell).
 
 ## App Port Status
 
