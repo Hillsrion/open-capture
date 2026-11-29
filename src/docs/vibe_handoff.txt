@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 8a24eddf (the no-covers-inside-composites law pinned in full breadth - the oracle's 8 cover-deposit variants all refuse, and the port's compose refusal is now tested for both cover kinds in every position)
+Checkpoint: a6addbf4 (the flat-deposit target matrix pinned to the port's asset model - NativeMaskAsset accepts only covers, compounds and cached lumas, so a flat drawing/procedural never carries a runtime asset; the guard refuses the measured cover case, the failed compound resolution and the unmeasured luma corner, and the type-257 composite question is recorded)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
