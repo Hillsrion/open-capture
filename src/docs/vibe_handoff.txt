@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 0e2fdf26 (the stale-Luma-cache clone corner closed - the clone flow is measured end to end: IC_MaskClone is a pure copyDrawBufToItem buffer copy and the compile is structural, so no luma recompute exists in the clone and the port's preserve is faithful)
+Checkpoint: 87fd5892 (the variant mask reshape chain measured end to end: the VariantGeometryTransformer flow -> VariantMaskCloner -> IC_MaskReshape -> CDrawBuf::Reshape - identity dims are a pure clone, clone/heal refuse with 1000, AI/Luma classes no-op (recalculated), gradients regenerate, compounds deep-reshape their children and recompile, and the LocalAdjustmentMask level re-stamps fresh submask UUIDs plus the caller's root UUID; the laws recorded in COMPOSITE_NOTES "The variant mask reshape chain (measured)")
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
