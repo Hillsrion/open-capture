@@ -470,6 +470,30 @@ selector table, the relative method lists and the msgSend trampolines:
    apply. The replace path (topmostMaskPassingTest: +
    maskByReplacingComponent:withComponent:error:) never renames.
 
+8. THE MENU'S UI SURFACE (measured this pass). The 27 items live in the
+   Layers tool's xib, wired to the submask<Op><Kind>: selectors and
+   validated through ONE table (Main 0x101050928..0x101050c00) whose
+   order is the menu's own: per operation group - Subject, Background,
+   People, AiSelect, Brush, MagicBrush, RadialGradient,
+   LinearGradient, LumaRange (Add group first, then Subtract, then
+   Intersect). The item titles come from the app-wide menu title table
+   (0x1013bc1d8..0x1013bc798): the BARE kind names - SUBMASK_SUBJECT
+   "Subject", SUBMASK_BACKGROUND "Background", SUBMASK_PEOPLE
+   "People", CURSOR_TOOLTIP_AI_SELECT_TITLE "AI Select", and the
+   *_NO_INDEX variants "Brush" / "Magic Brush" / "Radial Gradient" /
+   "Linear Gradient" / "Luma Range" (the kind list appears TWICE in
+   the table, on two tag paths) - plus the section words
+   SUBMASK_ADD "Add" / SUBMASK_SUBTRACT "Subtract" /
+   SUBMASK_INTERSECT "Intersect" and the neighboring
+   MODIFY_LUMA_RANGE / COMMAND_MOVE_BACKGROUND_ADJUSTMENTS_TO_NEW_
+   LAYER titles. The submask ROW (SubmaskTableCellView.nib): 280x26,
+   a composition-mode icon (intersect_selected et al.), an editable
+   name field, and a 50x20 "Modify" button with
+   configurationButtonAction:. A separate three-item menu (Main
+   0x10127a08c) wires Add/Subtract/Intersect items with the raw
+   operation tags (1/2/0) to the createSubmask: action - the
+   Swift-side kind dispatch.
+
 Port relevance: PORTED. SubmaskMenuEditor (AppCoreShared) carries the
 menu model (Kind/Operation + the measured op->mode table), the naming
 law (SubmaskNaming - templates, the scanner uniquifier, the
@@ -500,8 +524,17 @@ NativeLumaRangeMask.attaching(newSubmaskName:) -
 LayerNativeMaskEditor.addLuma and LumaRangeSession both uniquify the
 SUBMASK_LUMA template over the source's submask names before the add.
 Still open: layer.expandSubmasks has no port-side layer model field
-yet, and the Layers-tool submask MENU VIEW (the SwiftUI surface that
-calls createSubmask) is a future UI arc.
+yet, and the submask ROWS (the SubmaskTableCellView disclosure list
+with its composition icons, editable names and the Modify button) are a
+future UI arc. The Layers-tool submask MENU VIEW is PORTED this pass:
+the "Add Mask" menu (ADD_SUBMASK_ACTION_NAME) in LayerInspectorView's
+footer - three operation sections in the xib's Add/Subtract/Intersect
+order, each with the nine kinds in the measured validation order, each
+item calling SubmaskMenuEditor.createSubmask, disabled unless the
+active layer is the tool's adjustment layer; the Luma Range kind's UI
+delegate (the measured presentDialogForAddingNewLumaRangeSubmaskFor:
+seam) is wired on the tool's appearance into the tool's existing
+LumaRangeToolView popover.
 
 ## The gradient tool's app-level commit (measured)
 

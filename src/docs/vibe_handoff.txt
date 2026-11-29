@@ -405,11 +405,16 @@ Next, in order of evidence anchoring:
   dispatch (the MOImage isDrawingMask silent guard + the UI-delegate
   presentDialogForAddingNewLumaRangeSubmaskFor: seam) and the apply's
   naming law (the SUBMASK_LUMA template uniquified onto the incoming mask
-  before the add). Still open: the layer.expandSubmasks disclosure field,
-  the Layers-tool submask MENU VIEW (the SwiftUI surface calling
-  createSubmask), and the Luma apply's layer-rename leg (its trigger is
-  not yet fully traced). The Subject/Background/People kinds are DONE
-  (the segmentation arc below).
+  before the add). The Layers-tool submask MENU VIEW is DONE: the "Add
+  Mask" menu (ADD_SUBMASK_ACTION_NAME) in LayerInspectorView's footer
+  with the measured three operation sections x the nine kinds in the xib
+  validation order (Kind.menuOrder / Kind.menuTitle /
+  Operation.menuTitle), each item calling createSubmask, and the Luma
+  kind's presenter wired into the tool's LumaRangeToolView popover. Still
+  open: the layer.expandSubmasks disclosure field, the submask ROWS (the
+  SubmaskTableCellView disclosure list), and the Luma apply's
+  layer-rename leg (its trigger is not yet fully traced). The
+  Subject/Background/People kinds are DONE (the segmentation arc below).
 - The low-value auto-mask decode leftovers: the fields-8/9 softening
   kernel is PARTIALLY DECODED with its constants anchored in the
   measured rows (the 3-4 chamfer scaled by 4 - +12 straight, +17

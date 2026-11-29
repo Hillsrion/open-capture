@@ -220,6 +220,48 @@ final class SubmaskMenuTests: XCTestCase {
         XCTAssertThrowsError(try SubmaskMenuEditor.createSubmask(kind: .lumaRange, operation: .add, in: imageless))
     }
 
+    // MARK: - The menu surface (measured from the xib's validation table + the title table)
+
+    /// The menu's kind order, measured from the xib's validation table (Main
+    /// 0x101050928..0x101050c00: the submask<Op><Kind>: selectors appear per
+    /// operation group in this order) - the same order inside every
+    /// operation section.
+    func testTheMenuKindOrderMatchesTheXibValidationTable() {
+        XCTAssertEqual(SubmaskMenuEditor.Kind.menuOrder, [
+            .subject, .background, .people, .aiSelect, .brush,
+            .magicBrush, .radialGradient, .linearGradient, .lumaRange
+        ])
+        XCTAssertEqual(Set(SubmaskMenuEditor.Kind.menuOrder), Set(SubmaskMenuEditor.Kind.allCases))
+    }
+
+    /// The item titles are the BARE kind names (Main title table
+    /// 0x1013bc1d8..0x1013bc798: SUBMASK_SUBJECT/BACKGROUND/PEOPLE, the
+    /// CURSOR_TOOLTIP_AI_SELECT_TITLE for AI Select, and the *_NO_INDEX
+    /// variants for the drawn/procedural kinds) - never the "{i}" templates.
+    func testTheMenuItemTitlesAreTheBareKindNames() {
+        XCTAssertEqual(SubmaskMenuEditor.Kind.subject.menuTitle, "Subject")
+        XCTAssertEqual(SubmaskMenuEditor.Kind.background.menuTitle, "Background")
+        XCTAssertEqual(SubmaskMenuEditor.Kind.people.menuTitle, "People")
+        XCTAssertEqual(SubmaskMenuEditor.Kind.aiSelect.menuTitle, "AI Select")
+        XCTAssertEqual(SubmaskMenuEditor.Kind.brush.menuTitle, "Brush")
+        XCTAssertEqual(SubmaskMenuEditor.Kind.magicBrush.menuTitle, "Magic Brush")
+        XCTAssertEqual(SubmaskMenuEditor.Kind.radialGradient.menuTitle, "Radial Gradient")
+        XCTAssertEqual(SubmaskMenuEditor.Kind.linearGradient.menuTitle, "Linear Gradient")
+        XCTAssertEqual(SubmaskMenuEditor.Kind.lumaRange.menuTitle, "Luma Range")
+        for kind in SubmaskMenuEditor.Kind.menuOrder {
+            XCTAssertFalse(kind.menuTitle.contains(SubmaskNaming.indexMarker))
+        }
+    }
+
+    /// The section titles (COLocalizedStrings SUBMASK_ADD/SUBTRACT/
+    /// INTERSECT): Add, Subtract, Intersect - the xib's operation group
+    /// order, NOT the raw enum order (Intersect is raw 0).
+    func testTheMenuSectionTitles() {
+        XCTAssertEqual(SubmaskMenuEditor.Operation.add.menuTitle, "Add")
+        XCTAssertEqual(SubmaskMenuEditor.Operation.subtract.menuTitle, "Subtract")
+        XCTAssertEqual(SubmaskMenuEditor.Operation.intersect.menuTitle, "Intersect")
+    }
+
     // MARK: - The AI segmentation kinds (measured from the SegmentationMaskingJobManager flow)
 
     /// A 4x2 mask whose rows are fully separated: row 0 empty, row 1 full.

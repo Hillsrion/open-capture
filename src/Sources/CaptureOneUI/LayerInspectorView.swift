@@ -185,6 +185,31 @@ public struct LayerInspectorView: View {
                         CombineMasksModal(variant: variant, isPresented: $isCombineMasksPresented)
                     }
                     
+                    // The measured Add Submask menu (ADD_SUBMASK_ACTION_NAME
+                    // "Add Mask"): three operation sections, each with the
+                    // nine kinds in the xib's validation order (Main
+                    // 0x101050928..0x101050c00), each item dispatching
+                    // through the port's SubmaskMenuEditor.
+                    Menu {
+                        ForEach([SubmaskMenuEditor.Operation.add, .subtract, .intersect],
+                                id: \.rawValue) { operation in
+                            Section(operation.menuTitle) {
+                                ForEach(SubmaskMenuEditor.Kind.menuOrder, id: \.rawValue) { kind in
+                                    Button(kind.menuTitle) { addSubmask(kind, operation) }
+                                }
+                            }
+                        }
+                    } label: {
+                        Text("Add Mask")
+                            .font(.system(size: 10, weight: .semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color.white.opacity(0.1))
+                            .cornerRadius(4)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canAddSubmask)
+                    
                     Spacer()
                     
                     if let activeLayer = variant.activeLayer {
@@ -221,6 +246,7 @@ public struct LayerInspectorView: View {
             }
             .padding(.vertical, 4)
         }
+        .onAppear { installLumaRangePresenter() }
         .popover(item: $maskOperation) { operation in
             MaskRefinementPopover(
                 variant: variant,
@@ -229,6 +255,31 @@ public struct LayerInspectorView: View {
                 controller: controller,
                 onDismiss: { maskOperation = nil }
             )
+        }
+    }
+
+    /// The submask actions' target law: the active layer must be the tool's
+    /// adjustment layer (the measured createSubmaskWithVariant: validation).
+    private var canAddSubmask: Bool {
+        controller.currentVariant === variant && variant.activeLayer?.type == .adjustment
+    }
+
+    private func addSubmask(_ kind: SubmaskMenuEditor.Kind,
+                            _ operation: SubmaskMenuEditor.Operation) {
+        do {
+            _ = try SubmaskMenuEditor.createSubmask(kind: kind, operation: operation, in: variant)
+        } catch {
+            print("[LayerInspector] The submask action failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// The Luma Range kind's UI delegate (the measured
+    /// presentDialogForAddingNewLumaRangeSubmaskFor: seam): the menu action
+    /// routes the kind's blend mode into this tool's existing range dialog.
+    private func installLumaRangePresenter() {
+        SubmaskMenuEditor.lumaRangeDialogPresenter = { [weak variant] maskVariant, mode in
+            guard maskVariant === variant else { return }
+            showLuma(.add(mode))
         }
     }
 

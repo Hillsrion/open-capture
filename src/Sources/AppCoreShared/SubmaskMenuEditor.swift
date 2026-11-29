@@ -33,6 +33,33 @@ public enum SubmaskMenuEditor {
             case .lumaRange, .subject, .background, .people: return nil
             }
         }
+
+        /// The menu item titles, measured from the Main title table
+        /// (0x1013bc1d8..0x1013bc798): the bare kind names - SUBMASK_SUBJECT
+        /// "Subject", SUBMASK_BACKGROUND "Background", SUBMASK_PEOPLE
+        /// "People", CURSOR_TOOLTIP_AI_SELECT_TITLE "AI Select", and the
+        /// *_NO_INDEX variants for the drawn/procedural kinds.
+        public var menuTitle: String {
+            switch self {
+            case .lumaRange: return "Luma Range"
+            case .subject: return "Subject"
+            case .background: return "Background"
+            case .people: return "People"
+            case .aiSelect: return "AI Select"
+            case .radialGradient: return "Radial Gradient"
+            case .linearGradient: return "Linear Gradient"
+            case .brush: return "Brush"
+            case .magicBrush: return "Magic Brush"
+            }
+        }
+
+        /// The menu's kind order, measured from the xib's validation table
+        /// (Main 0x101050928..0x101050c00: the submask<Op><Kind>: selectors
+        /// appear per operation group in THIS order).
+        public static let menuOrder: [Kind] = [
+            .subject, .background, .people, .aiSelect, .brush,
+            .magicBrush, .radialGradient, .linearGradient, .lumaRange
+        ]
     }
 
     /// The menu's operations (0 = Intersect, 1 = Add, 2 = Subtract).
@@ -40,6 +67,16 @@ public enum SubmaskMenuEditor {
         case intersect = 0
         case add = 1
         case subtract = 2
+
+        /// The menu section titles (COLocalizedStrings SUBMASK_INTERSECT /
+        /// SUBMASK_ADD / SUBMASK_SUBTRACT, measured in the Main title table).
+        public var menuTitle: String {
+            switch self {
+            case .intersect: return "Intersect"
+            case .add: return "Add"
+            case .subtract: return "Subtract"
+            }
+        }
 
         /// The measured op-to-mode table at Main 0x101549a6c:
         /// Intersect -> 2, Add -> 0, Subtract -> 5 - verbatim the port's
