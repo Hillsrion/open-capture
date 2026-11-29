@@ -125,9 +125,8 @@ Relevant files:
   src/Sources/CaptureOneUI/COStandardBrushController.swift
 
 The full Debug suite at this checkpoint: 1424 tests, 0 failures, 74
-skipped. The last full Release run (1422/0/74, exit 0) was at 69530ffc,
-before the gate test and the crop-refusal guard; re-run full Release on
-the current checkpoint before relying on release behavior.
+skipped. The full Release suite is green at the same counts and exit 0
+(98ad6e99, the crop-refusal milestone).
 
 3. Next ticket
 
@@ -185,7 +184,7 @@ Do not mark the whole reconstruction complete on these tests alone.
 From the repository root on macOS arm64:
 
   swift test --package-path src --disable-automatic-resolution \
-    --filter 'NativeAutoMaskTests|NativeHealRAWTests|NativeMaskAssetPersistenceTests|NativeRepairSourceDragTests|NativeRepairBrushGestureTests|StandardBrushInteractionTests'
+    --filter 'NativeAutoMaskTests|NativeHealRAWTests|NativeMaskAssetPersistenceTests|NativeRepairSourceDragTests|NativeRepairBrushGestureTests|RetouchAutoSourceTests|StandardBrushInteractionTests'
   swift test --package-path src --disable-automatic-resolution -c release
   git diff --check
 
