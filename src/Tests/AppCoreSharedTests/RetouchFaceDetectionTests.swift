@@ -150,6 +150,10 @@ final class RetouchFaceDetectionTests: XCTestCase {
         XCTAssertEqual(keys.eyeBrightLeftScleraMaskCrop, "ZEYEBRIGHTLEFTSCLERAMASKCROP")
         XCTAssertEqual(keys.eyeBrightRightScleraMaskUUID, "ZEYEBRIGHTRIGHTSCLERAMASKUUID")
         XCTAssertEqual(keys.eyeBrightRightScleraMaskCrop, "ZEYEBRIGHTRIGHTSCLERAMASKCROP")
+        XCTAssertEqual(keys.eyeBrightLeftIrisMaskUUID, "ZEYEBRIGHTLEFTIRISMASKUUID")
+        XCTAssertEqual(keys.eyeBrightLeftIrisMaskCrop, "ZEYEBRIGHTLEFTIRISMASKCROP")
+        XCTAssertEqual(keys.eyeBrightRightIrisMaskUUID, "ZEYEBRIGHTRIGHTIRISMASKUUID")
+        XCTAssertEqual(keys.eyeBrightRightIrisMaskCrop, "ZEYEBRIGHTRIGHTIRISMASKCROP")
         XCTAssertEqual(keys.retouchingLayer, "ZRETOUCHINGLAYER")
         XCTAssertEqual(keys.surfaceSmoothnessAmount, "ZSURFACESMOOTHNESSAMOUNT")
     }

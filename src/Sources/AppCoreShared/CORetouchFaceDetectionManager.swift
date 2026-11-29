@@ -60,6 +60,13 @@ public final class CORetouchFaceDetectionManager {
         public static let eyeBrightLeftScleraMaskCrop = "ZEYEBRIGHTLEFTSCLERAMASKCROP"
         public static let eyeBrightRightScleraMaskUUID = "ZEYEBRIGHTRIGHTSCLERAMASKUUID"
         public static let eyeBrightRightScleraMaskCrop = "ZEYEBRIGHTRIGHTSCLERAMASKCROP"
+        // The iris mask keys: present in the per-feature key list and in
+        // ModelCore's MCRetouchingLayerKey singletons (the earlier
+        // "no iris mask keys" note was a scan miss).
+        public static let eyeBrightLeftIrisMaskUUID = "ZEYEBRIGHTLEFTIRISMASKUUID"
+        public static let eyeBrightLeftIrisMaskCrop = "ZEYEBRIGHTLEFTIRISMASKCROP"
+        public static let eyeBrightRightIrisMaskUUID = "ZEYEBRIGHTRIGHTIRISMASKUUID"
+        public static let eyeBrightRightIrisMaskCrop = "ZEYEBRIGHTRIGHTIRISMASKCROP"
         // The retouching layer link and the surface smoothness.
         public static let retouchingLayer = "ZRETOUCHINGLAYER"
         public static let surfaceSmoothnessAmount = "ZSURFACESMOOTHNESSAMOUNT"

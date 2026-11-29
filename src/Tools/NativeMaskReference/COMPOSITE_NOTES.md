@@ -853,8 +853,7 @@ CORetouchFaceDetectionManager.SettingsKeys (AppCoreShared), whose
 constants are the measured Z-string keys uppercased to the port's
 column convention (the native values are lowercase, e.g.
 zretouchingdarkcirclesreductionamount ->
-ZRETOUCHINGDARKCIRCLESREDUCTIONAMOUNT; there are no iris MASK keys
-measured, only iris AMOUNT keys, and the neck has NO mask key). The
+ZRETOUCHINGDARKCIRCLESREDUCTIONAMOUNT; the neck has NO mask key). The
 slider writers in AdjustmentToolController (retouchingValues) commit
 the measured Z-forms; the refresh readers put the measured key first
 with the legacy CamelCase/ZRETOUCH_* forms kept as fallbacks for
@@ -874,3 +873,53 @@ RetouchFaceDetectionTests.testSettingsKeysMatchMeasuredNativeKeyList,
 testInstallingFeatureLayersWritesPerFeatureMaskReferences and
 RetouchInteractionTests.testRecoveredFaceControlsPersistWithOriginalModelKeys
 plus ViewerProcessSettingsTests.testRetouchSlidersCommitMeasuredSettingsKeys.
+
+
+### The retouch mask keys, the enum and the layer creator (measured, third pass)
+
+The fat AppCoreShared embeds x86_64 AND arm64 slices (slice 2 at file
+0x96c000; earlier scans read the x86_64 slice's offsets - the thin
+arm64 slice is now extracted at /tmp/co-appcore-arm64, where vm==file
+offset). What the arm64 slice measures:
+
+- THE KEY SINGLETONS live in ModelCore: _MCRetouchingLayerKey{...
+} for BlemishRemoval{Amount,MaskCrop,MaskUUID},
+DarkCirclesReduction{...}, EyeBrightBoth{Iris,Sclera}Amount,
+EyeBright{Left,Right}{Iris,Sclera}{Amount,MaskCrop,MaskUUID},
+FaceSculpting{Contouring,Highlighting,MaskCrop,MaskUUID}, Face,
+IncludeNeckIn{BlemishRemoval,SkinEvening}, Opacity,
+SkinEvening{Amount,MaskCrop,MaskUUID,Texture},
+TeethWhitening{Brightness,Desaturation,MaskCrop,MaskUUID}, plus the
+_MCRetouchingLayerKeys collection. CORRECTION: iris MASK keys DO
+EXIST - zeyebrightleftirismaskuuid, zeyebrightleftirismaskcrop,
+zeyebrightrightirismaskuuid, zeyebrightrightirismaskcrop are in the
+same AppCoreShared cstring block (0x4c79bf..0x4c7a9b in the arm64
+slice); the earlier "no iris mask keys" was a scan miss, and the
+port's SettingsKeys now carries all four.
+- AppCoreShared.RetouchingMaskType is an 11-case Int-rawValue enum
+  (rawValues 0..10) whose uuidKey/maskCropKey getters index two
+  lazy-cached 11-entry tables (uuid at 0x5ccb08, crop at 0x5ccab0):
+  cases 0,1 -> BlemishRemoval (the face/neck pair behind the
+  include-neck flag), 2 -> DarkCirclesReduction, 3 -> FaceSculpting,
+  4,5 -> SkinEvening (again a pair), 6 -> TeethWhitening,
+  7 -> EyeBrightLeftIris, 8 -> EyeBrightRightIris,
+  9 -> EyeBrightLeftSclera, 10 -> EyeBrightRightSclera. It also maps
+  to ImageCore via imageCoreMaskType.getter: IC_RetouchingMaskType.
+- MCRetouchingLayer (ModelCore) is a DICTIONARY wrapper
+  (initWithDictionary:/objectForKey:/count/cloneWithDictionary:) - the
+  retouching layer holds the per-key values; MCRetouchingLayerList
+  wraps the list.
+- AppCoreShared.RetouchingMasksCreator has:
+  createRetouchingMasks(for: VariantSettingsContainer, requests:
+  [RetouchingFaceMasksRequest]) throws -> [RetouchingFaceMasksResult]
+  (0x3950b0) and createLayers(for:maskTypes:) -> (layers:
+  [MCRetouchingLayer], masks: [LocalAdjustmentMask]) (0x395b50).
+  RetouchingFaceMasksResult = { face: RetouchingFace, masks:
+  [RetouchingMaskType: LocalAdjustmentMask], properties:
+  [MCRetouchingLayerKey: Any] } - the detection-to-settings handoff
+  carries per-type LocalAdjustmentMask objects AND the per-key
+  properties (uuid + crop + amounts).
+- STILL OPEN: the VALUE the MaskCrop keys store (the crop encoding).
+  createRetouchingMasks builds the properties dict through outlined
+  dictionary helpers; the uuid switch (0x37f1b0) is also called from
+  ~0x3a545c (a redacted function building per-type key sets).
