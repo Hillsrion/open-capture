@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: e2db01d0 (the iris mask keys measured and registered; the RetouchingMaskType/ModelCore key plumbing recorded)
+Checkpoint: a8a219b0 (the retouch mask creator core measured: the IC mask-type map, the ImageCoreHelper handle API, SkinMaskingSettings)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -163,6 +163,29 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- THE RETOUCH MASK CREATOR CORE is MEASURED (a8a219b0, see
+  COMPOSITE_NOTES.md "The retouch mask creator core"): the per-mask
+  creation function (<redacted 19703>, 0x3941ec..0x394c24) is
+  called from both createRetouchingLayers (0x396040) and
+  createRetouchingMasks(for:requests:) (0x395a68); it maps each of
+  the 11 RetouchingMaskType cases to an IC mask type via the table
+  at 0x4aff34 (0->3, 1->10, 2->0, 3->2, 4->1, 5->9, 6->8, 7->4,
+  8->6, 9->5, 10->7 - the doubled cases are the DISTINCT face/neck
+  segmentation types), creates the mask via
+  [image fullResolutionBitmap] + [maskHelper
+  createMaskWithBitmap:error:], keeps [image bounds] (a CGRect)
+  live in d8-d11, names the mask via setUserData:type:handle:error:
+  and round-trips loadMaskWithHandle:error:. ImageCoreHelper
+  (ImageProcessing) carries the C-handle mask API (readUUID,
+  getMaskCoverType/Type, setDataBlock:size:type:handle:error:,
+  setCropRect:toProcessSettings:error:, createMaskWithSize:UUID:
+  bitmap:error:); retouch masks ride the SAME native archive system
+  as repair masks. SkinMaskingSettings measured (8 include-flags ->
+  MCSkinOptions). OPEN: the crop VALUE encoding - probes narrowed
+  to the 19703 epilogue, the caller's post-loop at 0x395a98+ (the
+  stride-32 result elements hold the mask at +0x20 and the
+  per-mask return pair at +0x30), and ImageProcessing 0x8564
+  (-[ImageCoreHelper setCropRect:toProcessSettings:error:]).
 - THE IRIS MASK KEYS + THE RETOUCH MASK PLUMBING is MEASURED (e2db01d0,
   see COMPOSITE_NOTES.md "The retouch mask keys, the enum and the layer
   creator"): the per-feature key block DOES carry iris mask keys
