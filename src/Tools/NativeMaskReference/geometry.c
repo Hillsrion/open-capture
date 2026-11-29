@@ -455,6 +455,59 @@ static void runCropLimits(API api, const unsigned char *seed, int edge) {
     release(&s); release(&point); release(&input); release(&output);
 }
 
+// General RAW camera axes, part 1: the settings carry a PIXEL_SIZE float pair
+// (0xebbc) alongside RAW_SIZE. The native stores the camera's sensor pitch
+// there; the canvas mappings must compose it. This probe measures
+// IC_CanvasSize / IC_Raw2Canvas / IC_Canvas2Raw under non-unit pixel sizes.
+static void runPixelAxes(API api, const unsigned char *seed, int edge) {
+    static const struct { const char *name; float px, py; } sizes[] = {
+        {"pixel-unit", 1, 1},
+        {"pixel-y-1.25", 1, 1.25f},
+        {"pixel-y-0.8", 1, 0.8f},
+        {"pixel-x-1.25", 1.25f, 1},
+        {"pixel-x-0.8", 0.8f, 1},
+        {"pixel-73-89", 0.73f, 0.89f},
+        {"pixel-x2-y-half", 2, 0.5f},
+    };
+    unsigned char *before = malloc(SETTINGS_SIZE);
+    require(before != NULL, "pixel axes snapshot allocation");
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
+        Guard s = guarded(SETTINGS_SIZE, edge), out = guarded(sizeof(Point), edge);
+        memcpy(s.data, seed, SETTINGS_SIZE);
+        const Case c = {"pixel-axes-640x480", 640, 480, 0, 0, 0, 0, 1};
+        configure(s.data, &c);
+        real(s.data, PIXEL_SIZE, sizes[i].px);
+        real(s.data, PIXEL_SIZE + 4, sizes[i].py);
+        memcpy(before, s.data, SETTINGS_SIZE);
+        // Width/height 0 skip the public wrapper's raw-size store.
+        protect(&s, 0);
+        require(!api.size((ICSettings *)s.data, 0, 0, (Point *)out.data), "canvas size status");
+        Point size;
+        memcpy(&size, out.data, sizeof(size));
+        check(&out); check(&s);
+        require(isfinite(size.x) && isfinite(size.y) && size.x > 0 && size.y > 0, "canvas size");
+        printf("{\"case\":\"%s\",\"edge\":%d,\"rawSize\":[%d,%d],\"pixelSize\":[%.9g,%.9g],"
+               "\"canvasSize\":[%.9g,%.9g]}\n",
+               sizes[i].name, edge, 640, 480, sizes[i].px, sizes[i].py, size.x, size.y);
+        const Point points[] = {
+            {0, 0}, {640, 0}, {0, 480}, {640, 480}, {320, 240}, {1, 1}, {639, 479}
+        };
+        for (size_t j = 0; j < sizeof(points) / sizeof(points[0]); ++j) {
+            const Point input = points[j];
+            Point canvas = mapping(api.raw, &s, &out, input);
+            Point back = mapping(api.canvas, &s, &out, canvas);
+            const float error = fmaxf(fabsf(back.x - input.x), fabsf(back.y - input.y));
+            require(error <= 0.001f, "pixel-axes round trip > 0.001 raw pixels");
+            printf("{\"case\":\"%s\",\"edge\":%d,\"raw\":[%.9g,%.9g],\"canvas\":[%.9g,%.9g],"
+                   "\"back\":[%.9g,%.9g],\"error\":%.9g}\n",
+                   sizes[i].name, edge, input.x, input.y, canvas.x, canvas.y, back.x, back.y, error);
+        }
+        require(!memcmp(before, s.data, SETTINGS_SIZE), "read-only settings changed");
+        release(&s); release(&out);
+    }
+    free(before);
+}
+
 enum { dngWidth = 320, dngHeight = 256, argb8 = 5, gray8 = 12, fullResolution = 1 };
 static int bitmapWidth = 128, bitmapHeight = 96;
 static const Point cloneSource = {32, 48}, cloneDestination = {96, 48};
@@ -492,7 +545,17 @@ static void writeFixtureTIFF(const char *path) {
     require(fclose(file) == 0, "close synthetic TIFF");
 }
 
-static void writeFixtureDNG(const char *path, int diagonal, int textured, int differentProfile) {
+// General RAW camera axes: the DNG's ActiveArea (50829, top/left/bottom/
+// right), DefaultCropOrigin (50719, top/left) and DefaultCropSize (50720,
+// width/height). The unit writer keeps the full-sensor values; camera
+// variants override them to measure what the native decodes.
+typedef struct {
+    uint32_t activeTop, activeLeft, activeBottom, activeRight;
+    uint32_t cropOriginTop, cropOriginLeft, cropWidth, cropHeight;
+} CameraAxes;
+
+static void writeFixtureDNGEx(const char *path, int diagonal, int textured, int differentProfile,
+                               const CameraAxes *axes) {
     // One uncompressed 16-bit RGGB strip; no embedded JPEG or RGB preview.
     const unsigned char header[] = {'I', 'I', 42, 0, 8, 0, 0, 0};
     const char make[] = "Synthetic Test Camera", model[] = "RGGB 320x256";
@@ -503,7 +566,8 @@ static void writeFixtureDNG(const char *path, int diagonal, int textured, int di
                             -969266, 1000000, 1876011, 1000000, 41556, 1000000,
                             55643, 1000000, -204026, 1000000, 1057225, 1000000};
     const uint32_t black[] = {64, 1}, unit[] = {1, 1, 1, 1, 1, 1}, zero[] = {0, 1};
-    const uint32_t crop[] = {dngWidth, dngHeight}, area[] = {0, 0, dngHeight, dngWidth};
+    const uint32_t crop[] = {axes->cropWidth, axes->cropHeight};
+    const uint32_t area[] = {axes->activeTop, axes->activeLeft, axes->activeBottom, axes->activeRight};
     const uint32_t nextIFD = 0;
     enum {
         count = 36, makeOffset = 8 + 2 + count * 12 + 4,
@@ -526,7 +590,8 @@ static void writeFixtureDNG(const char *path, int diagonal, int textured, int di
         {50706, 1, 4, 0x401}, {50707, 1, 4, 0x101}, {50708, 2, sizeof(unique), uniqueOffset},
         {50710, 1, 3, 0x020100}, {50711, 3, 1, 1}, {50713, 3, 2, 0x00010001},
         {50714, 5, 1, blackOffset}, {50717, 4, 1, 65535}, {50718, 5, 2, scaleOffset},
-        {50719, 3, 2, 0}, {50720, 4, 2, cropOffset}, {50721, 10, 9, matrixOffset},
+        {50719, 3, 2, axes->cropOriginTop | (axes->cropOriginLeft << 16)},
+        {50720, 4, 2, cropOffset}, {50721, 10, 9, matrixOffset},
         {50728, 5, 3, neutralOffset}, {50730, 10, 1, exposureOffset}, {50731, 5, 1, noiseOffset},
         {50732, 5, 1, sharpnessOffset}, {50734, 5, 1, linearOffset}, {50778, 3, 1, 21},
         {50829, 4, 4, areaOffset}
@@ -566,6 +631,11 @@ static void writeFixtureDNG(const char *path, int diagonal, int textured, int di
         require(fwrite(row, sizeof(row), 1, file) == 1, "synthetic DNG pixels");
     }
     require(fclose(file) == 0, "close synthetic DNG");
+}
+
+static void writeFixtureDNG(const char *path, int diagonal, int textured, int differentProfile) {
+    static const CameraAxes unit = {0, 0, dngHeight, dngWidth, 0, 0, dngWidth, dngHeight};
+    writeFixtureDNGEx(path, diagonal, textured, differentProfile, &unit);
 }
 
 static int insideClone(int x, int y) {
@@ -940,6 +1010,152 @@ static void runBitmapControl(BitmapAPI api, const char *path, const unsigned cha
     printf("{\"case\":\"single-clone\",\"edge\":%d,\"changed\":%d,\"exactClone\":%d,\"outside\":%d,"
            "\"centerARGB\":[%u,%u,%u,%u]}\n",
            edge, changed, exact, outside, center[0], center[1], center[2], center[3]);
+}
+
+// General RAW camera axes, part 2: what the native decodes from a DNG whose
+// ActiveArea or DefaultCrop is not the full sensor. Renders the control at
+// the full sensor grid, then each camera variant at the full grid AND at the
+// variant's own active/crop grid, printing status and the first pixel
+// differences so the placement law (trim? shift? ignore?) is measurable.
+static int32_t renderDiagnostic(BitmapAPI api, const char *path, const unsigned char *seed, int edge,
+                                int requestW, int requestH, unsigned char *output, size_t outputBytes,
+                                int *actualW, int *actualH, int32_t *actualStride) {
+    Guard settings = guarded(SETTINGS_SIZE, edge);
+    memcpy(settings.data, seed, SETTINGS_SIZE);
+    integer(settings.data, RAW_SIZE, requestW);
+    integer(settings.data, RAW_SIZE + 4, requestH);
+    real(settings.data, PIXEL_SIZE, 1); real(settings.data, PIXEL_SIZE + 4, 1);
+    protect(&settings, 0);
+    ICImageFile *file = api.createSource(path, NULL);
+    require(file != NULL, "ICIF_Create failed");
+    const int32_t processor = api.createProcessor("synthetic camera-axes oracle");
+    require(processor >= 0, "ICP_Create failed");
+    require(api.setSource(processor, file, "", 0) == 0, "ICP_SetSource failed");
+    ICBitmap *destination = api.createBitmap(requestW, requestH, argb8);
+    require(destination != NULL, "ICB_CreateAlloc failed");
+    const int32_t status = api.process(processor, (const ICSettings *)settings.data, fullResolution,
+                                       destination, 0, 0, 0);
+    *actualW = api.width(destination);
+    *actualH = api.height(destination);
+    *actualStride = api.stride(destination);
+    if (status == 0 && (size_t)*actualW * *actualH * 4 <= outputBytes) {
+        const unsigned char *pixels = api.data(destination);
+        require(pixels != NULL, "bitmap data");
+        for (int y = 0; y < *actualH; ++y)
+            memcpy(output + (size_t)y * *actualW * 4, pixels + (size_t)y * *actualStride,
+                   (size_t)*actualW * 4);
+    }
+    api.releaseBitmap(destination);
+    require(api.releaseProcessor(processor) == 0, "ICP_Release failed");
+    api.releaseSource(file);
+    release(&settings);
+    return status;
+}
+
+static void runCameraAxesDNG(BitmapAPI api, const char *seedDir, const unsigned char *seed, int edge) {
+    static const struct {
+        const char *name;
+        CameraAxes axes;
+        int destW, destH;  // the variant's own active/crop grid
+    } variants[] = {
+        {"crop-only", {0, 0, 256, 320, 16, 12, 288, 232}, 288, 232},
+        {"crop-centered", {0, 0, 256, 320, 24, 20, 272, 216}, 272, 216},
+        // ActiveArea order discrimination: the DNG spec says (top, left,
+        // bottom, right); a reader expecting (left, top, right, bottom)
+        // rejects the spec-ordered inset and accepts the swapped one.
+        {"inset-spec-order", {16, 12, 240, 308, 0, 0, 320, 256}, 296, 224},
+        {"inset-alt-order", {12, 16, 304, 240, 0, 0, 320, 256}, 308, 224},
+        {"inset-both-valid", {16, 12, 240, 304, 12, 16, 292, 224}, 292, 224},
+    };
+    char controlPath[4096], variantPath[4096];
+    require(snprintf(controlPath, sizeof(controlPath), "%s/camera-axes-control.dng", seedDir) > 0,
+            "control path");
+    writeFixtureDNG(controlPath, 0, 0, 0);
+    const int savedW = bitmapWidth, savedH = bitmapHeight;
+    bitmapWidth = dngWidth; bitmapHeight = dngHeight;
+    unsigned char *control = malloc((size_t)bitmapWidth * bitmapHeight * 4);
+    require(control != NULL, "control render allocation");
+    const int32_t controlStatus = renderFixture(api, controlPath, seed, edge, 0, 0, control);
+    printf("{\"cameraAxes\":\"control\",\"edge\":%d,\"status\":%d,\"grid\":[%d,%d]}\n",
+           edge, controlStatus, bitmapWidth, bitmapHeight);
+    require(controlStatus == 0, "unit camera control render failed");
+    // The DNG control renders through the native RAW chain (demosaic and
+    // color matrix), so the variants are measured against this reference
+    // render, not against the TIFF fixture's synthetic RGB law.
+    for (size_t i = 0; i < sizeof(variants) / sizeof(variants[0]); ++i) {
+        require(snprintf(variantPath, sizeof(variantPath), "%s/camera-axes-%s.dng",
+                         seedDir, variants[i].name) > 0, "variant path");
+        writeFixtureDNGEx(variantPath, 0, 0, 0, &variants[i].axes);
+        // Source acceptance is itself part of the camera-axes law: measure
+        // which camera geometries the native opens at all.
+        ICImageFile *probe = api.createSource(variantPath, NULL);
+        if (probe == NULL) {
+            printf("{\"cameraAxes\":\"%s\",\"edge\":%d,\"source\":\"rejected\"}\n",
+                   variants[i].name, edge);
+            require(unlink(variantPath) == 0, "remove variant DNG");
+            continue;
+        }
+        api.releaseSource(probe);
+        for (int pass = 0; pass < 2; ++pass) {
+            const int requestW = pass == 0 ? dngWidth : variants[i].destW;
+            const int requestH = pass == 0 ? dngHeight : variants[i].destH;
+            unsigned char *output = malloc((size_t)dngWidth * dngHeight * 4);
+            require(output != NULL, "variant render allocation");
+            memset(output, 0, (size_t)dngWidth * dngHeight * 4);
+            int actualW = 0, actualH = 0;
+            int32_t actualStride = 0;
+            const int32_t status = renderDiagnostic(api, variantPath, seed, edge, requestW, requestH,
+                                                    output, (size_t)dngWidth * dngHeight * 4,
+                                                    &actualW, &actualH, &actualStride);
+            int changed = 0, minX = -1, minY = -1, maxX = -1, maxY = -1;
+            if (status == 0 && actualW > 0 && actualH > 0 &&
+                (size_t)actualW * actualH * 4 <= (size_t)dngWidth * dngHeight * 4) {
+                const int compareW = actualW < dngWidth ? actualW : dngWidth;
+                const int compareH = actualH < dngHeight ? actualH : dngHeight;
+                for (int y = 0; y < compareH; ++y) for (int x = 0; x < compareW; ++x) {
+                    if (memcmp(output + (y * actualW + x) * 4,
+                               control + (y * dngWidth + x) * 4, 4)) {
+                        ++changed;
+                        if (minX < 0 || x < minX) minX = x;
+                        if (minY < 0 || y < minY) minY = y;
+                        if (x > maxX) maxX = x;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+                // Placement scan: for each shift, count pixels where the
+                // variant render equals the control shifted by (dx, dy).
+                int bestDx = -999, bestDy = -999, bestMatch = -1;
+                for (int dy = -40; dy <= 40; ++dy) for (int dx = -40; dx <= 40; ++dx) {
+                    const int overlapW = actualW - abs(dx), overlapH = actualH - abs(dy);
+                    if (overlapW <= 0 || overlapH <= 0) continue;
+                    int match = 0;
+                    for (int y = 0; y < overlapH; y += 2) {
+                        const int vy = y + (dy < 0 ? 0 : dy), cy = y + (dy < 0 ? -dy : 0);
+                        if (cy < 0 || cy + overlapW > dngHeight) continue;
+                        for (int x = 0; x < overlapW; x += 2) {
+                            const int vx = x + (dx < 0 ? 0 : dx), cx = x + (dx < 0 ? -dx : 0);
+                            if (cx < 0 || cx + overlapW > dngWidth) continue;
+                            if (!memcmp(output + ((vy) * actualW + vx) * 4,
+                                        control + ((cy) * dngWidth + cx) * 4, 4)) ++match;
+                        }
+                    }
+                    if (match > bestMatch) { bestMatch = match; bestDx = dx; bestDy = dy; }
+                }
+                printf("{\"cameraAxes\":\"%s\",\"edge\":%d,\"placementShift\":[%d,%d],"
+                       "\"shiftMatches\":%d}\n", variants[i].name, edge, bestDx, bestDy, bestMatch);
+            }
+            printf("{\"cameraAxes\":\"%s\",\"edge\":%d,\"status\":%d,\"requested\":[%d,%d],"
+                   "\"actual\":[%d,%d],\"stride\":%d,"
+                   "\"changedVsControlSameOrigin\":%d,\"bbox\":[%d,%d,%d,%d]}\n",
+                   variants[i].name, edge, status, requestW, requestH, actualW, actualH, actualStride,
+                   changed, minX, minY, maxX, maxY);
+            free(output);
+        }
+        require(unlink(variantPath) == 0, "remove variant DNG");
+    }
+    require(unlink(controlPath) == 0, "remove control DNG");
+    free(control);
+    bitmapWidth = savedW; bitmapHeight = savedH;
 }
 
 static void runRepairDNG(BitmapAPI api, const char *path, const unsigned char *seed, int edge, int diagonal, int heal) {
@@ -2755,10 +2971,13 @@ int main(int argc, char **argv) {
     const int brushAirbrush = argc == 3 && !strcmp(argv[2], "cover-brush-airbrush");
     const int brushControl = brushSweep || brushBlend || brushPath || brushAirbrush ||
                               (argc == 3 && !strcmp(argv[2], "cover-brush"));
-    const int bitmapControl = withClone || withRepairDNG || (argc == 3 && !strcmp(argv[2], "bitmap-control"));
-    if ((argc != 2 && !limitCrop && !bitmapControl && !brushControl) || argv[1][0] != '/') {
+    const int pixelAxes = argc == 3 && !strcmp(argv[2], "pixel-axes");
+    const int cameraAxesDNG = argc == 3 && !strcmp(argv[2], "camera-axes-dng");
+    const int bitmapControl = withClone || withRepairDNG || cameraAxesDNG ||
+                              (argc == 3 && !strcmp(argv[2], "bitmap-control"));
+    if ((argc != 2 && !limitCrop && !bitmapControl && !brushControl && !pixelAxes) || argv[1][0] != '/') {
         fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore "
-                        "[crop-limit|bitmap-control|clone-bitmap|clone-bitmap-dng|clone-bitmap-dng-diagonal|heal-bitmap-dng|"
+                        "[crop-limit|pixel-axes|camera-axes-dng|bitmap-control|clone-bitmap|clone-bitmap-dng|clone-bitmap-dng-diagonal|heal-bitmap-dng|"
                         "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|multi-heal-dng|heal-preview-dng|"
                         "heal-destination-move-dng|clone-destination-move-dng|repair-erase-dng|"
                         "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|multi-layer-dng|mixed-vec-dng|"
@@ -2776,13 +2995,17 @@ int main(int argc, char **argv) {
     char fixture[4096] = {0};
     if (bitmapControl) {
         loadBitmapConfig(api.bitmap, argv[1]);
-        int length = snprintf(fixture, sizeof(fixture), "%s/clone-fixture.%s", getenv("HOME"),
-                              withRepairDNG ? "dng" : "tif");
-        require(length > 0 && (size_t)length < sizeof(fixture), "synthetic bitmap path");
-        if (withRepairDNG) {
-            bitmapWidth = dngWidth; bitmapHeight = dngHeight;
-            writeFixtureDNG(fixture, repairDiagonal, healGainDNG, healProfileDNG);
-        } else writeFixtureTIFF(fixture);
+        if (cameraAxesDNG) {
+            // runCameraAxesDNG writes and removes its own fixtures.
+        } else {
+            int length = snprintf(fixture, sizeof(fixture), "%s/clone-fixture.%s", getenv("HOME"),
+                                  withRepairDNG ? "dng" : "tif");
+            require(length > 0 && (size_t)length < sizeof(fixture), "synthetic bitmap path");
+            if (withRepairDNG) {
+                bitmapWidth = dngWidth; bitmapHeight = dngHeight;
+                writeFixtureDNG(fixture, repairDiagonal, healGainDNG, healProfileDNG);
+            } else writeFixtureTIFF(fixture);
+        }
     }
     unsigned char *seed = malloc(SETTINGS_SIZE), *second = malloc(SETTINGS_SIZE);
     require(seed && second, "default snapshots");
@@ -2829,8 +3052,10 @@ int main(int argc, char **argv) {
                             healDestinationMoveDNG);
         } else if (healGainDNG) runHealGainDNG(api.bitmap, fixture, seed, edge, healArchivesDNG);
         else if (withRepairDNG) runRepairDNG(api.bitmap, fixture, seed, edge, repairDiagonal, healDNG);
+        else if (cameraAxesDNG) runCameraAxesDNG(api.bitmap, getenv("HOME"), seed, edge);
         else if (bitmapControl) runBitmapControl(api.bitmap, fixture, seed, edge, withClone);
         else if (limitCrop) runCropLimits(api, seed, edge);
+        else if (pixelAxes) runPixelAxes(api, seed, edge);
         else {
             mutation(api, seed, edge);
             for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
@@ -2838,9 +3063,9 @@ int main(int argc, char **argv) {
         }
     }
 #ifdef CAPTURE_COVER_RGB16
-    if (bitmapControl && !healGainDNG) require(unlink(fixture) == 0, "remove synthetic bitmap");
+    if (bitmapControl && !healGainDNG && !cameraAxesDNG) require(unlink(fixture) == 0, "remove synthetic bitmap");
 #else
-    if (bitmapControl) require(unlink(fixture) == 0, "remove synthetic bitmap");
+    if (bitmapControl && !cameraAxesDNG) require(unlink(fixture) == 0, "remove synthetic bitmap");
 #endif
     free(second); free(seed);
     require(!fflush(stdout) && !ferror(stdout), "coordinate output");
