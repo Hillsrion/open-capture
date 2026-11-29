@@ -117,6 +117,39 @@ final class GradientMaskInteractionTests: XCTestCase {
         XCTAssertNil(layer.nativeProceduralParameters)
     }
 
+    /// The drag preview on a native COMPOUND shows the composed coverage the
+    /// update-or-add commit will publish (GradientMaskEditor.toolPreviewRaster)
+    /// without touching the committed asset or the history; the commit then
+    /// publishes exactly the previewed coverage.
+    func testCompoundDragPreviewShowsTheComposedCoverageAndCommitPublishesIt() async throws {
+        let (variant, layer) = try makeCompoundVariant()
+        let controller = AdjustmentToolController.shared
+        let asset = try XCTUnwrap(layer.nativeMaskAsset)
+        let baseline = COUndoRedoManager.shared.stack(for: variant).currentItem?.id
+        let committed = layer.mask
+
+        controller.previewLinearGradient(linear)
+        try await waitForPreview(layer)
+
+        let parameters = try GradientMaskGeometry.parameters(linear: linear, dimensions: .init(width: 41, height: 21))
+        let composed = try GradientMaskEditor.toolPreviewRaster(parameters, of: asset, size: .init(width: 41, height: 21))
+        XCTAssertEqual(layer.renderingMask, composed.pixels.map { Float($0) / 255 })
+        // The committed state is untouched: the preview never publishes.
+        XCTAssertEqual(layer.nativeMaskAsset?.data, asset.data)
+        XCTAssertEqual(layer.mask, committed)
+        XCTAssertEqual(COUndoRedoManager.shared.stack(for: variant).currentItem?.id, baseline)
+
+        controller.cancelGradientPreview()
+        XCTAssertNil(layer.maskPreviewOwner)
+        XCTAssertEqual(layer.renderingMask, layer.mask)
+
+        controller.currentLinearGradient = linear
+        controller.commitLinearGradient(linear)
+        XCTAssertNil(layer.maskPreviewOwner)
+        XCTAssertEqual(try XCTUnwrap(layer.nativeMaskAsset).raster.pixels, composed.pixels,
+                       "the commit publishes exactly the previewed coverage")
+    }
+
     private func waitForPreview(_ layer: LayerBase) async throws {
         for _ in 0..<200 {
             if layer.maskPreviewOwner != nil { return }
@@ -136,6 +169,25 @@ final class GradientMaskInteractionTests: XCTestCase {
         variant.activeLayerIndex = 0
         variants.append(variant)
         AdjustmentToolController.shared.bind(to: variant)
+        return (variant, layer)
+    }
+
+    /// A two-component drawn compound on the same fixture shape (the tool's
+    /// ADD leg has no matching procedural component, so the preview and the
+    /// commit both append the gradient).
+    private func makeCompoundVariant() throws -> (VariantBase, LayerBase) {
+        let (variant, layer) = makeVariant()
+        let a = UUID(), b = UUID(), c = UUID(), d = UUID(), root = UUID()
+        let first = NativeMaskArchive.Raster(width: 41, height: 21,
+                                             pixels: (0..<(41 * 21)).map { UInt8(30 + $0 % 97) })
+        let second = NativeMaskArchive.Raster(width: 41, height: 21,
+                                              pixels: (0..<(41 * 21)).map { UInt8(100 + $0 % 97) })
+        let input = try NativeMaskArchive.drawingMasks([.init(id: a, raster: first), .init(id: b, raster: second)])
+        let archive = try input.composingMask(root, components: [
+            .init(sourceID: a, id: c),
+            .init(sourceID: b, id: d)
+        ])
+        layer.setNativeMaskAsset(try NativeMaskAsset(archive: archive, id: root))
         return (variant, layer)
     }
 }

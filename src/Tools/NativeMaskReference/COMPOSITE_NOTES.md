@@ -695,6 +695,20 @@ the radial-only match, the Luma compose (alias + parameters + coverage),
 and the durable document round-trip. Covers still refuse (their flat
 dispatch is unprobed).
 
+The drag PREVIEW is ported on the same law: the legacy preview refused
+native targets while the update-or-add policy was unmeasured; now
+GradientMaskEditor.toolPreviewRaster builds the SAME dispatch IN MEMORY
+over the frozen committed asset (pure archive work, off the main thread)
+and AdjustmentToolController.previewGradient shows its composed coverage
+through setMaskPreview - never publishing, never touching the history;
+covers still refuse exactly like the commit. Tests: the preview raster
+EQUALS the commit's published raster on every leg (the selected
+replace, the matching-kind replace, the no-match add, the flat-Luma
+compose), plus the controller-level async test (the compound drag
+preview shows the composed coverage with the committed asset and the
+history untouched, and the commit publishes exactly the previewed
+coverage).
+
 ## Complete Regression Verification
 
 Final committed implementation verified on 2026-10-23 with all eleven original

@@ -228,6 +228,80 @@ final class GradientToolCompoundTests: XCTestCase {
         XCTAssertEqual(layer.mask, expected.map { Float($0) / 255 })
     }
 
+    // MARK: - The drag preview (the same dispatch in memory)
+
+    /// The preview's coverage is exactly the coverage the commit will
+    /// publish: the selected-component replace leg, in memory.
+    func testPreviewRasterMatchesTheSelectedReplaceCommit() throws {
+        let composition = try NativeMaskCompositionParameters(opacity: 0.5, mode: .subtract)
+        let archive = try drawingCompound(selection: 0, composition: composition)
+        let (variant, layer) = try makeVariant(archive)
+        let asset = try XCTUnwrap(layer.nativeMaskAsset)
+        let parameters = try gradientParameters(start: 0.1)
+
+        let preview = try GradientMaskEditor.toolPreviewRaster(parameters, of: asset, size: size)
+        // The committed asset is untouched: the preview only reads it.
+        XCTAssertEqual(layer.nativeMaskAsset?.data, asset.data)
+
+        XCTAssertTrue(try GradientMaskEditor.applyLinear(
+            LinearGradientMask(start: CGPoint(x: 0.1, y: 0.5), end: CGPoint(x: 0.9, y: 0.5)), to: variant))
+        XCTAssertEqual(preview.pixels, try XCTUnwrap(layer.nativeMaskAsset).raster.pixels)
+    }
+
+    /// The matching-kind replace and the no-match add legs, previewed exactly
+    /// as committed.
+    func testPreviewRasterMatchesTheMatchingKindAndAddCommits() throws {
+        let oldGradient = try gradientParameters(start: 0.1)
+        let oldRadial = try radialParameters(feather: 0.2)
+        let archive = try mixedCompound(linear: oldGradient, radial: oldRadial)
+        let (variant, layer) = try makeVariant(archive)
+        let parameters = try gradientParameters(start: 0.3)
+        let preview = try GradientMaskEditor.toolPreviewRaster(
+            parameters, of: try XCTUnwrap(layer.nativeMaskAsset), size: size)
+        XCTAssertTrue(try GradientMaskEditor.applyLinear(
+            LinearGradientMask(start: CGPoint(x: 0.3, y: 0.5), end: CGPoint(x: 0.9, y: 0.5)), to: variant))
+        XCTAssertEqual(preview.pixels, try XCTUnwrap(layer.nativeMaskAsset).raster.pixels)
+
+        let drawArchive = try drawingCompound(selection: nil)
+        let (other, otherLayer) = try makeVariant(drawArchive)
+        let addParameters = try gradientParameters(start: 0.1)
+        let addPreview = try GradientMaskEditor.toolPreviewRaster(
+            addParameters, of: try XCTUnwrap(otherLayer.nativeMaskAsset), size: size)
+        XCTAssertTrue(try GradientMaskEditor.applyLinear(
+            LinearGradientMask(start: CGPoint(x: 0.1, y: 0.5), end: CGPoint(x: 0.9, y: 0.5)), to: other))
+        XCTAssertEqual(addPreview.pixels, try XCTUnwrap(otherLayer.nativeMaskAsset).raster.pixels)
+    }
+
+    /// The flat cached-Luma root: the preview composes the same compound the
+    /// commit's ADD leg produces, under the old UUID.
+    func testPreviewRasterComposesAFlatLumaRootLikeTheCommit() throws {
+        let image = ImageBase(imageUUID: UUID().uuidString, path: "/tmp/gradient-tool-test.raw", context: nil)
+        image.mcImage = MCImage(dictionary: ["ZWIDTH": 200, "ZHEIGHT": 100])
+        let variant = VariantBase(variantUUID: UUID().uuidString, image: image, context: ObjectContext())
+        variant.mcVariant = MCVariant(dictionary: [:])
+        let layer = LayerBase(uuid: UUID().uuidString, name: "Luma", type: .adjustment,
+                              context: variant.managedObjectContext)
+        let lumaParameters = try NativeLumaRangeParameters(start: 64, end: 192, falloffStart: 0, falloffEnd: 255)
+        let lumaRaster = NativeMaskArchive.Raster(width: 41, height: 21,
+                                                  pixels: Array(repeating: 128, count: 41 * 21))
+        let lumaArchive = try NativeMaskArchive.cachedLumaMasks([
+            .init(id: root, raster: lumaRaster, parameters: lumaParameters)
+        ])
+        layer.setNativeMaskAsset(try NativeMaskAsset(archive: lumaArchive, id: root))
+        variant.layers = [layer]
+        variant.activeLayerIndex = 0
+        let parameters = try gradientParameters(start: 0.1)
+
+        let preview = try GradientMaskEditor.toolPreviewRaster(
+            parameters, of: try XCTUnwrap(layer.nativeMaskAsset), size: size)
+
+        XCTAssertTrue(try GradientMaskEditor.applyLinear(
+            LinearGradientMask(start: CGPoint(x: 0.1, y: 0.5), end: CGPoint(x: 0.9, y: 0.5)), to: variant))
+        XCTAssertEqual(preview.pixels, try XCTUnwrap(layer.nativeMaskAsset).raster.pixels)
+        XCTAssertEqual(preview.width, 41)
+        XCTAssertEqual(preview.height, 21)
+    }
+
     func testToolDragPersistsUndoRedoAndReopensThroughTheDocument() throws {
         let sessionRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("GradientTool-\(UUID().uuidString)")

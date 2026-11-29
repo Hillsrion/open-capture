@@ -1994,16 +1994,26 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         // MEASURED (COMPOSITE_NOTES.md "The gradient tool's app-level
         // commit"): the original's tool commit routes through the mask
         // object's component API (maskByUpdatingOrAddingComponent:error:),
-        // never flattening a native compound/Luma root. The implementer's
-        // update-vs-add policy is not yet located, so the legacy preview
-        // still refuses native targets until that policy is pinned.
-        guard currentVariant?.activeLayer?.nativeMaskAsset == nil else { return }
+        // never flattening a native compound/Luma root. The update-or-add
+        // policy is measured and ported (applyToolGradient), so the drag
+        // preview now shows the SAME composed result in memory for native
+        // targets; covers still refuse exactly like the commit.
         guard let variant = currentVariant, variant.isAlive, !variant.isReadOnly,
               let layer = variant.activeLayer, layer.type == .adjustment else {
             cancelGradientPreview()
             return
         }
         if let previous = gradientPreviewLayer, previous !== layer { cancelGradientPreview() }
+        let nativeAsset: NativeMaskAsset?
+        if let asset = layer.nativeMaskAsset, asset.kind == .composite || asset.kind == .luma {
+            nativeAsset = asset
+        } else if layer.nativeMaskAsset != nil {
+            // A cover asset: the commit's toolTarget refuses it; the preview
+            // shows nothing rather than a composition the commit cannot make.
+            return
+        } else {
+            nativeAsset = nil
+        }
         do {
             let size = try GradientMaskGeometry.dimensions(layer: layer, image: variant.image)
             let parameters = try make(layer, size)
@@ -2017,12 +2027,17 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             // TODO(native performance parity): GPU/cooperative in-kernel cancellation.
             gradientPreviewQueue.async { [weak self, weak variant, weak layer] in
                 guard !job.isCancelled else { return }
-                let result = Result { try parameters.raster(width: size.width, height: size.height) }
+                let result = Result { () -> NativeMaskArchive.Raster in
+                    if let nativeAsset {
+                        return try GradientMaskEditor.toolPreviewRaster(parameters, of: nativeAsset, size: size)
+                    }
+                    return try parameters.raster(width: size.width, height: size.height)
+                }
                 guard !job.isCancelled else { return }
                 DispatchQueue.main.async {
                     guard let self, let variant, let layer, !job.isCancelled,
                           self.gradientPreviewJob === job else { return }
-                    guard layer.nativeMaskAsset == nil, target.matches(self.currentVariant) else {
+                    guard target.matches(self.currentVariant) else {
                         self.cancelGradientPreview()
                         return
                     }

@@ -108,6 +108,58 @@ public enum GradientMaskEditor {
                                                 using: clone.archive, to: layer, in: variant, actionName: name)
     }
 
+    /// The drag preview on a native target: the SAME measured update-or-add
+    /// dispatch the commit applies (applyToolGradient), built IN MEMORY over
+    /// the frozen committed asset - never published, no history, no model
+    /// access. Pure archive work, safe off the main thread. Covers refuse at
+    /// commit (toolTarget); callers refuse them the same way.
+    public static func toolPreviewRaster(_ parameters: NativeMaskArchive.ProceduralParameters,
+                                         of asset: NativeMaskAsset,
+                                         size: GradientMaskGeometry.Dimensions) throws -> NativeMaskArchive.Raster {
+        let id = UUID()
+        let primitive = try NativeMaskArchive.proceduralMasks([
+            .init(id: id, width: size.width, height: size.height, parameters: parameters)
+        ])
+        let rootID = asset.id
+        if let graph = try asset.archive.compositeMask(for: rootID) {
+            let selection = NativeMaskMetadata.selectedSubmaskIndex(in: graph.nameData)
+            let component: NativeMaskArchive.CompositeMask.Component?
+            if selection >= 0, selection < graph.components.count {
+                component = graph.components[selection]
+            } else {
+                component = try graph.components.first {
+                    try $0.archive.proceduralParameters(for: $0.id)?.kind == parameters.kind
+                }
+            }
+            if let component {
+                // The replace keeps the old component's 16-byte composition
+                // record and position; the import rebinds the incoming root.
+                let clone = try asset.archive.importingMask(from: primitive, id: id)
+                guard let importedID = clone.idMap[id] else {
+                    throw NSError(domain: "NativeGradientMask", code: 6, userInfo: [
+                        NSLocalizedDescriptionKey: "The gradient could not be imported into the compound."
+                    ])
+                }
+                let result = try clone.archive.editingGraph(for: rootID,
+                    .replace(componentID: component.id, sourceID: importedID))
+                return try NativeMaskAsset(archive: result, id: rootID).raster
+            }
+        }
+        // The ADD leg: a compound appends a new component with the default
+        // record; a flat cached-Luma root composes into a compound under the
+        // old UUID - the same measured flat dispatch the commit applies.
+        let composed = try primitive.settingCompositionParameters(
+            .init(enabled: true, opacity: 1, mode: .add), for: id)
+        let clone = try asset.archive.importingMask(from: composed, id: id)
+        guard let importedID = clone.idMap[id] else {
+            throw NSError(domain: "NativeGradientMask", code: 6, userInfo: [
+                NSLocalizedDescriptionKey: "The gradient could not be imported into the compound."
+            ])
+        }
+        let result = try clone.archive.editingGraph(for: rootID, .add(sourceID: importedID))
+        return try NativeMaskAsset(archive: result, id: rootID).raster
+    }
+
     /// The original's gradient submask family (submaskAddLinearGradient:,
     /// submaskSubtractLinearGradient:, submaskIntersectLinearGradient:): the
     /// gradient becomes a NEW component of the layer's compound instead of
