@@ -266,24 +266,14 @@ public final class RetouchEngine {
             guard x1 > x0, y1 > y0 else { continue }
             sealedRects.append((x0, y0, x1 - x0, y1 - y0))
         }
-        // The drawing mask resampled into the analysis raster: the native
-        // runs the analysis at the raw grid itself (the probes' covers are
-        // 1:1), so the resample only serves the application's preview-raster
-        // wiring; the decoded generic ResizeSuper kernel is the resample.
-        var coverDrawing = drawing
-        if drawing.width != width || drawing.height != height {
-            let plane = NativeAutoSourceSearch.Grey8Plane(
-                data: drawing.pixels, width: drawing.width, height: drawing.height,
-                stride: drawing.width)
-            let resampled = NativeAutoSourceSearch.resizeSuper(plane, toWidth: width, toHeight: height)
-            var pixels = [UInt8](repeating: 0, count: width * height)
-            for row in 0..<height {
-                pixels.replaceSubrange(
-                    row * width..<(row + 1) * width,
-                    with: resampled.data[row * resampled.stride..<(row * resampled.stride + width)])
-            }
-            coverDrawing = NativeMaskArchive.Raster(width: width, height: height, pixels: pixels)
-        }
+        // The native's search refuses a drawing whose dimensions differ
+        // from the analysis raster's - its own entry guard logs "mask and
+        // image dimension mismatch" and no auto arrow is appended (the
+        // heal-auto-source-crop-dng probe: a DefaultCropSize crop makes the
+        // developed raster the crop grid while the drawing stays at the raw
+        // grid, and every mode-101 stroke's Update returns without the
+        // arrow, even or odd crops alike). No resample: the native bails.
+        guard drawing.width == width, drawing.height == height else { return nil }
         return searchWithSealedRects(
             layer: head.layer, width: width, height: height,
             strokeBox: head.strokeBox, strokeMask: head.strokeMask,
@@ -292,7 +282,7 @@ public final class RetouchEngine {
                 size: Float(2) * Float(head.radius), hardness: hardness * 100,
                 opacity: opacity * 100, flow: 100)],
             arrowOffsets: arrowOffsets,
-            sealedRects: sealedRects, drawing: coverDrawing,
+            sealedRects: sealedRects, drawing: drawing,
             drawingRevision: drawingRevision)
     }
 
@@ -387,20 +377,11 @@ public final class RetouchEngine {
             guard x1 > x0, y1 > y0 else { continue }
             sealedRects.append((x0, y0, x1 - x0, y1 - y0))
         }
-        var coverDrawing = drawing
-        if drawing.width != width || drawing.height != height {
-            let plane = NativeAutoSourceSearch.Grey8Plane(
-                data: drawing.pixels, width: drawing.width, height: drawing.height,
-                stride: drawing.width)
-            let resampled = NativeAutoSourceSearch.resizeSuper(plane, toWidth: width, toHeight: height)
-            var pixels = [UInt8](repeating: 0, count: width * height)
-            for row in 0..<height {
-                pixels.replaceSubrange(
-                    row * width..<(row + 1) * width,
-                    with: resampled.data[row * resampled.stride..<(row * resampled.stride + width)])
-            }
-            coverDrawing = NativeMaskArchive.Raster(width: width, height: height, pixels: pixels)
-        }
+        // The native's own guard: the drawing must share the analysis
+        // raster's grid or the search refuses ("mask and image dimension
+        // mismatch", the heal-auto-source-crop-dng probe - no auto arrow
+        // for any cropped decode grid).
+        guard drawing.width == width, drawing.height == height else { return nil }
         let strokeMask = NativeAutoSourceSearch.Grey8Plane(
             data: footprint.mask, width: footprint.box.w, height: footprint.box.h,
             stride: footprint.box.w)
@@ -409,7 +390,7 @@ public final class RetouchEngine {
             strokeBox: footprint.box, strokeMask: strokeMask,
             strokeDabs: scaled,
             arrowOffsets: arrowOffsets,
-            sealedRects: sealedRects, drawing: coverDrawing,
+            sealedRects: sealedRects, drawing: drawing,
             drawingRevision: drawingRevision) else { return nil }
         return (source, CGPoint(x: CGFloat(footprint.destination.x) / CGFloat(width),
                                 y: CGFloat(footprint.destination.y) / CGFloat(height)))

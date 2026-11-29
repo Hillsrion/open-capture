@@ -1515,7 +1515,8 @@ static void runHealInpaintShapes(BitmapAPI api, const char *path, int edge) {
     api.releaseSource(file);
 }
 
-static void runHealAutoSourceDNG(BitmapAPI api, const char *path, int edge, float brushSize) {
+static void runHealAutoSourceDNG(BitmapAPI api, const char *path, int edge, float brushSize,
+                                 const char *forcedKind) {
     const Point placed = {32, 24};
     const float brush[4] = {brushSize, 50, 100, 100};
     const int32_t strokes[5][2] = {{200, 100}, {100, 180}, {10, 10}, {300, 240}, {160, 128}};
@@ -1527,8 +1528,9 @@ static void runHealAutoSourceDNG(BitmapAPI api, const char *path, int edge, floa
         const int32_t time = 100;
         const uint32_t handle = createRepairMaskWithCoverage(api, NULL, placed, cloneDestination, 4, 2);
         char kind[40];
-        const char *sizeKind = brushSize >= 140 ? "giant-" :
-                                (brushSize >= 60 ? "huge-" : (brushSize > 10 ? "big-" : ""));
+        const char *sizeKind = forcedKind ? forcedKind :
+                                (brushSize >= 140 ? "giant-" :
+                                 (brushSize >= 60 ? "huge-" : (brushSize > 10 ? "big-" : "")));
         snprintf(kind, sizeof(kind), "heal-auto-%s%s-%d,%d", sizeKind,
                  analysed ? "analysed" : "bare", (int)x, (int)y);
         if (analysed) require(api.updateCover(handle, file) == 0, "auto-source Heal analysis");
@@ -2934,12 +2936,15 @@ int main(int argc, char **argv) {
     const int autoMaskLawDNG = argc == 3 && !strcmp(argv[2], "auto-mask-law-dng");
     const int healAutoHugeDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-huge-dng");
     const int healAutoGiantDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-giant-dng");
+    const int healAutoOddDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-odd-dng");
+    const int healAutoCropDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-crop-dng");
     const int healAutoBoxSweep = argc == 3 && !strcmp(argv[2], "heal-auto-source-box-sweep");
     const int healInpaintShapes = argc == 3 && !strcmp(argv[2], "heal-inpaint-shapes");
     const int healAutoDNG = healInpaintShapes ||
                            (argc == 3 && (!strcmp(argv[2], "heal-auto-source-dng") ||
                                           !strcmp(argv[2], "heal-auto-source-textured-dng"))) ||
                            healAutoBigDNG || healAutoHugeDNG || healAutoGiantDNG ||
+                           healAutoOddDNG || healAutoCropDNG ||
                            healAutoBoxSweep || healAutoErasedDNG || healAutoErasedReloadDNG ||
                            healAutoMultiDabDNG || autoMaskDNG || autoMaskLawDNG;
     const int healAutoTextured = healAutoDNG && !strcmp(argv[2], "heal-auto-source-textured-dng");
@@ -2989,7 +2994,8 @@ int main(int argc, char **argv) {
     // The box sweep and the giant brush are observed under LLDB, whose
     // search-entry dumps of the full RGB16/Gray8 buffers slow the cases well
     // past the plain budget.
-    isolate((healAutoBoxSweep || healAutoGiantDNG || healInpaintShapes) ? 900 : 60);
+    isolate((healAutoBoxSweep || healAutoGiantDNG || healAutoOddDNG || healAutoCropDNG ||
+             healInpaintShapes) ? 900 : 60);
     API api = load(argv[1], limitCrop, bitmapControl, brushControl || multiHealDNG || healAutoDNG);
     require(!api.init(), "IC_StaticInit failed; do not bypass or fabricate state");
     char fixture[4096] = {0};
@@ -3003,7 +3009,19 @@ int main(int argc, char **argv) {
             require(length > 0 && (size_t)length < sizeof(fixture), "synthetic bitmap path");
             if (withRepairDNG) {
                 bitmapWidth = dngWidth; bitmapHeight = dngHeight;
-                writeFixtureDNG(fixture, repairDiagonal, healGainDNG, healProfileDNG);
+                if (healAutoOddDNG || healAutoCropDNG) {
+                    // A DefaultCropSize crop (the decode grid, measured in
+                    // the camera-axes arc) rescales the auto-source search's
+                    // buffers. The odd variant (319x251) makes the RGB16
+                    // layer odd on both axes, so every pyramid halving
+                    // clamps its out-of-bounds tap to the edge; the crop
+                    // variant (288x232, even) is the control that isolates
+                    // the crop itself from the oddness.
+                    static const CameraAxes oddCrop = {0, 0, 256, 320, 0, 0, 319, 251};
+                    static const CameraAxes evenCrop = {0, 0, 256, 320, 16, 12, 288, 232};
+                    writeFixtureDNGEx(fixture, repairDiagonal, healGainDNG, healProfileDNG,
+                                      healAutoOddDNG ? &oddCrop : &evenCrop);
+                } else writeFixtureDNG(fixture, repairDiagonal, healGainDNG, healProfileDNG);
             } else writeFixtureTIFF(fixture);
         }
     }
@@ -3035,9 +3053,12 @@ int main(int argc, char **argv) {
         else if (autoMaskDNG) runAutoMaskDNG(api.bitmap, fixture, seed, edge);
         else if (autoMaskLawDNG) runAutoMaskLawDNG(api.bitmap, fixture, seed, edge);
         else if (healAutoDNG) runHealAutoSourceDNG(api.bitmap, fixture, edge,
-                                                  healAutoBigDNG ? 26.0f :
-                                                  (healAutoHugeDNG ? 70.0f :
-                                                   (healAutoGiantDNG ? 150.0f : 7.0f)));
+                                                  (healAutoOddDNG || healAutoCropDNG) ? 150.0f :
+                                                  (healAutoBigDNG ? 26.0f :
+                                                   (healAutoHugeDNG ? 70.0f :
+                                                    (healAutoGiantDNG ? 150.0f : 7.0f))),
+                                                  healAutoOddDNG ? "odd-" :
+                                                  (healAutoCropDNG ? "crop-" : NULL));
         else if (multiLayerDNG) runMultiLayerDNG(api.bitmap, fixture, seed, edge);
         else if (mixedVecDNG) runMixedVecDNG(api.bitmap, fixture, seed, edge);
         else if (healStrokeZonesDNG) runHealStrokeZonesDNG(api.bitmap, fixture, seed, edge);

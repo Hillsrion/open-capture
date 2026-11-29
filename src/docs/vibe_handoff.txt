@@ -117,35 +117,27 @@ Relevant files:
   src/Sources/CaptureOneUI/COViewerView.swift
   src/Sources/CaptureOneUI/COStandardBrushController.swift
 
-The full Debug suite at this checkpoint: 1423 tests, 0 failures, 74
+The full Debug suite at this checkpoint: 1424 tests, 0 failures, 74
 skipped. The last full Release run (1422/0/74, exit 0) was at 69530ffc,
-before the gate test; re-run full Release on the current checkpoint
-before relying on release behavior.
+before the gate test and the crop-refusal guard; re-run full Release on
+the current checkpoint before relying on release behavior.
 
-3. Next ticket: the auto-source search's missing fixtures
+3. Next ticket
 
-Two frozen-probe gaps close the already-verified search pyramid
-(src/Sources/ImageCore/RawProcessing/NativeAutoSourceSearch.swift):
+The auto-source search's two frozen-probe gaps are CLOSED, with a
+measured law instead of the expected fixtures: the crop probes
+(heal-auto-source-crop-dng, heal-auto-source-odd-dng) show a cropped
+decode grid never reaches the search at all. The native's own guard
+logs "SimpleSourceSearch: mask and image dimension mismatch" (the mask
+plane stays at the raw raster grid - coverage is crop-invariant - while
+the analysis raster is the crop), so no auto arrow is appended for even
+or odd crops alike, and an odd-dim RGB16 cascade is unreachable through
+this pipeline (an inset ActiveArea is rejected at ICIF_Create). The
+port's drawing-vs-raster resample was an invented substitute for that
+refusal and is now the measured guard; the goldens are frozen and
+testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
-- The levels beyond the second halving: strokes with min(w, h) >= 180
-  produce nLevels 4 with ResizeSuper scale 8; no fixture was dumped. The
-  existing law (level 0 aliases the inputs; each coarser level's RGB16
-  layer is a resizeSuperHalf copy of the previous level; the cover and
-  mask patch are resampled from the full-resolution buffers at the
-  level's scale, the patch additionally box-blurred boxBlurInset5x5)
-  is only proven for scales 1, 2 and 4.
-- The odd-dimension edge handling of resizeSuperHalf: the probe layers
-  are even-sized, so the clamp of the out-of-bounds taps to the edge is
-  inferred, not frozen.
-
-Do not guess: extend the geometry.c oracle (the proven capture path)
-with a huge-brush mode-101 stroke whose footprint crosses 180, and with
-an odd-sized fixture, dump the native's pyramid buffers and the resample
-outputs, freeze them as NDJSON fixtures, and port the measured law.
-Byte-exact parity tests against the frozen buffers close both TODOs.
-Commit after verification.
-
-After that, in order of evidence anchoring:
+Next, in order of evidence anchoring:
 - The plain mode-0 draw/preview rasterization: the mode table's +0xec0c
   selector value 7 is the plain stamp; NativeCoverBrushDab.swift's TODO
   ("Match native compressed tile allocation and preview separately") is

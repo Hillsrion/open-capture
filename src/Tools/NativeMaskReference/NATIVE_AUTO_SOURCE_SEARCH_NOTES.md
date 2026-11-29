@@ -65,6 +65,25 @@ at all, and the search runs entirely at full resolution. The big-brush
 probe (48x48 stroke) has nLevels == 2 and validates the full pipeline
 below end to end.
 
+**The entry guard (measured on the crop probes)**: the search REFUSES a
+mask plane whose dimensions differ from the developed image's. The
+`heal-auto-source-crop-dng` (DefaultCropSize 288x232, even) and
+`heal-auto-source-odd-dng` (319x251, odd) probes both run the
+giant-sized mode-101 stroke through an accepted source - the coverage
+plane is CROP-INVARIANT (identical `coverageChanged` to the unit run,
+44853 for the (200,100) bare case, so the mask plane stays at the raw
+raster grid) while the analysis raster is the crop grid, and the
+native's own trace prints `SimpleSourceSearch: mask and image dimension
+mismatch` at every Update: no auto arrow is appended (refitCount stays
+1 in all 20 cases per probe, goldens frozen). Two consequences: (a) the
+port's drawing-vs-raster resample was an invented substitute for this
+refusal and is now the measured guard
+(`testNativeSearchRefusesAMismatchedDrawingGrid`); (b) an odd-dim RGB16
+cascade is UNREACHABLE through this pipeline (a cropped grid never
+reaches the search and an inset ActiveArea is rejected at ICIF_Create),
+so the odd-dim clamp of `resizeSuperHalf` stays decoded-from-disassembly
+with no possible fixture.
+
 ## Stage 1: spiral candidates (coarsest level)
 
 Around `(strokeX/scale, strokeY/scale)` with

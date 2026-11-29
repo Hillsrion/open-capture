@@ -327,9 +327,13 @@ public enum NativeAutoSourceSearch {
     /// with 0 mismatched samples.
     ///
     /// The destination dims follow the kernel head's `frintp(src * 0.5)`;
-    /// odd source dims clamp the out-of-bounds tap to the edge
-    /// (TODO(native parity): no odd-dim fixture was dumped to confirm that
-    /// edge handling - the probe layers are even-sized).
+    /// odd source dims clamp the out-of-bounds tap to the edge (decoded
+    /// from the kernel; NO fixture can exist for this pipeline - the
+    /// `heal-auto-source-odd-dng` probe shows a cropped decode grid never
+    /// reaches the search at all: the native's own guard logs "mask and
+    /// image dimension mismatch" and appends no arrow, and an inset
+    /// ActiveArea is rejected at ICIF_Create, so the RGB16 cascade is
+    /// always even-dim in every reachable configuration).
     static func resizeSuperHalf(_ plane: RGB16Plane) -> RGB16Plane {
         let width = (plane.width + 1) / 2
         let height = (plane.height + 1) / 2
@@ -485,16 +489,17 @@ public enum NativeAutoSourceSearch {
     ///   - arrows: the existing arrows' translation offsets, in layer pixels.
     ///
     /// The pyramid has `levelCount` levels (the 48x48 probe brush gives 2,
-    /// the 128x48 huge brush 3): level 0 aliases the inputs, each coarser
-    /// level's RGB16 layer is a `resizeSuperHalf` copy of the previous
-    /// level, and the cover and mask patch are resampled from the
-    /// full-resolution buffers at the level's scale (an NxN box), the
-    /// patch additionally box-blurred (`boxBlurInset5x5`).
-    ///
-    /// TODO(native parity): levels beyond the second halving (strokes with
-    /// min(w, h) >= 180, nLevels 4, ResizeSuper scale 8) have no fixture;
-    /// the odd-dimension edge handling of the resizes clamps the
-    /// out-of-bounds taps to the edge.
+    /// the 128x48 huge brush 3, the 150 giant 4): level 0 aliases the
+    /// inputs, each coarser level's RGB16 layer is a `resizeSuperHalf`
+    /// copy of the previous level, and the cover and mask patch are
+    /// resampled from the full-resolution buffers at the level's scale
+    /// (an NxN box), the patch additionally box-blurred
+    /// (`boxBlurInset5x5`). The fourth level is verified end to end on
+    /// the giant probe (the level-3 cover and the fractional-scale patch
+    /// byte-exact, the golden pick reproduced); the level-2/3 RGB16
+    /// cascade layers were verified live against the dumped level-3
+    /// layer (0/3840) but are not frozen as fixtures - the golden pick
+    /// rides the cascade, so a wrong layer moves the pick.
     public static func search(
         strokeX: Int,
         strokeY: Int,

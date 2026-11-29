@@ -514,6 +514,36 @@ final class RetouchAutoSourceTests: XCTestCase {
         XCTAssertEqual(zoneRoute.y, radiusRoute.y, accuracy: 1e-9)
     }
 
+    /// The native's search refuses a drawing on a different grid than the
+    /// analysis raster: its own entry guard logs "mask and image dimension
+    /// mismatch" and Update appends no auto arrow (the
+    /// heal-auto-source-crop-dng probe - even 288x232 and odd 319x251
+    /// DefaultCropSize crops both leave the drawing at the raw grid while
+    /// the developed raster is the crop, and every mode-101 stroke returns
+    /// without the arrow). The port must refuse too, not resample.
+    func testNativeSearchRefusesAMismatchedDrawingGrid() throws {
+        let width = 96, height = 64
+        let rgba = gradientRGBA(width: width, height: height)
+        let target = CGPoint(x: 40.0 / 96.0, y: 32.0 / 64.0)
+        // The drawing at the raw grid (320x256) against the cropped
+        // analysis raster (96x64): both search entries return nil.
+        let drawing = RetouchEngine.searchCoverRaster(
+            sealedRects: [(x: 20, y: 20, w: 16, h: 16)], width: 320, height: 256)
+        XCTAssertNil(RetouchEngine.nativeSearchSource(
+            target: target, brushRadius: 0.08, hardness: 1, opacity: 1,
+            arrows: [], rawZoneBoxes: [],
+            rawSize: CGSize(width: 320, height: 256),
+            drawing: drawing, drawingRevision: 0, rgba: rgba, width: width, height: height))
+        let samples: [NativeCoverBrushStroke.Sample] = [
+            .init(x: 40, y: 32, time: 100, size: 16, hardness: 50, opacity: 100, flow: 100),
+            .init(x: 44, y: 34, time: 130, size: 16, hardness: 50, opacity: 100, flow: 100)
+        ]
+        XCTAssertNil(RetouchEngine.nativeStrokeSearchSource(
+            samples: samples, rate: 0, arrows: [], rawZoneBoxes: [],
+            rawSize: CGSize(width: 320, height: 256),
+            drawing: drawing, drawingRevision: 0, rgba: rgba, width: width, height: height))
+    }
+
     private func solidRGBA(width: Int, height: Int, value: UInt8) -> [UInt8] {
         var result = [UInt8](repeating: 255, count: width * height * 4)
         for index in 0..<(width * height) {
