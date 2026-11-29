@@ -163,4 +163,351 @@ package enum NativeAutoMask {
             return NativeAutoMask.gateTable[Int(combined & 3)]
         }
     }
+
+    // MARK: - The plane construction (AutoMaskSegmentMap 0x125d9d0)
+
+    /// One pair's joint 128x75 histogram: `AutoMaskBuildHist` adds one
+    /// per re-stamped sample whose projections land in the cell.
+    package struct JointHistogram: Sendable {
+        let cells: [Int]
+
+        package init(cells: [Int]) {
+            precondition(cells.count == NativeAutoMask.mapWidth * NativeAutoMask.mapHeight)
+            self.cells = cells
+        }
+
+        /// The BuildHist law: each sample's six cells each gain one.
+        package init(samples: [Projections]) {
+            var cells = [Int](repeating: 0,
+                              count: NativeAutoMask.mapWidth * NativeAutoMask.mapHeight)
+            for sample in samples {
+                for (pair, x, y) in sample.cells {
+                    cells[y * NativeAutoMask.mapWidth + x] += 1
+                }
+            }
+            self.init(cells: cells)
+        }
+    }
+
+    /// Segment1 (0x125c81c): the axis intervals. The populated range
+    /// must span at least nine bins and twice the noise floor
+    /// `min(total/50, 500)`; the valley then cuts at the widest empty
+    /// gap's midpoint, accepted only when both pieces reach the floor.
+    /// The output covers `[0, n)` with the cut bin excluded from both
+    /// intervals, each carrying its prefix mass - at most ONE cut per
+    /// call (the scan always exits after the first candidate).
+    /// The valley's chain DP (the hysteresis windows and the w13
+    /// refinement loop) reduces to the widest-gap midpoint on every
+    /// probe case; a pathological histogram could differ.
+    package static func segmentIntervals(sums: [Int]) -> [(start: Int, end: Int, mass: Int)] {
+        let n = sums.count
+        var prefix = [Int](repeating: 0, count: n + 1)
+        for i in 0..<n {
+            prefix[i + 1] = prefix[i] + sums[i]
+        }
+        let total = prefix[n]
+        guard total > 0,
+              let first = sums.firstIndex(where: { $0 != 0 }),
+              let lastNonZero = sums.lastIndex(where: { $0 != 0 }) else {
+            return [(0, n, total)]
+        }
+        let noiseFloor = min(total / 50, 500)
+        let mass = prefix[lastNonZero + 1] - prefix[first]
+        guard lastNonZero + 1 - first >= 9, mass >= 2 * noiseFloor else {
+            return [(0, n, total)]
+        }
+        var gapStart = -1
+        var gapLength = 0
+        var index = first
+        while index <= lastNonZero {
+            if sums[index] == 0 {
+                var gapEnd = index
+                while gapEnd <= lastNonZero && sums[gapEnd] == 0 {
+                    gapEnd += 1
+                }
+                if gapEnd - index > gapLength {
+                    gapLength = gapEnd - index
+                    gapStart = index
+                }
+                index = gapEnd
+            } else {
+                index += 1
+            }
+        }
+        guard gapLength > 0 else {
+            return [(0, n, total)]
+        }
+        let mid = (gapStart + gapStart + gapLength - 1) / 2
+        let leftPiece = prefix[mid] - prefix[first]
+        let rightPiece = prefix[lastNonZero + 1] - prefix[mid + 1]
+        guard leftPiece >= noiseFloor, rightPiece >= noiseFloor else {
+            return [(0, n, total)]
+        }
+        return [(start: 0, end: mid, mass: prefix[mid]),
+                (start: mid + 1, end: n, mass: prefix[n] - prefix[mid + 1])]
+    }
+
+    /// The threshold walk (0x125d0fc..0x125d188, mirrored at
+    /// 0x125d504..0x125d580 for the per-window x axis): chunk the
+    /// interval's sums and keep the TIGHTEST chunk. The sweep
+    /// accumulates from the previous chunk's end (carrying the
+    /// remaining at the drain's last safe point - the failed
+    /// subtraction is discarded); the drain subtracts from a
+    /// persistent cursor while the remaining stays >= threshold.
+    /// For a single spike at c the chunk is `[c, c+1)`.
+    package static func tightestChunk(sums: [Int], start: Int, end: Int,
+                                      threshold: Int) -> (left: Int, right: Int)? {
+        guard threshold > 0, end > start else { return nil }
+        var accumulated = 0
+        var sweep = start
+        var drainCursor = start
+        var best: (left: Int, right: Int)?
+        var bestWidth = Int.max
+        while sweep < end {
+            repeat {
+                accumulated += sums[sweep]
+                sweep += 1
+            } while sweep < end && accumulated < threshold
+            guard accumulated >= threshold else { break }
+            while drainCursor < sweep {
+                let remaining = accumulated - sums[drainCursor]
+                if remaining < threshold { break }
+                accumulated = remaining
+                drainCursor += 1
+            }
+            let width = sweep - drainCursor
+            if width < bestWidth {
+                bestWidth = width
+                best = (drainCursor, sweep)
+            }
+        }
+        return best
+    }
+
+    /// One Segment2 pass (0x125cf2c): segment the y axis, and per
+    /// interval paint the sliding three-row windows OR'd with `fill`.
+    /// The chunk `[C_L, C_R)` becomes the windows `[w, w+3)` for
+    /// `w = C_L-2 ... C_R-3` (their union is the observed zone
+    /// `[C_L-2, C_R)`); each window's x-range comes from the same
+    /// walk on the row sum of the NEXT three rows `[w+1, w+4)`, with
+    /// the per-window threshold `trunc(mass * factor)` - and a ZERO
+    /// threshold paints the FULL width (the ccmp's nzcv 0x4 sets Z,
+    /// so `b.gt` falls through to the whole-interval paint).
+    package static func paintPass(hist: JointHistogram, factor: Float,
+                                  fill: UInt8, into map: inout [UInt8]) {
+        let width = NativeAutoMask.mapWidth
+        let height = NativeAutoMask.mapHeight
+        var sums = [Int](repeating: 0, count: height)
+        for y in 0..<height {
+            var total = 0
+            for x in 0..<width {
+                total += hist.cells[y * width + x]
+            }
+            sums[y] = total
+        }
+        for interval in segmentIntervals(sums: sums) {
+            let threshold = Int(Float(interval.mass) * factor)
+            guard threshold > 0, interval.end > interval.start,
+                  let chunk = tightestChunk(sums: sums, start: interval.start,
+                                            end: interval.end, threshold: threshold) else {
+                continue
+            }
+            var windowStart = max(chunk.left - 2, 0)
+            let lastWindow = chunk.right - 3
+            while windowStart <= lastWindow {
+                if windowStart + 3 <= height {
+                    var rowSum = [Int](repeating: 0, count: width)
+                    var windowMass = 0
+                    for y in (windowStart + 1)..<min(windowStart + 4, height) {
+                        for x in 0..<width {
+                            let value = hist.cells[y * width + x]
+                            rowSum[x] += value
+                            windowMass += value
+                        }
+                    }
+                    let windowThreshold = Int(Float(windowMass) * factor)
+                    var xRange = 0..<width
+                    if windowThreshold > 0,
+                       let xChunk = tightestChunk(sums: rowSum, start: 0, end: width,
+                                                  threshold: windowThreshold) {
+                        xRange = xChunk.left..<xChunk.right
+                    }
+                    for y in windowStart..<(windowStart + 3) {
+                        for x in xRange {
+                            map[y * width + x] |= fill
+                        }
+                    }
+                }
+                windowStart += 1
+            }
+        }
+    }
+
+    /// The flood (0x125da2c..0x125db38): mark (bit 7) every value-2
+    /// cell connected to an already-marked cell (the up/left pass,
+    /// then the down/right pass), repeated until stable, at most ten
+    /// rounds. The 0x81 fills are pre-marked; the previous-column
+    /// read wraps across the row boundary (the flat buffer's byte
+    /// before the cell, exactly like the native).
+    package static func floodMark(map: inout [UInt8]) {
+        let width = NativeAutoMask.mapWidth
+        let height = NativeAutoMask.mapHeight
+        for _ in 0..<10 {
+            var changed = false
+            for y in 1..<height {
+                for x in 0..<width {
+                    let index = y * width + x
+                    let value = map[index]
+                    guard value & 0x82 == 2 else { continue }
+                    let above = map[index - width]
+                    let before = map[index - 1]
+                    if above & 0x80 != 0 || before & 0x80 != 0 {
+                        map[index] = value | 0x80
+                        changed = true
+                    }
+                }
+            }
+            for y in (1..<height).reversed() {
+                for x in (0..<width).reversed() {
+                    let index = y * width + x
+                    let value = map[index]
+                    guard value & 0x82 == 2 else { continue }
+                    let below = map[index + width]
+                    let after = index + 1 < map.count ? map[index + 1] : 0
+                    if below & 0x80 != 0 || after & 0x80 != 0 {
+                        map[index] = value | 0x80
+                        changed = true
+                    }
+                }
+            }
+            if !changed { break }
+        }
+    }
+
+    /// The chamfer distance grid (0x125db38..0x125e5a0): 16-bit
+    /// distances from the seed set over the map rows `0..<height-1`
+    /// (the native seeds 75 rows whose first is the work header -
+    /// all zeros, hence infinite - and sweeps the remaining 74; the
+    /// last map row never enters a grid). Weights: horizontal 4,
+    /// vertical 8, the main diagonals 9 (the anti-diagonals are not
+    /// in the kernel). The sweeps are edge-restricted exactly like
+    /// the native's unrolled pairs: the forward pass (top-down)
+    /// writes only columns `1..<width` - so no downward vertical in
+    /// column 0 - and the backward pass (bottom-up) writes rows
+    /// `0...height-3`, columns `0..<width-1` - so no upward vertical
+    /// in the last column and no up-left diagonal into it. The pairs
+    /// repeat at most five times; the first four stop early when a
+    /// full pair changed nothing, the fifth is peeled and last.
+    static func chamferGrid(map: [UInt8], isSeed: (UInt8) -> Bool) -> [UInt16] {
+        let width = NativeAutoMask.mapWidth
+        let rows = NativeAutoMask.mapHeight - 1
+        var grid = [UInt16](repeating: .max, count: width * rows)
+        for index in 0..<(width * rows) where isSeed(map[index]) {
+            grid[index] = 0
+        }
+        // the native adds the weights in 32-bit and compares BEFORE
+        // the 16-bit store, so an infinite neighbor (0xFFFF) plus a
+        // weight never wraps into the grid; the Int arithmetic here
+        // reproduces that.
+        func forward(tracksChange: Bool) -> Bool {
+            var changed = false
+            for r in 0..<rows {
+                for c in 1..<width {
+                    let index = r * width + c
+                    var value = Int(grid[index])
+                    if r > 0 {
+                        value = Swift.min(value,
+                                         Int(grid[index - width]) + 8,
+                                         Int(grid[index - width - 1]) + 9)
+                    }
+                    value = Swift.min(value, Int(grid[index - 1]) + 4)
+                    if value < Int(grid[index]) {
+                        grid[index] = UInt16(value)
+                        changed = true
+                    }
+                }
+            }
+            return tracksChange && changed
+        }
+        func backward(tracksChange: Bool) -> Bool {
+            var changed = false
+            for r in stride(from: rows - 2, through: 0, by: -1) {
+                for c in stride(from: width - 2, through: 0, by: -1) {
+                    let index = r * width + c
+                    let value = Swift.min(Int(grid[index]),
+                                         Int(grid[index + width]) + 8,
+                                         Int(grid[index + 1]) + 4,
+                                         Int(grid[index + width + 1]) + 9)
+                    if value < Int(grid[index]) {
+                        grid[index] = UInt16(value)
+                        changed = true
+                    }
+                }
+            }
+            return tracksChange && changed
+        }
+        for pair in 0..<4 {
+            let changed = forward(tracksChange: true)
+            let changedBackward = backward(tracksChange: true)
+            if !changed && !changedBackward { break }
+        }
+        // the peeled fifth pair: no change tracking.
+        _ = forward(tracksChange: false)
+        _ = backward(tracksChange: false)
+        return grid
+    }
+
+    /// The extraction (0x125e3d8): the plane reads two chamfer
+    /// grids - `a` seeded from the flood-marked cells (bit 7) and
+    /// `b` from the pass-2-painted cells (`value & 0x82 == 2`) -
+    /// and maps `a` to the gate value: `a < 9` (the chamfer ball of
+    /// radius 8 - the plus) is 0, `a < 37` is 1, `a > 75` is 2, and
+    /// the outer band `37...75` is carved back to 2 wherever `b <=
+    /// 8` (the pass-2 region suppresses the cone tail). The last
+    /// row is never written by the native's assignment loop; it
+    /// keeps the work map's leftover bytes.
+    package static func extractPlane(map: [UInt8]) -> [UInt8] {
+        let width = NativeAutoMask.mapWidth
+        let height = NativeAutoMask.mapHeight
+        let gridA = NativeAutoMask.chamferGrid(map: map, isSeed: { $0 & 0x80 != 0 })
+        let gridB = NativeAutoMask.chamferGrid(map: map, isSeed: { $0 & 0x82 == 2 })
+        var plane = [UInt8](repeating: 0, count: width * height)
+        for r in 0..<(height - 1) {
+            for c in 0..<width {
+                let a = Int(gridA[r * width + c])
+                let b = Int(gridB[r * width + c])
+                let value: UInt8
+                if a < 9 {
+                    value = 0
+                } else if a < 37 {
+                    value = 1
+                } else if a > 75 {
+                    value = 2
+                } else {
+                    value = b <= 8 ? 2 : 1
+                }
+                plane[r * width + c] = value
+            }
+        }
+        for c in 0..<width {
+            plane[(height - 1) * width + c] = map[(height - 1) * width + c]
+        }
+        return plane
+    }
+
+    /// The whole plane construction for one pair
+    /// (`AutoMaskSegmentMap`): pass 1 segments the REFERENCE hist
+    /// with 0.9945 and OR-paints the pre-marked 0x81; pass 2 segments
+    /// the REGION hist with 0.75 and OR-paints 0x02; the flood marks
+    /// the connected 0x02 cells; the extraction dilates the marked
+    /// set into the tri-valued gate plane.
+    package static func segmentMapPlane(region: JointHistogram,
+                                        reference: JointHistogram) -> [UInt8] {
+        var map = [UInt8](repeating: 0,
+                          count: NativeAutoMask.mapWidth * NativeAutoMask.mapHeight)
+        paintPass(hist: reference, factor: 0.9945, fill: 0x81, into: &map)
+        paintPass(hist: region, factor: 0.75, fill: 0x02, into: &map)
+        floodMark(map: &map)
+        return extractPlane(map: map)
+    }
 }

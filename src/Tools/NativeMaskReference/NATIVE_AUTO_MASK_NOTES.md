@@ -231,6 +231,41 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
   over the stroke box, and hist2's 16 = the size-5.33 re-stamp's
   footprint around the path points - which is why the reference is
   the path point's own side of the edge.
+- **The threshold walk (probe-traced; 0x125d0fc..0x125d188 for the
+  y axis, 0x125d504..0x125d580 for the per-window x axis)**: the walk
+  CHUNKS the interval. Each iteration sweeps forward accumulating
+  the sums until the running total reaches the threshold (the
+  accumulated CARRIES the previous chunk's remaining), then drains
+  from a persistent cursor subtracting the sums while the remaining
+  stays >= threshold; the chunk is `[lastSafeDrain+1, sweepCross+1)`
+  and the TIGHTEST chunk (the smallest width) wins. For a single
+  spike at c the chunk is `[c, c+1)`. The register dance: the sweep
+  counter x15/x17 doubles as the drain countdown, `mov x15, x14`
+  hands the sweep end to the next iteration, and the csel block
+  keeps the tighter edges only when the new width is smaller.
+- **The window painting (probe-traced; the second stage at
+  0x125d190..)**: the chunk `[C_L, C_R)` is painted as SLIDING
+  3-ROW WINDOWS `[w, w+3)` for w = C_L-2 .. C_R-3 (the `add w22,
+  w9, #2` is the window's +2; the union of the windows is
+  `[C_L-2, C_R)` - the observed zone law). Per window, the x-range
+  comes from the SAME walk on the row sum of the NEXT three rows
+  `[w+1, w+4)` (the sum rows are the painted rows shifted by one),
+  with the per-window threshold `trunc(mass_w * factor)`; a window
+  whose rows are empty gets threshold 0, and the zero threshold does
+  NOT skip (the ccmp's nzcv 0x4 sets C, making b.gt pass) - the
+  degenerate walk then paints the FULL width 0..128. The verified
+  cases: BY's pass-2 chunk [31,38) -> the seven windows [29,32)..
+  [35,38) with the x-ranges 87, 87, full, full, full, 88, 88 (the
+  union matches the observed painting exactly); GM's pass-1 chunk
+  [32,34) (the split reference spike) -> the two windows [30,33),
+  [31,34) x [88,89); the pass-1 single-spike chunk [37,38) -> the
+  one window [35,38) x [88,89).
+  ADDRESSING NOTE (the probe's register coordinates differ from the
+  map's cell coordinates): the painting loop's row base is
+  `map + 0x20 + row*0x80` and the vector block addresses `[x4 -
+  0x20]`, so the register rectangle (r, c) lands at the map's cell
+  (r-1, c); the flood's map starts at map+0x81 (row-aligned +1). The
+  NET law above is stated in the map's cell coordinates.
 - **SegmentMap's structure (probe-decoded; 0x125d9d0)**: the two
   `AutoMaskSegment2` calls are NOT "one per map axis" - they process
   THE TWO HISTOGRAMS: the first call takes the REFERENCE hist
@@ -279,22 +314,35 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
   pass-2 cells connected to a pass-1 region get marked; isolated
   pass-2 regions stay unmarked (GM's left-color cells at
   (87,42..44) stay 0x02 - the gap rows 34..41 block the mark).
-- **The extraction (probe-verified)**: the final plane = a two-level
-  dilation of the MARKED set with FIXED, data-independent kernels:
-  the value-0 region is the marked set dilated by a plus kernel
-  (+-2 in x, +-1 in y); the value-1 region is the marked set dilated
-  by a fixed point-symmetric cone - the y-radius 9, the x-radius 18
-  at the zone rows, the upper-right/lower-left edges exactly
-  `dx + 2*|dy| <= 18`, the mirrored edges following the observed
-  table (17,16,15,13,12,11,10,8,3 for |dy| = 1..9), the 4-cell apex
-  rows at +-9; everything else is 2. The last row (y=74) is all 0
-  (a border artifact). Example (GM, the edge stroke): the marked set
-  = the pass-1 column (88,30..33) -> the value-0 ellipse rows
-  29..34 (x 86..90 at the interior, x 88 at the tips) = 150 cells,
-  the cone band rows 21..42 = 495 cells, and the far color
-  (87,44) = 2. For the pairs whose pass-2 flood-marked the wide
-  no-cut zones (BY: 641 cells marked -> the value-0 region 1034
-  cells), the dilation follows the bigger marked set.
+- **The extraction (0x125db38..0x125e5a0, decoded and parity-proven
+  byte-exact)**: NOT fixed kernels - TWO 16-bit CHAMFER DISTANCE
+  GRIDS over the map rows 0..73 (the native seeds 75 rows whose
+  first is the all-zero work header, i.e. infinite, and sweeps the
+  remaining 74; the last map row never enters a grid). Grid `a`
+  seeds the flood-marked cells (bit 7), grid `b` the pass-2-painted
+  cells (`value & 0x82 == 2`). The chamfer weights: horizontal 4,
+  vertical 8, the MAIN diagonals 9 - the anti-diagonals are NOT in
+  the kernel (so `D(dx,dy) = 4|dx| + 8|dy| - 3*min(|dx|,|dy|)` only
+  when sign(dx) == sign(dy), else no diagonal saving). The sweeps
+  are edge-restricted: the forward pass (top-down) writes only
+  columns 1..127 - no downward vertical in column 0 - and the
+  backward pass (bottom-up) writes rows 0..72, columns 0..126 - no
+  upward vertical in column 127 and no up-left diagonal into it;
+  each pass's min is guarded before the 16-bit store (an infinite
+  neighbor plus a weight never wraps). The pairs repeat at most five
+  times (the first four carry the early exit "no change", the fifth
+  is peeled). The assignment (0x125e3d8): `a < 9` -> 0 (the ball of
+  radius 8 - what looked like a "plus kernel"), `9 <= a < 37` -> 1,
+  `a > 75` -> 2, and the outer band `37..75` is CARVED back to 2
+  wherever `b <= 8` - the pass-2 region suppresses the cone tail
+  (GM's far color (87,42..44): BY's cone reads 1 there, GM's
+  carve-out 2 - the OR 3 suppresses). The plane's row 74 is never
+  written by the assignment loop; it keeps the work map's leftover
+  bytes (all 0 in every probe - the "border artifact"). The
+  y-radius-9/x-radius-18 cone the earlier probes measured = the
+  `a <= 75` level set; the "holes" in the bottom apex rows (d=8
+  missing dx=-1, d=9 only {+2,+3}) = the b-carve-out plus the
+  column-edge sweep restrictions, not kernel gaps.
 - **The authoritative plane readings (the edge stroke, probe-dumped
   final planes)**: the reference cluster's cells read 0 in all six
   planes; the left color reads 0 in BY, RC, RB and 2 in GM, RG, BG
@@ -382,9 +430,11 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
 - Still open: the valley DP's exact chain semantics (the w13 state
   loop and the alt/back-pointer rules inside Segment1), the edge
   walk's exact zone-edge iteration (the no-cut `[S-2,S)/[S,P-1)/
-  [P-1,P+1)` split and the adjacent-crossing case), the extraction's
-  closed-form cone table, the per-dab sample block's exact geometry,
-  and the softening kernel (fields 8/9 only).
+  [P-1,P+1)` split and the adjacent-crossing case), the per-dab
+  sample block's exact geometry, and the softening kernel (fields
+  8/9 only). RESOLVED since: the extraction's cone table - it was
+  never a kernel table but the `a <= 75` level set of the chamfer
+  distance (see the extraction bullet above).
 - **The +0xec0c variants 8/9 (the leak decode)**: the LLDB dump of
   the field sweep shows field 8 WIDENS THE REFERENCE - hist2's 16
   samples straddle the edge (4 left-colored cells at x=87) and
