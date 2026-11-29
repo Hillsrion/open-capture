@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 4762fda4 (the cover flat dispatch measured by the oracle's cover-deposit mode: the engine's IC_MaskCompositeBuild refuses a clone/heal cover operand with status 4, so the original never deposits onto a repair cover - the port's flat refusal is the faithful analog)
+Checkpoint: 8a24eddf (the no-covers-inside-composites law pinned in full breadth - the oracle's 8 cover-deposit variants all refuse, and the port's compose refusal is now tested for both cover kinds in every position)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
