@@ -172,6 +172,38 @@ public enum LayerNativeMaskEditor {
         return try publish(asset, replacing: owned, to: layer, in: variant,
                            expectedDatabaseGeneration: expectedDatabaseGeneration ?? DataCoreManager.shared.databaseGeneration)
     }
+
+    /// The original's "Add Submask" action family (submaskAddLinearGradient:
+    /// and its Subtract/Intersect siblings): the incoming primitive becomes a
+    /// NEW component of the layer's compound. The primitive must be an
+    /// independent root at the compound's exact grid; its own CompParam
+    /// carries the requested mode because the import and the graph add keep
+    /// child composition records verbatim.
+    @discardableResult
+    public static func addSubmask(_ incoming: NativeMaskArchive, id: UUID,
+                                  composition: NativeMaskCompositionParameters,
+                                  to layer: LayerBase, in variant: VariantBase,
+                                  actionName: String = "Add Submask",
+                                  expectedDatabaseGeneration: UUID? = nil) throws -> Bool {
+        guard let mode = composition.mode, mode == .add || mode == .intersect || mode == .subtract else {
+            throw failure("Submask attachment supports Add, Intersect or Subtract.")
+        }
+        let generation = expectedDatabaseGeneration ?? DataCoreManager.shared.databaseGeneration
+        let pack = try source(for: layer, in: variant, expectedDatabaseGeneration: generation)
+        guard let rootID = layer.nativeMaskAsset?.id,
+              try pack.compositeMask(for: rootID) != nil else {
+            throw failure("The selected layer has no compound mask to add a submask to.")
+        }
+        let primitive = try incoming.settingCompositionParameters(composition, for: id)
+        let clone = try pack.importingMask(from: primitive, id: id)
+        // The import rebinds the incoming root to a fresh UUID (the single-root
+        // identity law); the graph add targets the rebound root.
+        guard let importedID = clone.idMap[id] else {
+            throw failure("The submask could not be imported into the compound.")
+        }
+        return try apply(.add(sourceID: importedID), using: clone.archive, to: layer, in: variant,
+                         actionName: actionName, expectedDatabaseGeneration: generation)
+    }
     @discardableResult
     public static func apply(_ edit: NativeMaskArchive.GraphEdit, using source: NativeMaskArchive,
                              to layer: LayerBase, in variant: VariantBase,

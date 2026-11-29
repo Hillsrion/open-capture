@@ -196,6 +196,26 @@ Next, in order of evidence anchoring:
   selection, the procedural refusal without redirect, and the durable
   document round-trip (persist, undo, redo, reopen - every publication
   stores a fresh asset UUID, so those assertions compare DB forms).
+- The original's "Add Submask" component-add family now has its app surface:
+  the Main dump shows 30 submask menu selectors (submaskAddLinearGradient:,
+  submaskSubtractLinearGradient:, submaskIntersectLinearGradient:,
+  submaskAddRadialGradient:, plus Luma/Subject/Background/People/AiSelect/
+  Brush variants) all routing through one validation enable path
+  (0x101051040, dispatch ~0x101050a88). The port's gradient half:
+  GradientMaskEditor.applyLinearSubmask/applyRadialSubmask author the native
+  gradient encoding at the compound's grid (Add/Subtract/Intersect only - the
+  family's three modes; erase/maximum/minimum refuse) and
+  LayerNativeMaskEditor.addSubmask imports the primitive and runs the measured
+  graph-add policy. The import REBINDS the incoming root to a fresh UUID (the
+  single-root identity law) - the graph add must target the rebound id, not
+  the authored one; the child's own CompParam carries the mode verbatim
+  (existing-compound Add appends; frozen components stay byte-identical), and
+  the storage round-trip rebinds every component UUID (persistence assertions
+  compare positions/coverage, never fixture UUIDs). The Luma half of the
+  family (submaskAddLumaRange: and siblings) still needs its menu surface.
+  SubmaskAddInteractionTests pins the append, both gradient kinds, the
+  subtract mode, the refusals (legacy flat layer, cached-Luma asset,
+  unsupported modes) and the durable document round-trip.
 - The native component-editing cluster (the TODO(native component editing
   parity) markers) is EVIDENCE-COMPLETE at the IC level: the compound-brush
   probes (geometry's compound-brush-dng / -reversed-dng / -recompose-dng)
@@ -214,10 +234,10 @@ Next, in order of evidence anchoring:
   by NativeCompoundBrushArchiveTests (5 tests, includes the port's
   rawRaster matching the native Gray8 renders). REMAINING for the cluster:
   wire this loop into the app classes (MaskRefinementSession,
-  COMaskCompositionEngine, COMagicBrushController, GradientMaskEditor,
-  CORetouchFaceDetectionManager, BrushSettingsManager,
-  AdjustmentToolController, COStandardBrushController cached graph pixels,
-  COViewerView synchronous first-stroke frame) - the per-call refusal
+  COMaskCompositionEngine, COMagicBrushController,
+  CORetouchFaceDetectionManager, AdjustmentToolController previews,
+  COViewerView synchronous first-stroke frame; the gradient TOOL's
+  drag-on-compound behavior is unprobed) - the per-call refusal
   guards stay correct for direct compound-root strokes, which the original
   accepts but silently orphans outside the composition.
 - Composite-mask gaps in NativeMaskArchive.swift: the nested-component

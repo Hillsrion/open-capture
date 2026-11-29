@@ -107,8 +107,22 @@ the supported drawing/gradient descriptor is hydrated after publication.
 See `NATIVE_ASSET_INTEGRATION_NOTES.md` for tests and the remaining detached
 primitive/initial attachment boundaries.
 
+The original application's "Add Submask" family was located in the Main dump:
+30 `submask*` menu selectors (including `submaskAddLinearGradient:`,
+`submaskSubtractLinearGradient:`, `submaskIntersectLinearGradient:`,
+`submaskAddRadialGradient:` and the Luma/Subject/Background/People/AiSelect/
+Brush variants) route through one validation enable path (0x101051040; dispatch
+at ~0x101050a88). The port now surfaces the gradient half of that family:
+`LayerNativeMaskEditor.addSubmask` imports an authored primitive at the
+compound's grid (the import's fresh-UUID rebind is the graph-add target) and
+`GradientMaskEditor.applyLinearSubmask/applyRadialSubmask` author the native
+gradient encoding with Add/Subtract/Intersect modes. The port's add path is the
+measured wrapper policy above (existing-compound Add appends; the incoming
+child's CompParam is verbatim, so the mode rides on the primitive). Storage
+rebinds every component UUID on save, matching the identity law.
+
 TODO(original application integration): connect these commands to the real
-submask tree and Luma preview/Apply/Cancel. Supported graph descriptors
+submask tree UI and the Luma preview/Apply/Cancel flow. Supported graph descriptors
 now survive model/history/reopen and the existing atomic file/SQL transaction;
 see `NATIVE_ASSET_INTEGRATION_NOTES.md`. The low-level APIs intentionally do not perform wrapper metadata changes
 implicitly. Arbitrary cross-root shared-child identities, nested/face graphs,
