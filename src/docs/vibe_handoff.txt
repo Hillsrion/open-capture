@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 2fa8f6b2 (the brush-path refusal of the cached-Luma child measured and ported - a mode-0 BeginPath refuses with 202 on a flat 257 and on any compound containing a 257 child, the two-chains law recorded, and the standard brush refuses the selected luma target, closing the previous milestone's regression)
+Checkpoint: 0e2fdf26 (the stale-Luma-cache clone corner closed - the clone flow is measured end to end: IC_MaskClone is a pure copyDrawBufToItem buffer copy and the compile is structural, so no luma recompute exists in the clone and the port's preserve is faithful)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
