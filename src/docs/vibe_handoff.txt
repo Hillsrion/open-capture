@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 12efa838 (the submask menu model measured)
+Checkpoint: 82513433 (the submask-menu empty-submask flow ported)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -354,6 +354,30 @@ Next, in order of evidence anchoring:
   patch of a real clone archive's delta block to category 6) makes the
   original's tile decode ABORT (SIGABRT) on its zero table entry while
   the port refuses explicitly - see NATIVE_TILE_COMPRESSION_NOTES.md.
+- The "Add Submask" menu's TOOL-KIND flow is now MEASURED AND PORTED
+  (COMPOSITE_NOTES.md "The submask menu (measured)" items 4-5):
+  createEmptySubmaskForCursorToolWithCursor:blendMode: lives on MOVariant
+  (AppCoreShared 0x39d1c0 - found by the relative method-list scan; the
+  prior hunt had a transcription typo), and its
+  createAndSelectSubmaskWithMaskContents: body owns the promotion
+  naming law (submaskCount == 2: on a default-named layer the original
+  submask takes the LAYER's name and the layer is renamed to a
+  uniquified "Mask {i}" group; on a user-renamed layer the original is
+  named by its own MASK TYPE), the uniquified new-submask name, the
+  selection index and the RAW template as the undo action, inside one
+  temporal-change group with cancel-on-error. The naming law is
+  live-probed: every default layer/submask name is a "{i}" TEMPLATE
+  (COLocalizedStrings call sites pass the literal argument @"{i}");
+  uniqueNameWithTemplate is the NSScanner max+1 law; userRenamedLayer:
+  is a default-stem prefix check (the group template is NOT in the
+  default set). The layer-CREATE leg ALWAYS uniquifies - the first Magic
+  Brush layer is "Magic Brush Mask 1" (COMagicBrushController corrected).
+  SubmaskMenuEditor ports the menu model, SubmaskNaming the naming law,
+  NativeMaskArchive.settingSubmaskName the measured
+  maskBySettingSubmaskName:submaskIndex:error:, all pinned by
+  SubmaskMenuTests. Still open: the Luma Range kind (its inspector
+  dialog), Subject/Background/People (the segmentation arc) and the
+  layer.expandSubmasks disclosure field.
 - The low-value auto-mask decode leftovers: the fields-8/9 softening
   kernel is PARTIALLY DECODED with its constants anchored in the
   measured rows (the 3-4 chamfer scaled by 4 - +12 straight, +17
