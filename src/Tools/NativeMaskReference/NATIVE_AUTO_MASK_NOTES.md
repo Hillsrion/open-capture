@@ -183,11 +183,23 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
   64..67): the reference samples are drawn from the point's side.
 - The segmentation output (`am-*-maps.bin`, six 128x75 byte planes
   in the order Blue-Yellow, Red-Cyan, Green-Magenta, Red-Green,
-  Blue-Green, Red-Blue) is the apply's gate table: a pixel is kept
-  when its six quantized projections land in the colored cells.
+  Blue-Green, Red-Blue) is the apply's gate table. The planes are
+  tri-valued (0/1/2): the reference cluster's cells read **0 in all
+  six planes**; the other edge color reads 0 in Blue-Yellow,
+  Red-Cyan and Red-Blue (those pairs do not separate the fixture's
+  colors) and **2** in Green-Magenta, Red-Green and Blue-Green - so
+  2 marks the outside of the segmented region and the separation
+  comes from the pairs whose chroma distance crosses the
+  segmentation's edge. The Red-Blue plane is entirely 0 (degenerate:
+  both colors at adjacent cells). The wide value-1 bands are the
+  flood fill's second region (the "inner edge" of AutoMaskApply).
+  AutoMaskApply fetches each tile EXPANDED by 12 px
+  (0x126509c: `sub w1, w8, #0xc`, w/h + 0x18) and recomputes the
+  per-pixel projections before consulting the maps.
 - Still open: the AutoStroke sample selection (hist1's 568 weighted
   samples over the box, hist2's 16 over the point's side), the
-  SegmentMap flood fill, and the AutoMaskApply gate.
+  SegmentMap flood fill's exact edge law, and the AutoMaskApply
+  gate's combination rule over the six planes.
 
 ## App Port Status
 
