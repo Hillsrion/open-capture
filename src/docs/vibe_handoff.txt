@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: bfca2694 (the AI Select deposits measured onto the same rasterize gate; the cover flat dispatch partially measured - the original accepts a cover drawing as the deposit target, the Cover-chunk fate in the rasterized result still unprobed)
+Checkpoint: 4762fda4 (the cover flat dispatch measured by the oracle's cover-deposit mode: the engine's IC_MaskCompositeBuild refuses a clone/heal cover operand with status 4, so the original never deposits onto a repair cover - the port's flat refusal is the faithful analog)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
