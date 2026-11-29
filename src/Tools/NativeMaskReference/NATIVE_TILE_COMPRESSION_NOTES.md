@@ -177,3 +177,19 @@ The `mixed-vec-dng` captures (`src/Tests/.../NativeHealArchive/`):
 44 + 62 + 253). The Swift raster replay of the dab is byte-exact at
 drawing revisions 18 (edge 0) and 40 (edge 1); only the Map/Blk
 bytes differ, pinned by NativeMixedVecTests.
+
+### The unsupported delta categories (the read side)
+
+Categories 6...14 cannot occur in an original-written archive: the
+encoder never emits the code slots that map to them, and the
+original's own decode-offset table carries ZERO entries for them.
+Measured with a crafted probe - a one-byte patch of the real
+`clone-first-painted.comask` delta block (block 0, method 2): the
+first command code changed from 240 to 144 (slot 18, category 6),
+lengths preserved. The unpatched control loads cleanly through the
+composite oracle; the patched archive makes the original's tile
+decode ABORT (SIGABRT, exit 134) while the port's reader fails
+explicitly with `unsupportedDeltaCategory(6)` - pinned by
+`testUnsupportedCompressionAndUnprovenDeltaCategoriesFailExplicitly`.
+The port's typed refusal is the safe equivalent of the original's
+crash on corrupt input.

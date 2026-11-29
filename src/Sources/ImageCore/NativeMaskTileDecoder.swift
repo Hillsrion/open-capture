@@ -59,9 +59,14 @@ enum NativeMaskTileDecoder {
                 length = (first < 128 ? first : ((first & 63) << 8) | Int(try input.byte())) + 1
             }
             guard length <= remaining else { throw Failure.malformedRaster }
-            // TODO(native parity): obtain real saves exercising categories 6...14.
-            // The native decoder's offset table contains zero entries for these;
-            // do not invent bit streams or reinterpret them as category 15.
+            // Categories 6...14 have ZERO entries in the original's own
+            // decode-offset table (the literals at 0x1aeb3b0), and the
+            // encoder never writes the slots that map to them, so no
+            // original-written archive can carry them. Measured on the
+            // crafted probe (a one-byte patch of a real clone archive's
+            // delta block to slot 18): the original's tile decode ABORTS
+            // (SIGABRT) on the zero entry, while this guard fails
+            // explicitly with the offending category.
             guard category <= 5 || category == 15 else { throw Failure.unsupportedDeltaCategory(category) }
             commands.append((category, length))
             counts[category] += length + ((1...5).contains(category) ? 1 : 0)
