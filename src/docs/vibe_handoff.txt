@@ -249,11 +249,26 @@ Next, in order of evidence anchoring:
   app-level mirror of the port's editingGraph/addSubmask family (the
   decoded selector family: maskByRemoving/Replacing/UpdatingOrAddingComponent
   + maskByUpdatingOrAddingSubmask: - the submask menu family's back-end).
-  The update-vs-add component-selection policy inside the implementer is
-  still open, so the port's tool refusal stays, but the two
+  The update-vs-add policy is now DECODED AND PORTED: the implementer is
+  -[LocalAdjustmentMask maskByUpdatingOrAddingComponent:type:error:]
+  (ImageProcessing disassembly 0x65b8) - with a selection the component AT
+  THE SELECTED INDEX is replaced (any type; the incoming inherits the
+  target's 16-byte composition record), with no selection the topmost
+  component of the matching type is replaced, and with no match at all the
+  incoming is added with the default composition (enabled, opacity 1,
+  add); the selection index carries to the result. For FLAT masks: same
+  type or different plain types (< 255) - replace; a type >= 255 (e.g. a
+  cached Luma root) - add, composing the flat root into a compound (that
+  flat-Luma compose leg remains unported). GradientMaskEditor's
+  applyLinear/applyRadial now route compound layers through this dispatch
+  (GradientToolCompoundTests pins the selected-replace with the
+  composition record preserved, the kind match, the add, the radial-only
+  match, the Luma refusal, and the durable document round-trip); the two
   TODO(native component editing parity) markers at GradientMaskEditor and
-  AdjustmentToolController.previewGradient are retired into evidence
-  comments. The trampoline technique: lldb-disassemble the
+  AdjustmentToolController are retired into evidence comments. The live
+  coverage PREVIEW still refuses native compounds (the original previews
+  the gradient overlay handles, not the coverage; previewGradient's model
+  is a separate surface). The trampoline technique: lldb-disassemble the
   objc_msgSend$selector trampolines past the dumped range, decode the
   chained-fixup selref (raw & 0xFFFFFFFF + the 0x100000000 base) with the
   arm64 slice offset from lipo - works for any dumped code that calls

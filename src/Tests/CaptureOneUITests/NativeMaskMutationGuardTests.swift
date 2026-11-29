@@ -115,12 +115,17 @@ final class NativeMaskMutationGuardTests: XCTestCase {
             let linear = LinearGradientMask(start: .zero, end: CGPoint(x: 1, y: 1))
             let radial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5), radius: CGSize(width: 1, height: 1),
                                             rotation: 0, feather: 0.5)
-            XCTAssertThrowsError(try GradientMaskEditor.applyLinear(linear, to: variant))
-            XCTAssertThrowsError(try GradientMaskEditor.applyRadial(radial, to: variant))
-            controller.previewLinearGradient(linear)
-            controller.previewRadialGradient(radial)
-            controller.commitLinearGradient(linear)
-            controller.commitRadialGradient(radial)
+            if !brushableCompound {
+                // The gradient tool now edits a compound through the measured
+                // update-or-add dispatch (GradientToolCompoundTests pins the
+                // replace/add legs); only non-compound roots keep the refusal.
+                XCTAssertThrowsError(try GradientMaskEditor.applyLinear(linear, to: variant))
+                XCTAssertThrowsError(try GradientMaskEditor.applyRadial(radial, to: variant))
+                controller.previewLinearGradient(linear)
+                controller.previewRadialGradient(radial)
+                controller.commitLinearGradient(linear)
+                controller.commitRadialGradient(radial)
+            }
             controller.computeLumaRange(start: 0, end: 255, falloffStart: 0, falloffEnd: 255, radius: 0)
             controller.runSubjectMasking()
             XCTAssertNil(MaskRefinementSession(variant: variant, layer: layer))

@@ -1945,7 +1945,8 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     }
 
     public func commitLinearGradient(_ gradient: LinearGradientMask) {
-        guard currentVariant?.activeLayer?.nativeMaskAsset == nil else { return }
+        // Native compounds route through the measured update-or-add dispatch
+        // inside GradientMaskEditor.applyLinear; covers/Luma still refuse there.
         cancelGradientPreview()
         defer { currentLinearGradient = nil; currentRadialGradient = nil }
         guard let variant = currentVariant else { return }
@@ -1957,7 +1958,8 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     }
 
     public func commitRadialGradient(_ gradient: RadialGradientMask) {
-        guard currentVariant?.activeLayer?.nativeMaskAsset == nil else { return }
+        // Native compounds route through the measured update-or-add dispatch
+        // inside GradientMaskEditor.applyRadial; covers/Luma still refuse there.
         cancelGradientPreview()
         defer { currentLinearGradient = nil; currentRadialGradient = nil }
         guard let variant = currentVariant else { return }

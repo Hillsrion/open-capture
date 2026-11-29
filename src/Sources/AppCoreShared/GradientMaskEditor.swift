@@ -10,6 +10,11 @@ extension Notification.Name {
 public enum GradientMaskEditor {
     @discardableResult
     public static func applyLinear(_ gradient: LinearGradientMask, to variant: VariantBase) throws -> Bool {
+        if let (layer, size) = try toolTarget(variant) {
+            let parameters = try GradientMaskGeometry.parameters(linear: gradient, dimensions: size)
+            return try applyToolGradient(parameters, layer: layer, size: size, variant: variant,
+                                         name: "Linear Gradient Mask")
+        }
         let layer = try target(variant)
         let size = try GradientMaskGeometry.dimensions(layer: layer, image: variant.image)
         let parameters = try GradientMaskGeometry.parameters(linear: gradient, dimensions: size,
@@ -19,11 +24,82 @@ public enum GradientMaskEditor {
 
     @discardableResult
     public static func applyRadial(_ gradient: RadialGradientMask, to variant: VariantBase) throws -> Bool {
+        if let (layer, size) = try toolTarget(variant) {
+            let parameters = try GradientMaskGeometry.parameters(radial: gradient, dimensions: size)
+            return try applyToolGradient(parameters, layer: layer, size: size, variant: variant,
+                                         name: "Radial Gradient Mask")
+        }
         let layer = try target(variant)
         let size = try GradientMaskGeometry.dimensions(layer: layer, image: variant.image)
         let parameters = try GradientMaskGeometry.parameters(radial: gradient, dimensions: size,
                                                              previous: layer.nativeProceduralParameters)
         return try apply(parameters, dimensions: size, layer: layer, variant: variant, name: "Radial Gradient Mask")
+    }
+
+    /// The gradient TOOL on a native compound layer - the measured
+    /// LocalAdjustmentMask maskByUpdatingOrAddingComponent:type:error:
+    /// dispatch (ImageProcessing disassembly 0x65b8): the layer's SELECTED
+    /// component is replaced by the incoming gradient, or - with no
+    /// selection - the topmost component of the matching procedural kind;
+    /// with no match at all the gradient is ADDED as a new component with
+    /// the default composition (enabled, opacity 1, add). The replace keeps
+    /// the old component's 16-byte composition record and position; the
+    /// selection index carries over to the published result. Cached Luma
+    /// and cover assets still refuse (their flat dispatch is a separate
+    /// measured policy).
+    private static func toolTarget(_ variant: VariantBase) throws -> (LayerBase, GradientMaskGeometry.Dimensions)? {
+        guard variant.isAlive, !variant.isReadOnly, let layer = variant.activeLayer,
+              layer.type == .adjustment, let asset = layer.nativeMaskAsset,
+              asset.kind == .composite else { return nil }
+        let size = try GradientMaskGeometry.dimensions(layer: layer, image: variant.image)
+        return (layer, size)
+    }
+
+    private static func applyToolGradient(_ parameters: NativeMaskArchive.ProceduralParameters,
+                                         layer: LayerBase, size: GradientMaskGeometry.Dimensions,
+                                         variant: VariantBase, name: String) throws -> Bool {
+        let id = UUID()
+        let primitive = try NativeMaskArchive.proceduralMasks([
+            .init(id: id, width: size.width, height: size.height, parameters: parameters)
+        ])
+        guard let asset = layer.nativeMaskAsset,
+              let graph = try asset.archive.compositeMask(for: asset.id) else {
+            throw NSError(domain: "NativeGradientMask", code: 5, userInfo: [
+                NSLocalizedDescriptionKey: "The selected layer has no compound mask for the gradient tool."
+            ])
+        }
+        let selection = NativeMaskMetadata.selectedSubmaskIndex(in: graph.nameData)
+        if selection >= 0, selection < graph.components.count {
+            return try replaceComponent(graph.components[selection], with: primitive, id: id,
+                                        layer: layer, variant: variant, name: name)
+        }
+        if let matching = try graph.components.first(where: { component in
+            try component.archive.proceduralParameters(for: component.id)?.kind == parameters.kind
+        }) {
+            return try replaceComponent(matching, with: primitive, id: id,
+                                        layer: layer, variant: variant, name: name)
+        }
+        return try LayerNativeMaskEditor.addSubmask(primitive, id: id,
+                                                    composition: .init(enabled: true, opacity: 1, mode: .add),
+                                                    to: layer, in: variant, actionName: name)
+    }
+
+    /// The measured replace leg: the incoming inherits the target's
+    /// composition record (the original reads getMaskCompositionParameters
+    /// and re-attaches them around maskByReplacingComponent; the port's
+    /// graph replace keeps the old 16-byte record and position verbatim).
+    private static func replaceComponent(_ component: NativeMaskArchive.CompositeMask.Component,
+                                         with primitive: NativeMaskArchive, id: UUID,
+                                         layer: LayerBase, variant: VariantBase, name: String) throws -> Bool {
+        let source = try LayerNativeMaskEditor.source(for: layer, in: variant)
+        let clone = try source.importingMask(from: primitive, id: id)
+        guard let importedID = clone.idMap[id] else {
+            throw NSError(domain: "NativeGradientMask", code: 6, userInfo: [
+                NSLocalizedDescriptionKey: "The gradient could not be imported into the compound."
+            ])
+        }
+        return try LayerNativeMaskEditor.apply(.replace(componentID: component.id, sourceID: importedID),
+                                                using: clone.archive, to: layer, in: variant, actionName: name)
     }
 
     /// The original's gradient submask family (submaskAddLinearGradient:,
@@ -95,15 +171,11 @@ public enum GradientMaskEditor {
                 NSLocalizedDescriptionKey: "Select an editable adjustment layer before drawing a gradient."
             ])
         }
-        // MEASURED (the original's gradient overlay commit path, see
-        // COMPOSITE_NOTES.md "The gradient tool's app-level commit"): the
-        // tool drag never refuses or flattens a compound at the commit - it
-        // routes through the mask object's copy-with-transform API
-        // (maskByUpdatingOrAddingComponent:error:). The update-vs-add
-        // component-selection policy inside that implementer is not yet
-        // located, so the flat tool still refuses native assets here; the
-        // submask family (applyLinearSubmask/applyRadialSubmask) is the
-        // measured component-add surface.
+        // The gradient TOOL on a native compound now routes through the
+        // measured update-or-add dispatch (applyToolGradient); this flat
+        // path stays for legacy float-mask layers only. Cached Luma and
+        // cover assets still refuse here (their flat dispatch is a
+        // separate measured policy, not yet ported).
         guard layer.nativeMaskAsset == nil else {
             throw NSError(domain: "NativeGradientMask", code: 2, userInfo: [
                 NSLocalizedDescriptionKey: "Native compound and Luma masks require component editing."

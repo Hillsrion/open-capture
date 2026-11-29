@@ -219,12 +219,38 @@ decoded from the binary's method-name section):
 submask menu family's back-end (the port's `LayerNativeMaskEditor.addSubmask`
 is its reconstruction).
 
-REMAINING OPEN: the update-vs-add component-selection policy inside
-`maskByUpdatingOrAddingComponent:error:`'s implementer (which component a
-tool-drag gradient updates, and with which composition mode when it adds)
-is not yet located in the binary; the port's tool refusal stays until that
-policy is pinned, but its "unprobed" status is retired - the routing is
-measured.
+THE UPDATE-OR-ADD POLICY (decoded from the ImageProcessing disassembly,
+`-[LocalAdjustmentMask maskByUpdatingOrAddingComponent:type:error:]` at
+0x65b8; the 2-argument variant resolves the incoming component's type via
+getMaskType:handle:error: first, and maskByUpdatingOrAddingSubmask:error:
+routes through the same core):
+
+- COMPOSITE mask: read selectedSubmaskIndex. With a selection (>= 0), the
+  target is the component AT THAT INDEX - any type; the block predicate is
+  literally self.selectedSubmaskIndex == candidate index. With no
+  selection, the target is the topmost component whose type matches the
+  incoming's (topmostMaskPassingTest with a type predicate).
+- TARGET FOUND: the incoming inherits the target's composition record
+  (getMaskCompositionParameters on the target, setMaskCompositionParameters
+  on the incoming) and the target is REPLACED
+  (maskByReplacingComponent:withComponent:error:) - position and the full
+  16-byte CompParam preserved, exactly the port's measured replace law.
+- NO TARGET: the incoming is ADDED (maskByAddingComponent:error:) with the
+  native default composition (enabled, opacity 1, add).
+- The result's SelectedSubmaskIndex is set from the original's - the
+  selection carries over.
+- FLAT mask: same type (or different types both < 255) - the incoming
+  loads as the new mask (replace); a type >= 255 on either side (e.g. a
+  cached Luma root, 257) - the incoming is ADDED, composing the flat root
+  into a compound.
+
+The port now implements the composite dispatch: GradientMaskEditor's
+applyLinear/applyRadial route compound layers through replace-the-selected
+(or the matching-kind component) / add-with-default-composition, pinned by
+GradientToolCompoundTests (the selected replace with the composition
+record preserved, the kind match, the add, the radial-only match, the
+Luma refusal, and the durable document round-trip). The flat cached-Luma
+compose (type >= 255 -> add) remains unported.
 
 ## Complete Regression Verification
 
