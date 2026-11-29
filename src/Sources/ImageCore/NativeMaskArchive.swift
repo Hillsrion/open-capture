@@ -2114,15 +2114,25 @@ public struct NativeMaskArchive {
         } else if coveringStroke {
             throw ArchiveError.maskNotFound(drawing.id)
         }
-        var blocks = try rasterBlocks()
-        let map = try Self.drawingMap(drawing.raster, blocks: &blocks, zeroPadEdges: drawing.zeroPadEdges)
         var copy = root
         var info = copy.children[infoIndex]
-        if existing != nil {
-            let index = try info.children.firstIndex { child in
+        var blocks = try rasterBlocks()
+        // The native save REBUILDS the block table from the retained maps:
+        // blocks referenced only by the replaced root's discarded map are
+        // dropped (2 -> 3, not 2 -> 4). Compaction is proven-only: any
+        // unknown top-level chunk or unparsable map keeps the whole table.
+        let replacedIndex = try existing != nil
+            ? info.children.firstIndex { child in
                 guard child.isNamed("MaskIndex") else { return false }
                 return try Self.maskID(child.onlyChild("UserInfo").onlyChild("Info")) == drawing.id
-            }!
+            }
+            : nil
+        if existing != nil, replacedIndex == nil { throw ArchiveError.maskNotFound(drawing.id) }
+        try Self.compactingDrawingBlocks(&blocks, container: copy, info: &info, replacing: replacedIndex,
+                                         width: drawing.raster.width, height: drawing.raster.height)
+        let map = try Self.drawingMap(drawing.raster, blocks: &blocks, zeroPadEdges: drawing.zeroPadEdges)
+        if existing != nil {
+            let index = replacedIndex!
             // A changed procedural mask becomes a drawing, not a procedural
             // root with an ignored Map. Unchanged pixels returned above retain
             // their editable parameters. App persistence normally uses a new
@@ -2164,9 +2174,6 @@ public struct NativeMaskArchive {
             info.children[headerIndex].payload = Self.uint32Data(UInt32(masks.count + 1)) + header.dropFirst(4)
         }
         copy.children[infoIndex] = info.rebuilt()
-        // TODO(native parity): garbage-collect obsolete blocks only when every
-        // retained root/unknown/ZoneBlk reference is proven. Never discard blocks
-        // used by an unrelated composite or retouch root to make a smaller file.
         let blockIndex = try copy.onlyChildIndex("Blk")
         let replacement = try Self.blockPack(blocks)
         var pack = copy.children[blockIndex]
@@ -2182,6 +2189,79 @@ public struct NativeMaskArchive {
         return try NativeMaskArchive(data: copy.encoded(preservingChildren: true))
     }
 
+    /// Drops blocks that no retained map references anymore. Proven-only:
+    /// every top-level chunk must be known, every retained root's maps must
+    /// parse, and the ZoneBlk table is untouched (zone maps reference it with
+    /// one-based indices, a different law). Any surprise keeps the table.
+    private static func compactingDrawingBlocks(_ blocks: inout [Data], container: Chunk, info: inout Chunk,
+                                                replacing replacedIndex: Int?,
+                                                width: Int, height: Int) throws {
+        guard container.children.allSatisfy({ ["TYPE", "VER", "MaskInfo", "Blk", "ZoneBlk"].contains(where: $0.isNamed) }) else { return }
+        var retained: Set<Int> = []
+        for (index, child) in info.children.enumerated()
+        where child.isNamed("MaskIndex") && index != replacedIndex {
+            try collectMapReferences(in: child, width: width, height: height, into: &retained)
+        }
+        guard retained.count < blocks.count, retained.allSatisfy({ $0 < blocks.count }) else { return }
+        let survivors = retained.sorted()
+        var mapping = [Int: Int](minimumCapacity: blocks.count)
+        for (new, old) in survivors.enumerated() { mapping[old] = new }
+        let originalCount = blocks.count
+        blocks = survivors.map { blocks[$0] }
+        for (index, child) in info.children.enumerated()
+        where child.isNamed("MaskIndex") && index != replacedIndex {
+            var root = child
+            var references: Set<Int> = []
+            try collectMapReferences(in: root, width: width, height: height, into: &references)
+            guard references.contains(where: { mapping[$0] != $0 }) else { continue }
+            try remappingMaps(in: &root, width: width, height: height, blockCount: originalCount) { mapping[$0] ?? $0 }
+            info.children[index] = root
+        }
+    }
+
+    /// Collects the Blk table indices a root subtree references. Root maps,
+    /// covered maps and composite tile maps share the tag law; the ZoneMap's
+    /// Map child is skipped - it indexes the ZoneBlk table one-based.
+    private static func collectMapReferences(in chunk: Chunk, width: Int, height: Int,
+                                             into references: inout Set<Int>) throws {
+        for child in chunk.children {
+            if child.isNamed("ZoneMap") { continue }
+            if child.isNamed("Map") {
+                try collectRootMapReferences(Array(child.payload), width: width, height: height, into: &references)
+            } else {
+                try collectMapReferences(in: child, width: width, height: height, into: &references)
+            }
+        }
+    }
+
+    /// Map tag 8 is relative to the previous BLOCK, not the previous entry;
+    /// constants and repeats leave the block cursor untouched.
+    private static func collectRootMapReferences(_ bytes: [UInt8], width: Int, height: Int,
+                                                 into references: inout Set<Int>) throws {
+        var position = 0, previous = 0
+        func byte() throws -> UInt8 {
+            guard position < bytes.count else { throw RasterError.malformedRaster }
+            defer { position += 1 }
+            return bytes[position]
+        }
+        let tiles = ((width + 63) / 64) * ((height + 63) / 64)
+        for _ in 0..<tiles {
+            let tag = try byte()
+            switch tag {
+            case 0: _ = try byte()
+            case 1: break
+            case 8: previous += 1; references.insert(previous)
+            case 9...11:
+                var value = 0
+                for _ in 0..<(tag - 7) { value = value << 8 | Int(try byte()) }
+                previous = value
+                references.insert(value)
+            default: throw RasterError.malformedRaster
+            }
+        }
+        guard position == bytes.count else { throw RasterError.malformedRaster }
+    }
+
     private static func validate(_ raster: Raster, maximumPixels: Int) throws {
         guard raster.width > 0, raster.height > 0, raster.width <= Int(Int32.max), raster.height <= Int(Int32.max) else {
             throw RasterError.malformedRaster
@@ -2193,7 +2273,7 @@ public struct NativeMaskArchive {
 
     private static func drawingMap(_ raster: Raster, blocks: inout [Data], zeroPadEdges: Bool = false) throws -> Data? {
         if raster.pixels.allSatisfy({ $0 == 0 }) { return nil }
-        var map = Data(), lastConstant: UInt8?, lastBlock = 0
+        var map = Data(), lastConstant: UInt8 = 0, lastBlock = 0
         var blockIndices: [Data: Int] = [:]
         for (index, block) in blocks.enumerated() where blockIndices[block] == nil { blockIndices[block] = index }
         for y in stride(from: 0, to: raster.height, by: 64) {

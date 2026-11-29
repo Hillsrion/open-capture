@@ -9,9 +9,17 @@ final class NativeMaskWriterTests: XCTestCase {
     func testNativeRLEEncoderUsesPreviousSampleAndRoundTripsAllRuns() throws {
         for length in [1, 2, 3, 4, 63, 64, 65, 66, 127, 128] {
             let pixels = (0..<4096).map { UInt8(truncatingIfNeeded: $0 / length) }
-            let encoded = try NativeMaskTileEncoder.encode(pixels)
-            XCTAssertEqual(try NativeMaskTileDecoder.decode(encoded), pixels)
-            if length >= 4 { XCTAssertEqual(encoded.first, 1) }
+            // The candidate selection runs the RLE only for a level word in
+            // 25...49; the save path passes 60 and skips straight to Delta.
+            let rle = try NativeMaskTileEncoder.encode(pixels, level: 32)
+            XCTAssertEqual(try NativeMaskTileDecoder.decode(rle), pixels)
+            if length >= 4 { XCTAssertEqual(rle.first, 1) }
+            let delta = try NativeMaskTileEncoder.encode(pixels)
+            XCTAssertEqual(try NativeMaskTileDecoder.decode(delta), pixels)
+            // Lengths 1 and 2 step each row by a constant 64/32: the rise
+            // exceeds 31, the stalls keep category 15 and the literal flood
+            // self-rejects past the 3072 limit - the raw block is native.
+            XCTAssertEqual(delta.first, length >= 3 ? 2 : 0)
         }
         XCTAssertThrowsError(try NativeMaskTileEncoder.encode([0]))
     }

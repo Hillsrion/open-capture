@@ -46,9 +46,10 @@ All `mixed-vec-dng` blocks are method 2.
 
 1. Extract the tile from the image with the caller's row stride
    (`memcpy` when the stride is 64).
-2. `Compress64x64Diff_REF` (0x1269ce8): row 0 becomes the horizontal
-   prefix diff, every later row the vertical diff against the row
-   above (the decoder's Undiff inverse).
+2. `Compress64x64Diff_REF` (0x1269ce8): the VERTICAL diff FIRST, rows
+   63..1 backward so each row subtracts the still-RAW row above, then
+   row 0 becomes the horizontal prefix diff. The order matters: the
+   horizontal-first diff corrupts every later row (found via t22).
 3. The 4x4 traversal (the unrolled loop at 0x126b04c..0x126b0d8): the
    command stream visits 4x4 blocks in the decoder's `order`
    ([0,1,65,64,128,192,193,129,130,194,195,131,67,66,2,3]) - the
@@ -57,25 +58,72 @@ All `mixed-vec-dng` blocks are method 2.
    the raw first pixel); `FindRunSequence` receives buffer + 1 and
    processes the remaining 4095 values (its maximum single run is
    `4095 - lookback`).
-4. `CompressDeltaFindRunSequence` (0x126abc0) segments the stream.
+4. `CompressDeltaFindRunSequence` (0x126abc0) segments the stream -
+   SOLVED, see below.
 5. `PackBits_REF`/`PackBits_SSE` pack the pools: the same
-   16-lane/4-lane/1-byte phases as UnpackBits.
+   16-lane/4-lane/1-byte phases as UnpackBits, PLANE-MAJOR within each
+   group (byte j bit p = group value p*lanes + j), trailing slots pad 0.
 6. The 64x64 transpose (one[0]) and the transposed second variant were
    NOT used by the mixed saves (flags [0,1,0,0]).
 
-## Runs, categories and the baseline trick
+## FindRunSequence (0x126abc0) - SOLVED, byte-verified
+
+State: w7 = category (init 15), w21 = run length (init 0), prev = the
+RECORDED BASELINE (x22; the drop stores the value, the rise keeps the
+old baseline, a scan-win stores the scan min), runmax = x14, w12 = the
+accumulated DP cost (init 99999, CLOBBERED by each scan-win to
+counts[winning start & 31]), marker = the scan clock (init 0).
+
+Per value v (signed), delta = v - prev:
+- drop (delta < 0): d = runmax - v; cat = VALUE_CAT[d] (15 when d > 31);
+  prev := v. The max does NOT move.
+- rise: a stall (runmax >= v) keeps category and baseline; a rise past
+  the max (runmax < v) sets cat = VALUE_CAT[delta] (15 when delta > 31),
+  runmax := v; the baseline keeps the old prev.
+
+Continuation cost = (COST_BASE[cat] + newLen)*COST_STRIDE[cat] + w12 +
+(oldLen < POOL_LIMIT[cat] ? 8 : 16) + (oldLen > 127 ? 8 : 0).
+
+The scan fires when pos >= marker (marker += period; period 4 below
+level 80, 2 to 99, 1 above; bonus 6/7 at the 99 boundary; lookback 16,
+24 above 99): threshold = continuation cost - bonus; candidates
+j = 0..min(lookback, pos) over run [pos-j..pos] with min/max seeded to
+a PHANTOM 0; range -> cat (VALUE_CAT when <= 31, else 15); candidate
+cost = counts[(pos-j) & 31] + (j + COST_BASE[cat])*COST_STRIDE[cat] +
+COST_STRIDE[cat] + (j < POOL_LIMIT[cat] ? 8 : 16). A candidate below
+the threshold wins: newLen = j+1, cat, runmax = scan max, prev = scan
+min, w12 = counts[start & 31].
+
+Per position the run book records lengths[p+1], categories[p+1] and
+counts[(p+1) & 31] = cost (a 32-slot cyclic array); the runs are the
+backward chain over lengths. The level word caps a single run at
+4095 - lookback (never exercised by the fixtures; the saturating reset
+in the Swift port is the natural reading). Verified: 0 slot mismatches
+vs the live native lengths/categories for the t21 tile (runs 3071/257/
+767 exactly).
+
+## Runs, categories, pools and the baseline trick
 
 `FindRunSequence` sees the diff as SIGNED bytes and classifies by the
-distance from the run's baseline (the tables below):
+run's RANGE (max - min, with the scan's phantom 0 as a bound - the
+category is the offset width):
 
 - category 0: zero runs; 1..5: pools of 1..5 bits; 15: literal bytes.
-- A run's pool stores `length + 1` entries: entry 0 is the baseline and
-  entry i decodes `value = pool[i] - pool[0]` in UInt8 arithmetic. The
-  ENCODER's law (confirmed by decoding the mixed blocks' pools): the
-  baseline entry = `-runMin` and entry i = `value_i - runMin` (all
-  mod 256) - so the byte wraparound is the trick: the run {255, 0}
-  (signed {-1, 0}) encodes with baseline 1 and entries {0, 1} in ONE
-  BIT, and the run {0, 1} with baseline 0 and entries {0, 1}.
+- A run's pool keeps `length + 1` entries: entry 0 is the baseline and
+  entry i decodes `value = pool[i] - pool[0]` in UInt8 arithmetic
+  (FormDeltaSequence 0x126bb40). The ENCODER's law (byte-verified on
+  every mixed dab block): runMin = min(0, the run's signed values) -
+  the PHANTOM 0 anchors the baseline - entry 0 = `-runMin` and entry
+  i = `value_i - runMin` (all mod 2^w). The byte wraparound is the
+  trick: the run {255, 0} (signed {-1, 0}) encodes with baseline 1 and
+  entries {0, 1} in ONE BIT, and the run {0, 1} with baseline 0.
+- The pools are PER-CATEGORY CONCATENATIONS in command order (the
+  decoder's prefix law: pools[1] = one.prefix, pools[3] = the cat3
+  entries start at one[counts[1]] etc.): one = the 4 flag bits +
+  all cat1 entries + all cat3 low bits + all cat5 low bits; two = all
+  cat2 entries + all cat3 bits 1..3; four = all cat4 entries + all
+  cat5 bits 2..6. Interleaving per run is WRONG (the t21/t22 blocks
+  cannot distinguish; the dab blocks can).
 - Command codes: short form `code < 240` packs
   `category = table[code >> 3]`, `length = (code & mask[code >> 3]) + 1`
   (masks 63 / 15 / 7); long form `240 | category` then a length byte,
@@ -102,18 +150,24 @@ block (the interleaved 255/0 boundary values).
 - 0x1aeb270 pool limits: [64, 16, 16, 16, 16, 16, 16, 16, 8, 8, 8, 8,
   8, 8, 8, 8]; 0x1aeb2b0: [0, 0x40, 0x50, 0x60, ... 0xe8].
 - The FindRunSequence cost model multiplies with 0x1869f (99999); the
-  level word sets the lookback (16, or 24 above 99) and the maximum
-  single run `4095 - lookback`; globals at 0x20caed0/ed4/ed8 override
-  the run parameters when >= 1 (all zero at runtime).
-- STILL OPEN: the exact incremental cost arithmetic of
-  CompressDeltaFindRunSequence (0x126ad0c..0x126ae6c: the per-value
-  category update against the previous value and the run's max
-  (register x14 - the drop path measures `max - value`, the rise path
-  moves the max), the accumulated-cost band switches at the pool
-  limits and 127, and the backward split scan). The live findrun
-  inputs and the native command streams (in the captures) are the
-  solving corpus: dump_compress.py captures the inputs,
-  /tmp/probe3-postdiff-*.bin are the pre-traversal diffs.
+  level word sets the lookback (16, or 24 above 99), the scan period and
+  bonus (4/6 below 80, 2/6 to 99, 1/7 above) and the maximum single
+  run `4095 - lookback`; globals at 0x20caed0/ed4/ed8 override the run
+  parameters when >= 1 (all zero at runtime).
+
+## The save-side writer laws (byte-verified end to end)
+
+- The Map writer's implicit constant starts at 0 (like the reader):
+  a leading constant-0 tile emits tag 1, not `[0, 0]`.
+- The save REBUILDS the block table from the retained maps: blocks
+  referenced only by the replaced root's discarded map are dropped,
+  survivors keep their relative order, and new tiles append (the dab
+  save: 2 -> 3 blocks, not 2 -> 4). Compaction must stay proven-only:
+  every top-level chunk known, every retained root's maps parsed, the
+  ZoneBlk table untouched (zone maps index it one-based).
+- `NativeMaskTileEncoder` ports the whole candidate selection; the
+  mixed-clone dab save now serializes BYTE-IDENTICAL to the native
+  archives for both edges (NativeMixedVecTests pins the full archive).
 
 ## Evidence
 

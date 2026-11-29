@@ -88,15 +88,15 @@ final class NativeMixedVecTests: XCTestCase {
 
             // The native save REBUILDS the drawing block table from the Map:
             // the unchanged tile's block is reused byte-identically and the
-            // replaced tile's old block is dropped (2 -> 3, not 2 -> 4). The
-            // Swift writer still re-encodes changed tiles with method-1 RLE,
-            // so the serialized bytes differ in Map/Blk only - the remaining
-            // native-parity gap is the method-2 Delta encoder (the candidate
-            // selection, FindRunSequence and PackBits; see NativeMaskTileEncoder's TODO).
+            // replaced tile's old block is dropped (2 -> 3, not 2 -> 4). With
+            // the method-2 Delta encoder and the proven-only compaction the
+            // whole serialized archive is byte-identical to the native save.
             let inserted = try before.archive.rasterBlocks(), native = try after.archive.rasterBlocks()
             XCTAssertEqual(inserted.count, 2)
             XCTAssertEqual(native.count, 3)
             XCTAssertEqual(native[0], inserted[0], "The unchanged tile keeps its block")
+            XCTAssertEqual(try saved.rasterBlocks(), native, "The rebuilt block table is native, edge \(edge)")
+            XCTAssertEqual(saved.serialized(), after.archive.serialized(), "Full archive byte parity, edge \(edge)")
         }
     }
 }
