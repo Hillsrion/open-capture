@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 77ce43cb (weighted Clone editing)
+Checkpoint: 37b0c69a (gated auto-mask stroke verified through the controller)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -13,7 +13,8 @@ binary, UI evidence and specs allow. This is a continuation, not a rewrite.
 For the user's earlier ticket-by-ticket work, use this historical baseline:
   dac5f84b28d29ce83cb3fa734cd72d18bd8dd047
 Inspect the commits after that baseline; do not check out or reset to it.
-The latest work is Retouch/Masking. The objective is broader than retouch.
+The retouch/masking slice is stable; the active front is the remaining
+decode leftovers and the native component-editing surface.
 
 Start with:
   git rev-parse --show-toplevel
@@ -43,119 +44,175 @@ Never read secrets or use real user catalogs as probe inputs.
 
 2. What is verified at this checkpoint
 
-  77ce43cb  Native weighted Clone paint, extend, source move, Delete and Clear.
-  24968531  Weighted Clone color composition in Viewer and cropped export.
-  7e1b2108  Independent original single and two-arrow Clone captures.
-  33289912  Native weighted Heal deletion with residue and Vec remapping.
-  a327cfd6  Persist explicit Heal brush zones, overwrite and Clear Mask.
-  aa16e184  Separate exact path replay and weighted stroke attribution.
+The former "next ticket" landed: multiple active native repair layers
+(5169c30a, 076a34cd). settings.nativeRepairLayers applies the layers in
+original order against one shared output; each layer samples the immutable
+analysisSource and blends into the accumulated input, matching the
+original CloneBlend layer loop; a transient source-placement preview
+substitutes only its owned layer. Since then:
 
-Clone and Heal share packed zones but only Heal fits gain grids. Do not
-conflate the stored Gray8 drawing with ownership weights. A committed
-stroke uses the native dithered drawing AND a separate undithered Gray8
-replay. A stroke may change only ownership. Explicit mode 103 can create
-a map on the first Clone brush stroke; the original single placed Clone
-with no pending stroke stays unzoned. Full overwrite keeps older Vecs
-with empty boxes. Deleting a zoned Vec subtracts its old contribution,
-renormalizes survivors and swaps the last Vec into the deleted ordinal.
-Deleting the last arrow can leave noncontributing Gray8 residue. Clear
-Mask is distinct and keeps the repair layer type. Source drag preview is
-transient mode 1; release commits mode 0 without writing during the drag.
-Raw source areas are resolved before crop, not in Viewer/proxy coordinates.
+- Automatic Heal source (mode 101) end to end: the texture-driven search
+  (90c4d0b6, b1adaaf6, f49936b3, e5f2c0a4, 12207817, e5f2c0a4), the
+  Inpaint pipeline to byte parity (86368e04 and the ad84a6b1/16dbb86f/
+  8e70e3b2/7041125f/240ce9b2/80aa7672 chain), and the EndPath auto-source
+  resolution wired through the Viewer context menu and inspector
+  (c2635bca, 0e5bd46e, b2d4a4b1, e3fa33ea).
+- Destination motion: the measured Heal/Clone destination placement, drag
+  preview (transient mode 1) and out-of-image cases (38ecd03e, ffafa1bf,
+  ff2da9ed, e77ff2ea).
+- Repair erasing and the airbrush clock to byte parity (3e029a01,
+  393d176a, 104c5221, 4ab46059, aeb1dc1e, 8b0d7a34, 6ce40af1, 61c7c619).
+- The mixed Vec roles and the mixed Clone dab (b7198987, 25c78934), then
+  FULL archive write parity: the method-2 Delta tile encoder, the block
+  table compaction and the map constant law reproduce the native archive
+  byte for byte for the mixed-clone dab save (a2f99a39, 69530ffc). The
+  write-side law lives in NATIVE_TILE_COMPRESSION_NOTES.md.
+- The auto-mask brush gate: the complete plane construction byte-exact
+  (ff19dfa9 and the decode chain before it), the six-plane OR-combine
+  gate, brush modes 2/3 (62995cfc), the process-wide drawing revision
+  (5a49bba4), the controller wiring (cae99ab7), the footprint geometry
+  (0a5f7679), and the end-to-end controller verification with a real PNG
+  color edge (37b0c69a): the deposit stays on the reference color and
+  falls back to the pre-stroke mask on the far color while the plain
+  control stamp covers both. That test caught a real bounds bug (the
+  suppression loop divided the source-pixel diameter by the analysis
+  plane's width) - keep the test, it is the regression pin.
+- Camera axes: PIXEL_SIZE (settings 0xebbc) is inert in
+  IC_CanvasSize/IC_Raw2Canvas/IC_Canvas2Raw; the DNG DefaultCropSize is
+  the decode grid (the native reallocates the destination to the crop
+  dims), and ImageIO parity is measured for image[0], the thumbnail and
+  FullResolutionImageSource (d8dc330a, 3b7ce4eb). The geometry oracle has
+  modes pixel-axes and camera-axes-dng.
+
+Stable facts that still constrain new work: Clone and Heal share packed
+zones but only Heal fits gain grids. A committed stroke uses the native
+dithered drawing AND a separate undithered Gray8 replay. Explicit mode 103
+can create a map on the first Clone brush stroke; the original single
+placed Clone with no pending stroke stays unzoned. Full overwrite keeps
+older Vecs with empty boxes. Deleting a zoned Vec subtracts its old
+contribution, renormalizes survivors and swaps the last Vec into the
+deleted ordinal. Clear Mask is distinct and keeps the repair layer type.
+Raw source areas are resolved before crop, not in Viewer/proxy
+coordinates. Tests preserve native roots and unrelated siblings, verify a
+real synthetic .cosessiondb save/reopen and one Undo entry per gesture;
+per-cell, Gray8 and Vec comparisons are exact for the captured edits; DNG
+output tests compare RGB changes against native controls, not absolute
+RAW bitmap parity across different demosaicers.
 
 Relevant files:
   src/Sources/ImageCore/NativeMaskArchive.swift
   src/Sources/ImageCore/NativeMaskAsset.swift
-  src/Sources/ImageCore/NativeRepairStoredZone.swift
-  src/Sources/ImageCore/NativeRepairZoneAuthoring.swift
-  src/Sources/ImageCore/NativeRepairZoneRemoval.swift
+  src/Sources/ImageCore/NativeMaskTileDecoder.swift
+  src/Sources/ImageCore/NativeAutoMask.swift
+  src/Sources/ImageCore/NativeSimpleClone.swift
+  src/Sources/ImageCore/RawProcessing/NativeAutoSourceSearch.swift
+  src/Sources/ImageCore/RawProcessing/NativeAutoSourceInpaint.swift
   src/Sources/ImageCore/RawProcessing/NativeZonedRepairRenderOperation.swift
+  src/Sources/ImageCore/RawProcessing/NativeSingleRepairRenderOperation.swift
   src/Sources/ImageCore/RawProcessing/NativeRepairSourcePreview.swift
   src/Sources/AppCoreShared/NativeCoverArrowTransaction.swift
   src/Sources/AppCoreShared/NativeCoverArrowSourceSession.swift
   src/Sources/AppCoreShared/MaskEditPersistence.swift
   src/Sources/AppCoreShared/VariantProcessSettingsBuilder.swift
   src/Sources/CaptureOneUI/COViewerView.swift
+  src/Sources/CaptureOneUI/COStandardBrushController.swift
 
-Tests preserve native roots and unrelated siblings, and verify a real
-synthetic .cosessiondb save/reopen and one Undo entry per gesture. Per-cell,
-Gray8 and Vec comparisons are exact for the captured edits. DNG output
-tests compare RGB changes against native controls, not absolute RAW
-bitmap parity across different demosaicers. On the latest Clone changes:
-91 focused tests passed; the opt-in original ImageProcessing reload also
-passed for Swift-authored Clone and Heal. The last full Release run was
-at 33289912 (1,251 passed, 73 skipped, no failures), before the Clone
-production changes. Re-run full Release on the current checkpoint.
+The full Debug suite at this checkpoint: 1423 tests, 0 failures, 74
+skipped. The last full Release run (1422/0/74, exit 0) was at 69530ffc,
+before the gate test; re-run full Release on the current checkpoint
+before relying on release behavior.
 
-3. Next ticket: multiple active native repair layers
+3. Next ticket: the auto-source search's missing fixtures
 
-There is a functional gap: IC_ProcessSettings.nativeRepairLayer in
-src/Sources/ImageCore/RawProcessing/NativeSingleRepairInput.swift refuses
-more than one active repair. Thus a valid Clone and Heal in two different
-layers can suppress each other even though both work alone.
+Two frozen-probe gaps close the already-verified search pyramid
+(src/Sources/ImageCore/RawProcessing/NativeAutoSourceSearch.swift):
 
-First establish original behavior, do not guess an ordering:
-  - Trace CloneBlend::Run, ApplySimple and ApplyZoneMap in the ImageCore
-    arm64 dump, and how persisted layer rows become settings slots.
-  - Extend the synthetic geometry.c oracle with two repair slots. For
-    Case A, layer A paints a region which layer B samples into a
-    disjoint destination. This discriminates original immutable source
-    vs. a source already altered by A. For Case B, partially overlap the
-    destinations at nontrivial opacities, and reverse the order. This
-    discriminates destination accumulation and order. Include hidden and
-    zero-opacity controls; add a Clone+Heal control if their routes differ.
-  - Freeze the original results. Implement the measured contract across
-    NativeCoverRenderOperation and RawImageEngine, from full RAW input
-    before crop. Update the source-preview lookup to resolve its exact
-    owned layer; preview must not alter export or unrelated layers. Do not
-    let inactive empty Covers suppress the stack. Preserve existing
-    behavior for genuinely unsupported/legacy combinations unless separately
-    proven. Do not bypass the image-grid and camera-axis checks.
-  - Test Viewer and cropped export, order and opacity, preview isolation,
-    and session reopen. Commit after verification.
+- The levels beyond the second halving: strokes with min(w, h) >= 180
+  produce nLevels 4 with ResizeSuper scale 8; no fixture was dumped. The
+  existing law (level 0 aliases the inputs; each coarser level's RGB16
+  layer is a resizeSuperHalf copy of the previous level; the cover and
+  mask patch are resampled from the full-resolution buffers at the
+  level's scale, the patch additionally box-blurred boxBlurInset5x5)
+  is only proven for scales 1, 2 and 4.
+- The odd-dimension edge handling of resizeSuperHalf: the probe layers
+  are even-sized, so the clamp of the out-of-bounds taps to the edge is
+  inferred, not frozen.
 
-After that, check native creation from a new Clone/Heal tool or layer
-(the current supported Viewer path expects an owned native Cover).
-Other explicit gaps: mode 101 automatic Heal source, destination motion,
-repair erasing/airbrush, mixed Vec roles, camera-specific RAW geometry
-and sparse patch limits. Update the broader backlog using the baseline
-and specs once this retouch slice is stable. Do not mark the whole
-reconstruction complete on these tests alone.
+Do not guess: extend the geometry.c oracle (the proven capture path)
+with a huge-brush mode-101 stroke whose footprint crosses 180, and with
+an odd-sized fixture, dump the native's pyramid buffers and the resample
+outputs, freeze them as NDJSON fixtures, and port the measured law.
+Byte-exact parity tests against the frozen buffers close both TODOs.
+Commit after verification.
+
+After that, in order of evidence anchoring:
+- The plain mode-0 draw/preview rasterization: the mode table's +0xec0c
+  selector value 7 is the plain stamp; NativeCoverBrushDab.swift's TODO
+  ("Match native compressed tile allocation and preview separately") is
+  the surface. The origin of the native's plain-stamp rasterization is
+  UNRESOLVED after an extensive search - treat this as a recon ticket:
+  either settle it with a fresh probe or park it explicitly and move on.
+- The native component-editing cluster (the TODO(native component editing
+  parity) markers): Refine/Feather must not flatten (MaskRefinementSession),
+  a graph operand cannot be edited as a component (COMaskCompositionEngine),
+  do not bypass a native target (COMagicBrushController), edit a selected
+  graph component (GradientMaskEditor), replace a feature graph
+  (CORetouchFaceDetectionManager), do not redirect a graph edit
+  (BrushSettingsManager), previews must not imply native support
+  (AdjustmentToolController), cached graph pixels are not a drawing
+  surface (COStandardBrushController), synchronous first-stroke frame
+  (COViewerView).
+- Composite-mask gaps in NativeMaskArchive.swift: nested composite
+  submasks, clone/heal + ZoneBlk + face/luma + compound roles,
+  image/mask coordinate transforms and resampling, and
+  compileCompositeMask (0x44c0) for cloneWithUUID.
+- NativeSimpleClone: rebuild the Heal analysis instead of interpolating
+  a grid.
+- Tile decoder categories 6...14: the native's own offset table contains
+  zero entries for these; confirm with a real save or leave the explicit
+  unsupportedDeltaCategory guard.
+- The low-value auto-mask decode leftovers (the valley DP chain
+  semantics, the fields-8/9 softening kernel; the DEFAULT field needs no
+  softening).
+- Camera-axes parked items: the inset-ActiveArea acceptance law (needs a
+  real-camera DNG or a MaskedAreas 50810 probe) and the cropped-render
+  pixel law (the crop feeds the RAW pipeline; placement scans found no
+  shift).
+
+Do not mark the whole reconstruction complete on these tests alone.
 
 4. Reproducible verification
 
 From the repository root on macOS arm64:
 
   swift test --package-path src --disable-automatic-resolution \
-    --filter 'NativeZonedCloneArchiveTests|NativeHealRAWTests|NativeMaskAssetPersistenceTests|NativeRepairSourceDragTests|NativeRepairBrushGestureTests'
+    --filter 'NativeAutoMaskTests|NativeHealRAWTests|NativeMaskAssetPersistenceTests|NativeRepairSourceDragTests|NativeRepairBrushGestureTests|StandardBrushInteractionTests'
   swift test --package-path src --disable-automatic-resolution -c release
   git diff --check
 
 Evidence: src/docs/native_repair.md and the notes under
-src/Tools/NativeMaskReference/ (NATIVE_ZONED_CLONE_NOTES.md,
+src/Tools/NativeMaskReference/ (NATIVE_AUTO_MASK_NOTES.md,
+NATIVE_TILE_COMPRESSION_NOTES.md, NATIVE_ZONED_CLONE_NOTES.md,
 NATIVE_REPAIR_RENDER_NOTES.md, NATIVE_REPAIR_VIEWER_NOTES.md,
 NATIVE_REPAIR_STROKE_ZONE_NOTES.md, NATIVE_REPAIR_DELETE_NOTES.md).
-Reference archives are in src/Tests/ImageCoreTests/Fixtures/NativeCloneArchive/
-and NativeHealArchive/. The checked-in NDJSONs include original Viewer-independent
-pixel samples. Runtime UUIDs, transient arrow IDs and dither revisions have
-different roles; do not serialize transient IDs or hardcode fixture seeds in
-production.
+Reference archives and the auto-mask/auto-source probes are under
+src/Tests/ImageCoreTests/Fixtures/ (NativeCloneArchive/, NativeHealArchive/,
+NativeAutoMask/, NativeAutoSource/). The checked-in NDJSONs include
+original Viewer-independent pixel samples. Runtime UUIDs, transient arrow
+IDs and dither revisions have different roles; do not serialize transient
+IDs or hardcode fixture seeds in production.
 
 Optional original synthetic capture, isolated from real documents and network:
 
-  fw="$PWD/Capture One.app/Contents/Frameworks"
-  tmp=$(mktemp -d /private/tmp/c1-vibe.XXXXXX)
-  xcrun clang -O2 -Wall -Wextra -Werror src/Tools/NativeMaskReference/geometry.c \
-    -Wl,-rpath,"$fw" -o "$tmp/geometry"
-  /usr/bin/sandbox-exec -f src/Tools/NativeMaskReference/geometry.sb \
-    -D FRAMEWORKS="$fw" "$tmp/geometry" \
-    "$fw/ImageCore.framework/Versions/A/ImageCore" zoned-clone-edits-dng \
-    >"$tmp/clone.ndjson" 2>"$tmp/clone.stderr"
+  fw="/Applications/Capture One 2.app/Contents/Frameworks"
+  cd src/Tools/NativeMaskReference
+  xcrun clang -O2 -Wall -Wextra -Werror geometry.c -Wl,-rpath,"$fw" -o geometry
+  sandbox-exec -f geometry.sb -D FRAMEWORKS="$fw" ./geometry \
+    "$fw/ImageCore.framework/Versions/A/ImageCore" <mode>
 
-The synthetic archive directory is printed in stderr. See the reference
-README for the optional Objective-C metadata oracle and environment
-variables. The specific interop test is
-NativeMaskMetadataInteropTests/testOriginalReloadsAuthoredAndDeletedRepairZonesWithoutLosingWeights.
-Use fresh scratch directories; old /private/tmp logs are not a dependency.
-If original execution is unavailable, use the committed controls, report what
-could not be verified, and keep any new unsupported behavior explicit.
+Modes include zoned-clone-edits-dng, pixel-axes, camera-axes-dng (see the
+oracle's own mode table). The synthetic archive directory is printed in
+stderr. Use fresh scratch directories; the geometry binary is untracked,
+never commit it. If original execution is unavailable, use the committed
+controls, report what could not be verified, and keep any new unsupported
+behavior explicit.
