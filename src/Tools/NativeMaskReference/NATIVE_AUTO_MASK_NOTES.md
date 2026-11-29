@@ -168,14 +168,21 @@ So the plain mode-0 deposit IS the repair brush's pipeline (the
 16-bit per-tile scratch accumulation, then the dithered
 `BlendDither16` onto the stored Gray8) - the origin question of the
 mode-0 rasterization is settled, pinned by
-`testPlainModeZeroDepositMatchesTheAutoMaskLawRows`. The remaining
-parity work is on the APP side: `COStandardBrushController`'s stamp
-still rasterizes an invented smoothstep with a footprint 1.75x
-smaller than the native's three-radii profile (the native's outer =
-0.875 * size at falloff 50); migrating it to the measured law (the
-profile, the Q20 weight, the quantized deposit) is the follow-up
-ticket, with the StandardBrushInteractionTests' value assertions
-re-derived under it.
+`testPlainModeZeroDepositMatchesTheAutoMaskLawRows`. The app side
+now follows the measured law: `COStandardBrushController`'s stamp
+rasterizes the three-radii profile through
+`NativeCoverBrushDab.strokeWeight`/`strokeOuterRadius` (the Q10 LUT
+at the app's mask lattice, the offsets rescaled per axis into the
+source-pixel stroke space) and deposits in the quantized Gray8
+domain (`delta = (weightQ20 * (cap - current)) >> 20`, then
+`current += (delta * rate + 512) >> 10`, the per-stroke cap
+quantized onto the same lattice). The EndPath dither itself is a
+storage artifact of the native's tile blend; the app keeps the
+undithered quantized deposit - the same choice as the auto-mask
+family's stored law - so the app's mask matches the native's stored
+coverage within the +-1 dither noise. The full
+StandardBrushInteractionTests suite passes unchanged under the
+migrated law.
 
 
 ## The RGB16 Internals (the LLDB dump)

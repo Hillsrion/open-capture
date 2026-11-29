@@ -406,6 +406,19 @@ public class COStandardBrushController: ObservableObject {
         }
     }
 
+    /// The stamp of one dab, rasterized with the decoded DrawPathStroke
+    /// law (NATIVE_AUTO_MASK_NOTES.md "The plain modes' storage law"):
+    /// the three-radii profile (outer = max(1, (midpoint*5 - core*3)/2)),
+    /// the Q10 falloff LUT, and the quantized Gray8 deposit
+    /// `delta = (weightQ20 * (cap - current)) >> 20` then
+    /// `current += (delta * rate + 512) >> 10`. The profile lives in the
+    /// source-pixel stroke space; the app's mask grid is a coarser
+    /// lattice, so the sample offsets rescale per axis before the weight
+    /// lookup and the bounds take the outer radius per axis. The
+    /// per-stroke cap keeps the controller's original semantics (the
+    /// draw saturates at the stroke-start value moved toward 1 by the
+    /// opacity, the erase toward 0) quantized onto the Gray8 lattice the
+    /// native stores.
     private func stamp(
         normalizedPoint: CGPoint,
         display: DisplayGeometry,
@@ -422,18 +435,20 @@ public class COStandardBrushController: ObservableObject {
         let centerY = normalizedPoint.y * CGFloat(height - 1)
         let displayedWidth = max(1, display.rect.width * display.zoom)
         let sourcePixelDiameter = diameter / displayedWidth * display.mapping.outputSize.width
-        let radiusX = max(
-            0.5,
-            sourcePixelDiameter / display.mapping.sourceSize.width * CGFloat(width) * 0.5
-        )
-        let radiusY = max(
-            0.5,
-            sourcePixelDiameter / display.mapping.sourceSize.height * CGFloat(height) * 0.5
-        )
-        let hardness = max(0, min(1, settings.hardness / 100))
-        let flow = max(0, min(1, settings.flow / 100)) * pressure
+        let sourceWidth = display.mapping.sourceSize.width
+        let sourceHeight = display.mapping.sourceSize.height
+        guard sourcePixelDiameter > 0, sourceWidth > 0, sourceHeight > 0 else { return false }
+        let size = Float(sourcePixelDiameter)
+        let hardness = max(0, min(100, settings.hardness))
         let opacity = max(0, min(1, settings.opacity / 100)) * pressure
-        guard flow > 0, opacity > 0 else { return false }
+        let flow = max(0, min(1, settings.flow / 100)) * pressure
+        let rate = Int((flow * 1024) + 0.5)
+        guard opacity > 0, rate > 0 else { return false }
+        let outerSource = CGFloat(NativeCoverBrushDab.strokeOuterRadius(size: size, hardness: hardness))
+        let scaleX = sourceWidth / CGFloat(width)
+        let scaleY = sourceHeight / CGFloat(height)
+        let radiusX = max(0.5, outerSource / scaleX)
+        let radiusY = max(0.5, outerSource / scaleY)
         let minX = max(0, Int(floor(centerX - radiusX)))
         let maxX = min(width - 1, Int(ceil(centerX + radiusX)))
         let minY = max(0, Int(floor(centerY - radiusY)))
@@ -441,30 +456,26 @@ public class COStandardBrushController: ObservableObject {
 
         var didApply = false
         for y in minY...maxY {
+            let dy = Float((CGFloat(y) - centerY) * scaleY)
             for x in minX...maxX {
-                let dx = Float((CGFloat(x) - centerX) / radiusX)
-                let dy = Float((CGFloat(y) - centerY) / radiusY)
-                let distance = sqrt(dx * dx + dy * dy)
-                guard distance <= 1 else { continue }
-                let falloff: Float
-                if hardness >= 0.999 || distance <= hardness {
-                    falloff = 1
-                } else {
-                    let edge = (distance - hardness) / max(0.001, 1 - hardness)
-                    falloff = 1 - edge * edge * (3 - 2 * edge)
-                }
-                let alpha = max(0, min(1, flow * falloff))
-                guard alpha > 0 else { continue }
+                let dx = Float((CGFloat(x) - centerX) * scaleX)
+                let weight = NativeCoverBrushDab.strokeWeight(size: size, hardness: hardness, dx: dx, dy: dy)
+                guard weight > 0 else { continue }
                 let index = y * width + x
+                let current = min(255, max(0, Int((mask[index] * 255).rounded())))
+                let initial = min(255, max(0, Int((initialMask[index] * 255).rounded())))
+                let cap: Int
                 switch mode {
                 case .draw:
-                    let cap = initialMask[index] + (1 - initialMask[index]) * opacity
-                    mask[index] += (cap - mask[index]) * alpha
+                    cap = Int(((Float(initial) + (1 - Float(initial) / 255) * opacity) * 255).rounded())
+                    guard current < cap else { continue }
                 case .erase:
-                    let floorValue = initialMask[index] * (1 - opacity)
-                    mask[index] += (floorValue - mask[index]) * alpha
+                    cap = Int((Float(initial) * (1 - opacity)).rounded())
+                    guard current > cap else { continue }
                 }
-                mask[index] = max(0, min(1, mask[index]))
+                let delta = (weight * (cap - current)) >> 20
+                let next = min(255, max(0, current + ((delta * rate + 512) >> 10)))
+                mask[index] = Float(next) / 255
                 didApply = true
             }
         }

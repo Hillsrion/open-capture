@@ -178,6 +178,36 @@ package struct NativeCoverBrushDab: Sendable {
     /// brush sizes 7, 26 and 70, falloff 50, opacity and flow 100 - 0
     /// mismatched samples at sizes 7 and 26, and the Float32 falloff
     /// resolves the remaining ulp differences at size 70).
+    /// The profile's outer radius (the full footprint radius) in the
+    /// dab's own units - the decoded
+    /// `outer = max(1, (midpoint*5 - core*3) * 0.5)` with
+    /// `midpoint = size*0.5`, `core = hardness*midpoint*0.01` (falloff
+    /// 50 gives `0.875 * size`). Callers rasterizing a coarser lattice
+    /// use it for the dab's bounding box.
+    package static func strokeOuterRadius(size: Float, hardness: Float) -> Float {
+        guard size.isFinite, size > 0,
+              (0...100).contains(min(100, max(0, hardness))) else { return 1 }
+        return Profile(size: size, hardness: hardness).outer
+    }
+
+    /// The stroke profile's per-pixel weight (Q20, 0..1_048_576) at a
+    /// fractional offset from the dab center, in the dab's own units
+    /// (the same units as `size`). The native's rasterizer works on the
+    /// integer stroke grid; callers rasterizing a coarser lattice (the
+    /// app's normalized mask) compute their sample offsets in the
+    /// stroke space and read the weight through this law. The per-axis
+    /// squared distance truncates before the sum, as the integer
+    /// `distanceIndex` does.
+    package static func strokeWeight(size: Float, hardness: Float, dx: Float, dy: Float) -> Int {
+        guard size.isFinite, size > 0,
+              (0...100).contains(min(100, max(0, hardness))) else { return 0 }
+        let profile = Profile(size: size, hardness: hardness)
+        let sx = Int(min(1_048_576, (dx * dx) * profile.distanceScale))
+        let sy = Int(min(1_048_576, (dy * dy) * profile.distanceScale))
+        let distance = min(1_048_576, sx + sy)
+        return distance >= 1_048_576 ? 0 : profile.weightQ20(at: distance)
+    }
+
     package static func strokeMaskStamp(
         size: Float, hardness: Float, opacity: Float, flow: Float,
         width: Int, height: Int, centerX: Float, centerY: Float
