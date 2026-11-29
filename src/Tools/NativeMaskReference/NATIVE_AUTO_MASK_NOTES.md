@@ -238,10 +238,18 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
   a 10-iteration cap ("AutoMask: coloring stopped after %i
   iteration(s)"). The Segment2 edge law (how the hist pair defines
   the 0/1/2 cells) is the remaining piece.
-- Still open: the Segment2 thresholds' exact semantics, the
-  softening pass's exact kernel and trigger, and the fields 8/9
-  boundary leak (48/41 at x=63 - likely the 128 gate: the leak
-  pixels fall in a value-1 cell).
+- **Segment2's structure** (0x125cf2c): it sums the joint hist's
+  rows (75 sums for the first pass, transposed for the second), calls
+  `AutoMaskSegment1(75, sums, &segments)` to find the populated
+  intervals (each carrying a weight), and derives per interval a
+  threshold `trunc(weight * s8)` - 0.9945 for the inner pass, 0.75
+  for the outer - then walks the interval's sums to place the edges.
+  The segmentation is therefore 1D per axis; Segment1's interval and
+  weight law is the remaining disassembly.
+- Still open: the Segment1 interval/weight law, the flood fill's
+  exact mark propagation, the softening pass's exact kernel and
+  trigger, and the fields 8/9 boundary leak (48/41 at x=63 - likely
+  the 128 gate: the leak pixels fall in a value-1 cell).
 
 ## App Port Status
 
