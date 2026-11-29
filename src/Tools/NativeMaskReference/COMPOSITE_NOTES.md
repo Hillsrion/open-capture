@@ -965,6 +965,33 @@ d8-d11 used as a live CGRect channel:
   19703 epilogue, the caller's post-loop at 0x395a98+, and
   -[ImageCoreHelper setCropRect:toProcessSettings:error:] at
   ImageProcessing 0x8564).
+
+### The MaskCrop VALUE (measured) and the port
+
+ANSWERED (the 19703 epilogue, 0x394aec..0x394b40): after the
+per-type switch loads the MaskCrop singleton (retain -> x19), the
+function calls swift_allocObject with an unnamed 48-byte Swift
+class's static metadata (0x5cd598; instance layout = 16-byte header
++ 4 Doubles), stores [image bounds] into the instance at +0x10
+(stp d8,d9 / stp d10,d11 - the x/y/width/height kept live from the
+[maskImage bounds] call), boxes it into the existential, and inserts
+it into the [MCRetouchingLayerKey: Any] properties dictionary under
+the per-type MaskCrop key (the dictionary assign helper at 0x2a5bd4;
+the analogous UUID insert runs first with a boxed UUID via
+swift_allocate_boxed_opaque_existential_1). So the crop VALUE is the
+SEGMENTATION MASK BITMAP'S BOUNDS RECT - four Doubles - not a string
+or a data block. The boxed-rect dictionary insert and the per-type
+key select are the two switches at 0x39493c..0x3949e8 (UUID keys) and
+0x394a5c..0x394ae0 (crop keys).
+
+PORT: installFeatureLayers now writes the measured MaskCrop keys
+alongside the MaskUUID keys with the mask bitmap's bounds rect. The
+native's per-type masks are cropped segmentations of [image bounds];
+the port's feature masks are full-frame rasters, so the port writes
+the full rect (CGRect(0, 0, width, height)) for each feature - the
+neck still gets NO key. The Swift class name wrapping the native rect
+is redacted in the symbol table; the VALUE SEMANTICS (a 4-Double
+bounds rect per feature) are what the port pins.
 - ImageCoreHelper (ImageProcessing) exposes the whole C-handle mask
   API the creator rides on: readUUID:error:,
   getMaskCoverType:handle:error:, getMaskType:handle:error:,

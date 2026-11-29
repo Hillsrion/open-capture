@@ -247,27 +247,37 @@ public final class CORetouchFaceDetectionManager {
             // maskCrop } on the VARIANT settings, not as independent layers:
             // the face-skin mask serves both blemish removal and skin
             // evening, and the neck has no mask key (it is driven by the
-            // include-neck flags). The mask CROP encoding is not measured
-            // yet, so only the mask UUID references are written.
-            var references: [(String, LayerBase)] = []
+            // include-neck flags). The mask CROP is the mask bitmap's
+            // bounds rect (four doubles; measured as [maskImage bounds]
+            // boxed into the creator's [MCRetouchingLayerKey: Any]
+            // properties) - the port's feature masks are full-frame
+            // rasters, so the crop is the full rect.
+            var references: [(String, Any?)] = []
+            let fullFrame = CGRect(x: 0, y: 0, width: width, height: height)
             if let faceSkin = roleLayers[.faceSkin] {
-                references.append((SettingsKeys.blemishRemovalMaskUUID, faceSkin))
-                references.append((SettingsKeys.skinEveningMaskUUID, faceSkin))
+                references.append((SettingsKeys.blemishRemovalMaskUUID, faceSkin.maskUUID))
+                references.append((SettingsKeys.blemishRemovalMaskCrop, fullFrame))
+                references.append((SettingsKeys.skinEveningMaskUUID, faceSkin.maskUUID))
+                references.append((SettingsKeys.skinEveningMaskCrop, fullFrame))
             }
             if let darkCircles = roleLayers[.darkCircles] {
-                references.append((SettingsKeys.darkCirclesReductionMaskUUID, darkCircles))
+                references.append((SettingsKeys.darkCirclesReductionMaskUUID, darkCircles.maskUUID))
+                references.append((SettingsKeys.darkCirclesReductionMaskCrop, fullFrame))
             }
             if let teeth = roleLayers[.teeth] {
-                references.append((SettingsKeys.teethWhiteningMaskUUID, teeth))
+                references.append((SettingsKeys.teethWhiteningMaskUUID, teeth.maskUUID))
+                references.append((SettingsKeys.teethWhiteningMaskCrop, fullFrame))
             }
             if let leftEye = roleLayers[.leftEye] {
-                references.append((SettingsKeys.eyeBrightLeftScleraMaskUUID, leftEye))
+                references.append((SettingsKeys.eyeBrightLeftScleraMaskUUID, leftEye.maskUUID))
+                references.append((SettingsKeys.eyeBrightLeftScleraMaskCrop, fullFrame))
             }
             if let rightEye = roleLayers[.rightEye] {
-                references.append((SettingsKeys.eyeBrightRightScleraMaskUUID, rightEye))
+                references.append((SettingsKeys.eyeBrightRightScleraMaskUUID, rightEye.maskUUID))
+                references.append((SettingsKeys.eyeBrightRightScleraMaskCrop, fullFrame))
             }
-            for (key, layer) in references {
-                variant.mcVariant?.setObject(layer.maskUUID, forKey: key)
+            for (key, value) in references {
+                variant.mcVariant?.setObject(value, forKey: key)
             }
             variant.isModified = true
         }

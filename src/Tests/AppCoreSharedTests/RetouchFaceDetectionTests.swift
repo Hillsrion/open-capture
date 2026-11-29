@@ -194,6 +194,20 @@ final class RetouchFaceDetectionTests: XCTestCase {
         XCTAssertEqual(variant.mcVariant?.objectForKey(keys.eyeBrightRightScleraMaskUUID) as? String, rightEye?.maskUUID)
         // The neck has no mask key: native models it via the include-neck flags.
         XCTAssertNil(variant.mcVariant?.objectForKey("ZNECKMASKUUID"))
+        // The crop is the mask bitmap's bounds rect; the port's feature
+        // masks are full-frame rasters, so every feature crops to the
+        // full rect.
+        let fullFrame = CGRect(x: 0, y: 0, width: 200, height: 100)
+        for key in [
+            keys.blemishRemovalMaskCrop,
+            keys.skinEveningMaskCrop,
+            keys.darkCirclesReductionMaskCrop,
+            keys.teethWhiteningMaskCrop,
+            keys.eyeBrightLeftScleraMaskCrop,
+            keys.eyeBrightRightScleraMaskCrop
+        ] {
+            XCTAssertEqual(variant.mcVariant?.objectForKey(key) as? CGRect, fullFrame)
+        }
         // The referenced UUIDs are distinct masks.
         var referenced = Set<String>()
         for key in [
