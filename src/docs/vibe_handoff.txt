@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: f9f80de6 (the cached-luma flat deposit measured and ported - the engine accepts the 257 operand and flattens it to a type-0 drawing, isParametric is measured as maskType in {3,4} so no rasterize alert fires, and the Magic Brush converts the luma at the commit with undo restoring it)
+Checkpoint: 5c797914 (the selected-Luma child deposit in a compound measured and ported - the class-10 selection resolves the child by INDEX regardless of type, the flatten replaces it with a drawing through maskByReplacingComponent at the commit, and the abort leaves no history item for every non-mutating mouse-down)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
