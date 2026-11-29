@@ -1097,10 +1097,20 @@ Cross-checks that pin it: Opacity = key 35 (the <35,200> template
 read with default 100); GetValue<0> = Face (the face RECT complex
 value, {x,y,w,h + a fifth float at +0x48}); GetValue<1> =
 BlemishRemovalMaskUUID (the mask handle); GetValue<2> =
-BlemishRemovalMaskCrop; the 13 amount keys 3/6/9/12/15/18/19/20/23/
-29/30/33/34 pair with AdjLayerKey 185/186/187/191/192/193/190/194/
-195/196/197/198/199 respectively (BothIris is key 19 with adj 190 -
-an earlier scratchpad note misread it as <9,190>).
+BlemishRemovalMaskCrop. The amount pairings (corrected via llvm's
+own demangling of the call sites; the earlier nm|sed extraction was
+lossy): 3->185, 6->186, 9->187, 12->188, 15->189, 18->190,
+19->191, 20->192, 23->193, 29->196, 30->197, 33->198, 34->199,
+35->200 (AdjLayerKeys 194/195 are the include-neck mirrors).
+
+THE BOTH-EYES COMBINE (measured at 0x41dc3c..0x41dc94): the left
+iris amount = GetRetouchingLayerValue<9,187>, then
+GetRetouchingLayerValue<19,191> (BothIris), then
+fadd s0, s12, s0  ->  clamped: if sum > 100 -> 100; if sum < 0 -> 0
+(fcsel pair against 100.0f and 0). So the per-eye amount fed to the
+engine = min(100, max(0, perEyeAmount + bothAmount)) - ADDITION
+with clamping, not max() as the port currently invents. The same
+fold runs for the sclerae and both eyes on the right.
 
 THE PER-LAYER MASK HANDLES (measured stores in
 TranslateToICRetouchingSettings; each handle = the provider block's
