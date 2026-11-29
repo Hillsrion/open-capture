@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 724dbaa6 (the IC retouching struct's field names + the Swift record model measured: faceScale/maskRoI/blemishProtectionMask named; the records carry amounts; the refresh trigger open)
+Checkpoint: c37ab230 (the records-refresh trigger closed: the per-face records are DERIVED STATE under KVO - the value observer watches the 16 retouch keyPaths, the refresh flow re-applies on change; the port spec complete)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -163,6 +163,19 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- THE RECORDS-REFRESH TRIGGER is MEASURED (c37ab230, see
+  COMPOSITE_NOTES.md "The records-refresh trigger: derived state
+  under KVO"): the RetouchingSettings class has retouchingValue
+  Observer (KVO on the sixteen variant retouch keyPaths) and
+  retouchingLayersObserver (KVO on the per-face list); the refresh
+  flow (guard on the existing list count, rebuild the list + masks,
+  re-apply) fires when the values change - THE PER-FACE RECORDS ARE
+  DERIVED STATE kept fresh with the variant mirrors, so the render
+  precedence (per-face first) never goes stale. THE PORT SPEC IS
+  COMPLETE: snapshot the amounts + neck flags at detection, refresh
+  the records on slider commits, read the per-face amounts with the
+  precedence (record -> mirror -> default), apply each face's
+  amounts within its rect. NEXT: THE PORT.
 - THE IC STRUCT FIELD NAMES + THE SWIFT RECORD MODEL is MEASURED
   (724dbaa6, see COMPOSITE_NOTES.md "The IC retouching struct's field
   names + the Swift record model"): AppCoreShared embeds the
