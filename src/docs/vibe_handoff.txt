@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: ba39aead (the synchronous first-stroke frame: the auto-created repair layer's first press now paints within the same press via the frame adoption/rebound + the re-render suppression)
+Checkpoint: d0b51d79 (the measured parametric rasterize-alert flow: a Magic Brush deposit onto a parametric mask asks the alert provider, and on proceed rasterizes the target before the deposit continues; cancel aborts, a nil provider rasterizes silently)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
