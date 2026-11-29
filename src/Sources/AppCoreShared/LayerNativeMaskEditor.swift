@@ -131,6 +131,22 @@ public enum LayerNativeMaskEditor {
     /// behavior. The full source validation (display-cache equality, preview
     /// ownership, document generation) runs first; a non-drawing selection
     /// or an unreadable component refuses without redirecting the gesture.
+    /// The port's `maskByRasterizingMask:` for the layer's procedural mask
+    /// primitive (the measured ImageProcessing 0x4960: the engine's
+    /// rasterizeMask:error: plus the reload, with the AI metadata stripped):
+    /// the parametric mask is replaced by its evaluated raster and the
+    /// parametric editing state cleared, so the deposited strokes survive
+    /// later gradient re-evaluation.
+    @discardableResult
+    public static func rasterizeProceduralMask(of layer: LayerBase) throws -> Bool {
+        guard let parameters = layer.nativeProceduralParameters,
+              layer.maskWidth > 0, layer.maskHeight > 0 else { return false }
+        let raster = try parameters.raster(width: layer.maskWidth, height: layer.maskHeight)
+        layer.setMask(raster.pixels.map { Float($0) / 255 }, width: raster.width, height: raster.height)
+        try GradientMaskGeometry.hydrate(layer, parameters: nil)
+        return true
+    }
+
     public static func editableDrawingComponent(for layer: LayerBase, in variant: VariantBase,
                                                  expectedDatabaseGeneration: UUID? = nil) throws -> NativeComponentEditTarget? {
         guard let asset = layer.nativeMaskAsset, asset.coverMetadata == nil else { return nil }

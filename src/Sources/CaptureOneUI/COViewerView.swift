@@ -93,10 +93,11 @@ public struct COViewerView: View {
                 set: { adjustmentController.zoomLevel = $0 }
             ))
         }
-        .onAppear { 
+        .onAppear {
             isFocused = true
             updateMaskPreview()
-            requestCoalescedRender(forceQuality: .render) 
+            requestCoalescedRender(forceQuality: .render)
+            installRasterizeAlertProvider()
         }
         .onChange(of: image?.id) { _ in
             cancelGradientInteraction()
@@ -1483,6 +1484,26 @@ public struct COViewerView: View {
     private func nativeRenderPose(settings: IC_ProcessSettings, sourceSize: CGSize) -> GradientMaskViewportState {
         GradientMaskViewportState(settings: settings, sourceSize: sourceSize, viewerSize: .zero,
                                   zoom: 1, viewport: .zero)
+    }
+
+    /// The production surface for the measured rasterize-alert provider
+    /// (runRasterizeMaskAlert -> AlertResult.proceed): a modal alert - the
+    /// deposit gesture blocks on the answer. The alert's own copy is not
+    /// present in the original's localization tables (only the adjacent
+    /// "Rasterize Mask" action string is), so the port shows the measured
+    /// action title; the buttons follow the proceed/cancel verdict.
+    private func installRasterizeAlertProvider() {
+        guard LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner == nil else { return }
+        LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = {
+            let alert = NSAlert()
+            alert.messageText = "Rasterize Mask"
+            alert.informativeText = "The layer's mask is parametric. Rasterize it to paint on it?"
+            alert.alertStyle = .informational
+            alert.addButton(withTitle: "Rasterize")
+            alert.addButton(withTitle: "Cancel")
+            let proceed = alert.runModal() == .alertFirstButtonReturn
+            return LocalAdjustmentsAlertResult(proceed: proceed, alertDisplayed: true)
+        }
     }
 
     private func performRotation(gesture: DragGesture.Value, in size: CGSize) {

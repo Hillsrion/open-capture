@@ -271,16 +271,29 @@ coverage (maximum) instead of replacing it, and the flat erase keeps the
 subtract. The measured layer resolution is ported: the gesture resolves
 the active adjustment-type layer, redirects to the first one when the
 active layer is not appropriate, and creates a "Magic Brush Mask" layer
-(the MAGIC_BRUSH_MASK_LAYER_NAME leg) when none exists; a resolved
-native target refuses the flat deposit (the parametric rasterize-alert
-flow stays unported). The original's layer enabled flag has no
-port-side counterpart yet.
+(the MAGIC_BRUSH_MASK_LAYER_NAME leg) when none exists. A resolved
+native target still refuses the flat deposit (the repair covers and the
+compounds are not auto-mask deposit targets).
+The measured parametric rasterize-alert flow is ported
+(`addMask:toLayer:erase:alertUserProvider:`, AppCoreShared 0x1cbc14..
+0x1cbc78): a deposit whose target mask is parametric asks the alert
+provider first (`runRasterizeMaskAlert` -> AlertResult.proceed), and on
+proceed rasterizes the target (`maskByRasterizingMask:`, the port's
+`LayerNativeMaskEditor.rasterizeProceduralMask`) before the deposit
+continues; cancel aborts with no change, and a nil provider rasterizes
+silently (the measured `cbz x21` branch). A compound whose SELECTED
+child is procedural stays refused - the component-level rasterize is a
+separate, unported flow. The original's layer enabled flag (ZENABLED)
+is ported: persisted, the eye UI, undo, and the render pipeline all
+respect it.
 `MagicBrushCompoundTests` pins the compound draw/erase, the
 SelectedSubmaskIndex routing, the procedural refusal, the document
 persist/undo/redo round-trip, the flat draw union and erase subtract
-(the port's first flat Magic Brush interaction pins), and the measured
+(the port's first flat Magic Brush interaction pins), the measured
 resolution: the redirect to the first adjustment layer and the
-"Magic Brush Mask" create leg.
+"Magic Brush Mask" create leg, and the parametric rasterize-alert flow
+(the alert-gated rasterize on proceed, the silent nil-provider branch,
+and the cancel abort).
 
 ## The submask menu (measured)
 

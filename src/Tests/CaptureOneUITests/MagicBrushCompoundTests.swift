@@ -465,6 +465,126 @@ final class MagicBrushCompoundTests: XCTestCase {
         XCTAssertTrue(variant.isModified)
     }
 
+    // MARK: - The measured parametric rasterize-alert flow
+
+    /// The port's maskByRasterizingMask: (ImageProcessing 0x4960): the
+    /// procedural primitive is replaced by its evaluated raster and the
+    /// parametric editing state cleared.
+    private func makeParametricLayer(_ layer: LayerBase) throws {
+        let size = GradientMaskGeometry.Dimensions(width: width, height: height)
+        let gradient = LinearGradientMask(start: CGPoint(x: 1.0, y: 0.5), end: CGPoint(x: 0.0, y: 0.5))
+        let parameters = try GradientMaskGeometry.parameters(linear: gradient, dimensions: size)
+        let raster = try parameters.raster(width: width, height: height)
+        layer.setMask(raster.pixels.map { Float($0) / 255 }, width: width, height: height)
+        try GradientMaskGeometry.hydrate(layer, parameters: parameters)
+        XCTAssertNotNil(layer.nativeProceduralParameters)
+        XCTAssertNotNil(layer.linearGradient)
+    }
+
+    func testRasterizeProceduralMaskReplacesTheParametricStateWithTheEvaluatedRaster() throws {
+        let layer = LayerBase(uuid: UUID().uuidString, name: "Gradient", type: .adjustment, context: nil)
+        try makeParametricLayer(layer)
+        let evaluated = try layer.nativeProceduralParameters?.raster(width: width, height: height)
+
+        XCTAssertTrue(try LayerNativeMaskEditor.rasterizeProceduralMask(of: layer))
+
+        XCTAssertNil(layer.nativeProceduralParameters, "the parametric state is cleared")
+        XCTAssertNil(layer.linearGradient)
+        XCTAssertNil(layer.radialGradient)
+        XCTAssertEqual(layer.maskWidth, width)
+        XCTAssertEqual(layer.maskHeight, height)
+        XCTAssertEqual(layer.mask, evaluated?.pixels.map { Float($0) / 255 })
+    }
+
+    func testParametricDepositRunsTheRasterizeAlertFlowOnProceed() throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("magic-brush-parametric-\(UUID().uuidString).png")
+        try writeLumaEdgePNG(at: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let (image, variant, layer) = try makeFlatVariant(
+            imageURL: imageURL, coverage: [Float](repeating: 0, count: pixelCount))
+        try makeParametricLayer(layer)
+        // A parametric deposit target consults the provider first; on
+        // proceed the target is rasterized and the deposit continues on
+        // the rasterized mask (measured addMask:toLayer:erase:
+        // alertUserProvider:, AppCoreShared 0x1cbc14).
+        var consulted = false
+        LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = {
+            consulted = true
+            return LocalAdjustmentsAlertResult(proceed: true, alertDisplayed: true)
+        }
+        defer { LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = nil }
+
+        COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image)
+        XCTAssertTrue(consulted, "the rasterize alert gates the parametric deposit")
+        landSelectionPreview()
+        COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
+
+        XCTAssertNil(layer.nativeProceduralParameters,
+                    "the rasterized target no longer carries the parametric state")
+        XCTAssertNil(layer.linearGradient)
+        // Mode 3 (maximum): the selection unions onto the EVALUATED
+        // gradient raster - the white side saturates, the far side keeps
+        // the gradient's own coverage.
+        XCTAssertEqual(layer.mask?.count, pixelCount)
+        for (index, value) in (layer.mask ?? []).enumerated() {
+            if (index % width) < edgeX {
+                XCTAssertEqual(value, 1.0, accuracy: Float(0.001), "pixel \(index)")
+            }
+        }
+        XCTAssertTrue(variant.isModified)
+        XCTAssertFalse(COMagicBrushController.shared.isInteracting)
+    }
+
+    func testParametricDepositSilentlyRasterizesWithoutAProvider() throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("magic-brush-parametric-silent-\(UUID().uuidString).png")
+        try writeLumaEdgePNG(at: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let (image, variant, layer) = try makeFlatVariant(
+            imageURL: imageURL, coverage: [Float](repeating: 0, count: pixelCount))
+        try makeParametricLayer(layer)
+        LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = nil
+        defer { LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = nil }
+
+        // The measured nil-provider branch (cbz x21): no alert, straight
+        // to the rasterize - the deposit proceeds.
+        COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image)
+        landSelectionPreview()
+        COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
+
+        XCTAssertNil(layer.nativeProceduralParameters)
+        XCTAssertNil(layer.linearGradient)
+        XCTAssertTrue(variant.isModified)
+        XCTAssertFalse(COMagicBrushController.shared.isInteracting)
+    }
+
+    func testParametricDepositCancelAbortsBeforeAnyChange() throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("magic-brush-parametric-cancel-\(UUID().uuidString).png")
+        try writeLumaEdgePNG(at: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let (image, variant, layer) = try makeFlatVariant(
+            imageURL: imageURL, coverage: [Float](repeating: 0, count: pixelCount))
+        try makeParametricLayer(layer)
+        let rasterBefore = layer.mask
+        LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = {
+            LocalAdjustmentsAlertResult(proceed: false, alertDisplayed: true)
+        }
+        defer { LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = nil }
+
+        COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image)
+        XCTAssertFalse(COMagicBrushController.shared.isInteracting,
+                      "a cancelled rasterize alert aborts the deposit")
+        COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
+
+        // Nothing changed: the parametric state and the raster survive.
+        XCTAssertNotNil(layer.nativeProceduralParameters)
+        XCTAssertNotNil(layer.linearGradient)
+        XCTAssertEqual(layer.mask, rasterBefore)
+        XCTAssertFalse(variant.isModified)
+    }
+
     func testFlatEraseSubtractsTheSelectionFromTheExistingMask() throws {
         let imageURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("magic-brush-flat-\(UUID().uuidString).png")

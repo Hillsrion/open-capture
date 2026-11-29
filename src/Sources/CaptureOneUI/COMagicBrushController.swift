@@ -58,12 +58,29 @@ public class COMagicBrushController: ObservableObject {
             updateSelection(at: point, in: image)
             return
         }
-        // The flat deposit refuses a native target: the original would
-        // route it through the parametric rasterize-alert flow, which the
-        // port does not have.
+        // THE MEASURED PARAMETRIC RASTERIZE-ALERT FLOW
+        // (addMask:toLayer:erase:alertUserProvider:, AppCoreShared
+        // 0x1cbc14..0x1cbc78): a deposit whose target mask is parametric
+        // asks the provider first (runRasterizeMaskAlert ->
+        // AlertResult.proceed) and, on proceed, rasterizes the target
+        // (maskByRasterizingMask:) before the deposit continues - a nil
+        // provider rasterizes silently. The port's parametric target is the
+        // layer's procedural mask primitive; a compound whose selected
+        // child is procedural stays refused (the component-level
+        // rasterize is a separate flow).
+        var rasterizeParametricTarget = false
+        if layer.nativeProceduralParameters != nil {
+            guard LocalAdjustmentsAlertUserProvider.runRasterizeMaskAlert().proceed else { return }
+            rasterizeParametricTarget = true
+        }
+        // The flat deposit refuses a native target (the repair covers and
+        // the compounds are not auto-mask deposit targets).
         guard layer.nativeMaskAsset == nil else { return }
         finishInteractionHistoryIfNeeded()
         COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Magic Brush")
+        if rasterizeParametricTarget {
+            _ = try? LayerNativeMaskEditor.rasterizeProceduralMask(of: layer)
+        }
         interactionVariant = variant
         interactionLayer = layer
         interactionImage = image
