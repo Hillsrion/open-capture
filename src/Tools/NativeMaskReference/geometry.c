@@ -2300,8 +2300,14 @@ static void runCompoundCombineDNG(BitmapAPI api, int edge) {
 // arrow records) - which decides whether the original's deposit
 // preserves or destroys a repair layer's cover.
 static void runCoverDeposit(BitmapAPI api, int edge) {
+    // Both cover kinds (1 = Clone, 2 = Heal) and both operand orders: the
+    // engine's refusal is positional ("inside of a composite mask"), and the
+    // breadth is part of the law.
+    for (int variant = 0; variant < 4; ++variant) {
+    const uint32_t repairType = (variant & 1) ? 1u : 2u;
+    const int coverFirst = (variant & 2) == 0;
     const Point source = {32, 112}, destination = {160, 144};
-    uint32_t target = createRepairMaskWithCoverage(api, NULL, source, destination, 32, 2);
+    uint32_t target = createRepairMaskWithCoverage(api, NULL, source, destination, 32, repairType);
     require(api.setMaskData(target, 0, 36, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee") == 0,
             "name cover deposit target");
     ICBitmap *blank = api.createBitmap(bitmapWidth, bitmapHeight, gray8);
@@ -2320,7 +2326,8 @@ static void runCoverDeposit(BitmapAPI api, int edge) {
     uint32_t recorded = 0;
     require(api.composeMask(incoming, &recorded, record) == 0 && recorded && recorded != incoming,
             "composition record on the cover deposit incoming");
-    const uint32_t operands[2] = {target, recorded};
+    const uint32_t operands[2] = {coverFirst ? target : recorded,
+                                   coverFirst ? recorded : target};
     uint32_t composite = 0;
     const int32_t buildStatus = api.buildComposite(operands, 2, &composite);
     uint32_t flat = 0;
@@ -2328,26 +2335,32 @@ static void runCoverDeposit(BitmapAPI api, int edge) {
     if (buildStatus == 0 && composite) rasterizeStatus = api.rasterizeMask(composite, &flat);
     uint32_t flatType = 0, targetType = 0;
     const int32_t flatTypeStatus = flat ? api.coverType(flat, &flatType) : -1;
-    require(api.coverType(target, &targetType) == 0 && targetType == 2,
+    require(api.coverType(target, &targetType) == 0 && targetType == repairType,
             "the cover deposit target keeps its cover type");
-    printf("{\"case\":\"cover-deposit\",\"edge\":%d,"
+    printf("{\"case\":\"cover-deposit\",\"edge\":%d,\"variant\":%d,"
+           "\"coverType\":%u,\"coverFirst\":%d,"
            "\"buildStatus\":%d,\"compositeHandle\":%u,"
            "\"rasterizeStatus\":%d,\"flatHandle\":%u,"
-           "\"flatCoverTypeStatus\":%d,\"flatCoverType\":%u,"
-           "\"targetCoverType\":%u}\n",
-           edge, buildStatus, composite, rasterizeStatus, flat,
-           flatTypeStatus, flatType, targetType);
+           "\"flatCoverTypeStatus\":%d,\"flatCoverType\":%u}\n",
+           edge, variant, repairType, coverFirst,
+           buildStatus, composite, rasterizeStatus, flat, flatTypeStatus, flatType);
+    char flatLabel[40], targetLabel[40];
+    require(snprintf(flatLabel, sizeof(flatLabel), "cover-deposit-flat-v%d", variant) > 0,
+            "bounded flat label");
+    require(snprintf(targetLabel, sizeof(targetLabel), "cover-deposit-target-v%d", variant) > 0,
+            "bounded target label");
     if (!rasterizeStatus && flat) {
         require(api.setMaskData(flat, 0, 36, "77777777-7777-4777-8777-777777777777") == 0,
                 "name cover deposit flat");
-        captureMask(api, "cover-deposit-flat", edge, flat);
+        captureMask(api, flatLabel, edge, flat);
     }
-    captureMask(api, "cover-deposit-target", edge, target);
+    captureMask(api, targetLabel, edge, target);
     if (flat) require(api.freeMask(flat) == 0, "cover deposit flat release");
     if (composite) require(api.freeMask(composite) == 0, "cover deposit composite release");
     require(api.freeMask(recorded) == 0, "cover deposit recorded release");
     require(api.freeMask(incoming) == 0, "cover deposit incoming release");
     require(api.freeMask(target) == 0, "cover deposit target release");
+    }
 }
 
 static void runHealAutoErasedReloadDNG(BitmapAPI api, const char *path, int edge) {

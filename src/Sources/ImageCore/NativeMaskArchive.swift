@@ -1970,8 +1970,12 @@ public struct NativeMaskArchive {
         let accepted = ["UserInfo", "MaskType", "CompParam", "RandSeed", proceduralName ?? "Map"]
             + (includingCachedLuma ? ["LumaRange"] : [])
         guard mask.children.allSatisfy({ child in accepted.contains(where: child.isNamed) }) else {
-            // TODO(native parity): clone/heal, ZoneBlk, face/luma and compound
-            // semantics must not be ignored or replaced with empty coverage.
+            // The clone/heal cover leg is now MEASURED (the geometry oracle's
+            // cover-deposit golden): the engine's IC_MaskCompositeBuild refuses
+            // a cover operand in every position with status 4, and this reader
+            // refuses the same shape. The remaining unknowns (face/luma and
+            // ZoneBlk-child semantics) must not be ignored or replaced with
+            // empty coverage - they stay explicit failures until measured.
             throw RasterError.unsupportedRaster
         }
         let seeds = mask.children.filter { $0.isNamed("RandSeed") }

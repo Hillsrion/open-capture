@@ -14,6 +14,31 @@ final class NativeCompositeMaskTests: XCTestCase {
     private let golden = Data(base64Encoded:
         "BFhDb27AQga+uv7KAAIEVFlQRcAAD0NhcHR1cmVPbmUgTWFza/4YA1ZFUgAAAgMA/gr//whNYXNrSW5mbwAiAANIZHIAIv8YAQAAAAMAAAACAAAADAAAAAAAAAAAAAAA/iH//wlNYXNrSW5kZXgAIv///wQAAAAACFVzZXJJbmZvACIABEluZm8AIiQzMzMzMzMzMy0zMzMzLTQzMzMtODMzMy0zMzMzMzMzMzMzMzP+Lf//BE5hbWUAIgD+Cf5BR////whNYXNrVHlwZQAiBP8AAAD+Ef//CUNvbXBQYXJhbQAi////EAEAAAAAAIA/AAAAAAAAAAD+If//DUNvbXBvc2l0ZU1hc2sAIv///wQCAAAACU1hc2tJbmRleAAi////BAAAAAAIVXNlckluZm8AIgAESW5mbwAiJDExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMf4t//8ETmFtZQAiAP4J/kFH////CE1hc2tUeXBlACIEAQEAAP4R//8JQ29tcFBhcmFtACL///8QARI0VgAAgD8AAAAABwAAAP4h//8JTHVtYVJhbmdlACL///8cAACAQgAAQEMAAAAAAAB/QwAAAAAAAEhCABI0Vv4tA01hcAAAAwkAAP4L/kNT////CU1hc2tJbmRleAAi////BAEAAAAIVXNlckluZm8AIgAESW5mbwAiJDIyMjIyMjIyLTIyMjItNDIyMi04MjIyLTIyMjIyMjIyMjIyMv4t//8ETmFtZQAiAP4J/kFH////CE1hc2tUeXBlACIEAAAAAP4R//8JQ29tcFBhcmFtACL///8QARI0VgAAAD8CAAAABwAAAP4hA01hcAAAAgBA/gr+QmL+RlX+SHD+SWP///8DQmxrACIA/wNIZHIAIv8QAQAAAAAAAAAAAAAAAAAAAP4Z//8DSWR4ACL/Ag0A/gsDZGF0AAANAqHrSvCP74KBXgCss/4V/kFH/ktm")!
 
+    func testComposingACompoundRefusesCloneAndHealCoverSourcesInEveryPosition() throws {
+        // The measured engine law (the geometry oracle's cover-deposit
+        // golden, all 8 variants): IC_MaskCompositeBuild refuses a
+        // clone/heal cover operand with status 4 in every position - its
+        // own log line reads "does not currently support clone/heal layers
+        // inside of a composite mask" - so no compound can contain a cover
+        // child, and the port's compose must refuse both cover kinds.
+        for data in [NativeCoverArrowFixture.one, NativeCoverArrowFixture.three] {
+            let cover = try NativeMaskArchive(data: data)
+            let coverID = NativeCoverArrowFixture.id
+            XCTAssertNotNil(try cover.coverMetadata(for: coverID),
+                            "the fixture is a cover-carrying drawing")
+            XCTAssertThrowsError(try cover.composingMask(root, components: [
+                .init(sourceID: coverID, id: c)
+            ]))
+            // A cover source is also refused as a NON-first component.
+            let drawing = try NativeMaskArchive.drawingMasks(
+                [.init(id: b, raster: .init(width: 3, height: 2,
+                                             pixels: Array(repeating: 30, count: 6)))])
+            XCTAssertThrowsError(try drawing.composingMask(root, components: [
+                .init(sourceID: b, id: d), .init(sourceID: coverID, id: c)
+            ]))
+        }
+    }
+
     func testRawCompositionLayoutPaddingSignedZeroAndCodableAreRetained() throws {
         var data = try NativeMaskCompositionParameters(opacity: -0.0, mode: .subtract).data
         data.replaceSubrange(1..<4, with: [0x12, 0x34, 0x56])

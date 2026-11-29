@@ -1,3 +1,9 @@
 {"uuid":"DFACE8CC-189A-3559-BF5B-A7A652FFCBBB","settingsSize":76528,"settingsAlignment":8,"defaultPoisonComparison":true}
-{"case":"cover-deposit","edge":0,"buildStatus":4,"compositeHandle":7,"rasterizeStatus":-1,"flatHandle":0,"flatCoverTypeStatus":-1,"flatCoverType":0,"targetCoverType":2}
-{"case":"cover-deposit","edge":1,"buildStatus":4,"compositeHandle":14,"rasterizeStatus":-1,"flatHandle":0,"flatCoverTypeStatus":-1,"flatCoverType":0,"targetCoverType":2}
+{"case":"cover-deposit","edge":0,"variant":0,"coverType":2,"coverFirst":1,"buildStatus":4,"compositeHandle":7,"rasterizeStatus":-1,"flatHandle":0,"flatCoverTypeStatus":-1,"flatCoverType":0}
+{"case":"cover-deposit","edge":0,"variant":1,"coverType":1,"coverFirst":1,"buildStatus":4,"compositeHandle":14,"rasterizeStatus":-1,"flatHandle":0,"flatCoverTypeStatus":-1,"flatCoverType":0}
+{"case":"cover-deposit","edge":0,"variant":2,"coverType":2,"coverFirst":0,"buildStatus":4,"compositeHandle":21,"rasterizeStatus":-1,"flatHandle":0,"flatCoverTypeStatus":-1,"flatCoverType":0}
+{"case":"cover-deposit","edge":0,"variant":3,"coverType":1,"coverFirst":0,"buildStatus":4,"compositeHandle":28,"rasterizeStatus":-1,"flatHandle":0,"flatCoverTypeStatus":-1,"flatCoverType":0}
+{"case":"cover-deposit","edge":1,"variant":0,"coverType":2,"coverFirst":1,"buildStatus":4,"compositeHandle":35,"rasterizeStatus":-1,"flatHandle":0,"flatCoverTypeStatus":-1,"flatCoverType":0}
+{"case":"cover-deposit","edge":1,"variant":1,"coverType":1,"coverFirst":1,"buildStatus":4,"compositeHandle":42,"rasterizeStatus":-1,"flatHandle":0,"flatCoverTypeStatus":-1,"flatCoverType":0}
+{"case":"cover-deposit","edge":1,"variant":2,"coverType":2,"coverFirst":0,"buildStatus":4,"compositeHandle":49,"rasterizeStatus":-1,"flatHandle":0,"flatCoverTypeStatus":-1,"flatCoverType":0}
+{"case":"cover-deposit","edge":1,"variant":3,"coverType":1,"coverFirst":0,"buildStatus":4,"compositeHandle":56,"rasterizeStatus":-1,"flatHandle":0,"flatCoverTypeStatus":-1,"flatCoverType":0}
