@@ -77,6 +77,79 @@ public enum LayerNativeMaskEditor {
         return try LayerMaskPersistence.ownedPrimitiveMask(layer: layer, variant: variant)
     }
 
+    /// The measured component-editing target (COMPOSITE_NOTES.md "Component
+    /// editing"): the original strokes the compound's SELECTED component and
+    /// re-composes, and the composition reads the frozen component copies
+    /// stored inside the root - so a gesture resolves this once, stamps the
+    /// component raster, and rewrites the child through settingComponentRaster
+    /// at commit. The archive is the asset's isolated pack; `assetData` is its
+    /// serialized form for mid-gesture staleness checks.
+    public struct NativeComponentEditTarget {
+        public let archive: NativeMaskArchive
+        public let assetData: Data
+        public let rootID: UUID
+        public let componentID: UUID
+        public let raster: NativeMaskArchive.Raster
+        public let components: [Component]
+
+        public struct Component {
+            public let id: UUID
+            public let enabled: Bool
+            public let mode: NativeMaskCompositionParameters.Mode?
+            public let raster: NativeMaskArchive.Raster
+        }
+
+        /// The compound's composed Gray8 coverage with one component's raster
+        /// substituted (the stroke preview). The measured raw path: disabled
+        /// children are skipped, the first enabled child is copied regardless
+        /// of its mode, each subsequent enabled child blends in list order,
+        /// and component opacity is never multiplied.
+        public func composedCoverage(substituting raster: NativeMaskArchive.Raster,
+                                     for componentID: UUID) throws -> [UInt8] {
+            var composed: [UInt8]?
+            for component in components {
+                guard component.enabled else { continue }
+                let pixels = component.id == componentID ? raster.pixels : component.raster.pixels
+                if composed == nil { composed = pixels }
+                else if let mode = component.mode {
+                    composed = try NativeMaskCompositionParameters.blending(pixels, over: composed ?? [], mode: mode)
+                }
+            }
+            return composed ?? [UInt8](repeating: 0, count: raster.pixels.count)
+        }
+    }
+
+    /// Resolves the compound's selected drawing component for a gesture. The
+    /// native submask selection is `SelectedSubmaskIndex` in the root's name
+    /// metadata (-1 when absent); an absent or out-of-range selection falls
+    /// back to the first component, matching the original's chain-head
+    /// behavior. The full source validation (display-cache equality, preview
+    /// ownership, document generation) runs first; a non-drawing selection
+    /// or an unreadable component refuses without redirecting the gesture.
+    public static func editableDrawingComponent(for layer: LayerBase, in variant: VariantBase,
+                                                 expectedDatabaseGeneration: UUID? = nil) throws -> NativeComponentEditTarget? {
+        guard let asset = layer.nativeMaskAsset, asset.coverMetadata == nil else { return nil }
+        _ = try source(for: layer, in: variant, expectedDatabaseGeneration: expectedDatabaseGeneration)
+        guard let composite = try asset.archive.compositeMask(for: asset.id) else { return nil }
+        let selection = NativeMaskMetadata.selectedSubmaskIndex(in: composite.nameData)
+        let index = (0..<composite.components.count).contains(selection) ? selection : 0
+        guard composite.components.indices.contains(index) else { return nil }
+        let component = composite.components[index]
+        let raster = try component.archive.raster(for: component.id)
+        // The surgical rewrite accepts only drawing children; a no-op rewrite
+        // with the component's own raster proves the component can take it.
+        _ = try asset.archive.settingComponentRaster(raster, for: component.id, in: asset.id)
+        var components: [NativeComponentEditTarget.Component] = []
+        for entry in composite.components {
+            guard let entryRaster = try? entry.archive.raster(for: entry.id) else { return nil }
+            components.append(.init(id: entry.id, enabled: entry.composition.enabled,
+                                    mode: entry.composition.mode, raster: entryRaster))
+        }
+        return NativeComponentEditTarget(archive: asset.archive, assetData: asset.data,
+                                         rootID: asset.id, componentID: component.id,
+                                         raster: raster, components: components)
+    }
+
     /// Attaches an already computed, source-grid Luma cache. The native user
     /// actions support Add/Intersect/Subtract, not an implicit multiplication.
     /// Guide generation and dialog preview ownership remain separate work.

@@ -65,9 +65,13 @@ public class BrushSettingsManager: ObservableObject {
     
     /// Preflight without selecting or creating a layer, before brush history starts.
     public func supportsLegacyMaskBrush(in variant: VariantBase) -> Bool {
-        // TODO(native component editing parity): do not redirect a graph edit
-        // to a different drawing layer just because that layer is editable.
-        guard variant.activeLayer?.nativeMaskAsset == nil else { return false }
+        // The measured native loop (COMPOSITE_NOTES.md "Component editing")
+        // strokes the compound's SELECTED component, never a redirected
+        // drawing layer; Luma caches and covers keep their own flows and
+        // refuse the brush.
+        if let active = variant.activeLayer, let asset = active.nativeMaskAsset {
+            return active.type == .adjustment && asset.kind == .composite
+        }
         let candidate = variant.activeLayer.flatMap { $0.type == .adjustment ? $0 : nil }
             ?? variant.layers.first(where: { $0.type == .adjustment })
         return candidate?.nativeMaskAsset == nil

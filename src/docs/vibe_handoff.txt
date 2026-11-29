@@ -124,10 +124,10 @@ Relevant files:
   src/Sources/CaptureOneUI/COViewerView.swift
   src/Sources/CaptureOneUI/COStandardBrushController.swift
 
-The full Debug suite at this checkpoint: 1434 tests, 0 failures, 75
-skipped (the one new skip is the env-gated original-oracle interop test,
-verified green with CAPTURE_NATIVE_COMPOSITE_REFERENCE configured). The
-full Release suite is green at the same counts and exit 0. The
+The full Debug suite at this checkpoint: 1439 tests, 0 failures, 75
+skipped (the one skip beyond the baseline is the env-gated original-oracle
+interop test, verified green with CAPTURE_NATIVE_COMPOSITE_REFERENCE
+configured). The full Release suite is green at the same counts and exit 0. The
 archive-side component-edit primitive landed after the compound-brush
 measurement: NativeMaskArchive.settingComponentRaster rewrites one
 compound component's drawing map in place (child UUID/name/CompParam
@@ -173,6 +173,23 @@ Next, in order of evidence anchoring:
   three-radii profile (strokeWeight/strokeOuterRadius, the quantized
   Gray8 deposit) and the whole StandardBrushInteractionTests suite
   passes unchanged.
+- The standard brush now WIRES the measured component-editing loop for
+  compound layers (the main user-visible gap closed): supportsLegacyMaskBrush
+  admits a composite-kind asset on the active adjustment layer (Luma caches
+  and covers still refuse), COStandardBrushController resolves the SELECTED
+  component once per gesture (LayerNativeMaskEditor.editableDrawingComponent -
+  SelectedSubmaskIndex from the root name metadata, first component when
+  absent, drawing-children only), stamps the component's Gray8 lattice with
+  the same decoded dab kernel, previews the recomposed coverage through the
+  transient setMaskPreview channel (a flat setMask would rasterize the layer
+  and detach the asset), and commits at mouse-up through
+  settingComponentRaster + NativeMaskAsset + the existing history/persistence
+  path (a stale asset drops the stroke; the auto-mask gate is not applied to
+  a component edit - the native's gated compound stroke is unprobed).
+  CompoundBrushInteractionTests pins the stroke, erase, the submask-index
+  selection, the procedural refusal without redirect, and the durable
+  document round-trip (persist, undo, redo, reopen - every publication
+  stores a fresh asset UUID, so those assertions compare DB forms).
 - The native component-editing cluster (the TODO(native component editing
   parity) markers) is EVIDENCE-COMPLETE at the IC level: the compound-brush
   probes (geometry's compound-brush-dng / -reversed-dng / -recompose-dng)

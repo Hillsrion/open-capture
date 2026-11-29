@@ -24,6 +24,10 @@ public class COStandardBrushController: ObservableObject {
     private var strokeMode: BrushMode = .draw
     private var strokeMaskWidth = 0
     private var strokeMaskHeight = 0
+    private let strokePreviewOwner = UUID()
+    private var strokeComponentTarget: LayerNativeMaskEditor.NativeComponentEditTarget?
+    private var strokeComponentMask: [Float]?
+    private var strokeComponentInitial: [Float]?
     
     private init() {}
     
@@ -115,7 +119,10 @@ public class COStandardBrushController: ObservableObject {
 
     private func finishOpenStrokeIfNeeded() {
         guard let strokeVariant else { return }
-        if strokeDidChange, let layer = strokeLayer, layer.nativeMaskAsset == nil,
+        if strokeDidChange, let layer = strokeLayer, let target = strokeComponentTarget,
+           strokeVariant.layers.contains(where: { $0 === layer }) {
+            commitComponentStroke(layer: layer, variant: strokeVariant, target: target)
+        } else if strokeDidChange, let layer = strokeLayer, layer.nativeMaskAsset == nil,
            strokeVariant.layers.contains(where: { $0 === layer }) {
             applyAutoMaskGateIfNeeded(layer: layer, variant: strokeVariant)
             strokeVariant.isModified = true
@@ -150,6 +157,56 @@ public class COStandardBrushController: ObservableObject {
         strokeHardness = 0
         strokeMaskWidth = 0
         strokeMaskHeight = 0
+        strokeComponentTarget = nil
+        strokeComponentMask = nil
+        strokeComponentInitial = nil
+    }
+
+    /// The compound stroke's commit - the measured native loop (COMPOSITE_NOTES.md
+    /// "Component editing"): the surgical child rewrite keeps every other
+    /// component byte, and only the recomposed root's render includes the
+    /// stroke. A stale asset (undo, reopen or an external edit mid-gesture)
+    /// drops the stroke and restores the pre-gesture coverage.
+    private func commitComponentStroke(layer: LayerBase, variant: VariantBase,
+                                       target: LayerNativeMaskEditor.NativeComponentEditTarget) {
+        guard let mask = strokeComponentMask, let initial = strokeComponentInitial,
+              layer.nativeMaskAsset?.data == target.assetData,
+              variant.layers.contains(where: { $0 === layer }) else {
+            restoreComponentCoverage(layer: layer, target: target)
+            return
+        }
+        let pixels = mask.map { UInt8(min(255, max(0, ($0 * 255).rounded()))) }
+        let initialPixels = initial.map { UInt8(min(255, max(0, ($0 * 255).rounded()))) }
+        guard pixels != initialPixels else { return }
+        let raster = NativeMaskArchive.Raster(width: target.raster.width, height: target.raster.height,
+                                               pixels: pixels)
+        do {
+            let updated = try target.archive.settingComponentRaster(
+                raster, for: target.componentID, in: target.rootID)
+            let asset = try NativeMaskAsset(archive: updated, id: target.rootID)
+            layer.setNativeMaskAsset(asset)
+            layer.clearMaskPreview(owner: strokePreviewOwner)
+            variant.isModified = true
+            // The committed stroke's EndPath advances the process-wide drawing
+            // revision exactly like the flat layer's commit.
+            RetouchEngine.shared.advanceDrawingRevision()
+            if let strokeSnapshot {
+                MaskEditPersistence.commit(variant, restoring: strokeSnapshot,
+                                           expectedDatabaseGeneration: strokeDatabaseGeneration)
+            }
+            AdjustmentToolController.shared.refreshToolValues()
+            AdjustmentToolController.shared.notifyMaskUpdated()
+        } catch {
+            restoreComponentCoverage(layer: layer, target: target)
+        }
+    }
+
+    /// Drops the stroke preview after a refused or failed compound stroke;
+    /// the committed asset and its coverage were never touched, so clearing
+    /// the transient channel restores the pre-gesture display exactly.
+    private func restoreComponentCoverage(layer: LayerBase,
+                                          target: LayerNativeMaskEditor.NativeComponentEditTarget) {
+        layer.clearMaskPreview(owner: strokePreviewOwner)
     }
 
     /// The auto-mask analysis (the stroke's `EndPathLocked`): when the
@@ -253,10 +310,16 @@ public class COStandardBrushController: ObservableObject {
         layer: LayerBase,
         variant: VariantBase
     ) {
-        // TODO(native component editing parity): cached graph pixels are not a
+        // The measured native loop edits the compound's SELECTED component
+        // (COMPOSITE_NOTES.md "Component editing"); the stroke never redirects
+        // to another drawing layer, and cached graph pixels are never a flat
         // drawing surface. Recheck on every drag, not just initial selection.
-        guard layer.nativeMaskAsset == nil,
-              variant.layers.contains(where: { $0 === layer }),
+        if layer.nativeMaskAsset != nil {
+            applyComponentBrush(at: point, image: image, canvasSize: canvasSize, mode: mode,
+                                pressure: pressure, layer: layer, variant: variant)
+            return
+        }
+        guard variant.layers.contains(where: { $0 === layer }),
               strokeDatabaseGeneration == nil || strokeDatabaseGeneration == DataCoreManager.shared.databaseGeneration,
               canvasSize.width > 0, canvasSize.height > 0 else { return }
         let manager = BrushSettingsManager.shared
@@ -327,6 +390,82 @@ public class COStandardBrushController: ObservableObject {
         layer.setMask(mask, width: width, height: height)
         layer.objectWillChange.send()
         variant.isModified = true
+        AdjustmentToolController.shared.notifyMaskUpdated()
+    }
+
+    /// One drag against a compound layer: resolve the selected component once
+    /// per gesture (a refusal no-ops without redirect), stamp the component's
+    /// Gray8 lattice with the same decoded dab kernel, and preview the
+    /// recomposed coverage on the layer's display cache. The auto-mask gate is
+    /// not applied to a component edit: the native's gated compound stroke is
+    /// unprobed, and the plain stamp is the measured behavior.
+    private func applyComponentBrush(
+        at point: CGPoint,
+        image: ImageBase,
+        canvasSize: CGSize,
+        mode: BrushMode,
+        pressure: Float,
+        layer: LayerBase,
+        variant: VariantBase
+    ) {
+        guard variant.layers.contains(where: { $0 === layer }),
+              strokeDatabaseGeneration == nil || strokeDatabaseGeneration == DataCoreManager.shared.databaseGeneration,
+              canvasSize.width > 0, canvasSize.height > 0 else { return }
+        if strokeLayerID != layer.id || strokeComponentTarget == nil {
+            guard let target = try? LayerNativeMaskEditor.editableDrawingComponent(
+                for: layer, in: variant, expectedDatabaseGeneration: strokeDatabaseGeneration) else { return }
+            strokeLayerID = layer.id
+            strokeComponentTarget = target
+            strokeComponentInitial = target.raster.pixels.map { Float($0) / 255 }
+            strokeComponentMask = strokeComponentInitial
+            lastCanvasPoint = nil
+        }
+        guard let target = strokeComponentTarget, let initial = strokeComponentInitial,
+              var mask = strokeComponentMask else { return }
+        let width = target.raster.width, height = target.raster.height
+        let manager = BrushSettingsManager.shared
+        let settings = (mode == .draw) ? manager.drawBrushSettings : manager.eraseBrushSettings
+        let effectivePressure = settings.penPressureEnabled
+            ? max(0.05, min(1, pressure))
+            : 1
+        let diameter = max(1, CGFloat(settings.size) * CGFloat(effectivePressure))
+        let spacing = max(1, diameter * 0.2)
+        let samples = interpolatedPoints(from: lastCanvasPoint, to: point, spacing: spacing)
+        let display = displayGeometry(for: image, canvasSize: canvasSize, variant: variant)
+        var didApply = false
+        for sample in samples {
+            guard let normalized = normalizedImagePoint(
+                from: sample,
+                display: display,
+                canvasSize: canvasSize
+            ) else { continue }
+            didApply = stamp(
+                normalizedPoint: normalized,
+                display: display,
+                diameter: diameter,
+                pressure: effectivePressure,
+                settings: settings,
+                mode: mode,
+                width: width,
+                height: height,
+                initialMask: initial,
+                mask: &mask
+            ) || didApply
+        }
+        lastCanvasPoint = point
+        strokeComponentMask = mask
+        guard didApply else { return }
+        strokeDidChange = true
+        strokeMode = mode
+        let pixels = mask.map { UInt8(min(255, max(0, ($0 * 255).rounded()))) }
+        let current = NativeMaskArchive.Raster(width: width, height: height, pixels: pixels)
+        guard let composed = try? target.composedCoverage(substituting: current,
+                                                          for: target.componentID) else { return }
+        // The preview is viewer-only: a flat setMask would rasterize the layer
+        // and detach the native asset, which is exactly the cached-graph-pixels
+        // law the compound stroke must not break.
+        layer.setMaskPreview(composed.map { Float($0) / 255 }, width: width, height: height,
+                             owner: strokePreviewOwner)
         AdjustmentToolController.shared.notifyMaskUpdated()
     }
 

@@ -95,14 +95,20 @@ final class NativeMaskMutationGuardTests: XCTestCase {
             let manager = BrushSettingsManager.shared
             manager.activeVariant = variant
 
-            XCTAssertFalse(manager.supportsLegacyMaskBrush(in: variant))
+            // The standard brush now edits a compound's SELECTED component
+            // (the measured native loop; CompoundBrushInteractionTests pins the
+            // stroke). Here only the non-compound roots keep the flat refusal.
+            let brushableCompound = asset.kind == .composite
+            XCTAssertEqual(manager.supportsLegacyMaskBrush(in: variant), brushableCompound)
             for tool in [CursorToolType.drawMask, .eraseMask] {
-                XCTAssertNil(manager.appropriateLayerForCursorTool(tool))
+                XCTAssertEqual(manager.appropriateLayerForCursorTool(tool) != nil, brushableCompound)
             }
-            for mode in [COStandardBrushController.BrushMode.draw, .erase] {
-                COStandardBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image,
-                    canvasSize: CGSize(width: 100, height: 100), mode: mode)
-                COStandardBrushController.shared.handleMouseUp(to: variant)
+            if !brushableCompound {
+                for mode in [COStandardBrushController.BrushMode.draw, .erase] {
+                    COStandardBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image,
+                        canvasSize: CGSize(width: 100, height: 100), mode: mode)
+                    COStandardBrushController.shared.handleMouseUp(to: variant)
+                }
             }
             COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 4, y: 4), in: image)
             COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)

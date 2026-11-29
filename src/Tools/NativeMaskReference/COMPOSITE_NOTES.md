@@ -127,11 +127,17 @@ and the exact native Gray8 renders).
   re-confirming that the raw coverage path never multiplies component
   opacity). Records in archives are little-endian Float32 opacity at +4.
 
-The application's brush controllers (the `TODO(native component editing
-parity)` cluster) must implement source-resolution + re-compose on top of
-these IC-level laws; the per-call refusal guards the port already has remain
-correct for direct compound-root strokes, which the original accepts but
-silently orphans outside the composition.
+The port's standard brush implements the loop on top of these IC-level
+laws: `LayerNativeMaskEditor.editableDrawingComponent` resolves the selected
+drawing component (the root name metadata's SelectedSubmaskIndex, first
+component when absent), the controller stamps the component's Gray8 lattice
+with the decoded dab kernel and previews the recomposed coverage through the
+transient preview channel, and the commit rewrites the child raster with
+`NativeMaskArchive.settingComponentRaster` before republishing the asset.
+The per-call refusal guards remain correct for direct compound-root strokes,
+which the original accepts but silently orphans outside the composition, and
+for the still-unprobed surfaces (refine/feather, the magic brush, gradients,
+face replacement, previews, legacy combination).
 
 ## Complete Regression Verification
 
