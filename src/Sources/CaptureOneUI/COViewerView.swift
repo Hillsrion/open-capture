@@ -1486,24 +1486,47 @@ public struct COViewerView: View {
                                   zoom: 1, viewport: .zero)
     }
 
-    /// The production surface for the measured rasterize-alert provider
-    /// (runRasterizeMaskAlert -> AlertResult.proceed): a modal alert - the
-    /// deposit gesture blocks on the answer. The alert's own copy is not
-    /// present in the original's localization tables (only the adjacent
-    /// "Rasterize Mask" action string is), so the port shows the measured
-    /// action title; the buttons follow the proceed/cancel verdict.
-    private func installRasterizeAlertProvider() {
-        guard LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner == nil else { return }
-        LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = {
+    /// The measured production runner (Main's
+    /// CaptureOne.LocalAdjustmentsAlertUserProvider.runRasterizeMaskAlert,
+    /// 0x100246a14..0x100246e34): while the
+    /// WarnWhenRasterizingParametricMask default is on, a modal alert asks
+    /// the question with a suppression button; the suppression (or the
+    /// Warnings preferences pane) turns the warning off, and a disabled
+    /// warning proceeds silently with alertDisplayed false.
+    static func makeRasterizeAlertRunner() -> () -> LocalAdjustmentsAlertResult {
+        {
+            let key = LocalAdjustmentsAlertUserProvider.warnWhenRasterizingParametricMaskUserDefaultsKey
+            // The measured silent branch (the tbz on boolForKey): a
+            // disabled warning proceeds without any alert.
+            guard UserDefaults.standard.bool(forKey: key) else {
+                return LocalAdjustmentsAlertResult(proceed: true, alertDisplayed: false)
+            }
             let alert = NSAlert()
-            alert.messageText = "Rasterize Mask"
-            alert.informativeText = "The layer's mask is parametric. Rasterize it to paint on it?"
-            alert.alertStyle = .informational
+            alert.messageText = "Do you want to rasterize the mask?"
+            alert.informativeText =
+                "This operation requires the mask to be rasterized. This means that "
+                + "you will not be able to edit the parametric mask any longer."
             alert.addButton(withTitle: "Rasterize")
             alert.addButton(withTitle: "Cancel")
+            alert.showsSuppressionButton = true
+            // NSAlertFirstButtonReturn is 1000 in the original's compare.
             let proceed = alert.runModal() == .alertFirstButtonReturn
+            // The measured write-back: a checked suppression button on the
+            // Rasterize answer turns the warning off (state == 1).
+            if proceed, let suppression = alert.suppressionButton, suppression.state == .on {
+                UserDefaults.standard.set(false, forKey: key)
+            }
             return LocalAdjustmentsAlertResult(proceed: proceed, alertDisplayed: true)
         }
+    }
+
+    /// The production surface for the measured rasterize-alert provider:
+    /// the factory registration (the warning on out of the box) plus the
+    /// runner, installed once - the deposit gesture blocks on the answer.
+    private func installRasterizeAlertProvider() {
+        LocalAdjustmentsAlertUserProvider.registerFactoryDefaults()
+        guard LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner == nil else { return }
+        LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = Self.makeRasterizeAlertRunner()
     }
 
     private func performRotation(gesture: DragGesture.Value, in size: CGSize) {

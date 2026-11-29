@@ -281,7 +281,22 @@ provider first (`runRasterizeMaskAlert` -> AlertResult.proceed), and on
 proceed rasterizes the target (`maskByRasterizingMask:`, the port's
 `LayerNativeMaskEditor.rasterizeProceduralMask`) before the deposit
 continues; cancel aborts with no change, and a nil provider rasterizes
-silently (the measured `cbz x21` branch). A compound whose SELECTED
+silently (the measured `cbz x21` branch). The PROVIDER's own law is
+measured too (Main's CaptureOne.LocalAdjustmentsAlertUserProvider
+`runRasterizeMaskAlert`, 0x100246a14): while the
+WarnWhenRasterizingParametricMask user default is on - its factory
+registration (AppCoreShared `-[NSUserDefaults(Warnings)
+registerWarningsUserDefaults]` 0x49e78, the 31-entry dictionary, all
+kCFBooleanTrue, this key at index 27) is ON out of the box - it shows a
+modal alert ("Do you want to rasterize the mask?" / "This operation
+requires the mask to be rasterized. This means that you will not be
+able to edit the parametric mask any longer.", Rasterize/Cancel, a
+suppression button whose checked state on the Rasterize answer writes
+the key back OFF); a disabled warning proceeds silently with
+alertDisplayed false. The Warnings preferences pane's "Warn when
+rasterizing a parametric mask" checkbox (WarningsPrefPaneView.nib,
+bound to values.WarnWhenRasterizingParametricMask) is the other
+switch. A compound whose SELECTED
 child is procedural stays refused - the component-level rasterize is a
 separate, unported flow. The original's layer enabled flag (ZENABLED)
 is ported: persisted, the eye UI, undo, and the render pipeline all

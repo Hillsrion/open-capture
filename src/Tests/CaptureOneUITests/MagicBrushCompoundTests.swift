@@ -559,6 +559,46 @@ final class MagicBrushCompoundTests: XCTestCase {
         XCTAssertFalse(COMagicBrushController.shared.isInteracting)
     }
 
+    // MARK: - The measured production runner (Main's provider law)
+
+    func testProductionRasterizeRunnerSilentlyProceedsWhenTheWarningIsDisabled() throws {
+        // The measured silent branch (Main 0x100246a5c, the tbz on
+        // boolForKey:WarnWhenRasterizingParametricMask): a disabled warning
+        // proceeds with NO alert at all.
+        let defaults = UserDefaults.standard
+        let key = LocalAdjustmentsAlertUserProvider.warnWhenRasterizingParametricMaskUserDefaultsKey
+        let prior = defaults.object(forKey: key)
+        defaults.set(false, forKey: key)
+        defer {
+            if let prior {
+                defaults.set(prior, forKey: key)
+            } else {
+                defaults.removeObject(forKey: key)
+            }
+            LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = nil
+        }
+        LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = COViewerView.makeRasterizeAlertRunner()
+
+        let verdict = LocalAdjustmentsAlertUserProvider.runRasterizeMaskAlert()
+
+        XCTAssertEqual(verdict, LocalAdjustmentsAlertResult(proceed: true, alertDisplayed: false))
+    }
+
+    func testRasterizeWarningFactoryDefaultIsRegisteredOn() throws {
+        // The measured factory registration (AppCoreShared
+        // -[NSUserDefaults(Warnings) registerWarningsUserDefaults] 0x49e78:
+        // the 31-entry dictionary with kCFBooleanTrue, this key at index
+        // 27) - the warning is ON out of the box.
+        let suiteName = "magic-brush-rasterize-factory-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let key = LocalAdjustmentsAlertUserProvider.warnWhenRasterizingParametricMaskUserDefaultsKey
+
+        XCTAssertFalse(defaults.bool(forKey: key), "a fresh suite has no registration yet")
+        LocalAdjustmentsAlertUserProvider.registerFactoryDefaults(on: defaults)
+        XCTAssertTrue(defaults.bool(forKey: key), "the factory default registers the warning ON")
+    }
+
     func testParametricDepositCancelAbortsBeforeAnyChange() throws {
         let imageURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("magic-brush-parametric-cancel-\(UUID().uuidString).png")
