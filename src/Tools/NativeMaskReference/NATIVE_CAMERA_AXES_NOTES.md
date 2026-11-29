@@ -60,8 +60,12 @@ active area contradicts the full strip. Parked until a real-camera probe.
 - The "non-unit pixel aspect" half of the TODO is RESOLVED BY MEASUREMENT:
   keep the unit grid; the native mappings ignore pixel size.
 - The "camera-specific active area" half resolves to the DEFAULT CROP on
-  the decode side: the source grid for such DNGs is the crop size. The
-  remaining verification is whether ImageIO's DNG decode (the Swift
-  `FullResolutionImageSource` path) reports the same cropped grid as the
-  native - the next measurement, using the crop-DNG bytes from this
-  oracle.
+  the decode side: the source grid for such DNGs is the crop size.
+  VERIFIED: ImageIO's DNG decode of the same crop fixture (DefaultCropSize
+  288x232, origin 16/12) reports image[0], thumbnail and
+  `FullResolutionImageSource.loadWithMetadata` all at 288x232, isRAW true -
+  identical to the native engine's returned bitmap grid. The Swift source
+  path therefore already lands on the native grid for camera-specific DNGs.
+- Open follow-ups: the inset-ActiveArea rejection (unknown-camera path or a
+  missing MaskedAreas tag) and the cropped-render PIXEL law (the crop feeds
+  the RAW pipeline, not a post-demosaic crop).

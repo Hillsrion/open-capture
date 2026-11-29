@@ -156,8 +156,12 @@ public class RawImageEngine {
             pipeline.sourceImage.extent == CGRect(origin: .zero, size: expectedRawSize),
             let frame = pipeline.processNativeViewerFrame(settings: settings, preview: preview),
             SourceVersion(at: url) == version else { return nil }
-        // TODO(original source grid): validate camera-specific active area and
-        // non-unit pixel aspect rather than relying on the common unit grid.
+        // The camera-axes geometry is MEASURED (NATIVE_CAMERA_AXES_NOTES.md):
+        // the canvas mappings ignore the settings' pixel-size pair, so the
+        // unit grid is native; and the decode grid for camera-specific DNGs
+        // is the DefaultCropSize, which ImageIO reports identically to the
+        // original engine (288x232 for the crop fixture). An inset ActiveArea
+        // is rejected by the original for unknown cameras - parked.
         return NativeViewerFrame(image: frame.image, rawCanvas: rawCanvas,
                                  cropPixelRect: frame.crop, sourceURL: url, sourceVersion: version)
     }
