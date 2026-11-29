@@ -1605,6 +1605,263 @@ static void runHealAutoMultiDabDNG(BitmapAPI api, const char *path, int edge) {
     api.releaseSource(file);
 }
 
+// The auto-mask brush modes (2 = the edge-detecting draw, 3 = the
+// edge-detecting erase; brushModeForCursorTool: tool 29 -> (autoMask?2:0),
+// tool 31 -> (autoMask?3:1), 0x101284038). The modes 2..7 are the "full
+// resolution mask" family: BeginPath requires the image AND the settings
+// (0x11357d0..0x1135870), rejects a settings field outside [0..9] and
+// [0x320..] at +0xec0c, and keeps a COPY of the settings on the drawBuf
+// (0x11359f8..0x1135a18). EndPathLocked then runs the analysis inlined
+// (0x1251020..0x1251170): AutoStroke(path, 1) and AutoStroke(path, 0)
+// subsample the committed path, AutoMaskBuildHist histograms each
+// subsampling's RGB16 into SIX opponent-channel projections (Blue-Yellow,
+// Green-Magenta, Red-Cyan, Red-Green, Blue-Green, Red-Blue), and
+// AutoMaskSegmentMap segments each pair's joint 2D map; the result gates
+// the dab coverage in the stored Gray8. The settings copy needs the
+// render's RAW/pixel size fields: with RAW size 0 the RGB16 fetch fails
+// ("CDrawBuf::AutoMaskGetRGB16: Unexpected input format") and the stored
+// coverage stays the plain stamp - with them set, the mode-2 coverage at
+// the fixture's hard color edge is zeroed on the far side and kept
+// byte-exact on the reference side. The probe renders each stroked mask
+// over the fixture (renderLayeredFixture) and diffs against the unmasked
+// control: the per-pixel render deltas confirm the stored-coverage law.
+static void runAutoMaskDNG(BitmapAPI api, const char *path, const unsigned char *settings, int edge) {
+    const float brush[4] = {16, 50, 100, 100};
+    unsigned char *control = malloc(bitmapWidth * bitmapHeight * 4),
+        *masked = malloc(bitmapWidth * bitmapHeight * 4);
+    require(control && masked, "auto-mask render buffers");
+    require(renderLayeredFixture(api, path, settings, edge, NULL, NULL, 0, control) == 0,
+            "auto-mask control render");
+    // The auto-mask's EndPath renders the image from the settings copy the
+    // BeginPath keeps, so the settings need the render's RAW/pixel size
+    // fields (the bare defaults leave RAW size 0 and the RGB16 fetch fails
+    // with "CDrawBuf::AutoMaskGetRGB16: Unexpected input format").
+    Guard autoSettings = guarded(SETTINGS_SIZE, edge);
+    memcpy(autoSettings.data, settings, SETTINGS_SIZE);
+    integer(autoSettings.data, RAW_SIZE, bitmapWidth);
+    integer(autoSettings.data, RAW_SIZE + 4, bitmapHeight);
+    real(autoSettings.data, PIXEL_SIZE, 1);
+    real(autoSettings.data, PIXEL_SIZE + 4, 1);
+    protect(&autoSettings, 0);
+    ICImageFile *file = api.createSource(path, NULL);
+    require(file != NULL, "auto-mask image source");
+    Guard parameters = guarded(8, edge);
+    integer(parameters.data, 0, 0);
+    integer(parameters.data, 4, 0);
+    protect(&parameters, 0);
+    const int32_t spots[3][2] = {{64, 128}, {64, 128}, {160, 128}};
+    const int32_t modes[3] = {0, 2, 2};
+    const char *names[3] = {"baseline0", "edge2", "flat2"};
+    for (int variant = 0; variant < 3; ++variant) {
+        ICBitmap *blank = api.createBitmap(bitmapWidth, bitmapHeight, gray8);
+        require(blank != NULL, "auto-mask Gray8 allocation");
+        int32_t stride;
+        unsigned char *pixels = bitmapPixels(api, blank, gray8, 1, &stride);
+        memset(pixels, 0, (size_t)stride * bitmapHeight);
+        uint32_t handle = 0;
+        require(api.createMask(blank, &handle) == 0 && handle, "auto-mask mask creation");
+        api.releaseBitmap(blank);
+        int32_t redraw = 0, x = spots[variant][0], y = spots[variant][1], time = 100;
+        const int32_t begin = api.beginPath(handle, (uint32_t)modes[variant], file,
+                                            parameters.data, (const ICSettings *)autoSettings.data,
+                                            SETTINGS_SIZE);
+        int32_t draw = -1, end = -1;
+        if (!begin) draw = api.drawPath(handle, 3, 1, brush, &x, &y, &time, &redraw);
+        if (!draw && !begin) end = api.endPath(handle);
+        const float opacity = 1;
+        const int32_t rendered = renderLayeredFixture(api, path, settings, edge,
+                                                      &handle, &opacity, 1, masked);
+        printf("{\"case\":\"auto-mask\",\"variant\":\"%s\",\"edge\":%d,\"mode\":%d,"
+               "\"spot\":[%d,%d],\"begin\":%d,\"draw\":%d,\"end\":%d,\"render\":%d,"
+               "\"coverage\":[",
+               names[variant], edge, modes[variant], spots[variant][0], spots[variant][1],
+               begin, draw, end, rendered);
+        for (int wx = -12; wx <= 12; ++wx) {
+            int32_t value = -1;
+            if (wx > -12) printf(",");
+            api.sampleMask(handle, spots[variant][0] + wx, spots[variant][1], &value);
+            printf("%d", value < 0 ? -1 : value);
+        }
+        printf("],\"renderRow\":[");
+        for (int wx = -40; wx <= 40; wx += 2) {
+            if (wx > -40) printf(",");
+            int delta = 0;
+            for (int ch = 0; ch < 3; ++ch) {
+                const int cIndex = (spots[variant][1] * bitmapWidth + spots[variant][0] + wx) * 4 + ch;
+                const int d = (int)masked[cIndex] - (int)control[cIndex];
+                if (d < 0) delta = 1; else if (d > 0 && delta == 0) delta = 2;
+            }
+            printf("%d", delta);
+        }
+        printf("],\"renderDeltas\":[");
+        for (int wy = -28; wy <= 28; wy += 4) {
+            if (wy > -28) printf(",");
+            printf("[");
+            for (int wx = -28; wx <= 28; wx += 4) {
+                int sum = 0;
+                if (wx > -28) printf(",");
+                for (int ch = 0; ch < 3; ++ch) {
+                    const int index = ((spots[variant][1] + wy) * bitmapWidth
+                                       + spots[variant][0] + wx) * 4 + ch;
+                    sum += (int)masked[index] - (int)control[index];
+                }
+                printf("%d", sum);
+            }
+            printf("]");
+        }
+        printf("]}\n");
+        require(api.freeMask(handle) == 0, "auto-mask mask release");
+    }
+    release(&parameters);
+    release(&autoSettings);
+    api.releaseSource(file);
+    free(control);
+    free(masked);
+}
+
+// The auto-mask law probes. The engaged baseline (auto-mask-dng) shows the
+// mode-2 stored coverage zeroed on the far side of the fixture's hard color
+// edge (RAW x=64: pigments {13000,23000,10000} vs {27000,16000,21000}) and
+// kept byte-exact on the reference side. These variants isolate the law's
+// parameters on the same fixture:
+//   timing    - the coverage between DrawPath and EndPath decides whether
+//               the suppression runs at the release (the EndPath analysis)
+//               or per dab.
+//   cross     - a 3-point stroke from x=48 to x=80 crossing the edge: a
+//               per-dab reference keeps both sides, a whole-stroke
+//               reference keeps one.
+//   step8500/step5000/step100 - the fixture's vertical RAW offsets (y<40
+//               +8500, y>=64 +5000, and the (y/16)*100 band ramp) give
+//               three graded luminance steps; the suppression boundary's
+//               presence or absence at each step bounds the similarity
+//               threshold.
+//   erase3    - mode 3 (the auto-mask erase) on a mask prefilled with 128:
+//               the erase should subtract only on the reference side.
+//   offset    - the dab centered 8 RAW pixels past the edge: the suppression
+//               boundary must stay at the edge, not the dab center.
+//   field0..10 - the settings field at +0xec0c swept over the accepted
+//               range's boundary: MaskBeginPath rejects [10, 799] and the
+//               field's value may select the segmentation parameters.
+static void runAutoMaskLawDNG(BitmapAPI api, const char *path, const unsigned char *settings, int edge) {
+    const float brush[4] = {16, 50, 100, 100};
+    enum { maskField = 0xec0c };
+    Guard autoSettings = guarded(SETTINGS_SIZE, edge);
+    memcpy(autoSettings.data, settings, SETTINGS_SIZE);
+    integer(autoSettings.data, RAW_SIZE, bitmapWidth);
+    integer(autoSettings.data, RAW_SIZE + 4, bitmapHeight);
+    real(autoSettings.data, PIXEL_SIZE, 1);
+    real(autoSettings.data, PIXEL_SIZE + 4, 1);
+    int32_t defaultField = 0;
+    memcpy(&defaultField, autoSettings.data + maskField, 4);
+    protect(&autoSettings, 0);
+    ICImageFile *file = api.createSource(path, NULL);
+    require(file != NULL, "auto-mask image source");
+    Guard parameters = guarded(8, edge);
+    integer(parameters.data, 0, 0);
+    integer(parameters.data, 4, 0);
+    protect(&parameters, 0);
+    printf("{\"case\":\"auto-mask-law\",\"defaultField\":%d}\n", defaultField);
+    struct {
+        const char *name;
+        int32_t mode, xs[3], ys[3], times[3];
+        int points, prefill, field, column, half, timing;
+    } const variants[] = {
+        {"timing", 2, {64, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, -1, -1, 0, 12, 1},
+        {"cross", 2, {48, 64, 80}, {128, 128, 128}, {100, 110, 120}, 3, -1, -1, 0, 28, 0},
+        {"crossflat", 2, {160, 180, 200}, {128, 128, 128}, {100, 110, 120}, 3, -1, -1, 0, 28, 0},
+        {"mixedstart", 2, {50, 80, 100}, {128, 128, 128}, {100, 110, 120}, 3, -1, -1, 0, 28, 0},
+        {"latecross", 2, {80, 64, 48}, {128, 128, 128}, {100, 110, 120}, 3, -1, -1, 0, 28, 0},
+        {"cross5000", 2, {100, 100, 100}, {56, 64, 72}, {100, 110, 120}, 3, -1, -1, 1, 12, 0},
+        {"cross8500", 2, {100, 100, 100}, {36, 44, 52}, {100, 110, 120}, 3, -1, -1, 1, 12, 0},
+        {"step8500", 2, {100, 0, 0}, {44, 0, 0}, {100, 0, 0}, 1, -1, -1, 1, 12, 0},
+        {"step5000", 2, {100, 0, 0}, {64, 0, 0}, {100, 0, 0}, 1, -1, -1, 1, 12, 0},
+        {"step100", 2, {100, 0, 0}, {84, 0, 0}, {100, 0, 0}, 1, -1, -1, 1, 12, 0},
+        {"erase3", 3, {64, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, 128, -1, 0, 12, 0},
+        {"offset", 2, {72, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, -1, -1, 0, 12, 0},
+        {"field0", 2, {64, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, -1, 0, 0, 12, 0},
+        {"field1", 2, {64, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, -1, 1, 0, 12, 0},
+        {"field2", 2, {64, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, -1, 2, 0, 12, 0},
+        {"field3", 2, {64, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, -1, 3, 0, 12, 0},
+        {"field4", 2, {64, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, -1, 4, 0, 12, 0},
+        {"field5", 2, {64, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, -1, 5, 0, 12, 0},
+        {"field6", 2, {64, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, -1, 6, 0, 12, 0},
+        {"field7", 2, {64, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, -1, 7, 0, 12, 0},
+        {"field8", 2, {64, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, -1, 8, 0, 12, 0},
+        {"field9", 2, {64, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, -1, 9, 0, 12, 0},
+        {"field10", 2, {64, 0, 0}, {128, 0, 0}, {100, 0, 0}, 1, -1, 10, 0, 12, 0},
+    };
+    for (size_t variant = 0; variant < sizeof(variants) / sizeof(variants[0]); ++variant) {
+        const int points = variants[variant].points;
+        if (variants[variant].field >= 0) {
+            protect(&autoSettings, 1);
+            integer(autoSettings.data, maskField, variants[variant].field);
+            protect(&autoSettings, 0);
+        }
+        ICBitmap *blank = api.createBitmap(bitmapWidth, bitmapHeight, gray8);
+        require(blank != NULL, "auto-mask law Gray8 allocation");
+        int32_t stride;
+        unsigned char *pixels = bitmapPixels(api, blank, gray8, 1, &stride);
+        memset(pixels, variants[variant].prefill > 0 ? variants[variant].prefill : 0,
+               (size_t)stride * bitmapHeight);
+        uint32_t handle = 0;
+        require(api.createMask(blank, &handle) == 0 && handle, "auto-mask law mask creation");
+        api.releaseBitmap(blank);
+        int32_t redraw = 0;
+        float pointBrushes[3][4];
+        for (int point = 0; point < 3; ++point) memcpy(pointBrushes[point], brush, sizeof(brush));
+        const int32_t begin = api.beginPath(handle, (uint32_t)variants[variant].mode, file,
+                                            parameters.data, (const ICSettings *)autoSettings.data,
+                                            SETTINGS_SIZE);
+        int32_t draw = -1, end = -1;
+        if (!begin)
+            draw = api.drawPath(handle, 3, points, pointBrushes[0],
+                                variants[variant].xs, variants[variant].ys,
+                                variants[variant].times, &redraw);
+        if (variants[variant].timing && !draw && !begin) {
+            printf("{\"case\":\"auto-mask-law\",\"variant\":\"%s\",\"mode\":%d,"
+                   "\"spot\":[%d,%d],\"points\":%d,\"field\":%d,\"begin\":%d,\"draw\":%d,"
+                   "\"afterDraw\":[",
+                   variants[variant].name, variants[variant].mode, variants[variant].xs[0],
+                   variants[variant].ys[0], points, variants[variant].field, begin, draw);
+            for (int w = -variants[variant].half; w <= variants[variant].half; ++w) {
+                int32_t value = -1;
+                if (w > -variants[variant].half) printf(",");
+                if (variants[variant].column)
+                    api.sampleMask(handle, variants[variant].xs[0],
+                                   variants[variant].ys[0] + w, &value);
+                else
+                    api.sampleMask(handle, variants[variant].xs[0] + w,
+                                   variants[variant].ys[0], &value);
+                printf("%d", value < 0 ? -1 : value);
+            }
+            printf("],");
+        } else {
+            printf("{\"case\":\"auto-mask-law\",\"variant\":\"%s\",\"mode\":%d,"
+                   "\"spot\":[%d,%d],\"points\":%d,\"field\":%d,\"begin\":%d,\"draw\":%d,",
+                   variants[variant].name, variants[variant].mode, variants[variant].xs[0],
+                   variants[variant].ys[0], points, variants[variant].field, begin, draw);
+        }
+        if (!draw && !begin) end = api.endPath(handle);
+        printf("\"end\":%d,\"coverage\":[", end);
+        for (int w = -variants[variant].half; w <= variants[variant].half; ++w) {
+            int32_t value = -1;
+            if (w > -variants[variant].half) printf(",");
+            if (variants[variant].column)
+                api.sampleMask(handle, variants[variant].xs[0],
+                               variants[variant].ys[0] + w, &value);
+            else
+                api.sampleMask(handle, variants[variant].xs[0] + w,
+                               variants[variant].ys[0], &value);
+            printf("%d", value < 0 ? -1 : value);
+        }
+        printf("]}\n");
+        require(api.freeMask(handle) == 0, "auto-mask law mask release");
+    }
+    release(&parameters);
+    release(&autoSettings);
+    api.releaseSource(file);
+}
+
 
 // This is a marker in this specific native Save64 fixture, not a general
 // XCon parser. Match both the chunk prefix and the inspected 3x3 grid header.
@@ -2375,6 +2632,8 @@ int main(int argc, char **argv) {
     const int healAutoErasedDNG = argc == 3 && !strcmp(argv[2], "heal-auto-erased-dng");
     const int healAutoErasedReloadDNG = argc == 3 && !strcmp(argv[2], "heal-auto-erased-reload-dng");
     const int healAutoMultiDabDNG = argc == 3 && !strcmp(argv[2], "heal-auto-multi-dab-dng");
+    const int autoMaskDNG = argc == 3 && !strcmp(argv[2], "auto-mask-dng");
+    const int autoMaskLawDNG = argc == 3 && !strcmp(argv[2], "auto-mask-law-dng");
     const int healAutoHugeDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-huge-dng");
     const int healAutoGiantDNG = argc == 3 && !strcmp(argv[2], "heal-auto-source-giant-dng");
     const int healAutoBoxSweep = argc == 3 && !strcmp(argv[2], "heal-auto-source-box-sweep");
@@ -2384,7 +2643,7 @@ int main(int argc, char **argv) {
                                           !strcmp(argv[2], "heal-auto-source-textured-dng"))) ||
                            healAutoBigDNG || healAutoHugeDNG || healAutoGiantDNG ||
                            healAutoBoxSweep || healAutoErasedDNG || healAutoErasedReloadDNG ||
-                           healAutoMultiDabDNG;
+                           healAutoMultiDabDNG || autoMaskDNG || autoMaskLawDNG;
     const int healAutoTextured = healAutoDNG && !strcmp(argv[2], "heal-auto-source-textured-dng");
     const int multiLayerDNG = argc == 3 && !strcmp(argv[2], "multi-layer-dng");
     const int repairDiagonal = (healDNG || (healAutoDNG && !healAutoTextured) || multiLayerDNG) ||
@@ -2420,7 +2679,7 @@ int main(int argc, char **argv) {
                         "heal-gain-dng|heal-gain-profile-dng|heal-cover-archive-dng|multi-heal-dng|heal-preview-dng|"
                         "heal-destination-move-dng|clone-destination-move-dng|repair-erase-dng|"
                         "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|multi-layer-dng|"
-                        "heal-auto-source-dng|heal-auto-source-big-dng|heal-auto-source-huge-dng|heal-auto-source-giant-dng|heal-auto-source-box-sweep|heal-auto-erased-dng|heal-auto-erased-reload-dng|heal-auto-multi-dab-dng|heal-inpaint-shapes|"
+                        "heal-auto-source-dng|heal-auto-source-big-dng|heal-auto-source-huge-dng|heal-auto-source-giant-dng|heal-auto-source-box-sweep|heal-auto-erased-dng|heal-auto-erased-reload-dng|heal-auto-multi-dab-dng|auto-mask-dng|auto-mask-law-dng|heal-inpaint-shapes|"
                         "cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone|cover-brush-airbrush]\n");
         return 2;
@@ -2467,6 +2726,8 @@ int main(int argc, char **argv) {
         else if (healAutoErasedDNG) runHealAutoErasedDNG(api.bitmap, fixture, edge);
         else if (healAutoErasedReloadDNG) runHealAutoErasedReloadDNG(api.bitmap, fixture, edge);
         else if (healAutoMultiDabDNG) runHealAutoMultiDabDNG(api.bitmap, fixture, edge);
+        else if (autoMaskDNG) runAutoMaskDNG(api.bitmap, fixture, seed, edge);
+        else if (autoMaskLawDNG) runAutoMaskLawDNG(api.bitmap, fixture, seed, edge);
         else if (healAutoDNG) runHealAutoSourceDNG(api.bitmap, fixture, edge,
                                                   healAutoBigDNG ? 26.0f :
                                                   (healAutoHugeDNG ? 70.0f :

@@ -1,0 +1,151 @@
+# Automatic Mask (Modes 2 / 3)
+
+`geometry ... auto-mask-dng` and `geometry ... auto-mask-law-dng` probe
+the Auto-Mask brush through the public ABI. The goldens are
+`auto-mask-dng-golden.ndjson` and `auto-mask-law-dng-golden.ndjson`;
+both poison-guard placements and repeated isolated runs are
+byte-identical.
+
+## Mode Selection (main binary)
+
+`-[VariantBrushLayer brushModeForCursorTool:]` (0x101284038) maps the
+cursor tool to the BeginPath mode: tool 29 (Draw Mask) becomes
+**(autoMask ? 2 : 0)**, tool 31 (Erase Mask) becomes
+**(autoMask ? 3 : 1)**. The odd mode keeps the erase polarity; the
+autoMask flag swaps the paint family, not the polarity.
+
+## Engagement (ImageCore)
+
+`CImgCore::MaskBeginPath` (0x1135730) routes modes 2..7 as the "full
+resolution mask" family:
+
+- The image AND the settings are REQUIRED (0x11357d0..0x1135870, the
+  error "Full resolution mask requires an image and settings"). The
+  image becomes the drawBuf's guide/AutoImage at +0x140;
+  `CDrawBuf::AutoMaskGetRGB16` reads it (0x125b514) and EndPathLocked
+  refuses to run the analysis when it is NULL (0x1250fc8).
+- The settings field at **+0xec0c** is range-checked
+  (0x11358c4: `ldr w9, [x21, #0xec0c]; sub w9, #0x320; cmn w9, #0x317;
+  b.hi -> return 0x33`): the accepted domain is **[0..9] union
+  [0x320..infinity]**; values in [10, 799] fail BeginPath with status
+  51 (0x33). The DEFAULTS carry **1300** at +0xec0c.
+- A copy of the settings is kept on the drawBuf
+  (0x11359f8..0x1135a18: a fresh 0x12af0 malloc + memcpy).
+- The settings copy must carry the render's RAW/pixel size fields: with
+  RAW size 0 the RGB16 fetch fails ("CDrawBuf::AutoMaskGetRGB16:
+  Unexpected input format") and the stroke degrades to the plain
+  stamp. `auto-mask-dng` sets RAW_SIZE = the 320x256 fixture and
+  PIXEL_SIZE = 1.
+
+## The Analysis (EndPathLocked 0x1250f40..0x1251170)
+
+The auto-mask runs at the stroke's END, inlined into
+`CDrawBuf::EndPathLocked`:
+
+- `AutoStroke(path, 1)` and `AutoStroke(path, 0)` (0x1251028/0x1251064)
+  subsample the committed path; `AutoMaskBuildHist` histograms each
+  subsampling's RGB16 (fetched via `AutoMaskGetRGB16`) into a 56-byte
+  result holding seven `int` arrays (six histograms + an alias,
+  0x125ba24..0x125ba80).
+- The colors are projected onto SIX opponent-channel pairs, each
+  segmented by `AutoMaskSegmentMap(map, w, h, histA, histB)`
+  (0x12510b8..0x1251128) into a joint 2D map: **Blue-Yellow**,
+  **Green-Magenta**, **Red-Cyan**, **Red-Green**, **Blue-Green**,
+  **Red-Blue** (the ICDEBUG labels between the calls). The maps live
+  in one `calloc(1, 0xe100)` = six 9600-byte planes; the
+  `autoMaskMap_t` is `{int w; int h; void* maps[6]}` with the
+  dimensions packed in a literal constant.
+- `AutoMaskSegmentMap` contains the flood fill ("AutoMask: coloring
+  stopped after %i iteration(s)", 0x125db30);
+  `AutoMaskApply` reports "inner edge failed" / "outer edge failed"
+  (0x1267180/0x12671ac).
+- Modes 4..7 (`mode & ~3 == 4`) additionally warn "Missing guide image
+  for flood fill" (0x1250fb8); modes 2..3 run silently with the image
+  set.
+
+`IC_MaskSampleMask` is SEALED while a path is open: every sample
+between DrawPath and EndPath returns failure. The suppression is
+therefore observed only after the release.
+
+## Measured Behavior (the law)
+
+All coverage windows below are Gray8 samples through the mask handle
+after EndPath, on the diagonal 320x256 DNG fixture (the hard color edge
+at RAW x=64: pigments {13000,23000,10000} left vs {27000,16000,21000}
+right; vertical RAW offsets y<40 +8500, y>=64 +5000, and a (y/16)*100
+band ramp). Brush [16,50,100,100]; both guard placements identical.
+
+### The gate is the path's colors, not the dab area
+
+- **Single dab ON the edge** (spot (64,128)): the stored coverage is
+  zeroed for x<64 and kept byte-exact (the plain stamp's values within
+  +-1) for x>=64. The reference is the PATH POINT's color (the edge
+  pixel belongs to the right side), and the gate is per-pixel color
+  similarity: the boundary sits exactly at the color transition, not
+  at the dab center.
+- **Dab offset past the edge** (spot (72,128)): the suppression
+  boundary stays at x=64; the kept values are the plain stamp's values
+  at those positions (127, 183, 223, 247 rising into the plateau).
+- **A stroke whose path samples BOTH sides paints BOTH sides**: the
+  3-point strokes (48,64,80), (50,80,100) and the reversed
+  (80,64,48) all paint the full dab union with NO suppression
+  (order-independent). The reference set is the UNION of the colors
+  under the path samples; a pixel is suppressed only when its color
+  falls outside every sampled cluster. The classic auto-mask use -
+  paint up to an edge without crossing it - is the offset case: the
+  path stays on one side and the dab's far half is dropped.
+
+### The threshold
+
+- The **+8500** RAW step (a dab at (100,44) straddling y=40):
+  suppressed above the step, kept below; the boundary is pixel-exact
+  at y=40.
+- The **+5000** step (dab at (100,64)) and the **+100** band ramp
+  (dab at (100,84)): NO suppression - the full plain stamp. The
+  similarity threshold lies between the +5000 and +8500 RAW steps
+  for this pipeline; strokes CROSSING those steps paint fully
+  (cross5000, cross8500) because both sides' colors are sampled.
+- The exact RGB16 metric and quantization (a 1024.0f scale appears in
+  AutoMaskBuildHist) are not yet dumped; the six opponent-pair
+  projections above bound it.
+
+### The erase (mode 3)
+
+On a mask prefilled with 128, a single mode-3 dab at (64,128):
+
+- x<64: **untouched** (128 stays); the auto-mask region gates the
+  erase exactly as it gates the draw.
+- x>=64: `erased = initial * (1 - stampAlpha)` with the same rounding
+  as the draw compose - measured [0,0,0,0,0,4,16,36,64,91,109,120,126]
+  over x=64..76, matching 128*(1-{255,255,255,255,255,247,223,183,
+  127,73,37,15,4}/255) exactly.
+
+### The +0xec0c selector
+
+Sweeping the field with a single dab at (64,128):
+
+| value | behavior |
+|-------|----------|
+| 0..6  | the standard suppression (identical rows) |
+| 7     | OFF: the plain stamp, no analysis (falloff +-1 off mode 0) |
+| 8     | suppression with a boundary leak: x=63 -> 48 |
+| 9     | suppression with a boundary leak: x=63 -> 41 |
+| 10..799 | BeginPath fails with status 51 |
+| >= 800 | the default family (1300) = the standard suppression |
+
+Values 8/9 look like a more tolerant boundary variant (the "inner /
+outer edge" pair of AutoMaskApply); their exact semantics are open.
+
+## App Port Status
+
+The app's layer-mask brush (`COStandardBrushController.stamp`) paints
+modes 0/1 only; `BrushSettingsManager.autoMaskEnabled` exists but
+never feeds the mode. The port needs:
+
+1. The mode selection: autoMaskEnabled -> mode 2 (draw) / 3 (erase).
+2. The gate: at the stroke's release, sample the image at the path
+   sample positions (the union), and keep the dab coverage only where
+   the pixel color is within the threshold of the sampled set - the
+   draw keeps the plain stamp values on the kept side and zeroes the
+   rest; the erase subtracts initial*(1-alpha) on the kept side only.
+3. The exact metric/threshold (pending the RGB16 hist dump).
