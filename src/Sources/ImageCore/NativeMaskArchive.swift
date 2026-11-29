@@ -2713,19 +2713,23 @@ public struct NativeMaskArchive {
         if !inserted { children.append(contentsOf: selected) }
         info.children = children
         copy.children[infoIndex] = info
-        // cloneWithUUID (the app-level layer copy) calls compileCompositeMask
-        // (0x44c0 -> IC_MaskCompositeBuild) to recompute the clone's in-memory
-        // composition; the ARCHIVE carries no compiled raster for a compound
-        // root (its accepted children are UserInfo/MaskType/CompParam/
-        // CompositeMask - no Map), so the recompute is a render-time concern
-        // and this archive-level clone preserves the component graph, which
-        // the deterministic composition re-derives on demand. The copied-
-        // replacement archive path is verified against the original by the
-        // composite interop suite. What stays open: a stale component cache
-        // (a Luma component whose cached raster predates a parameter change)
-        // would be refreshed by the original's recompute but preserved here -
-        // measuring that needs the app-level clone flow, not the oracle's
-        // load/build surface.
+        // The app-level layer copy is now MEASURED end to end: the duplicate
+        // flow (MOImage cloneMaskWithUUID:... AppCoreShared 0x14e818) calls
+        // cloneWithOptions:1 - bit 0, the submask UUID remap; the names stay -
+        // and cloneWithUUID (ImageProcessing 0x4234) runs IC_MaskClone
+        // (ImageCore 0x11d58fc: a zero-offset tail into IC_MaskCloneMove ->
+        // CDrawBufManager::copyDrawBufToItem, the PURE buffer copy), rewrites
+        // the submask type-0 UUIDs, then compileCompositeMask (0x44c0 ->
+        // IC_MaskCompositeBuild, the structural compile whose children are the
+        // operands verbatim). NO LUMA RECOMPUTE EXISTS ANYWHERE in the clone
+        // flow - a stale component cache (a Luma component whose cached raster
+        // predates a parameter change) is PRESERVED by the original exactly
+        // like this archive-level clone preserves it; the only re-evaluation
+        // is the explicit Luma Range compute chain. The ARCHIVE carries no
+        // compiled raster for a compound root (its accepted children are
+        // UserInfo/MaskType/CompParam/CompositeMask - no Map), so the compile
+        // is a render-time concern and the copied-replacement archive path is
+        // verified against the original by the composite interop suite.
         return RequestedCloneResult(
             archive: try NativeMaskArchive(data: copy.encoded()), idMaps: idMaps
         )

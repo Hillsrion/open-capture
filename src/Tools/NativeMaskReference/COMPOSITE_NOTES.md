@@ -866,6 +866,30 @@ preview shows the composed coverage with the committed asset and the
 history untouched, and the commit publishes exactly the previewed
 coverage).
 
+## The layer clone flow (measured)
+
+The app-level layer copy is measured end to end, closing the
+stale-Luma-cache clone corner:
+
+- The duplicate flow (`-[MOImage cloneMaskWithUUID:variant:clonedMasks:
+  maskType:maskTypesToTrack:retouchingMaskType:]`, AppCoreShared
+  0x14e818) calls `cloneWithOptions:1` - bit 0, the submask UUID remap;
+  the submask NAMES stay (bit 1 is not set).
+- `-[LocalAdjustmentMask cloneWithUUID:options:error:]`
+  (ImageProcessing 0x4234): `maskHelper cloneMask:` -> `IC_MaskClone`
+  (ImageCore 0x11d58fc - a two-instruction zero-offset tail into
+  `IC_MaskCloneMove` -> `CDrawBufManager::copyDrawBufToItem`, the PURE
+  draw-buffer copy) -> the per-submask type-0 UUID rewrites (when bit
+  0 is set) -> `compileCompositeMask:` (0x44c0 -> `IC_MaskCompositeBuild`,
+  the structural compile whose children are the operands verbatim) ->
+  the clone's in-memory composition.
+- NO LUMA RECOMPUTE EXISTS ANYWHERE in the clone flow: a stale
+  component cache (a Luma component whose cached raster predates a
+  parameter change) is PRESERVED by the original exactly like the
+  port's archive-level clone preserves it. The only re-evaluation is
+  the explicit Luma Range compute chain. The port's idMaps mirror the
+  options-1 remap (the submask UUIDs re-bound, the names kept).
+
 ## Complete Regression Verification
 
 Final committed implementation verified on 2026-10-23 with all eleven original
