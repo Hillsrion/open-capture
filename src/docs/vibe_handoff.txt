@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 5d81d71a (the measured retouching layer opacity split ported: ZRETOUCHINGOPACITY scales the five skin amounts; teeth and eyes stay absolute)
+Checkpoint: 1c36204d (the retouching per-face data model, the render gate and the value precedence measured; the per-face re-scope fully specified)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -163,6 +163,25 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- THE PER-FACE DATA MODEL + THE RENDER GATE + THE VALUE PRECEDENCE
+  is MEASURED (1c36204d, see COMPOSITE_NOTES.md "The per-face data
+  model, the render gate and the value precedence"): VariantKey 4
+  IS the per-face list (List of RetouchingLayer dictionaries; the
+  36-key per-face schema triple-verified via the enum, the
+  key array and ModelCore's getConverter type table: FaceInfo +
+  nine {UUID, Crop, amount(s)} feature records + the neck bools +
+  opacity); the adj-layer mirrors are 185..203 with 201 =
+  RetouchingBlemishProtectionMaskUUID; THE RENDER GATE: without a
+  non-empty per-face list the fill is SKIPPED entirely unless the
+  variant carries the blemish protection mask UUID - and then it
+  runs with an EMPTY face list (faceCount 0, only the protection
+  handle at IC+0x1f04) - so variant-level amounts alone NEVER
+  render retouch effects; GetRetouchingLayerValue's precedence is
+  per-face dictionary -> adj layer -> adj-layer list -> default;
+  the ZRETOUCHINGLAYER rows (one per face) bridge through
+  MCRetouchingLayer initWithDictionary:. The port's global-fallback
+  is measured-DIVERGENT. NEXT: THE PORT RE-SCOPE (per-face records
+  on the variant + the per-face IC array + the gate).
 - THE PER-FEATURE OPACITY SEMANTICS is MEASURED + PORTED (5d81d71a,
   see COMPOSITE_NOTES.md "The per-feature opacity semantics"): the
   layer opacity (default 100, /100) scales ONLY BlemishRemoval,
