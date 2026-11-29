@@ -60,4 +60,43 @@ final class NativeMixedVecTests: XCTestCase {
         XCTAssertEqual(try clone.archive.storedRepairZoneMap(for: Self.clone)?.boxes,
                        [.init(128, 208, 112, 180), .init(164, 208, 136, 180)])
     }
+
+    /// The mode-102 weighted stroke against the foreign Heal arrow of the
+    /// mixed CLONE cover (drawPath x=184 y=156, brush 22/25/100/100) is the
+    /// PLAIN COVER-BRUSH DAB at the sample position - the earlier "probe x+8"
+    /// reading was the base square masking the dab's left half, not a shift.
+    /// The feather's rounding term (BlendDither16's `65 + (s & 127)` band)
+    /// makes even old=0 pixels seed-dependent; the solved drawing revisions
+    /// are 18 (edge 0) and 40 (edge 1). The record state stays untouched: no
+    /// appended Vec, no zone map - the raw-only extend IS the native stroke.
+    func testMixedCloneDabReplaysThePlainBrushDeposit() throws {
+        for edge in 0...1 {
+            let seed: UInt32 = edge == 0 ? 18 : 40
+            let before = try NativeMaskAsset(archive: try read("mixed-clone-insert-\(edge)"), id: Self.clone)
+            let after = try NativeMaskAsset(archive: try read("mixed-clone-dab-\(edge)"), id: Self.clone)
+            let dab = NativeCoverBrushDab(x: 184, y: 156, size: 22, hardness: 25, opacity: 100, flow: 100)
+            let drawn = try dab.applying(to: before.raster, seed: seed)
+            XCTAssertEqual(drawn, after.raster, "The mixed Clone dab is the plain brush deposit, edge \(edge)")
+
+            let saved = try before.archive.extendingCoveredStroke(for: Self.clone, raster: drawn, index: 1)
+            let replayed = try NativeMaskAsset(archive: saved, id: Self.clone)
+            XCTAssertEqual(replayed.coverMetadata?.arrows, after.coverMetadata?.arrows)
+            XCTAssertEqual(replayed.coverMetadata?.cachedGains, after.coverMetadata?.cachedGains)
+            XCTAssertNil(try replayed.archive.storedRepairZoneMap(for: Self.clone))
+            XCTAssertNil(try after.archive.storedRepairZoneMap(for: Self.clone))
+            XCTAssertEqual(replayed.raster, after.raster)
+
+            // The native save REBUILDS the drawing block table from the Map:
+            // the unchanged tile's block is reused byte-identically and the
+            // replaced tile's old block is dropped (2 -> 3, not 2 -> 4). The
+            // Swift writer still re-encodes changed tiles with method-1 RLE,
+            // so the serialized bytes differ in Map/Blk only - the remaining
+            // native-parity gap is the method-2 Delta encoder (the candidate
+            // selection, FindRunSequence and PackBits; see NativeMaskTileEncoder's TODO).
+            let inserted = try before.archive.rasterBlocks(), native = try after.archive.rasterBlocks()
+            XCTAssertEqual(inserted.count, 2)
+            XCTAssertEqual(native.count, 3)
+            XCTAssertEqual(native[0], inserted[0], "The unchanged tile keeps its block")
+        }
+    }
 }

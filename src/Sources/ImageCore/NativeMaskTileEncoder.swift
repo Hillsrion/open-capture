@@ -30,9 +30,11 @@ enum NativeMaskTileEncoder {
             }
         }
         flush()
-        // TODO(native parity): Compress64x64Delta's candidate selection/packing
-        // and the native cross-tile dictionary. RLE is native, but not always the
-        // engine's smallest candidate; this is not byte-for-byte compression parity.
+        // TODO(native parity): the native save's method-2 Delta candidate
+        // (Compress64x64Delta + FindRunSequence + PackBits) and its RLE-vs-
+        // Delta selection law are decoded in NATIVE_TILE_COMPRESSION_NOTES.md;
+        // port the Delta encoder to reach save byte parity. RLE is native,
+        // but not always the engine's smallest candidate.
         return output.count < 4097 ? output : Data([0] + pixels)
     }
 }

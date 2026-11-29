@@ -2004,7 +2004,10 @@ public struct NativeMaskArchive {
         return Raster(width: width, height: height, pixels: pixels)
     }
 
-    private func rasterBlocks() throws -> [Data] {
+    /// The shared drawing block table in file order. Package-level for
+    /// block-parity tooling: native tile-allocation laws are proven by
+    /// comparing the retained blocks, not only the decoded rasters.
+    package func rasterBlocks() throws -> [Data] {
         let packs = root.children.filter { $0.isNamed("Blk") }
         guard packs.count == 1 else { throw RasterError.unsupportedRaster }
         let pack = packs[0]
