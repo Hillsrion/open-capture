@@ -1122,3 +1122,42 @@ the engine re-derives the per-feature segmentation masks per face
 (ICRetouchingMaskCreator.createSegmentationMask(faceIndex:
 maskType:processor:)) and the stored per-feature UUID/crop records
 are the persisted copies of those masks, not engine inputs.
+
+
+### The complete 248-byte per-face IC struct (measured, pass 3)
+
+The store map of TranslateToICRetouchingSettings closes EXACTLY at
+0xF8 = 248 bytes. Layout (all stores measured; each block =
+{uint32 maskHandle, int32[4] cropRect, float amount [, float extra]}):
+
+  +0x00 int32[4]  the FACE rect (scaled, fcvtas)
+  +0x10 float     the face value's fifth field (its +0x48)
+  +0x14 BlemishRemoval   {handle +0x14, crop +0x18, amount +0x28}
+  +0x2c DarkCircles      {handle +0x2c, crop +0x30, amount +0x40}
+  +0x44 FaceSculpting    {handle +0x44, crop +0x48, contouring
+                          +0x58, highlighting +0x5c}   (0x1c block)
+  +0x60 SkinEvening      {handle +0x60, crop +0x64, amount +0x74,
+                          texture +0x78}               (0x1c block)
+  +0x7c TeethWhitening   {handle +0x7c, crop +0x80, brightness +0x90,
+                          desaturation +0x94 (one stp s pair)}
+                                                        (0x1c block)
+  +0x98 LeftIris         {handle +0x98, crop +0x9c, amount +0xac}
+  +0xb0 LeftSclera       {handle +0xb0, crop +0xb4, amount +0xc4}
+  +0xc8 RightIris        {handle +0xc8, crop +0xcc, amount +0xdc}
+  +0xe0 RightSclera      {handle +0xe0, crop +0xe4, amount +0xf4}
+  = 0xF8
+
+The BothIris (key 19) and BothSclera (key 20) amounts are read TWICE
+each - once beside each eye's flow - and fold into the per-eye
+amounts (the combining code sits between the reads and the +0xac/
++0xc4/+0xdc/+0xf4 stores). The features with a second amount
+(sculpt highlighting, skin-evening texture, teeth desaturation) take
+0x1c-byte blocks; the rest 0x18. No include-neck fields appear in
+the struct - the include-neck flags (enum 25/26) act upstream (they
+select the face/neck segmentation pair of the stored masks).
+
+THE ENGINE CONTRACT IS NOW FULLY MAPPED: IC_RetouchingSettings =
+an array of these per-face structs (max 32), filled from one
+MCRetouchingLayer dictionary per face, with every mask handle
+resolved through the (UUID)->uint32 provider block and every amount
+multiplied by the layer opacity (default 100)/100.
