@@ -180,6 +180,53 @@ final class CompoundBrushInteractionTests: XCTestCase {
         XCTAssertEqual(layer.mask, coverage)
     }
 
+    func testCompoundStrokeRefusesACachedLumaSelectionWithoutRedirect() throws {
+        // The measured brush-path law (the oracle's compound-brush-luma
+        // golden): a mode-0 BeginPath is REFUSED with status 202 on a flat
+        // cached-Luma root AND on a compound containing a 257 child in
+        // EITHER position - the engine's drawing mutation refuses the 257
+        // (unlike the Magic Brush's deposit chain, where the compile ACCEPTS
+        // the 257 and the flatten converts it). The app-level loop strokes
+        // the SELECTED component's source handle, so a selected luma child
+        // no-ops without redirect and without touching the display cache.
+        let image = ImageBase(imageUUID: UUID().uuidString, path: "/tmp/compound-brush-test.raw", context: nil)
+        image.mcImage = MCImage(dictionary: ["ZWIDTH": 200, "ZHEIGHT": 100])
+        let variant = VariantBase(variantUUID: UUID().uuidString, image: image, context: ObjectContext())
+        variant.mcVariant = MCVariant(dictionary: [:])
+        let layer = LayerBase(uuid: UUID().uuidString, name: "Compound", type: .adjustment,
+                              context: variant.managedObjectContext)
+        let parameters = try NativeLumaRangeParameters(start: 64, end: 192, falloffStart: 0, falloffEnd: 255)
+        let lumaRaster = NativeMaskArchive.Raster(width: 41, height: 21,
+                                                  pixels: Array(repeating: 128, count: 41 * 21))
+        var archive = try NativeMaskArchive.cachedLumaMasks([
+            .init(id: b, raster: lumaRaster, parameters: parameters)
+        ])
+        let drawing = try NativeMaskArchive.drawingMasks([.init(id: a, raster: first)])
+        let imported = try archive.importingMask(from: drawing, id: a)
+        archive = try imported.archive.composingMask(root, components: [
+            .init(sourceID: b, id: d), .init(sourceID: imported.idMap[a]!, id: c)
+        ])
+        let asset = try NativeMaskAsset(archive: archive, id: root)
+        layer.setNativeMaskAsset(asset)
+        variant.layers = [layer]
+        variant.activeLayerIndex = 0
+        AdjustmentToolController.shared.bind(to: variant)
+        let coverage = layer.mask
+
+        let brush = COStandardBrushController.shared
+        brush.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image,
+                              canvasSize: CGSize(width: 100, height: 100), mode: .draw)
+        brush.handleMouseUp(to: variant)
+
+        XCTAssertEqual(layer.nativeMaskAsset?.data, asset.data)
+        XCTAssertEqual(layer.mask, coverage)
+        // The measured contrast: the Magic Brush's deposit chain ACCEPTS the
+        // same selected luma child (the compile + the flatten replace it
+        // with a drawing) - one deposit path, two chains, two laws.
+        XCTAssertTrue(try XCTUnwrap(LayerNativeMaskEditor.editableDrawingComponent(
+            for: layer, in: variant)).componentIsCachedLuma)
+    }
+
     func testAutoMaskGateSuppressesTheFarColorOnTheCompoundComponent() throws {
         let edgeURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("compound-automask-edge-\(UUID().uuidString).png")

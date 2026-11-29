@@ -2457,6 +2457,109 @@ static void runLumaDeposit(BitmapAPI api, int edge, const char *archivePath) {
     free(bytes);
 }
 
+// The standard brush's stroke on a compound whose first component is a
+// cached-LUMA (257) child - the last unmeasured corner of the compound
+// brush loop (the mode-0 BeginPath + mode-3 DrawPath pattern the
+// compound-brush mode measured on drawing children). The compound is
+// built by the engine's own combine (IC_MaskCompositeBuild over the
+// luma root and a plain drawing, the measured operands-verbatim law),
+// so the first child IS the 257 luma and no selection metadata exists
+// (the engine's default target). The measurements: whether the path
+// is accepted on such a compound, and where the stroke lands (the luma
+// child's cached coverage, the sibling drawing, or nothing at all).
+// The flat control strokes the plain 257 root the same way.
+static void runCompoundBrushLuma(BitmapAPI api, int edge, const unsigned char *seed,
+                                 const char *archivePath) {
+    FILE *file = fopen(archivePath, "rb");
+    require(file != NULL, "compound brush luma archive open");
+    require(fseek(file, 0, SEEK_END) == 0, "compound brush luma seek");
+    const long size = ftell(file);
+    require(size > 0 && size < 64 * 1024 * 1024 && fseek(file, 0, SEEK_SET) == 0,
+            "compound brush luma size");
+    unsigned char *bytes = malloc((size_t)size);
+    require(bytes != NULL, "compound brush luma allocation");
+    require(fread(bytes, 1, (size_t)size, file) == (size_t)size && fclose(file) == 0,
+            "compound brush luma read");
+    uint32_t luma = 0;
+    require(api.loadMask((uint64_t)size, bytes, &luma, 0) == 0 && luma,
+            "compound brush luma load");
+    uint32_t next = 0;
+    require(api.getNextMask(luma, &next) == 0 && next == 0, "compound brush luma single root");
+    free(bytes);
+    ICBitmap *blank = api.createBitmap(bitmapWidth, bitmapHeight, gray8);
+    require(blank != NULL, "compound brush luma drawing allocation");
+    int32_t stride = 0;
+    unsigned char *pixels = bitmapPixels(api, blank, gray8, 1, &stride);
+    memset(pixels, 40, (size_t)stride * bitmapHeight);
+    uint32_t drawing = 0;
+    require(api.createMask(blank, &drawing) == 0 && drawing, "compound brush luma drawing mask");
+    api.releaseBitmap(blank);
+    Guard autoSettings = guarded(SETTINGS_SIZE, edge);
+    memcpy(autoSettings.data, seed, SETTINGS_SIZE);
+    integer(autoSettings.data, RAW_SIZE, 16);
+    integer(autoSettings.data, RAW_SIZE + 4, 5);
+    real(autoSettings.data, PIXEL_SIZE, 1);
+    real(autoSettings.data, PIXEL_SIZE + 4, 1);
+    protect(&autoSettings, 0);
+    Guard parameters = guarded(8, edge);
+    integer(parameters.data, 0, 0);
+    integer(parameters.data, 4, 0);
+    protect(&parameters, 0);
+    const float brush[4] = {16, 50, 100, 100};
+    const int32_t x = 8, y = 2, time = 100;
+    for (int variant = 0; variant < 3; ++variant) {
+        // Variant 2 isolates the refusal: a compound whose SECOND child is
+        // the luma - the first materialized drawing handle (the engine's
+        // default stroke target) is then the plain drawing, so an accepted
+        // path means the target's own type decides, and a refusal means ANY
+        // 257 child poisons the compound's path.
+        const int compoundStroke = variant < 2;
+        uint32_t target = 0;
+        if (compoundStroke) {
+            const uint32_t operands[2] = {variant == 0 ? luma : drawing,
+                                           variant == 0 ? drawing : luma};
+            const int32_t buildStatus = api.buildComposite(operands, 2, &target);
+            printf("{\"case\":\"compound-brush-luma\",\"edge\":%d,\"variant\":%d,"
+                   "\"buildStatus\":%d,\"compoundHandle\":%u",
+                   edge, variant, buildStatus, target);
+            if (buildStatus != 0 || !target) {
+                printf("}\n");
+                break;
+            }
+        } else {
+            target = luma;
+            printf("{\"case\":\"compound-brush-luma\",\"edge\":%d,\"variant\":%d,"
+                   "\"buildStatus\":0,\"compoundHandle\":%u",
+                   edge, variant, target);
+        }
+        int32_t before = -1;
+        require(api.sampleMask(target, x, y, &before) == 0, "compound brush luma before sample");
+        int32_t redraw = 0;
+        const int32_t begin = api.beginPath(target, 0, NULL, parameters.data,
+                                            (const ICSettings *)autoSettings.data, SETTINGS_SIZE);
+        int32_t draw = -1, end = -1;
+        if (!begin) {
+            draw = api.drawPath(target, 3, 1, brush, &x, &y, &time, &redraw);
+            if (!draw) end = api.endPath(target);
+        }
+        int32_t after = -1;
+        const int32_t afterStatus = api.sampleMask(target, x, y, &after);
+        printf(",\"begin\":%d,\"draw\":%d,\"end\":%d,\"redraw\":%d,"
+               "\"before\":%d,\"afterStatus\":%d,\"after\":%d}\n",
+               begin, draw, end, redraw, before, afterStatus, after);
+        if (!begin && !draw) {
+            const char *label = !compoundStroke ? "compound-brush-luma-flat"
+                : (variant == 0 ? "compound-brush-luma-compound" : "compound-brush-luma-reversed");
+            captureMask(api, label, edge, target);
+        }
+        if (compoundStroke) require(api.freeMask(target) == 0, "compound brush luma compound release");
+    }
+    release(&parameters);
+    release(&autoSettings);
+    require(api.freeMask(drawing) == 0, "compound brush luma drawing release");
+    require(api.freeMask(luma) == 0, "compound brush luma root release");
+}
+
 static void runHealAutoErasedReloadDNG(BitmapAPI api, const char *path, int edge) {
     const Point placed = {32, 24};
     const float eraseBrush[4] = {12, 100, 100, 100};
@@ -3875,6 +3978,7 @@ int main(int argc, char **argv) {
         argc == 3 && !strcmp(argv[2], "compound-combine-dng");
     const int coverDeposit = argc == 3 && !strcmp(argv[2], "cover-deposit");
     const int lumaDeposit = argc == 4 && !strcmp(argv[2], "luma-deposit");
+    const int compoundBrushLuma = argc == 4 && !strcmp(argv[2], "compound-brush-luma");
     const int healAutoBoxSweep = argc == 3 && !strcmp(argv[2], "heal-auto-source-box-sweep");
     const int healInpaintShapes = argc == 3 && !strcmp(argv[2], "heal-inpaint-shapes");
     const int healAutoDNG = healInpaintShapes ||
@@ -3919,7 +4023,7 @@ int main(int argc, char **argv) {
     const int pixelAxes = argc == 3 && !strcmp(argv[2], "pixel-axes");
     const int cameraAxesDNG = argc == 3 && !strcmp(argv[2], "camera-axes-dng");
     const int bitmapControl = withClone || withRepairDNG || cameraAxesDNG || segmentationDNG ||
-                              coverDeposit || lumaDeposit ||
+                              coverDeposit || lumaDeposit || compoundBrushLuma ||
                               (argc == 3 && !strcmp(argv[2], "bitmap-control"));
     if ((argc != 2 && !limitCrop && !bitmapControl && !brushControl && !pixelAxes && !segmentationDNG &&
          !compoundBrushDNG && !compoundBrushReversedDNG && !compoundBrushRecomposeDNG
@@ -3933,7 +4037,7 @@ int main(int argc, char **argv) {
                         "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|multi-layer-dng|mixed-vec-dng|"
                         "heal-auto-source-dng|heal-auto-source-big-dng|heal-auto-source-huge-dng|heal-auto-source-giant-dng|heal-auto-source-box-sweep|heal-auto-erased-dng|heal-auto-erased-reload-dng|heal-auto-multi-dab-dng|auto-mask-dng|auto-mask-law-dng|heal-inpaint-shapes|compound-brush-dng|compound-brush-reversed-dng|"
                         "compound-brush-recompose-dng|compound-automask-dng|compound-automask-source-dng|"
-                        "compound-combine-dng|cover-deposit|luma-deposit|cover-brush|cover-brush-sweep|"
+                        "compound-combine-dng|cover-deposit|luma-deposit|compound-brush-luma|cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone|cover-brush-airbrush|"
                         "segmentation-subject-dng]\n");
         return 2;
@@ -3946,7 +4050,7 @@ int main(int argc, char **argv) {
     API api = load(argv[1], limitCrop, bitmapControl,
                    brushControl || multiHealDNG || healAutoDNG || compoundBrushDNG ||
                    compoundBrushReversedDNG || compoundBrushRecomposeDNG || compoundAutoMaskDNG ||
-                   compoundAutoMaskSourceDNG, segmentationDNG);
+                   compoundAutoMaskSourceDNG || compoundBrushLuma, segmentationDNG);
     require(!api.init(), "IC_StaticInit failed; do not bypass or fabricate state");
     char fixture[4096] = {0};
     if (bitmapControl) {
@@ -4026,6 +4130,7 @@ int main(int argc, char **argv) {
         else if (compoundCombineDNG) runCompoundCombineDNG(api.bitmap, edge);
         else if (coverDeposit) runCoverDeposit(api.bitmap, edge);
         else if (lumaDeposit) runLumaDeposit(api.bitmap, edge, argv[3]);
+        else if (compoundBrushLuma) runCompoundBrushLuma(api.bitmap, edge, seed, argv[3]);
         else if (healAutoDNG) runHealAutoSourceDNG(api.bitmap, fixture, edge,
                                                   (healAutoOddDNG || healAutoCropDNG) ? 150.0f :
                                                   (healAutoBigDNG ? 26.0f :

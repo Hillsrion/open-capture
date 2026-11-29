@@ -139,6 +139,22 @@ same law as the flat layer: the component's source is a plain drawing mask
 handle (the recompose probe strokes it exactly like a flat layer), and the
 gate is the stroke's EndPathLocked analysis over the touched region of the
 edited buffer.
+The cached-Luma corner of this loop is now MEASURED (the oracle's
+`compound-brush-luma` mode, compound-brush-luma-golden.ndjson, 6 records:
+a real archived 257 root + a plain drawing, combined by the engine's own
+IC_MaskCompositeBuild): a mode-0 BeginPath is REFUSED with status 202 on a
+flat 257 root AND on a compound containing a 257 child in EITHER operand
+position (the luma-first and the drawing-first compounds both refuse) - the
+engine's drawing mutation refuses the 257 everywhere, and any 257 child
+poisons the compound's root path. This is the BRUSH chain's law; the Magic
+Brush's DEPOSIT chain is the opposite (the compile ACCEPTS the 257 operand
+and the flatten converts it - the luma-deposit and the
+maskByReplacingComponent laws above): one layer state, two chains, two
+laws. The app-level loop strokes the SELECTED component's SOURCE handle,
+so the port's standard brush refuses a selected cached-Luma child at the
+target resolution (applyComponentBrush's componentIsCachedLuma guard; a
+selected drawing child in a luma-bearing compound still strokes normally),
+pinned by CompoundBrushInteractionTests' luma refusal test.
 The per-call refusal guards remain correct for direct compound-root strokes,
 which the original accepts but silently orphans outside the composition, and
 for the still-unprobed surfaces (refine/feather, gradients,

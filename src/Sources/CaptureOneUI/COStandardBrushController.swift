@@ -494,7 +494,17 @@ public class COStandardBrushController: ObservableObject {
               canvasSize.width > 0, canvasSize.height > 0 else { return }
         if strokeLayerID != layer.id || strokeComponentTarget == nil {
             guard let target = try? LayerNativeMaskEditor.editableDrawingComponent(
-                for: layer, in: variant, expectedDatabaseGeneration: strokeDatabaseGeneration) else { return }
+                for: layer, in: variant, expectedDatabaseGeneration: strokeDatabaseGeneration),
+                // The measured brush-path law (the oracle's compound-brush-luma
+                // golden): a mode-0 BeginPath is REFUSED with status 202 on a
+                // flat cached-Luma root AND on a compound containing a 257
+                // child in EITHER position - the engine's drawing mutation
+                // refuses the 257 (the app-level loop strokes the SELECTED
+                // component's source handle, so the selected child's type
+                // decides). Unlike the Magic Brush's deposit chain - where
+                // the compile ACCEPTS the 257 and the flatten converts it -
+                // the standard brush never engages a cached-Luma target.
+                !target.componentIsCachedLuma else { return }
             strokeLayerID = layer.id
             strokeComponentTarget = target
             strokeComponentInitial = target.raster.pixels.map { Float($0) / 255 }
