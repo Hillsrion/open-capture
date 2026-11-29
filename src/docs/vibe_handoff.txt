@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 9fa58149 (the retouching render gate + the per-face records + the per-face crop ported: variant amounts alone never render; the faces bound every effect)
+Checkpoint: 724dbaa6 (the IC retouching struct's field names + the Swift record model measured: faceScale/maskRoI/blemishProtectionMask named; the records carry amounts; the refresh trigger open)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -163,6 +163,21 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- THE IC STRUCT FIELD NAMES + THE SWIFT RECORD MODEL is MEASURED
+  (724dbaa6, see COMPOSITE_NOTES.md "The IC retouching struct's field
+  names + the Swift record model"): AppCoreShared embeds the
+  @encode-style IC_ProcessSettings layout string - the per-face entry
+  is {person{faceRect, faceScale}, nine feature blocks {maskHdl,
+  maskRoI, amount(s)}}, the tail is layersCount/blemishProtectionMask
+  (the +0x10 float IS faceScale, the +0x30 rect IS maskRoI). The
+  Swift RetouchingFace struct carries the 16 amounts + the two neck
+  bools - THE RECORDS DO CARRY AMOUNTS. The write paths measured:
+  containerByApplyingRetouchingLayersList (the VariantKey-4
+  clone-with-dictionary write + the masks map rebuild), the
+  adjustments clipboard transport, the Swift clone-and-apply refresh
+  flow. OPEN: the refresh TRIGGER (detection snapshot vs
+  slider-commit reaction) - measure, then port the records-with-
+  amounts + the refresh law.
 - THE PER-FACE RE-SCOPE'S FIRST HALF is MEASURED + PORTED (9fa58149,
   see COMPOSITE_NOTES.md "The per-face data model, the render gate
   and the value precedence"): installFeatureLayers writes ONE
