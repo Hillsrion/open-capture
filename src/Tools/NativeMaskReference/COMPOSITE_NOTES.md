@@ -746,3 +746,51 @@ actionable regressions in the reviewed projection/framing/identity scope.
   allocation parity, sparse/vector performance and old-block garbage collection.
 - Actual original type-23 developed guide and RAW/color equivalence, separate
   from raw compound and already-developed RGB16 Luma kernel verification.
+
+## The retouch face tools (measured, first pass)
+
+The Faces retouch surface, measured for the port's
+CORetouchFaceDetectionManager TODO (the install flow):
+
+- THREE inspector tools, registered after Brush/Eraser Settings in the
+  shared tool-name registry (AppCoreShared ~0x6474..0x64e0):
+  RETOUCH_FACE_SKIN_INSPECTOR_TOOL_NAME "Retouch Face Skin",
+  RETOUCH_TEETH_INSPECTOR_TOOL_NAME "Retouch Teeth",
+  RETOUCH_EYES_INSPECTOR_TOOL_NAME "Retouch Eyes". Their UI strings:
+  RETOUCH_FACES_IMPACT_SLIDER_TITLE "Impact",
+  RETOUCH_FACES_NO_FACE_DETECTED "No face detected",
+  RETOUCH_FACES_WARNING_INDIVIDUAL_FACES_ADJUSTMENTS_NOT_SUPPORTED
+  "Adjustments made to individual faces cannot be included in Styles."
+- THE TEN AI-FEATURE MASK LAYER TEMPLATES (en.lproj, format marker {0},
+  each with a _NO_INDEX bare form): FACE_MASK_LAYER_NAME "Face Skin Mask",
+  BODY "Body Skin Mask", HAIR "Hair Mask", CLOTHES "Clothes Mask",
+  EYES "Eyes Mask", EYEBROWS "Eyebrows Mask", LIPS "Lips Mask",
+  SCLERA "Sclera Mask", PUPILANDIRIS "Pupil and Iris Mask",
+  SKIN "Skin Mask" - all 22 templates plus the submask fallbacks are
+  enumerated by allDefaultLayerNames (AppCoreShared 0x1b6068..0x1b65d8, the
+  26-key set userRenamedLayer: tests; the port's
+  SubmaskNaming.allDefaultLayerTemplates already carries them all).
+- THE FEATURE SET MODEL (AppCoreShared 0x3c9bb8, a Swift function taking a
+  64-bit mask in which each feature occupies ONE BYTE - the branch chain
+  tests bits 0x0/0x8/0x10/0x18/0x20/0x28/0x30/0x38): byte0 BODY, byte1
+  FACE, byte2 EYEBROWS, byte3 LIPS, byte4 HAIR, byte5 PUPILANDIRIS,
+  byte6 SCLERA, byte7 CLOTHES - each byte maps to its *_MASK_LAYER_NAME_
+  NO_INDEX bare name (via +[POLocalAdjLayer localAdjustmentLayers] +
+  COLocalizedStrings), with PEOPLE as the no-bit default and a separate
+  low flag selecting SKIN. Notably EYES is absent from this set: the
+  "Retouch Eyes" tool's layers are the Pupil and Iris / Sclera masks, and
+  there is NO teeth mask layer template at all (the Teeth tool creates no
+  mask layer of its own).
+- The feature-mask keys exist ONLY in AppCoreShared (the Main binary
+  carries none of the *_MASK_LAYER_NAME strings) - the layer naming is the
+  shared side's job; the tools pass descriptors. The container plumbing is
+  VariantSettingsContainer containerByApplyingRetouchingLayersList:masks:
+  (retouchingMasksForMaskUUID merge, 0x11227c) and the layer install is
+  setMask:forLocalAdjustmentLayerAtIndex:persistChanges:newLayerName:
+  oldLayerName:oldMask: (MOVariant(State) 0xea0a4 - the undo-carrying
+  name/mask parameters).
+- Still open (the next pass): the actual create chain - which function
+  turns the segmentation engine's feature masks into layers with the
+  templates above (the xref trace needs a full-binary adrp scan for the
+  RETOUCH_FACE_SKIN_INSPECTOR_TOOL_NAME literal at Main vm 0x101659f60),
+  the Impact slider's semantics, and the per-feature engine options.

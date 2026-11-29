@@ -137,9 +137,21 @@ public final class CORetouchFaceDetectionManager {
         skinResult: ICMaskResult? = nil
     ) {
         guard !faces.isEmpty else { return }
-        // TODO(native component editing parity): replacing a feature graph via
-        // its cached pixels is unsupported. Unrelated native layers do not block
-        // creation of independent AI feature layers.
+        // TODO(native component editing parity): the native install flow's
+        // FIRST PASS is measured (COMPOSITE_NOTES.md "The retouch face
+        // tools"): three inspector tools ("Retouch Face Skin" / "Retouch
+        // Teeth" / "Retouch Eyes"), the ten AI-feature mask layer templates
+        // (Face Skin/Body Skin/Hair/Clothes/Eyes/Eyebrows/Lips/Sclera/Pupil
+        // and Iris/Skin Mask {i}), the byte-per-feature set (BODY, FACE,
+        // EYEBROWS, LIPS, HAIR, PUPILANDIRIS, SCLERA, CLOTHES + the SKIN
+        // flag, PEOPLE default), and the container plumbing
+        // (containerByApplyingRetouchingLayersList:masks: +
+        // setMask:forLocalAdjustmentLayerAtIndex:persistChanges:). Still
+        // untraced: the create chain that turns the engine's feature masks
+        // into layers named with those templates - until then the port's
+        // role names below stay as-is and a feature-graph layer still cannot
+        // be replaced via cached pixels. Unrelated native layers do not
+        // block creation of independent AI feature layers.
         guard FeatureRole.allCases.allSatisfy({ featureLayer(for: $0, in: variant)?.nativeMaskAsset == nil }) else { return }
         let fallbackSize = Self.maskSize(
             for: variant.image?.fullImage?.size ?? variant.image?.size ?? .zero,
