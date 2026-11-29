@@ -265,6 +265,12 @@ public struct IC_LocalAdjustSettings {
 /// Capture One stores a separate generated mask for each facial feature; the
 /// reconstructed local-adjustment layer supplies that mask to the renderer.
 public struct IC_RetouchingSettings {
+    /// One record per detected face (the measured per-face array: the
+    /// native fills one 248-byte struct per retouching layer, max 32;
+    /// the port carries the face header rect - normalized top-left,
+    /// the space the layer masks use - and bounds every retouch
+    /// effect by the union of the rects).
+    public var faces: [IC_RetouchFace] = []
     public var blemishRemovalAmount: Float = 0
     public var darkCirclesReductionAmount: Float = 0
     public var faceSculptingContouring: Float = 0
@@ -301,6 +307,16 @@ public struct IC_RetouchingSettings {
             && eyeBrightBothIrisAmount == 0
             && eyeBrightBothScleraAmount == 0
     }
+}
+
+/// One detected face's retouching record. The native's per-face struct
+/// header is {int32[4] rect, float} - the FaceInfo rect scaled by the
+/// raw-to-IC size ratio (fcvtas-rounded) plus FaceInfo's fifth float;
+/// the port carries the rect in the mask space (normalized top-left).
+public struct IC_RetouchFace {
+    public var rect: CGRect = .zero
+
+    public init() {}
 }
 
 /// Compatibility name exposed by the original ImageCore headers.

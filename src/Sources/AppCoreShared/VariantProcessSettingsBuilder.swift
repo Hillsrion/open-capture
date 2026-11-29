@@ -7,7 +7,7 @@ import AppKit
 /// Export must not depend on whichever adjustment tool happens to be mounted in the UI.
 public enum VariantProcessSettingsBuilder {
     public static func makeSettings(for variant: VariantBase, includeMaskPreviews: Bool = false) -> IC_ProcessSettings {
-        makeSettings(for: variant, includeMaskPreviews: includeMaskPreviews, useGlobalRetouchingFallback: true)
+        makeProcessSettings(for: variant, includeMaskPreviews: includeMaskPreviews)
     }
 
     /// Captures the committed layer stack preceding the mask being refined.
@@ -20,9 +20,10 @@ public enum VariantProcessSettingsBuilder {
               !localLayers.prefix(16).contains(where: { $0.nativeMaskAsset?.coverMetadata != nil }) else { return nil }
 
         // Only explicit local values/feature roles may contribute to a guide;
-        // the viewer/export legacy fallback can promote unrelated retouching.
-        var settings = makeSettings(
-            for: variant, includeMaskPreviews: false, useGlobalRetouchingFallback: false
+        // the viewer/export path enforces the measured retouching render gate
+        // (no per-face records -> no retouching), so no promotion happens.
+        var settings = makeProcessSettings(
+            for: variant, includeMaskPreviews: false
         )
         // Original IC_MaskRefine 0x11d6cb0...0x11d6cf4 clears the UInt32 maskHdl
         // at IC_ProcessSettings +0x264 + index*0xca0, current slot through 15.
@@ -50,7 +51,7 @@ public enum VariantProcessSettingsBuilder {
         guard variant.mcVariant != nil, layer.type == .adjustment,
               let index = locals.firstIndex(where: { $0 === layer }), index < 16,
               locals.prefix(16).allSatisfy({ $0.maskLoadingError == nil && $0.nativeMaskAsset?.coverMetadata == nil }) else { return nil }
-        var settings = makeSettings(for: variant, includeMaskPreviews: false, useGlobalRetouchingFallback: false)
+        var settings = makeProcessSettings(for: variant, includeMaskPreviews: false)
         for slot in index..<settings.localAdjustments.count {
             if slot < locals.count, locals[slot].type == .clone || locals[slot].type == .heal { continue }
             settings.localAdjustments[slot].maskData = nil
@@ -67,10 +68,9 @@ public enum VariantProcessSettingsBuilder {
         return settings
     }
 
-    private static func makeSettings(
+    private static func makeProcessSettings(
         for variant: VariantBase,
-        includeMaskPreviews: Bool,
-        useGlobalRetouchingFallback: Bool
+        includeMaskPreviews: Bool
     ) -> IC_ProcessSettings {
         guard let model = variant.mcVariant else { return IC_ProcessSettings() }
         let source = PropertySource { model.objectForKey($0) }
@@ -164,9 +164,6 @@ public enum VariantProcessSettingsBuilder {
 
         settings.colorCorrectionList = colorCorrections(source)
         let globalRetouching = retouching(source)
-        let hasGeneratedRetouchLayers = variant.layers.contains {
-            $0.mcLayer?.objectForKey(CORetouchFaceDetectionManager.featureRoleKey) != nil
-        }
 
         for (targetIndex, layer) in variant.layers.filter({ $0.type != .background }).prefix(16).enumerated() {
             settings.localAdjustments[targetIndex] = localAdjustment(
@@ -174,8 +171,7 @@ public enum VariantProcessSettingsBuilder {
                 index: targetIndex,
                 imageSize: variant.image?.size,
                 includeMaskPreviews: includeMaskPreviews,
-                globalRetouching: globalRetouching,
-                useGlobalRetouchingFallback: useGlobalRetouchingFallback && !hasGeneratedRetouchLayers && targetIndex == 0
+                globalRetouching: globalRetouching
             )
         }
         return settings
@@ -186,8 +182,7 @@ public enum VariantProcessSettingsBuilder {
         index: Int,
         imageSize: CGSize?,
         includeMaskPreviews: Bool,
-        globalRetouching: IC_RetouchingSettings,
-        useGlobalRetouchingFallback: Bool
+        globalRetouching: IC_RetouchingSettings
     ) -> IC_LocalAdjustCfg {
         let source = PropertySource { layer.mcLayer?.objectForKey($0) }
         var config = IC_LocalAdjustCfg(layerId: UInt32(index))
@@ -264,9 +259,16 @@ public enum VariantProcessSettingsBuilder {
         if let roleName = source.string(CORetouchFaceDetectionManager.featureRoleKey),
            let role = CORetouchFaceDetectionManager.FeatureRole(rawValue: roleName) {
             config.settings.retouching = retouching(globalRetouching, for: role)
-        } else if useGlobalRetouchingFallback, localRetouching.isNeutral {
-            config.settings.retouching = globalRetouching
         } else {
+            // THE MEASURED RENDER GATE (fillRetouchingLayerProcessSettings,
+            // AppCoreShared 0x119b4): variant-level retouch amounts NEVER
+            // render on their own - the native requires per-face
+            // retouching-layer records (the "RetouchingLayers" complex
+            // value) and fills an EMPTY face list otherwise. The invented
+            // global fallback that used to promote the variant amounts onto
+            // the first local layer is gone; only the generated
+            // feature-mask layers (the port's per-face record carriers)
+            // and the layer's own explicit retouch keys contribute.
             config.settings.retouching = localRetouching
         }
         // TODO(original parity): older .cosessiondb schemas pack levels and curves in
@@ -280,9 +282,11 @@ public enum VariantProcessSettingsBuilder {
         for role: CORetouchFaceDetectionManager.FeatureRole
     ) -> IC_RetouchingSettings {
         var value = IC_RetouchingSettings()
-        // The layer opacity travels with every role; the engine applies it
-        // only to the five skin fields it was measured to scale.
+        // The layer opacity and the per-face records travel with every
+        // role; the engine applies the opacity only to the five skin
+        // fields and bounds every effect by the face rects.
         value.layerOpacity = source.layerOpacity
+        value.faces = source.faces
         switch role {
         case .faceSkin:
             value.blemishRemovalAmount = source.blemishRemovalAmount
@@ -331,6 +335,18 @@ public enum VariantProcessSettingsBuilder {
         value.layerOpacity = source.float([
             "RetouchingOpacity", "ZRETOUCHINGOPACITY", "ZRETOUCHING_OPACITY"
         ], default: 100)
+        // The per-face records (the variant's "RetouchingLayers" complex
+        // value, ModelCore VariantKey 4 - one record per detected face,
+        // max 32). The rects bound every retouch effect (the engine's
+        // per-face crop); the records are the render GATE - without them
+        // the retouching stays neutral everywhere.
+        let records = (source.value("RetouchingLayers") ?? source.value("ZRETOUCHINGLAYERS")) as? [[String: Any]] ?? []
+        value.faces = records.prefix(32).compactMap { record in
+            guard let rect = record["ZFACE"] as? CGRect, !rect.isEmpty else { return nil }
+            var face = IC_RetouchFace()
+            face.rect = rect
+            return face
+        }
         value.blemishRemovalAmount = source.float([
             "RetouchingBlemishRemovalAmount", "ZRETOUCHINGBLEMISHREMOVALAMOUNT",
             "ZRETOUCHING_BLEMISH_REMOVAL_AMOUNT", "ZBLEMISH_AMOUNT"

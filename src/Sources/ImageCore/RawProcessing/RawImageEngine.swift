@@ -1039,6 +1039,39 @@ internal class LocalAdjustmentsOperation: ImageOperation {
             output = blend(filtered, over: output, amount: max(iris, sclera))
         }
 
+        // Measured in TranslateToICRetouchingSettings: every feature block
+        // carries the per-face crop and the face struct header carries the
+        // FaceInfo rect (scaled by the raw-to-IC size ratio, fcvtas-rounded)
+        // - the engine bounds each effect by its face. The port carries the
+        // rects in the mask space (normalized top-left) and constrains the
+        // whole retouched result to their union; the per-feature soft masks
+        // (the layer mask) refine within.
+        if !settings.faces.isEmpty {
+            let extent = output.extent
+            var regionMask = CIImage(color: CIColor.black).cropped(to: extent)
+            var hasRect = false
+            for face in settings.faces.prefix(32) {
+                let normalized = face.rect
+                let rect = CGRect(
+                    x: extent.minX + normalized.minX * extent.width,
+                    y: extent.minY + (1 - normalized.maxY) * extent.height,
+                    width: normalized.width * extent.width,
+                    height: normalized.height * extent.height
+                ).intersection(extent)
+                guard !rect.isEmpty else { continue }
+                regionMask = CIImage(color: CIColor.white)
+                    .cropped(to: rect)
+                    .composited(over: regionMask)
+                hasRect = true
+            }
+            if hasRect {
+                output = output.applyingFilter("CIBlendWithMask", parameters: [
+                    kCIInputBackgroundImageKey: image,
+                    kCIInputMaskImageKey: regionMask.cropped(to: extent)
+                ])
+            }
+        }
+
         // TODO(original parity): 16.7 supplies independent generated masks for
         // blemishes, cernes, sculpting, skin, teeth, each iris and each sclera.
         // Until those mask UUID/crop records are represented by the model, this

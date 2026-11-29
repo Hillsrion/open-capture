@@ -1274,3 +1274,32 @@ The per-face re-scope's missing contracts, all closed this pass:
   symbols map object addresses to names. The retouching array index
   == the enum; the adj array carries non-enum-indexed entries (240 =
   enum 201's object), so trust the template args for enum values.
+
+PORTED (this pass): the re-scope's first half landed in the port.
+- CORetouchFaceDetectionManager.installFeatureLayers now writes ONE
+  PER-FACE RECORD PER DETECTED FACE under ZRETOUCHINGLAYERS (the
+  "RetouchingLayers" complex value's name; ZFACE = the face rect +
+  the per-feature {maskUUID, maskCrop} records) instead of the
+  invented GLOBAL pairs; the per-face records ARE the render gate's
+  input.
+- VariantProcessSettingsBuilder: the measured GATE is enforced - the
+  invented global fallback (variant amounts promoted onto the first
+  local layer) is REMOVED; only the generated feature-mask layers
+  (the per-face record carriers) and a layer's own explicit retouch
+  keys contribute. The builder reads ZRETOUCHINGLAYERS into
+  IC_RetouchingSettings.faces (IC_RetouchFace.rect, max 32) and the
+  role routing carries the faces with every feature-mask layer.
+- RawImageEngine.applyRetouching bounds the retouched result by the
+  UNION OF THE FACE RECTS (the per-face crop; CIBlendWithMask against
+  a rect-union mask) - the rects live in the mask space (normalized
+  top-left, the imagePoint flip convention).
+- Pinned by testRetouchAmountsNeverRenderWithoutPerFaceRecords (the
+  gate, incl. the protection-UUID-only case),
+  testInstallingFeatureLayersWritesPerFaceRetouchingRecords + the
+  rewritten per-feature-reference test (the records),
+  the routing test's faces assertions, and
+  testFaceRecordsBoundTheRetouchEffectsToTheirRects (the crop).
+  REMAINING for the full per-face contract: per-face AMOUNTS
+  (the precedence level 1 - per-face dictionary values overriding the
+  variant mirrors) once the port's UI can write them, and the true
+  per-effect algorithms (ImageCore C++ engine, likely BLOCKED).

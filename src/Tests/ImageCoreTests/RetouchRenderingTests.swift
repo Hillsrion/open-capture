@@ -226,6 +226,51 @@ final class RetouchRenderingTests: XCTestCase {
         XCTAssertEqual(irisFull[0], irisZero[0], accuracy: 0.01)
     }
 
+    func testFaceRecordsBoundTheRetouchEffectsToTheirRects() {
+        // Measured: every per-face struct carries the FaceInfo rect and
+        // the engine bounds each effect by its face (the per-face crop).
+        // The port carries the rects in the mask space (normalized
+        // top-left) and constrains the retouched result to their union -
+        // a spike OUTSIDE the face rect stays untouched even under a
+        // full-frame layer mask.
+        func render(faces: [IC_RetouchFace]) -> [Float] {
+            var source = [Float](repeating: 0.2, count: 25)
+            source[11] = 1
+            source[13] = 1
+            let input = makeImage(redValues: source, width: 5)
+            var settings = IC_ProcessSettings()
+            settings.localAdjustments[0].maskData = [Float](repeating: 1, count: 25)
+            settings.localAdjustments[0].maskWidth = 5
+            settings.localAdjustments[0].maskHeight = 5
+            settings.localAdjustments[0].settings.retouching.skinEveningAmount = 80
+            settings.localAdjustments[0].settings.retouching.faces = faces
+
+            let output = LocalAdjustmentsOperation().execute(
+                input: input,
+                settings: settings,
+                parameters: SImageOperationAllParameters(
+                    settings: settings,
+                    quality: .render,
+                    fullSize: CGSize(width: 5, height: 5)
+                )
+            )
+            return renderRed(output, width: 5, height: 5)
+        }
+
+        // The face covers columns 0..2 (normalized x < 0.6): index 11
+        // (row 2, col 1) is inside, index 13 (row 2, col 3) is outside.
+        var face = IC_RetouchFace()
+        face.rect = CGRect(x: 0, y: 0, width: 0.6, height: 1)
+        let bounded = render(faces: [face])
+        let unbounded = render(faces: [])
+
+        XCTAssertLessThan(bounded[11], 0.85)
+        XCTAssertEqual(bounded[13], 1, accuracy: 0.03)
+        XCTAssertLessThan(unbounded[11], 0.85)
+        XCTAssertLessThan(unbounded[13], 0.85)
+        XCTAssertGreaterThan(bounded[13], unbounded[13] + 0.1)
+    }
+
     private func makeImage(redValues: [Float], width: Int? = nil) -> CIImage {
         let imageWidth = width ?? redValues.count
         precondition(redValues.count.isMultiple(of: imageWidth))

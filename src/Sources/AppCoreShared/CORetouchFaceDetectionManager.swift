@@ -70,6 +70,15 @@ public final class CORetouchFaceDetectionManager {
         // The retouching layer link and the surface smoothness.
         public static let retouchingLayer = "ZRETOUCHINGLAYER"
         public static let surfaceSmoothnessAmount = "ZSURFACESMOOTHNESSAMOUNT"
+        // The per-face records. The native variant carries ONE
+        // RETOUCHING-LAYER DICTIONARY PER FACE as its "RetouchingLayers"
+        // complex value (ModelCore VariantKey 4, one ZRETOUCHINGLAYER row
+        // per face on disk): the face rect (the ZFACE column) plus the
+        // per-feature {maskUUID, maskCrop} records. Measured in
+        // POVariantSettingsFiller.fillRetouchingLayerProcessSettings
+        // (AppCoreShared 0x119b4) - the render GATE.
+        public static let retouchingLayers = "ZRETOUCHINGLAYERS"
+        public static let face = "ZFACE"
     }
 
     private init() {}
@@ -243,42 +252,47 @@ public final class CORetouchFaceDetectionManager {
                 if layer.maskUUID == nil { layer.maskUUID = UUID().uuidString }
                 roleLayers[role] = layer
             }
-            // Native Capture One stores each retouch feature as { maskUUID +
-            // maskCrop } on the VARIANT settings, not as independent layers:
-            // the face-skin mask serves both blemish removal and skin
-            // evening, and the neck has no mask key (it is driven by the
-            // include-neck flags). The mask CROP is the mask bitmap's
-            // bounds rect (four doubles; measured as [maskImage bounds]
-            // boxed into the creator's [MCRetouchingLayerKey: Any]
-            // properties) - the port's feature masks are full-frame
-            // rasters, so the crop is the full rect.
-            var references: [(String, Any?)] = []
+            // Native Capture One stores ONE RETOUCHING-LAYER RECORD PER
+            // FACE on the variant (the "RetouchingLayers" complex value,
+            // ModelCore VariantKey 4; one ZRETOUCHINGLAYER row per face on
+            // disk): each record carries the face rect plus the
+            // per-feature {maskUUID, maskCrop} references. The face-skin
+            // mask serves both blemish removal and skin evening; the neck
+            // has no mask key (it is driven by the include-neck flags).
+            // The port's generated feature masks are shared full-frame
+            // rasters, so every face record references them with the
+            // full-frame crop. The render gate (measured at
+            // fillRetouchingLayerProcessSettings 0x119b4) requires these
+            // records: variant-level amounts alone never render.
             let fullFrame = CGRect(x: 0, y: 0, width: width, height: height)
-            if let faceSkin = roleLayers[.faceSkin] {
-                references.append((SettingsKeys.blemishRemovalMaskUUID, faceSkin.maskUUID))
-                references.append((SettingsKeys.blemishRemovalMaskCrop, fullFrame))
-                references.append((SettingsKeys.skinEveningMaskUUID, faceSkin.maskUUID))
-                references.append((SettingsKeys.skinEveningMaskCrop, fullFrame))
+            var faceRecords: [[String: Any]] = []
+            for face in faces.prefix(32) {
+                var record: [String: Any] = [SettingsKeys.face: face.faceRect]
+                if let faceSkin = roleLayers[.faceSkin] {
+                    record[SettingsKeys.blemishRemovalMaskUUID] = faceSkin.maskUUID
+                    record[SettingsKeys.blemishRemovalMaskCrop] = fullFrame
+                    record[SettingsKeys.skinEveningMaskUUID] = faceSkin.maskUUID
+                    record[SettingsKeys.skinEveningMaskCrop] = fullFrame
+                }
+                if let darkCircles = roleLayers[.darkCircles] {
+                    record[SettingsKeys.darkCirclesReductionMaskUUID] = darkCircles.maskUUID
+                    record[SettingsKeys.darkCirclesReductionMaskCrop] = fullFrame
+                }
+                if let teeth = roleLayers[.teeth] {
+                    record[SettingsKeys.teethWhiteningMaskUUID] = teeth.maskUUID
+                    record[SettingsKeys.teethWhiteningMaskCrop] = fullFrame
+                }
+                if let leftEye = roleLayers[.leftEye] {
+                    record[SettingsKeys.eyeBrightLeftScleraMaskUUID] = leftEye.maskUUID
+                    record[SettingsKeys.eyeBrightLeftScleraMaskCrop] = fullFrame
+                }
+                if let rightEye = roleLayers[.rightEye] {
+                    record[SettingsKeys.eyeBrightRightScleraMaskUUID] = rightEye.maskUUID
+                    record[SettingsKeys.eyeBrightRightScleraMaskCrop] = fullFrame
+                }
+                faceRecords.append(record)
             }
-            if let darkCircles = roleLayers[.darkCircles] {
-                references.append((SettingsKeys.darkCirclesReductionMaskUUID, darkCircles.maskUUID))
-                references.append((SettingsKeys.darkCirclesReductionMaskCrop, fullFrame))
-            }
-            if let teeth = roleLayers[.teeth] {
-                references.append((SettingsKeys.teethWhiteningMaskUUID, teeth.maskUUID))
-                references.append((SettingsKeys.teethWhiteningMaskCrop, fullFrame))
-            }
-            if let leftEye = roleLayers[.leftEye] {
-                references.append((SettingsKeys.eyeBrightLeftScleraMaskUUID, leftEye.maskUUID))
-                references.append((SettingsKeys.eyeBrightLeftScleraMaskCrop, fullFrame))
-            }
-            if let rightEye = roleLayers[.rightEye] {
-                references.append((SettingsKeys.eyeBrightRightScleraMaskUUID, rightEye.maskUUID))
-                references.append((SettingsKeys.eyeBrightRightScleraMaskCrop, fullFrame))
-            }
-            for (key, value) in references {
-                variant.mcVariant?.setObject(value, forKey: key)
-            }
+            variant.mcVariant?.setObject(faceRecords, forKey: SettingsKeys.retouchingLayers)
             variant.isModified = true
         }
     }

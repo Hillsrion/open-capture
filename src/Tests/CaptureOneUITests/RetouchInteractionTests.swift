@@ -51,9 +51,13 @@ final class RetouchInteractionTests: XCTestCase {
         XCTAssertEqual(model.objectForKey(keys.eyeBrightBothScleraAmount) as? Double, 20)
 
         let settings = VariantProcessSettingsBuilder.makeSettings(for: variant)
-        XCTAssertEqual(settings.localAdjustments[0].settings.retouching.skinEveningAmount, 55)
-        XCTAssertEqual(settings.localAdjustments[0].settings.retouching.teethWhiteningDesaturation, 45)
-        XCTAssertEqual(settings.localAdjustments[0].settings.retouching.eyeBrightBothIrisAmount, 35)
+        // THE MEASURED RENDER GATE (fillRetouchingLayerProcessSettings,
+        // AppCoreShared 0x119b4): variant-level retouch amounts never
+        // render on their own - the native requires per-face
+        // retouching-layer records and fills an empty face list without
+        // them. The plain layer here carries no role and no retouch keys,
+        // so the retouching stays neutral.
+        XCTAssertTrue(settings.localAdjustments[0].settings.retouching.isNeutral)
     }
 
     func testRepairArrowStoresNormalizedBrushSettingsAndIsUndoable() throws {

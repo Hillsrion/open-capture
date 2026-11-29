@@ -114,6 +114,61 @@ final class RetouchFaceDetectionTests: XCTestCase {
         XCTAssertTrue(featureLayers.allSatisfy { $0.mask?.count == 20_000 })
     }
 
+    func testInstallingFeatureLayersWritesPerFaceRetouchingRecords() throws {
+        // Measured (POVariantSettingsFiller.fillRetouchingLayerProcessSettings,
+        // AppCoreShared 0x119b4): the variant carries ONE RETOUCHING-LAYER
+        // RECORD PER FACE (the "RetouchingLayers" complex value, ModelCore
+        // VariantKey 4; one ZRETOUCHINGLAYER row per face on disk) - the
+        // face rect plus the per-feature {maskUUID, maskCrop} records. The
+        // old invented GLOBAL pairs are gone: the masks are referenced from
+        // the per-face records.
+        let variant = VariantBase(
+            variantUUID: UUID().uuidString,
+            image: nil,
+            context: ObjectContext()
+        )
+        variant.mcVariant = MCVariant(dictionary: [:])
+        let skin = ICMaskResult(samples: [Float](repeating: 1, count: 200 * 100), width: 200, height: 100)
+        let face = makeFace()
+        let secondFace = CORetouchFaceDetectionManager.FaceLandmarks(
+            faceRect: CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.3),
+            leftEye: CGPoint(x: 0.2, y: 0.2),
+            rightEye: CGPoint(x: 0.3, y: 0.2),
+            nose: CGPoint(x: 0.25, y: 0.25),
+            mouth: CGPoint(x: 0.25, y: 0.3),
+            blemishes: []
+        )
+
+        CORetouchFaceDetectionManager.shared.installFeatureLayers(
+            for: variant,
+            faces: [face, secondFace],
+            skinResult: skin
+        )
+
+        let keys = CORetouchFaceDetectionManager.SettingsKeys.self
+        let records = try XCTUnwrap(
+            variant.mcVariant?.objectForKey(keys.retouchingLayers) as? [[String: Any]]
+        )
+        XCTAssertEqual(records.count, 2)
+        let first = try XCTUnwrap(records.first)
+        XCTAssertEqual(first[keys.face] as? CGRect, face.faceRect)
+        XCTAssertEqual(records.last?[keys.face] as? CGRect, secondFace.faceRect)
+        // Every record references the same generated feature masks (the
+        // port's rasters are shared across faces) with the full-frame crop.
+        for record in records {
+            XCTAssertEqual(record[keys.blemishRemovalMaskUUID] as? String, first[keys.blemishRemovalMaskUUID] as? String)
+            XCTAssertEqual(record[keys.skinEveningMaskUUID] as? String, first[keys.skinEveningMaskUUID] as? String)
+            XCTAssertEqual(record[keys.teethWhiteningMaskUUID] as? String, first[keys.teethWhiteningMaskUUID] as? String)
+            XCTAssertEqual(
+                record[keys.blemishRemovalMaskCrop] as? CGRect,
+                CGRect(x: 0, y: 0, width: 200, height: 100)
+            )
+        }
+        // The invented pre-re-scope GLOBAL pairs are gone from the variant.
+        XCTAssertNil(variant.mcVariant?.objectForKey(keys.blemishRemovalMaskUUID))
+        XCTAssertNil(variant.mcVariant?.objectForKey(keys.teethWhiteningMaskUUID))
+    }
+
     func testSettingsKeysMatchMeasuredNativeKeyList() {
         // Pins the measured AppCoreShared key registry (COMPOSITE_NOTES.md
         // "The RetouchFaceSkinInspectorTool and the retouch settings model").
@@ -158,7 +213,7 @@ final class RetouchFaceDetectionTests: XCTestCase {
         XCTAssertEqual(keys.surfaceSmoothnessAmount, "ZSURFACESMOOTHNESSAMOUNT")
     }
 
-    func testInstallingFeatureLayersWritesPerFeatureMaskReferences() {
+    func testInstallingFeatureLayersWritesPerFeatureMaskReferences() throws {
         let variant = VariantBase(
             variantUUID: UUID().uuidString,
             image: nil,
@@ -185,15 +240,25 @@ final class RetouchFaceDetectionTests: XCTestCase {
         let leftEye = featureLayer(.leftEye)
         let rightEye = featureLayer(.rightEye)
 
+        // The per-feature {maskUUID, maskCrop} references live INSIDE the
+        // per-face records (the "RetouchingLayers" complex value), not on
+        // the variant's top level - the native stores one retouching-layer
+        // dictionary PER FACE (ModelCore VariantKey 4).
+        let records = try XCTUnwrap(
+            variant.mcVariant?.objectForKey(keys.retouchingLayers) as? [[String: Any]]
+        )
+        XCTAssertEqual(records.count, 1)
+        let record = try XCTUnwrap(records.first)
+
         // The face-skin mask serves both blemish removal and skin evening.
-        XCTAssertEqual(variant.mcVariant?.objectForKey(keys.blemishRemovalMaskUUID) as? String, faceSkin?.maskUUID)
-        XCTAssertEqual(variant.mcVariant?.objectForKey(keys.skinEveningMaskUUID) as? String, faceSkin?.maskUUID)
-        XCTAssertEqual(variant.mcVariant?.objectForKey(keys.darkCirclesReductionMaskUUID) as? String, darkCircles?.maskUUID)
-        XCTAssertEqual(variant.mcVariant?.objectForKey(keys.teethWhiteningMaskUUID) as? String, teeth?.maskUUID)
-        XCTAssertEqual(variant.mcVariant?.objectForKey(keys.eyeBrightLeftScleraMaskUUID) as? String, leftEye?.maskUUID)
-        XCTAssertEqual(variant.mcVariant?.objectForKey(keys.eyeBrightRightScleraMaskUUID) as? String, rightEye?.maskUUID)
+        XCTAssertEqual(record[keys.blemishRemovalMaskUUID] as? String, faceSkin?.maskUUID)
+        XCTAssertEqual(record[keys.skinEveningMaskUUID] as? String, faceSkin?.maskUUID)
+        XCTAssertEqual(record[keys.darkCirclesReductionMaskUUID] as? String, darkCircles?.maskUUID)
+        XCTAssertEqual(record[keys.teethWhiteningMaskUUID] as? String, teeth?.maskUUID)
+        XCTAssertEqual(record[keys.eyeBrightLeftScleraMaskUUID] as? String, leftEye?.maskUUID)
+        XCTAssertEqual(record[keys.eyeBrightRightScleraMaskUUID] as? String, rightEye?.maskUUID)
         // The neck has no mask key: native models it via the include-neck flags.
-        XCTAssertNil(variant.mcVariant?.objectForKey("ZNECKMASKUUID"))
+        XCTAssertNil(record["ZNECKMASKUUID"])
         // The crop is the mask bitmap's bounds rect; the port's feature
         // masks are full-frame rasters, so every feature crops to the
         // full rect.
@@ -206,7 +271,7 @@ final class RetouchFaceDetectionTests: XCTestCase {
             keys.eyeBrightLeftScleraMaskCrop,
             keys.eyeBrightRightScleraMaskCrop
         ] {
-            XCTAssertEqual(variant.mcVariant?.objectForKey(key) as? CGRect, fullFrame)
+            XCTAssertEqual(record[key] as? CGRect, fullFrame)
         }
         // The referenced UUIDs are distinct masks.
         var referenced = Set<String>()
@@ -218,9 +283,12 @@ final class RetouchFaceDetectionTests: XCTestCase {
             keys.eyeBrightLeftScleraMaskUUID,
             keys.eyeBrightRightScleraMaskUUID
         ] {
-            if let uuid = variant.mcVariant?.objectForKey(key) as? String { referenced.insert(uuid) }
+            if let uuid = record[key] as? String { referenced.insert(uuid) }
         }
         XCTAssertEqual(referenced.count, 5)
+        // The invented pre-re-scope GLOBAL pairs are gone from the variant.
+        XCTAssertNil(variant.mcVariant?.objectForKey(keys.blemishRemovalMaskUUID))
+        XCTAssertNil(variant.mcVariant?.objectForKey(keys.darkCirclesReductionMaskUUID))
     }
 
     private func makeFace() -> CORetouchFaceDetectionManager.FaceLandmarks {

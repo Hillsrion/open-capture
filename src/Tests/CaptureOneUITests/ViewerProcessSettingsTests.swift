@@ -238,6 +238,41 @@ final class ViewerProcessSettingsTests: XCTestCase {
         XCTAssertEqual(settings.noiseReduction.color, 50)
     }
 
+    func testRetouchAmountsNeverRenderWithoutPerFaceRecords() {
+        // THE MEASURED RENDER GATE (fillRetouchingLayerProcessSettings,
+        // AppCoreShared 0x119b4): without per-face retouching-layer
+        // records the native skips the retouching fill entirely (or
+        // fills an empty face list when only the blemish protection
+        // mask UUID is present) - variant-level amounts alone NEVER
+        // render retouch effects.
+        let variant = makeVariant(properties: [
+            "RetouchingBlemishRemovalAmount": 61.0,
+            "RetouchingSkinEveningAmount": 52.0,
+            "RetouchingTeethWhiteningBrightness": 28.0,
+            "RetouchingOpacity": 40.0
+        ])
+        let local = LayerBase(uuid: "plain", name: "Plain", type: .adjustment, context: nil)
+        local.setMask([1], width: 1, height: 1)
+        variant.layers.append(local)
+
+        let settings = VariantProcessSettingsBuilder.makeSettings(for: variant)
+
+        XCTAssertTrue(settings.localAdjustments[0].settings.retouching.isNeutral)
+        XCTAssertTrue(settings.localAdjustments[0].settings.retouching.faces.isEmpty)
+        // The protection UUID alone does not open the gate either: the
+        // native fills an EMPTY face list (faceCount 0), so no amounts
+        // reach the engine.
+        let protected = makeVariant(properties: [
+            "RetouchingBlemishRemovalAmount": 61.0,
+            "ZRETOUCHINGBLEMISHPROTECTIONMASKUUID": "protection-uuid"
+        ])
+        let plain = LayerBase(uuid: "plain2", name: "Plain 2", type: .adjustment, context: nil)
+        plain.setMask([1], width: 1, height: 1)
+        protected.layers.append(plain)
+        let protectedSettings = VariantProcessSettingsBuilder.makeSettings(for: protected)
+        XCTAssertTrue(protectedSettings.localAdjustments[0].settings.retouching.isNeutral)
+    }
+
     func testBuilderRoutesVariantRetouchingValuesToGeneratedFeatureMasks() {
         let variant = makeVariant(properties: [
             "RetouchingSkinEveningAmount": 60.0,
@@ -247,7 +282,8 @@ final class ViewerProcessSettingsTests: XCTestCase {
             "RetouchingTeethWhiteningBrightness": 30.0,
             "RetouchingEyeBrightBothIrisAmount": 25.0,
             "RetouchingEyeBrightLeftIrisAmount": 55.0,
-            "RetouchingOpacity": 70.0
+            "RetouchingOpacity": 70.0,
+            "RetouchingLayers": [["ZFACE": CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.5)]]
         ])
         for role in CORetouchFaceDetectionManager.FeatureRole.allCases {
             let layer = LayerBase(uuid: role.rawValue, name: role.rawValue, type: .adjustment, context: nil)
@@ -277,6 +313,11 @@ final class ViewerProcessSettingsTests: XCTestCase {
         XCTAssertEqual(byID[0]?.layerOpacity, 70)
         XCTAssertEqual(byID[2]?.layerOpacity, 70)
         XCTAssertEqual(byID[5]?.layerOpacity, 70)
+        // The per-face records travel with every role layer: the engine
+        // bounds each effect by the face rects.
+        XCTAssertEqual(byID[0]?.faces.count, 1)
+        XCTAssertEqual(byID[0]?.faces.first?.rect, CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.5))
+        XCTAssertEqual(byID[2]?.faces.count, 1)
     }
 
     private func makeVariant(properties: [String: Any]) -> VariantBase {

@@ -190,9 +190,11 @@ final class MaskRefineProcessSettingsTests: XCTestCase {
         XCTAssertTrue(snapshot.localAdjustments[0].settings.retouching.isNeutral)
         XCTAssertEqual(snapshot.localAdjustments[1].settings.retouching.blemishRemovalAmount, 43)
         assertExcluded(snapshot.localAdjustments[1])
-        // The existing viewer/export fallback remains unchanged.
-        XCTAssertEqual(VariantProcessSettingsBuilder.makeSettings(for: variant).localAdjustments[0]
-            .settings.retouching.blemishRemovalAmount, 65)
+        // The viewer/export path enforces the same measured gate: the
+        // variant-level amount renders nowhere without per-face records
+        // (fillRetouchingLayerProcessSettings, AppCoreShared 0x119b4).
+        XCTAssertTrue(VariantProcessSettingsBuilder.makeSettings(for: variant).localAdjustments[0]
+            .settings.retouching.isNeutral)
     }
 
     func testEarlierGeneratedRetouchRoleStillUsesItsGlobalAmounts() throws {
