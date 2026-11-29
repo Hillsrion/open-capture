@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 37b0c69a (gated auto-mask stroke verified through the controller)
+Checkpoint: 98ad6e99 (the auto-source crop-refusal law)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -77,6 +77,13 @@ substitutes only its owned layer. Since then:
   control stamp covers both. That test caught a real bounds bug (the
   suppression loop divided the source-pixel diameter by the analysis
   plane's width) - keep the test, it is the regression pin.
+- The auto-source crop-refusal law (98ad6e99): a cropped decode grid
+  never reaches the search - the mask plane stays at the raw raster
+  grid (crop-invariant coverage) while the analysis raster is the
+  crop, the native's own guard logs "mask and image dimension
+  mismatch", and no auto arrow is appended (even or odd crops alike,
+  40 frozen cases). The port applies the same refusal instead of the
+  former drawing resample.
 - Camera axes: PIXEL_SIZE (settings 0xebbc) is inert in
   IC_CanvasSize/IC_Raw2Canvas/IC_Canvas2Raw; the DNG DefaultCropSize is
   the decode grid (the native reallocates the destination to the crop
