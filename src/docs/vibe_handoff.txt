@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: c37ab230 (the records-refresh trigger closed: the per-face records are DERIVED STATE under KVO - the value observer watches the 16 retouch keyPaths, the refresh flow re-applies on change; the port spec complete)
+Checkpoint: 55fee3ec (the records-with-amounts + the per-face rendering ported: the records snapshot at detection and refresh on every retouch commit; per-face amounts override the mirrors within each face's rect)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -124,7 +124,7 @@ Relevant files:
   src/Sources/CaptureOneUI/COViewerView.swift
   src/Sources/CaptureOneUI/COStandardBrushController.swift
 
-The full Debug suite at this checkpoint: 1510 tests, 0 failures, 75
+The full Debug suite at this checkpoint: 1513 tests, 0 failures, 75
 skipped (the one skip beyond the baseline is the env-gated original-oracle
 interop test, verified green with CAPTURE_NATIVE_COMPOSITE_REFERENCE
 configured). The full Release suite is green at the same counts and exit 0. The
@@ -163,6 +163,18 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- THE PER-FACE RE-SCOPE IS PORTED END TO END (55fee3ec, see
+  COMPOSITE_NOTES.md "The per-face data model..." and the passes 6-8
+  sections): the records carry the amounts (snapshot at detection,
+  refreshRetouchingLayerRecords on every retouch commit - the
+  derived-state law), the builder reads the per-face columns with
+  the measured precedence (record -> mirror -> default) into
+  IC_RetouchFace, and applyRetouching renders PER FACE (each face's
+  effective amounts within its rect, composited over the
+  accumulated result). REMAINING in the arc: per-face MASKS (the
+  native's per-face per-feature segmentations; the port's role
+  masks remain shared - a documented approximation) and the true
+  per-effect algorithms (ImageCore C++ engine, likely BLOCKED).
 - THE RECORDS-REFRESH TRIGGER is MEASURED (c37ab230, see
   COMPOSITE_NOTES.md "The records-refresh trigger: derived state
   under KVO"): the RetouchingSettings class has retouchingValue
