@@ -258,8 +258,14 @@ Next, in order of evidence anchoring:
   incoming is added with the default composition (enabled, opacity 1,
   add); the selection index carries to the result. For FLAT masks: same
   type or different plain types (< 255) - replace; a type >= 255 (e.g. a
-  cached Luma root) - add, composing the flat root into a compound (that
-  flat-Luma compose leg remains unported). GradientMaskEditor's
+  cached Luma root) - add, composing the flat root into a compound. THAT
+  LEG IS NOW PORTED TOO: a flat cached-Luma layer takes the same ADD
+  through the flat-add promotion (the old root becomes the compound's
+  first child under its own UUID - the proven root/child alias - with the
+  Luma child readable through cachedLumaMask and the incoming gradient
+  carrying the default record); GradientToolCompoundTests pins the compose
+  (alias + parameters + coverage). Covers still refuse (their flat
+  dispatch is unprobed). GradientMaskEditor's
   applyLinear/applyRadial now route compound layers through this dispatch
   (GradientToolCompoundTests pins the selected-replace with the
   composition record preserved, the kind match, the add, the radial-only

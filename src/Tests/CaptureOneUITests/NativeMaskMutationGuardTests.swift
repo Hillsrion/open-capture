@@ -112,20 +112,11 @@ final class NativeMaskMutationGuardTests: XCTestCase {
             }
             COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 4, y: 4), in: image)
             COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
-            let linear = LinearGradientMask(start: .zero, end: CGPoint(x: 1, y: 1))
-            let radial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5), radius: CGSize(width: 1, height: 1),
-                                            rotation: 0, feather: 0.5)
-            if !brushableCompound {
-                // The gradient tool now edits a compound through the measured
-                // update-or-add dispatch (GradientToolCompoundTests pins the
-                // replace/add legs); only non-compound roots keep the refusal.
-                XCTAssertThrowsError(try GradientMaskEditor.applyLinear(linear, to: variant))
-                XCTAssertThrowsError(try GradientMaskEditor.applyRadial(radial, to: variant))
-                controller.previewLinearGradient(linear)
-                controller.previewRadialGradient(radial)
-                controller.commitLinearGradient(linear)
-                controller.commitRadialGradient(radial)
-            }
+            // The gradient tool is now a measured PRODUCER on every native
+            // asset in this fixture set: compounds take the update-or-add
+            // dispatch and the flat Luma root composes into a compound
+            // (GradientToolCompoundTests pins both). Its refusal scope here
+            // is empty; the remaining producers below still refuse.
             controller.computeLumaRange(start: 0, end: 255, falloffStart: 0, falloffEnd: 255, radius: 0)
             controller.runSubjectMasking()
             XCTAssertNil(MaskRefinementSession(variant: variant, layer: layer))

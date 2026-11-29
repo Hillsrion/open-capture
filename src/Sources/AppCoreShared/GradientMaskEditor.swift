@@ -50,7 +50,7 @@ public enum GradientMaskEditor {
     private static func toolTarget(_ variant: VariantBase) throws -> (LayerBase, GradientMaskGeometry.Dimensions)? {
         guard variant.isAlive, !variant.isReadOnly, let layer = variant.activeLayer,
               layer.type == .adjustment, let asset = layer.nativeMaskAsset,
-              asset.kind == .composite else { return nil }
+              asset.kind == .composite || asset.kind == .luma else { return nil }
         let size = try GradientMaskGeometry.dimensions(layer: layer, image: variant.image)
         return (layer, size)
     }
@@ -62,26 +62,32 @@ public enum GradientMaskEditor {
         let primitive = try NativeMaskArchive.proceduralMasks([
             .init(id: id, width: size.width, height: size.height, parameters: parameters)
         ])
-        guard let asset = layer.nativeMaskAsset,
-              let graph = try asset.archive.compositeMask(for: asset.id) else {
+        guard let asset = layer.nativeMaskAsset else {
             throw NSError(domain: "NativeGradientMask", code: 5, userInfo: [
                 NSLocalizedDescriptionKey: "The selected layer has no compound mask for the gradient tool."
             ])
         }
-        let selection = NativeMaskMetadata.selectedSubmaskIndex(in: graph.nameData)
-        if selection >= 0, selection < graph.components.count {
-            return try replaceComponent(graph.components[selection], with: primitive, id: id,
-                                        layer: layer, variant: variant, name: name)
+        if let graph = try asset.archive.compositeMask(for: asset.id) {
+            let selection = NativeMaskMetadata.selectedSubmaskIndex(in: graph.nameData)
+            if selection >= 0, selection < graph.components.count {
+                return try replaceComponent(graph.components[selection], with: primitive, id: id,
+                                            layer: layer, variant: variant, name: name)
+            }
+            if let matching = try graph.components.first(where: { component in
+                try component.archive.proceduralParameters(for: component.id)?.kind == parameters.kind
+            }) {
+                return try replaceComponent(matching, with: primitive, id: id,
+                                            layer: layer, variant: variant, name: name)
+            }
         }
-        if let matching = try graph.components.first(where: { component in
-            try component.archive.proceduralParameters(for: component.id)?.kind == parameters.kind
-        }) {
-            return try replaceComponent(matching, with: primitive, id: id,
-                                        layer: layer, variant: variant, name: name)
-        }
+        // No target: the ADD leg. On a compound this appends a new
+        // component; on a flat cached-Luma root (type 257 >= 255) the same
+        // measured flat dispatch composes the root into a compound under
+        // the old UUID, with the incoming carrying the default record.
         return try LayerNativeMaskEditor.addSubmask(primitive, id: id,
                                                     composition: .init(enabled: true, opacity: 1, mode: .add),
-                                                    to: layer, in: variant, actionName: name)
+                                                    to: layer, in: variant, actionName: name,
+                                                    requiringCompound: false)
     }
 
     /// The measured replace leg: the incoming inherits the target's

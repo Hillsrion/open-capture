@@ -181,7 +181,11 @@ final class GradientToolCompoundTests: XCTestCase {
         XCTAssertEqual(try graph.components[0].archive.raster(for: c), first)
     }
 
-    func testToolDragRefusesNonCompoundNativeAssets() throws {
+    func testToolDragComposesAFlatLumaLayerIntoACompound() throws {
+        // The measured flat dispatch: a cached-Luma root (type 257 >= 255)
+        // takes the ADD leg, composing the flat root into a compound under
+        // the old UUID - the proven root/first-child alias - with the
+        // incoming gradient carrying the default composition.
         let image = ImageBase(imageUUID: UUID().uuidString, path: "/tmp/gradient-tool-test.raw", context: nil)
         image.mcImage = MCImage(dictionary: ["ZWIDTH": 200, "ZHEIGHT": 100])
         let variant = VariantBase(variantUUID: UUID().uuidString, image: image, context: ObjectContext())
@@ -189,19 +193,39 @@ final class GradientToolCompoundTests: XCTestCase {
         let layer = LayerBase(uuid: UUID().uuidString, name: "Luma", type: .adjustment,
                               context: variant.managedObjectContext)
         let lumaParameters = try NativeLumaRangeParameters(start: 64, end: 192, falloffStart: 0, falloffEnd: 255)
+        let lumaRaster = NativeMaskArchive.Raster(width: 41, height: 21,
+                                                  pixels: Array(repeating: 128, count: 41 * 21))
         let lumaArchive = try NativeMaskArchive.cachedLumaMasks([
-            .init(id: root, raster: NativeMaskArchive.Raster(width: 41, height: 21,
-                                                            pixels: Array(repeating: 128, count: 41 * 21)),
-                  parameters: lumaParameters)
+            .init(id: root, raster: lumaRaster, parameters: lumaParameters)
         ])
         layer.setNativeMaskAsset(try NativeMaskAsset(archive: lumaArchive, id: root))
         variant.layers = [layer]
         variant.activeLayerIndex = 0
-        let before = layer.nativeMaskAsset?.data
 
-        XCTAssertThrowsError(try GradientMaskEditor.applyLinear(
+        XCTAssertTrue(try GradientMaskEditor.applyLinear(
             LinearGradientMask(start: CGPoint(x: 0.1, y: 0.5), end: CGPoint(x: 0.9, y: 0.5)), to: variant))
-        XCTAssertEqual(layer.nativeMaskAsset?.data, before, "the Luma asset is untouched")
+
+        let after = try XCTUnwrap(layer.nativeMaskAsset)
+        let graph = try XCTUnwrap(after.archive.compositeMask(for: root))
+        XCTAssertEqual(graph.components.count, 2)
+        // The flat-add alias: the compound root and its first primitive
+        // child share the old root's UUID.
+        XCTAssertEqual(graph.components[0].id, root)
+        XCTAssertEqual(graph.components[0].composition.opacity, 1)
+        XCTAssertEqual(graph.components[0].composition.mode, .add)
+        let composedLuma = try XCTUnwrap(graph.components[0].archive.cachedLumaMask(for: root))
+        XCTAssertEqual(composedLuma.parameters, lumaParameters)
+        XCTAssertEqual(composedLuma.raster.pixels, lumaRaster.pixels)
+        XCTAssertNotEqual(graph.components[1].id, root)
+        XCTAssertEqual(graph.components[1].composition.opacity, 1)
+        XCTAssertEqual(graph.components[1].composition.mode, .add)
+        let parameters = try gradientParameters(start: 0.1)
+        XCTAssertEqual(try graph.components[1].archive.raster(for: graph.components[1].id),
+                       try parameters.raster(width: 41, height: 21))
+        let expected = try NativeMaskCompositionParameters.blending(
+            try parameters.raster(width: 41, height: 21).pixels, over: lumaRaster.pixels, mode: .add)
+        XCTAssertEqual(after.raster.pixels, expected)
+        XCTAssertEqual(layer.mask, expected.map { Float($0) / 255 })
     }
 
     func testToolDragPersistsUndoRedoAndReopensThroughTheDocument() throws {

@@ -244,13 +244,18 @@ routes through the same core):
   cached Luma root, 257) - the incoming is ADDED, composing the flat root
   into a compound.
 
-The port now implements the composite dispatch: GradientMaskEditor's
-applyLinear/applyRadial route compound layers through replace-the-selected
-(or the matching-kind component) / add-with-default-composition, pinned by
-GradientToolCompoundTests (the selected replace with the composition
-record preserved, the kind match, the add, the radial-only match, the
-Luma refusal, and the durable document round-trip). The flat cached-Luma
-compose (type >= 255 -> add) remains unported.
+The port implements the WHOLE compound dispatch plus the flat compose leg:
+GradientMaskEditor's applyLinear/applyRadial route compound layers through
+replace-the-selected (or the matching-kind component) /
+add-with-default-composition, and a flat cached-Luma root (type 257) takes
+the same ADD through the flat-add promotion - the old root becomes the
+compound's first child under its own UUID (the proven root/child alias),
+the Luma child readable through cachedLumaMask, the incoming gradient
+carrying the default record. GradientToolCompoundTests pins the selected
+replace with the composition record preserved, the kind match, the add,
+the radial-only match, the Luma compose (alias + parameters + coverage),
+and the durable document round-trip. Covers still refuse (their flat
+dispatch is unprobed).
 
 ## Complete Regression Verification
 
