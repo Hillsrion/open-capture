@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: dfd2b7aa (the standard brush stamp on the measured law)
+Checkpoint: 5e665dde (the softening constants anchored, the backlog probed)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -126,7 +126,14 @@ Relevant files:
 
 The full Debug suite at this checkpoint: 1425 tests, 0 failures, 74
 skipped. The full Release suite is green at the same counts and exit 0
-(dfd2b7aa, the standard brush stamp migration).
+(5e665dde). Since the stamp migration: the nested-component refusal
+proven as the original loader's behavior (968c8371, the composite
+oracle's list operation), the Heal-analysis TODO retired with the
+verified chain (a7a60632), the unsupported delta categories measured -
+the original ABORTS on the crafted category-6 probe where the port
+refuses explicitly (eff87d6c), and the fields-8/9 softening constants
+anchored in the measured rows with the clone TODO rescoped to the
+app-level flow (5e665dde).
 
 3. Next ticket
 
