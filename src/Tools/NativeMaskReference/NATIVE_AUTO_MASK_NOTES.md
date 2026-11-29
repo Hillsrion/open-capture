@@ -246,10 +246,17 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
   for the outer - then walks the interval's sums to place the edges.
   The segmentation is therefore 1D per axis; Segment1's interval and
   weight law is the remaining disassembly.
-- Still open: the Segment1 interval/weight law, the flood fill's
-  exact mark propagation, the softening pass's exact kernel and
-  trigger, and the fields 8/9 boundary leak (48/41 at x=63 - likely
-  the 128 gate: the leak pixels fall in a value-1 cell).
+- **Segment1's law** (0x125c81c): prefix sums over the axis, then
+  the noise floor = `min(total/50, 500)` (2 percent capped; the
+  0x51eb851f magic with shift 36), and the populated range splits
+  into intervals whose mass must reach twice the floor to qualify
+  (for hist1's 568 total the floor is 11, so clusters under 22
+  counts drop as noise). The qualifying intervals carry their masses
+  as the weights Segment2 thresholds.
+- Still open: Segment1's exact split state machine, the flood
+  fill's exact mark propagation, the softening pass's exact kernel
+  and trigger, and the fields 8/9 boundary leak (48/41 at x=63 -
+  likely the 128 gate: the leak pixels fall in a value-1 cell).
 
 ## App Port Status
 
