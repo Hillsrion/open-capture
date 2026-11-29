@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: a4e354c6 (the retouch settings model measured: the RetouchFaceSkinInspectorTool and the per-feature {maskUUID, maskCrop, amounts} Z-keys)
+Checkpoint: d3620aaf (the retouch settings-key migration ported: SettingsKeys registry, Z-form writers/readers, per-feature mask UUID references)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
@@ -163,6 +163,22 @@ refusal and is now the measured guard; the goldens are frozen and
 testNativeSearchRefusesAMismatchedDrawingGrid pins the refusal.
 
 Next, in order of evidence anchoring:
+- THE RETOUCH SETTINGS-KEY MIGRATION is PORTED (d3620aaf, see
+  COMPOSITE_NOTES.md "The settings-key migration (ported)"): the
+  measured Z-keys are now what the port WRITES. The registry is
+  CORetouchFaceDetectionManager.SettingsKeys (the measured key list
+  uppercased; no iris MASK keys, the neck has NO mask key).
+  AdjustmentToolController's slider commits write the Z-forms and the
+  refresh readers put them first with the CamelCase/ZRETOUCH_*
+  fallbacks kept for older documents; installFeatureLayers keeps its
+  per-role layers (each gets a maskUUID persisting as
+  ZVARIANTLAYER.ZMASKUUID) and writes the per-feature mask UUID
+  references on the variant settings - the face-skin mask serves BOTH
+  blemish removal and skin evening; the maskCrop encoding is
+  unmeasured so the crop keys are registered but never written.
+  Pinned by RetouchFaceDetectionTests (registry + references),
+  RetouchInteractionTests (commit keys) and
+  ViewerProcessSettingsTests (commit + reload round-trip).
 - THE RETOUCH SETTINGS MODEL is MEASURED (a4e354c6, see
   COMPOSITE_NOTES.md "The RetouchFaceSkinInspectorTool and the retouch
   settings model"): the native does NOT create one layer per retouch
