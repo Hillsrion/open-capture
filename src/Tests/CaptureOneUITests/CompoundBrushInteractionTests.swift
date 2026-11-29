@@ -1,5 +1,6 @@
 import XCTest
 import AppCoreShared
+import UniformTypeIdentifiers
 import DataCore
 import ImageCore
 @testable import CaptureOneUI
@@ -177,6 +178,95 @@ final class CompoundBrushInteractionTests: XCTestCase {
 
         XCTAssertEqual(layer.nativeMaskAsset?.data, asset.data)
         XCTAssertEqual(layer.mask, coverage)
+    }
+
+    func testAutoMaskGateSuppressesTheFarColorOnTheCompoundComponent() throws {
+        let edgeURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("compound-automask-edge-\(UUID().uuidString).png")
+        try writeColorEdgePNG(at: edgeURL, width: 200, height: 100, edgeX: 120)
+        defer { try? FileManager.default.removeItem(at: edgeURL) }
+        var settings = BrushSettings()
+        settings.size = 40
+        settings.hardness = 100
+        settings.opacity = 100
+        settings.flow = 100
+
+        // The selected component starts at a visible nonzero level so the
+        // gate's fallback (the pre-stroke value) is distinguishable from an
+        // undeposited pixel.
+        let baseline = NativeMaskArchive.Raster(width: 41, height: 21,
+                                                pixels: Array(repeating: 60, count: 41 * 21))
+        func makeEdgeCompound() throws -> (ImageBase, VariantBase, LayerBase) {
+            let image = ImageBase(imageUUID: UUID().uuidString, path: edgeURL.path, context: nil)
+            image.mcImage = MCImage(dictionary: ["ZWIDTH": 200, "ZHEIGHT": 100])
+            let variant = VariantBase(variantUUID: UUID().uuidString, image: image, context: ObjectContext())
+            variant.mcVariant = MCVariant(dictionary: [:])
+            let layer = LayerBase(uuid: UUID().uuidString, name: "Compound", type: .adjustment,
+                                   context: variant.managedObjectContext)
+            let input = try NativeMaskArchive.drawingMasks([.init(id: a, raster: baseline)])
+            let archive = try input.composingMask(root, components: [.init(sourceID: a, id: c)])
+            layer.setNativeMaskAsset(try NativeMaskAsset(archive: archive, id: root))
+            variant.layers = [layer]
+            variant.activeLayerIndex = 0
+            AdjustmentToolController.shared.bind(to: variant)
+            return (image, variant, layer)
+        }
+        func componentPixels(_ layer: LayerBase) throws -> [UInt8] {
+            let asset = try XCTUnwrap(layer.nativeMaskAsset)
+            let graph = try XCTUnwrap(asset.archive.compositeMask(for: asset.id))
+            return try XCTUnwrap(graph.components.first).archive
+                .raster(for: graph.components[0].id).pixels
+        }
+
+        // Plain control: auto-mask off, both colors receive the deposit.
+        settings.autoMaskEnabled = false
+        BrushSettingsManager.shared.drawBrushSettings = settings
+        let plain = try makeEdgeCompound()
+        COStandardBrushController.shared.handleMouseDown(
+            at: CGPoint(x: 50, y: 50), in: plain.0, canvasSize: CGSize(width: 100, height: 100), mode: .draw)
+        COStandardBrushController.shared.handleMouseUp(to: plain.1)
+        let plainPixels = try componentPixels(plain.2)
+        XCTAssertGreaterThan(plainPixels[10 * 41 + 21], 200, "the plain stamp covers the reference side")
+        XCTAssertGreaterThan(plainPixels[10 * 41 + 25], 200, "the plain stamp covers the far side")
+
+        // Gated: the far color's pixels fall back to the pre-stroke component
+        // value; the reference color keeps the deposit.
+        settings.autoMaskEnabled = true
+        BrushSettingsManager.shared.drawBrushSettings = settings
+        let gated = try makeEdgeCompound()
+        COStandardBrushController.shared.handleMouseDown(
+            at: CGPoint(x: 50, y: 50), in: gated.0, canvasSize: CGSize(width: 100, height: 100), mode: .draw)
+        COStandardBrushController.shared.handleMouseUp(to: gated.1)
+        let gatedPixels = try componentPixels(gated.2)
+        XCTAssertEqual(gatedPixels[10 * 41 + 21], plainPixels[10 * 41 + 21],
+                       "the reference color keeps the deposit")
+        XCTAssertEqual(gatedPixels[10 * 41 + 25], 60,
+                       "the far color falls back to the pre-stroke component value")
+        XCTAssertEqual(gatedPixels[10 * 41 + 33], 60)
+        XCTAssertEqual(plainPixels[10 * 41 + 33], 60)
+    }
+
+    private func writeColorEdgePNG(at url: URL, width: Int, height: Int, edgeX: Int) throws {
+        let pixels = UnsafeMutableRawPointer.allocate(byteCount: width * height * 4, alignment: 1)
+        defer { pixels.deallocate() }
+        for y in 0..<height {
+            for x in 0..<width {
+                let offset = (y * width + x) * 4
+                pixels.storeBytes(of: UInt8(x < edgeX ? 255 : 0), toByteOffset: offset, as: UInt8.self)
+                pixels.storeBytes(of: UInt8(0), toByteOffset: offset + 1, as: UInt8.self)
+                pixels.storeBytes(of: UInt8(x < edgeX ? 0 : 255), toByteOffset: offset + 2, as: UInt8.self)
+                pixels.storeBytes(of: UInt8(255), toByteOffset: offset + 3, as: UInt8.self)
+            }
+        }
+        let context = try XCTUnwrap(CGContext(data: pixels, width: width, height: height,
+                                              bitsPerComponent: 8, bytesPerRow: width * 4,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try XCTUnwrap(context.makeImage())
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(
+            url as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
     }
 
     func testCompoundStrokePersistsUndoRedoAndReopensThroughTheDocument() throws {

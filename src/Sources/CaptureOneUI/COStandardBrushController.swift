@@ -175,9 +175,18 @@ public class COStandardBrushController: ObservableObject {
             restoreComponentCoverage(layer: layer, target: target)
             return
         }
-        let pixels = mask.map { UInt8(min(255, max(0, ($0 * 255).rounded()))) }
+        var pixels = mask.map { UInt8(min(255, max(0, ($0 * 255).rounded()))) }
         let initialPixels = initial.map { UInt8(min(255, max(0, ($0 * 255).rounded()))) }
         guard pixels != initialPixels else { return }
+        // The stroke-end auto-mask gate over the component raster (the same
+        // law as the flat layer's gate, quantized on the Gray8 lattice the
+        // component stores); a nil result keeps the plain stamp exactly like
+        // the native's degradation when the analysis is unavailable.
+        if let gated = gatedComponentPixels(initial: initialPixels, current: pixels,
+                                            width: target.raster.width,
+                                            height: target.raster.height, variant: variant) {
+            pixels = gated
+        }
         let raster = NativeMaskArchive.Raster(width: target.raster.width, height: target.raster.height,
                                                pixels: pixels)
         do {
@@ -207,6 +216,75 @@ public class COStandardBrushController: ObservableObject {
     private func restoreComponentCoverage(layer: LayerBase,
                                           target: LayerNativeMaskEditor.NativeComponentEditTarget) {
         layer.clearMaskPreview(owner: strokePreviewOwner)
+    }
+
+    /// The stroke-end auto-mask gate over one Gray8 raster pair - the same
+    /// decoded law as the flat layer path (the re-stamped reference/region
+    /// footprints, the six gate planes, and
+    /// `initial + (stroke - initial) * gate / 255` over the touched region),
+    /// quantized on the component's Gray8 lattice. Returns nil when the gate
+    /// does not apply; the caller keeps the plain stamped raster.
+    private func gatedComponentPixels(initial: [UInt8], current: [UInt8], width: Int, height: Int,
+                                      variant: VariantBase) -> [UInt8]? {
+        let manager = BrushSettingsManager.shared
+        let settings = strokeMode == .draw ? manager.drawBrushSettings : manager.eraseBrushSettings
+        guard settings.autoMaskEnabled, !strokePath.isEmpty,
+              strokeSourceDiameter > 0, strokeSourceWidth > 0, strokeSourceHeight > 0,
+              let image = variant.image,
+              let plane = RetouchEngine.shared.autoMaskPlane(for: image),
+              current.count == initial.count, current.count == width * height,
+              width > 0, height > 0 else { return nil }
+        let dabs = strokePath.map {
+            (x: $0.x * Double(plane.width), y: $0.y * Double(plane.height))
+        }
+        let scale = Double(plane.width) / strokeSourceWidth
+        let referenceRadius = (Double(NativeAutoMask.reStampSize(
+            size: Float(strokeSourceDiameter), hardness: strokeHardness, variant: 0)) / 2 - 0.5) * scale
+        let regionRadius = (Double(NativeAutoMask.reStampSize(
+            size: Float(strokeSourceDiameter), hardness: strokeHardness, variant: 1)) / 2 - 0.5) * scale
+        let referenceSamples = NativeAutoMask.footprintSamples(
+            plane: plane, dabs: dabs, radius: max(0, referenceRadius))
+        let regionSamples = NativeAutoMask.footprintSamples(
+            plane: plane, dabs: dabs, radius: max(0, regionRadius))
+        guard !referenceSamples.isEmpty else { return nil }
+        let gate = NativeAutoMask.gatePlanes(referenceSamples: referenceSamples,
+                                             regionSamples: regionSamples)
+        let radiusX = max(0.5, strokeSourceDiameter / Double(strokeSourceWidth)
+            * Double(width) * 0.5)
+        let radiusY = max(0.5, strokeSourceDiameter / Double(strokeSourceHeight)
+            * Double(height) * 0.5)
+        var minX = width, minY = height, maxX = 0, maxY = 0
+        for dab in strokePath {
+            let centerX = dab.x * Double(width - 1)
+            let centerY = dab.y * Double(height - 1)
+            minX = min(minX, Int(floor(centerX - radiusX)))
+            maxX = max(maxX, Int(ceil(centerX + radiusX)))
+            minY = min(minY, Int(floor(centerY - radiusY)))
+            maxY = max(maxY, Int(ceil(centerY + radiusY)))
+        }
+        minX = max(0, minX)
+        minY = max(0, minY)
+        maxX = min(width - 1, maxX)
+        maxY = min(height - 1, maxY)
+        guard minX <= maxX, minY <= maxY else { return nil }
+        var result = current
+        for y in minY...maxY {
+            for x in minX...maxX {
+                let index = y * width + x
+                let delta = Int(current[index]) - Int(initial[index])
+                guard delta != 0 else { continue }
+                guard let color = plane.sample(
+                    normalizedX: Double(x) / Double(max(1, width - 1)),
+                    normalizedY: Double(y) / Double(max(1, height - 1))
+                ) else { continue }
+                let gateByte = gate.gate(for: color)
+                guard gateByte != 255 else { continue }
+                let value = Int(initial[index])
+                    + Int((Float(delta) * Float(gateByte) / 255).rounded())
+                result[index] = UInt8(min(255, max(0, value)))
+            }
+        }
+        return result
     }
 
     /// The auto-mask analysis (the stroke's `EndPathLocked`): when the
@@ -396,9 +474,12 @@ public class COStandardBrushController: ObservableObject {
     /// One drag against a compound layer: resolve the selected component once
     /// per gesture (a refusal no-ops without redirect), stamp the component's
     /// Gray8 lattice with the same decoded dab kernel, and preview the
-    /// recomposed coverage on the layer's display cache. The auto-mask gate is
-    /// not applied to a component edit: the native's gated compound stroke is
-    /// unprobed, and the plain stamp is the measured behavior.
+    /// recomposed coverage on the layer's display cache. The stroke-end
+    /// auto-mask gate applies at commit over the component raster: the
+    /// component's source is a plain drawing mask handle (the recompose probe
+    /// strokes it exactly like a flat layer), and the gate is the stroke's
+    /// EndPathLocked analysis over the touched region of the edited buffer -
+    /// so the measured plain-drawing gate law carries over unchanged.
     private func applyComponentBrush(
         at point: CGPoint,
         image: ImageBase,
@@ -432,6 +513,18 @@ public class COStandardBrushController: ObservableObject {
         let spacing = max(1, diameter * 0.2)
         let samples = interpolatedPoints(from: lastCanvasPoint, to: point, spacing: spacing)
         let display = displayGeometry(for: image, canvasSize: canvasSize, variant: variant)
+        // The auto-mask gate (the stroke's EndPathLocked analysis) runs at the
+        // stroke's end over the edited buffer; record the path's source-space
+        // footprint exactly like the flat layer path.
+        let displayedWidth = max(1, display.rect.width * display.zoom)
+        let sourcePixelDiameter = Double(diameter) / Double(displayedWidth)
+            * Double(display.mapping.outputSize.width)
+        strokeSourceDiameter = sourcePixelDiameter
+        strokeSourceWidth = Double(display.mapping.sourceSize.width)
+        strokeSourceHeight = Double(display.mapping.sourceSize.height)
+        strokeHardness = Float(settings.hardness)
+        strokeMaskWidth = width
+        strokeMaskHeight = height
         var didApply = false
         for sample in samples {
             guard let normalized = normalizedImagePoint(
@@ -439,6 +532,7 @@ public class COStandardBrushController: ObservableObject {
                 display: display,
                 canvasSize: canvasSize
             ) else { continue }
+            strokePath.append((x: Double(normalized.x), y: Double(normalized.y)))
             didApply = stamp(
                 normalizedPoint: normalized,
                 display: display,

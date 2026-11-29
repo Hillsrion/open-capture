@@ -124,7 +124,7 @@ Relevant files:
   src/Sources/CaptureOneUI/COViewerView.swift
   src/Sources/CaptureOneUI/COStandardBrushController.swift
 
-The full Debug suite at this checkpoint: 1439 tests, 0 failures, 75
+The full Debug suite at this checkpoint: 1440 tests, 0 failures, 75
 skipped (the one skip beyond the baseline is the env-gated original-oracle
 interop test, verified green with CAPTURE_NATIVE_COMPOSITE_REFERENCE
 configured). The full Release suite is green at the same counts and exit 0. The
@@ -184,8 +184,14 @@ Next, in order of evidence anchoring:
   transient setMaskPreview channel (a flat setMask would rasterize the layer
   and detach the asset), and commits at mouse-up through
   settingComponentRaster + NativeMaskAsset + the existing history/persistence
-  path (a stale asset drops the stroke; the auto-mask gate is not applied to
-  a component edit - the native's gated compound stroke is unprobed).
+  path (a stale asset drops the stroke). The stroke-end auto-mask gate now
+  applies over the component raster with the same decoded law as the flat
+  layer (the derivation: the component's source is a plain drawing mask
+  handle - the recompose probe strokes it exactly like a flat layer - and the
+  gate is the stroke's EndPathLocked analysis over the touched region of the
+  edited buffer), quantized on the Gray8 lattice the component stores; an
+  unavailable analysis keeps the plain stamp exactly like the native's
+  degradation.
   CompoundBrushInteractionTests pins the stroke, erase, the submask-index
   selection, the procedural refusal without redirect, and the durable
   document round-trip (persist, undo, redo, reopen - every publication

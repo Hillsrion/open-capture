@@ -134,6 +134,11 @@ component when absent), the controller stamps the component's Gray8 lattice
 with the decoded dab kernel and previews the recomposed coverage through the
 transient preview channel, and the commit rewrites the child raster with
 `NativeMaskArchive.settingComponentRaster` before republishing the asset.
+The stroke-end auto-mask gate applies over the component raster with the
+same law as the flat layer: the component's source is a plain drawing mask
+handle (the recompose probe strokes it exactly like a flat layer), and the
+gate is the stroke's EndPathLocked analysis over the touched region of the
+edited buffer.
 The per-call refusal guards remain correct for direct compound-root strokes,
 which the original accepts but silently orphans outside the composition, and
 for the still-unprobed surfaces (refine/feather, the magic brush, gradients,
