@@ -2151,6 +2151,90 @@ static void runCompoundAutoMaskSourceDNG(BitmapAPI api, const char *path,
     api.releaseSource(file);
 }
 
+// The Combine Masks back-end (the ImageProcessing dump: the menu action
+// routes maskByComposingMasks:uuid:error: -> buildCompositeMask ->
+// [helper compileCompositeMask:error:], and compileCompositeMask passes
+// each operand LocalAdjustmentMask's RAW handle straight to
+// IC_MaskCompositeBuild - never a composed child). The measurements: what
+// a raw-handle combine produces (the composition records the build
+// assigns by default), and whether a type-255 compound root is an
+// acceptable operand at all - alone, first, or second in the list.
+static void runCompoundCombineDNG(BitmapAPI api, int edge) {
+    uint32_t masks[4] = {0, 0, 0, 0};
+    const unsigned char levels[4] = {60, 100, 20, 180};
+    const char *const names[4] = {"11111111-1111-1111-1111-111111111111",
+                                  "22222222-2222-2222-2222-222222222222",
+                                  "33333333-3333-3333-3333-333333333333",
+                                  "44444444-4444-4444-4444-444444444444"};
+    for (int i = 0; i < 4; ++i) {
+        ICBitmap *blank = api.createBitmap(bitmapWidth, bitmapHeight, gray8);
+        require(blank != NULL, "compound combine Gray8 allocation");
+        int32_t stride = 0;
+        unsigned char *pixels = bitmapPixels(api, blank, gray8, 1, &stride);
+        memset(pixels, levels[i], (size_t)stride * bitmapHeight);
+        require(api.createMask(blank, &masks[i]) == 0 && masks[i], "compound combine drawing mask");
+        require(api.setMaskData(masks[i], 0, 36, names[i]) == 0, "name compound combine source");
+        api.releaseBitmap(blank);
+    }
+    // The existing compound, exactly like the automask fixture: two drawing
+    // sources composed with the native 16-byte records (1.0/add, 0.5/add).
+    static const unsigned char recordA[16] = {1, 0, 0, 0, 0x00, 0x00, 0x80, 0x3f,
+                                              0, 0, 0, 0, 0, 0, 0, 0};
+    static const unsigned char recordB[16] = {1, 0, 0, 0, 0x00, 0x00, 0x00, 0x3f,
+                                              0, 0, 0, 0, 0, 0, 0, 0};
+    uint32_t childA = 0, childB = 0, root = 0;
+    require(api.composeMask(masks[0], &childA, recordA) == 0 && childA, "compose a");
+    require(api.composeMask(masks[1], &childB, recordB) == 0 && childB, "compose b");
+    const uint32_t children[2] = {childA, childB};
+    require(api.buildComposite(children, 2, &root) == 0 && root, "build compound");
+    require(api.setMaskData(root, 0, 36, "55555555-5555-5555-5555-555555555555") == 0,
+            "name compound root");
+    // The probes: the app's compileCompositeMask shape over raw handles,
+    // and the compound root as an operand in every position.
+    const uint32_t plains[2] = {masks[2], masks[3]};
+    const uint32_t only[1] = {root};
+    const uint32_t rootFirst[2] = {root, masks[2]};
+    const uint32_t rootSecond[2] = {masks[2], root};
+    uint32_t plainsOut = 0, onlyOut = 0, rootFirstOut = 0, rootSecondOut = 0;
+    const int32_t plainsStatus = api.buildComposite(plains, 2, &plainsOut);
+    const int32_t onlyStatus = api.buildComposite(only, 1, &onlyOut);
+    const int32_t rootFirstStatus = api.buildComposite(rootFirst, 2, &rootFirstOut);
+    const int32_t rootSecondStatus = api.buildComposite(rootSecond, 2, &rootSecondOut);
+    printf("{\"case\":\"compound-combine\",\"edge\":%d,"
+           "\"plainsStatus\":%d,\"plainsHandle\":%u,"
+           "\"onlyStatus\":%d,\"onlyHandle\":%u,"
+           "\"rootFirstStatus\":%d,\"rootFirstHandle\":%u,"
+           "\"rootSecondStatus\":%d,\"rootSecondHandle\":%u}\n",
+           edge, plainsStatus, plainsOut, onlyStatus, onlyOut,
+           rootFirstStatus, rootFirstOut, rootSecondStatus, rootSecondOut);
+    // The accepted outputs get named then saved; the archives answer the
+    // default composition records and whether a compound operand nests or
+    // flattens. A refused probe has no handle to release.
+    struct { uint32_t handle; int32_t status; const char *label; const char *uuid; } outputs[] = {
+        {plainsOut, plainsStatus, "compound-combine-plains",
+         "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
+        {onlyOut, onlyStatus, "compound-combine-only",
+         "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"},
+        {rootFirstOut, rootFirstStatus, "compound-combine-root-first",
+         "cccccccc-cccc-4ccc-8ccc-cccccccccccc"},
+        {rootSecondOut, rootSecondStatus, "compound-combine-root-second",
+         "dddddddd-dddd-4ddd-8ddd-dddddddddddd"},
+    };
+    for (size_t i = 0; i < sizeof(outputs) / sizeof(outputs[0]); ++i) {
+        if (outputs[i].status == 0 && outputs[i].handle) {
+            require(api.setMaskData(outputs[i].handle, 0, 36, outputs[i].uuid) == 0,
+                    "name combine output");
+            captureMask(api, outputs[i].label, edge, outputs[i].handle);
+        }
+    }
+    for (size_t i = 0; i < sizeof(outputs) / sizeof(outputs[0]); ++i)
+        if (outputs[i].handle) require(api.freeMask(outputs[i].handle) == 0, "combine output release");
+    require(api.freeMask(root) == 0, "combine compound release");
+    require(api.freeMask(childB) == 0 && api.freeMask(childA) == 0, "combine children release");
+    for (int i = 3; i >= 0; --i)
+        require(api.freeMask(masks[i]) == 0, "combine source release");
+}
+
 static void runHealAutoErasedReloadDNG(BitmapAPI api, const char *path, int edge) {
     const Point placed = {32, 24};
     const float eraseBrush[4] = {12, 100, 100, 100};
@@ -3427,6 +3511,8 @@ int main(int argc, char **argv) {
         argc == 3 && !strcmp(argv[2], "compound-automask-dng");
     const int compoundAutoMaskSourceDNG =
         argc == 3 && !strcmp(argv[2], "compound-automask-source-dng");
+    const int compoundCombineDNG =
+        argc == 3 && !strcmp(argv[2], "compound-combine-dng");
     const int healAutoBoxSweep = argc == 3 && !strcmp(argv[2], "heal-auto-source-box-sweep");
     const int healInpaintShapes = argc == 3 && !strcmp(argv[2], "heal-inpaint-shapes");
     const int healAutoDNG = healInpaintShapes ||
@@ -3436,7 +3522,7 @@ int main(int argc, char **argv) {
                            healAutoOddDNG || healAutoCropDNG ||
                            healAutoBoxSweep || healAutoErasedDNG || healAutoErasedReloadDNG ||
                            healAutoMultiDabDNG || autoMaskDNG || autoMaskLawDNG || compoundAutoMaskDNG ||
-                           compoundAutoMaskSourceDNG;
+                           compoundAutoMaskSourceDNG || compoundCombineDNG;
     const int healAutoTextured = healAutoDNG && !strcmp(argv[2], "heal-auto-source-textured-dng");
     const int multiLayerDNG = argc == 3 && !strcmp(argv[2], "multi-layer-dng");
     const int repairDiagonal = (healDNG || (healAutoDNG && !healAutoTextured) || multiLayerDNG) ||
@@ -3472,7 +3558,7 @@ int main(int argc, char **argv) {
                               (argc == 3 && !strcmp(argv[2], "bitmap-control"));
     if ((argc != 2 && !limitCrop && !bitmapControl && !brushControl && !pixelAxes &&
          !compoundBrushDNG && !compoundBrushReversedDNG && !compoundBrushRecomposeDNG
-         && !compoundAutoMaskDNG && !compoundAutoMaskSourceDNG) ||
+         && !compoundAutoMaskDNG && !compoundAutoMaskSourceDNG && !compoundCombineDNG) ||
          argv[1][0] != '/') {
         fprintf(stderr, "Usage: geometry /absolute/path/to/original/ImageCore "
                         "[crop-limit|pixel-axes|camera-axes-dng|bitmap-control|clone-bitmap|clone-bitmap-dng|clone-bitmap-dng-diagonal|heal-bitmap-dng|"
@@ -3481,7 +3567,7 @@ int main(int argc, char **argv) {
                         "heal-stroke-zones-dng|heal-delete-dng|zoned-clone-dng|zoned-clone-edits-dng|multi-layer-dng|mixed-vec-dng|"
                         "heal-auto-source-dng|heal-auto-source-big-dng|heal-auto-source-huge-dng|heal-auto-source-giant-dng|heal-auto-source-box-sweep|heal-auto-erased-dng|heal-auto-erased-reload-dng|heal-auto-multi-dab-dng|auto-mask-dng|auto-mask-law-dng|heal-inpaint-shapes|compound-brush-dng|compound-brush-reversed-dng|"
                         "compound-brush-recompose-dng|compound-automask-dng|compound-automask-source-dng|"
-                        "cover-brush|cover-brush-sweep|"
+                        "compound-combine-dng|cover-brush|cover-brush-sweep|"
                         "cover-brush-blend|cover-brush-path|cover-brush-path-clone|cover-brush-airbrush]\n");
         return 2;
     }
@@ -3560,6 +3646,7 @@ int main(int argc, char **argv) {
             runCompoundAutoMaskDNG(api.bitmap, fixture, seed, edge);
         else if (compoundAutoMaskSourceDNG)
             runCompoundAutoMaskSourceDNG(api.bitmap, fixture, seed, edge);
+        else if (compoundCombineDNG) runCompoundCombineDNG(api.bitmap, edge);
         else if (healAutoDNG) runHealAutoSourceDNG(api.bitmap, fixture, edge,
                                                   (healAutoOddDNG || healAutoCropDNG) ? 150.0f :
                                                   (healAutoBigDNG ? 26.0f :

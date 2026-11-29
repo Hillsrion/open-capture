@@ -190,16 +190,73 @@ auto-mask family, the port's controller now takes it directly - a Magic
 Brush gesture on a compound resolves `editableDrawingComponent` and
 publishes through the same surgical child rewrite + re-compose +
 history/persistence transaction as the standard brush, wrapped in its own
-"Magic Brush" undo group. The selection becomes the selected component's
-coverage: draw replaces it, erase subtracts from it (the flat Magic
-Brush's established port semantics carried to the component - the
-original's exact component-level auto-mask coverage arithmetic is its own
-unprobed item, like the flat path's). A procedural selection resolves a
+"Magic Brush" undo group. The selection UNIONS onto the selected
+component's coverage (draw) or subtracts from it (erase) - the measured
+AI Select commit modes 3 and 5; see "The AI Select commit (measured)".
+A procedural selection resolves a
 target (the no-op rewrite probe passes) but the commit's surgical rewrite
 refuses the non-drawing child and the gesture no-ops without redirect.
-`MagicBrushCompoundTests` pins the draw replace, the erase subtract, the
-SelectedSubmaskIndex routing, the procedural refusal and the document
-persist/undo/redo round-trip.
+The coverage semantics are now MEASURED - see "The AI Select commit
+(measured)" below; the draw is a maximum-union, not a replace.
+
+## The AI Select commit (measured)
+
+The Magic Brush's app-level commit, decoded from the AppCoreShared dump
+(`-[MOVariant(LocalAdjustmentsLayer) addToOrCreateLayerWithMask:erase:brushSettingsManager:alertUserProvider:]`
+wrapping `addMask:toLayer:erase:alertUserProvider:`), with the IC back-end
+probed by the geometry oracle's `compound-combine-dng` mode:
+
+1. THE GESTURE SHELL: `switchToOrCreateAppropriateLayerForCursorTool:`
+   with tool 0x30 (AI Select) / 0x31 (AI Eraser) resolves or creates the
+   target layer, `beginTemporalChanges` opens the transaction, and a
+   successful commit closes it with the undo action
+   "CURSOR_TOOLTIP_AI_SELECT_TITLE" / "CURSOR_TOOLTIP_AI_ERASER_TITLE"
+   (a failure calls `cancelTemporalChanges`).
+2. THE TARGET: `[layer.mask selectedMaskForOperationClass:10 error:]`
+   resolves the edit target (class 10 = the auto-mask family; a failure
+   logs "Error getting mask for Auto Mask" and refuses). A parametric
+   target prompts `runRasterizeMaskAlert` first and takes
+   `maskByRasterizingMask:` on proceed.
+3. THE RECORD: the incoming selection mask gets
+   `setMaskCompositionParameters:handle:` with the 16-byte record
+   (enabled, opacity 1.0, mode = erase ? 5 : 3, opaque 0) - mode 3 is
+   MAXIMUM (draw unions), mode 5 is SUBTRACT.
+4. THE COMMIT: `compileCompositeMask(@[targetHandle, incomingHandle])`
+   builds a mini-compound, `rasterizeMask:` flattens it, so the coverage
+   is blend(incoming, over: target, mode) on the native Gray8 lattice.
+   The rasterized result inherits the incoming mask's userData (type 0
+   UUID, type 1 name). Then:
+   - a COMPOUND layer mask: `maskByReplacingComponent:withComponent:`
+     replaces the compound's SELECTED component with the rasterized
+     combination (the layer keeps its compound; this flow is where the
+     "replaced child carries the incoming's UUID" storage law comes
+     from);
+   - a flat layer mask: `loadMaskWithHandle:` + `setMask:` + the mask
+     becomes the single rasterized combination.
+5. THE COMBINE BACK-END (the oracle's `compound-combine-dng`):
+   `IC_MaskCompositeBuild` over RAW operand handles (the
+   `compileCompositeMask` shape) is accepted and produces a new type-255
+   root whose children are the operands verbatim, each with the DEFAULT
+   record (enabled, 1.0, mode 0). A type-255 compound operand is REFUSED
+   with status 4 in every position - ImageCore logs "IC_MaskCompositeBuild
+   does not currently support nested composite masks" - so no combine
+   ever nests or flattens a compound operand.
+
+Port status: COMagicBrushController now carries the measured arithmetic.
+The component path's draw is blend(selection, over: component, maximum)
+and its erase blend(selection, over: component, subtract), both through
+`NativeMaskCompositionParameters.blending` (the measured Gray8 law); the
+flat path's draw unions the resampled selection onto the layer's current
+coverage (maximum) instead of replacing it, and the flat erase keeps the
+subtract. The original's layer resolution (`switchToOrCreate...` with
+the AI Select tool ids) and the parametric-target rasterize alert remain
+unported (the port's own layer-resolution family stands in); the maskless
+destination layer keeps the port's deposit-on-create behavior.
+`MagicBrushCompoundTests` pins the compound draw/erase, the
+SelectedSubmaskIndex routing, the procedural refusal, the document
+persist/undo/redo round-trip and - new - the flat draw union and the
+flat erase subtract (the port's first flat Magic Brush interaction
+pins).
 
 ## The gradient tool's app-level commit (measured)
 

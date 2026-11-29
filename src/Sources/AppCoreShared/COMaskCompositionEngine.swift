@@ -10,8 +10,12 @@ public enum COBooleanMaskOperator: Int {
 public class COMaskCompositionEngine {
 
     public static func supportsLegacyCombination(_ layers: [LayerBase]) -> Bool {
-        // TODO(native component editing parity): a graph operand cannot be
-        // flattened even when the destination would be a new drawing layer.
+        // MEASURED (the geometry oracle's compound-combine-dng mode,
+        // COMPOSITE_NOTES.md "The AI Select commit"): the native combine
+        // back-end (IC_MaskCompositeBuild) REFUSES a type-255 compound
+        // operand outright - status 4, "does not currently support nested
+        // composite masks" - in every list position, so a graph operand can
+        // never be combined, even into a new drawing layer.
         !layers.isEmpty && layers.allSatisfy { $0.nativeMaskAsset == nil }
     }
 

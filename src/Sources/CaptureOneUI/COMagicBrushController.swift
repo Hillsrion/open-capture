@@ -111,9 +111,9 @@ public class COMagicBrushController: ObservableObject {
         
         // Finalize the mask and apply to the variant's active layer
         if let activeLayer = targetVariant.activeLayer as? VariantMagicBrushLayer {
+            let targetSize = activeLayer.resolvedMaskSize(imageSize: targetVariant.image?.size)
+            let previewSize = targetVariant.image?.size
             if isErasing, let existing = activeLayer.mask {
-                let targetSize = activeLayer.resolvedMaskSize(imageSize: targetVariant.image?.size)
-                let previewSize = targetVariant.image?.size
                 let eraseMask = COMaskCompositionEngine.resample(
                     mask: preview,
                     from: previewSize,
@@ -123,6 +123,14 @@ public class COMagicBrushController: ObservableObject {
                     COMaskCompositionEngine.combine(mask1: existing, mask2: eraseMask, operation: .subtract),
                     preferredSize: targetSize
                 )
+            } else if let existing = activeLayer.mask {
+                // The measured draw law (mode 3, maximum): the selection
+                // unions onto the layer's current coverage, never replacing it.
+                let deposited = COMaskCompositionEngine.resample(
+                    mask: preview, from: previewSize, to: targetSize
+                ) ?? preview
+                activeLayer.setMask(zip(existing, deposited).map { max($0, $1) },
+                                    preferredSize: targetSize)
             } else {
                 activeLayer.setMask(preview, preferredSize: targetVariant.image?.size)
             }
@@ -231,15 +239,19 @@ public class COMagicBrushController: ObservableObject {
               selection.count == componentWidth * componentHeight
               || Int(image.lumaBufferSize.width) == componentWidth
                  && Int(image.lumaBufferSize.height) == componentHeight else { return }
-        let updated: [Float]
-        if isErasing {
-            let existing = target.raster.pixels.map { Float($0) / 255 }
-            updated = COMaskCompositionEngine.combine(mask1: existing, mask2: selection,
-                                                      operation: .subtract) ?? existing
-        } else {
-            updated = selection
-        }
-        let pixels = updated.map { UInt8(min(255, max(0, ($0 * 255).rounded()))) }
+        // The measured AI Select commit (AppCoreShared dump,
+        // -[MOVariant(LocalAdjustmentsLayer) addMask:toLayer:erase:alertUserProvider:]):
+        // the incoming selection carries the 16-byte record (enabled, 1.0,
+        // mode = erase ? 5 : 3), is composed with the target's current
+        // coverage into a mini-compound, and the compound is RASTERIZED - so
+        // the coverage is blend(selection, over: existing, mode) on the
+        // native Gray8 lattice (mode 3 = maximum for draw, 5 = subtract for
+        // erase), never a replace.
+        let incoming = selection.map { UInt8(min(255, max(0, ($0 * 255).rounded()))) }
+        let mode: NativeMaskCompositionParameters.Mode = isErasing ? .subtract : .maximum
+        guard let blended = try? NativeMaskCompositionParameters.blending(
+            incoming, over: target.raster.pixels, mode: mode) else { return }
+        let pixels = blended
         guard pixels != target.raster.pixels else { return }
         let raster = NativeMaskArchive.Raster(width: componentWidth, height: componentHeight,
                                               pixels: pixels)

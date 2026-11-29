@@ -153,12 +153,15 @@ final class MagicBrushCompoundTests: XCTestCase {
         XCTAssertEqual(graph.components.map(\.id), [c, d])
         XCTAssertEqual(graph.components.map(\.composition.opacity), [1, 0.5])
         XCTAssertEqual(graph.components.map(\.composition.mode), [.add, .add])
-        // Draw REPLACES the selected component's coverage with the selection:
-        // the white side of the color edge, nothing else.
+        // Draw UNIONS the selection onto the selected component's coverage
+        // (the measured mode 3, maximum): the white side of the color edge
+        // saturates, the untouched side keeps the pre-stroke pattern.
         let edited = try componentRaster(layer, index: 0, id: c)
         XCTAssertEqual(edited.width, width)
         XCTAssertEqual(edited.height, height)
-        XCTAssertEqual(edited.pixels, edgeSelectionPixels)
+        XCTAssertEqual(edited.pixels, (0..<pixelCount).map {
+            ($0 % width) < edgeX ? UInt8(255) : first.pixels[$0]
+        })
         // The other component's frozen copy is byte-identical.
         XCTAssertEqual(try componentRaster(layer, index: 1, id: d).pixels, second.pixels)
         // The layer's display cache is the recomposed coverage over the
@@ -218,7 +221,9 @@ final class MagicBrushCompoundTests: XCTestCase {
         // stays frozen.
         XCTAssertEqual(try componentRaster(layer, index: 0, id: c).pixels, first.pixels)
         let edited = try componentRaster(layer, index: 1, id: d)
-        XCTAssertEqual(edited.pixels, edgeSelectionPixels)
+        XCTAssertEqual(edited.pixels, (0..<pixelCount).map {
+            ($0 % width) < edgeX ? UInt8(255) : second.pixels[$0]
+        })
         let asset = try XCTUnwrap(layer.nativeMaskAsset)
         let expected = try NativeMaskCompositionParameters.blending(
             edited.pixels, over: first.pixels, mode: .add)
@@ -328,7 +333,8 @@ final class MagicBrushCompoundTests: XCTestCase {
         XCTAssertEqual(graph.components.map(\.composition.mode), [.add, .add])
         let editedComponent = try XCTUnwrap(graph.components.first)
         XCTAssertNotEqual(try editedComponent.archive.raster(for: editedComponent.id).pixels, first.pixels)
-        XCTAssertEqual(try editedComponent.archive.raster(for: editedComponent.id).pixels, edgeSelectionPixels)
+        XCTAssertEqual(try editedComponent.archive.raster(for: editedComponent.id).pixels,
+                       (0..<pixelCount).map { ($0 % width) < edgeX ? UInt8(255) : first.pixels[$0] })
         XCTAssertEqual(try graph.components.last?.archive.raster(for: graph.components.last!.id), second)
         // The stored layer's display cache is the recomposed coverage.
         XCTAssertEqual(try reopened().mask, persistedAfter.raster.pixels.map { Float($0) / 255 })
@@ -340,5 +346,74 @@ final class MagicBrushCompoundTests: XCTestCase {
         history.redo(for: variant)
         XCTAssertEqual(try storedAsset(), persistedAfter)
         XCTAssertEqual(try reopened().mask, persistedAfter.raster.pixels.map { Float($0) / 255 })
+    }
+
+    // The measured FLAT AI Select commit (the AppCoreShared dump,
+    // addMask:toLayer:erase:): a flat layer's coverage becomes
+    // blend(selection, over: existing, mode) - mode 3 (maximum) for draw,
+    // mode 5 (subtract) for erase - through the same rasterized
+    // mini-compound. These are the port's first flat Magic Brush
+    // interaction pins.
+    private func makeFlatVariant(imageURL: URL, coverage: [Float])
+    throws -> (ImageBase, VariantBase, VariantMagicBrushLayer) {
+        let image = ImageBase(imageUUID: UUID().uuidString, path: imageURL.path, context: nil)
+        image.mcImage = MCImage(dictionary: ["ZWIDTH": width, "ZHEIGHT": height])
+        let variant = VariantBase(variantUUID: UUID().uuidString, image: image, context: ObjectContext())
+        variant.mcVariant = MCVariant(dictionary: [:])
+        let layer = VariantMagicBrushLayer(uuid: UUID().uuidString, name: "Magic Brush",
+                                           type: .adjustment, context: variant.managedObjectContext)
+        layer.setMask(coverage, width: width, height: height)
+        variant.layers = [layer]
+        variant.activeLayerIndex = 0
+        AdjustmentToolController.shared.bind(to: variant)
+        return (image, variant, layer)
+    }
+
+    func testFlatDrawUnionsTheSelectionOntoTheExistingMask() throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("magic-brush-flat-\(UUID().uuidString).png")
+        try writeLumaEdgePNG(at: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        // A half-covered baseline: the untouched side must survive the draw.
+        let baseline = (0..<pixelCount).map { Float(($0 % width) < edgeX ? 0 : 0.25) }
+        let (image, variant, layer) = try makeFlatVariant(imageURL: imageURL, coverage: baseline)
+
+        COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image)
+        landSelectionPreview()
+        COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: false)
+
+        // Mode 3 (maximum): the white side saturates, the black side keeps
+        // the pre-stroke coverage exactly.
+        XCTAssertEqual(layer.mask?.count, pixelCount)
+        XCTAssertEqual(layer.maskWidth, width)
+        XCTAssertEqual(layer.maskHeight, height)
+        for (index, value) in (layer.mask ?? []).enumerated() {
+            let expected: Float = (index % width) < edgeX ? 1.0 : 0.25
+            XCTAssertEqual(value, expected, accuracy: Float(0.001), "pixel \(index)")
+        }
+        XCTAssertTrue(variant.isModified)
+        XCTAssertFalse(COMagicBrushController.shared.isInteracting)
+    }
+
+    func testFlatEraseSubtractsTheSelectionFromTheExistingMask() throws {
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("magic-brush-flat-\(UUID().uuidString).png")
+        try writeLumaEdgePNG(at: imageURL)
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+        let baseline = (0..<pixelCount).map { Float(($0 % width) < edgeX ? 0.75 : 0.25) }
+        let (image, variant, layer) = try makeFlatVariant(imageURL: imageURL, coverage: baseline)
+
+        COMagicBrushController.shared.handleMouseDown(at: CGPoint(x: 50, y: 50), in: image)
+        landSelectionPreview()
+        COMagicBrushController.shared.handleMouseUp(to: variant, isErasing: true)
+
+        // Mode 5 (subtract): the white side goes to zero, the black side
+        // keeps the pre-stroke coverage.
+        XCTAssertEqual(layer.mask?.count, pixelCount)
+        for (index, value) in (layer.mask ?? []).enumerated() {
+            let expected: Float = (index % width) < edgeX ? 0.0 : 0.25
+            XCTAssertEqual(value, expected, accuracy: Float(0.001), "pixel \(index)")
+        }
+        XCTAssertFalse(COMagicBrushController.shared.isInteracting)
     }
 }
