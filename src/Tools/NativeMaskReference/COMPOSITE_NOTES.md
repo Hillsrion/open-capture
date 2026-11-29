@@ -923,3 +923,67 @@ port's SettingsKeys now carries all four.
   createRetouchingMasks builds the properties dict through outlined
   dictionary helpers; the uuid switch (0x37f1b0) is also called from
   ~0x3a545c (a redacted function building per-type key sets).
+
+
+### The retouch mask creator core (measured, fourth pass)
+
+The per-mask creation core is <redacted function 19703> at
+0x3941ec..0x394c24 in AppCoreShared's arm64 slice, called from
+createRetouchingLayers (0x396040) and createRetouchingMasks(for:
+requests:) (0x395a68), with signature (x0, x1, x2, w3: Int32) and
+d8-d11 used as a live CGRect channel:
+
+- The prologue materializes ALL 18 per-feature key singletons into
+  stack slots: the 9 MaskCrop keys (Blemish -0x1d8, DarkCircles
+  -0x198, FaceSculpting -0x190, SkinEvening -0x1d0, Teeth -0x1c8,
+  LeftIris -0x1f8, RightIris -0x188, LeftSclera -0x1c0, RightSclera
+  -0x1f0) and the 9 MaskUUID keys - the GOT slots are
+  0x5b5848..0x5b5960 in alphabetical key order.
+- Per mask type it: resolves the IC mask type via the int table at
+  0x4aff34 (rawValue -> IC mask type): 0->3, 1->10, 2->0, 3->2,
+  4->1, 5->9, 6->8, 7->4, 8->6, 9->5, 10->7. The doubled cases map
+  to DISTINCT IC types ({3,10} for the blemish pair, {1,9} for the
+  skin-evening pair): the pairs are the FACE and NECK segmentation
+  masks - confirming the include-neck flag model. It then makes a
+  virtual call (vtable slot
+  0x88) on the request's image argument; calls
+  [image fullResolutionBitmap]; then
+  [maskHelper createMaskWithBitmap:bitmap error:] (ImageCoreHelper,
+  ImageProcessing 0x9ea4); then [image bounds] whose FOUR DOUBLES
+  (CGRect x/y/w/h) are kept live in d8-d11 across the rest of the
+  loop; sets the mask's user data to a NAME STRING via
+  -[ImageCoreHelper setUserData:type:handle:error:] (the masks are
+  NAMED); and loads/round-trips the mask through
+  -[ImageCoreHelper loadMaskWithHandle:error:]. Its error literals:
+  "Error creating retouching mask: " and "Error setting UUID to
+  mask: " (0x4f1f70/0x4f1fa0).
+- The per-request RESULT elements are stride-32 array slots:
+  +0x20 stores (mask, faceIndex?), +0x30 stores the per-mask
+  function's (x0, x1) return pair; the bounds (d8-d11) flow on to
+  the CALLER's properties-dict construction - the exact VALUE
+  encoding under the MaskCrop keys is STILL OPEN (next probes: the
+  19703 epilogue, the caller's post-loop at 0x395a98+, and
+  -[ImageCoreHelper setCropRect:toProcessSettings:error:] at
+  ImageProcessing 0x8564).
+- ImageCoreHelper (ImageProcessing) exposes the whole C-handle mask
+  API the creator rides on: readUUID:error:,
+  getMaskCoverType:handle:error:, getMaskType:handle:error:,
+  repairArrows:repairArrowCount:error:, setDataBlock:size:type:
+  handle:error:, setCropRect:toProcessSettings:error:,
+  createMaskWithSize:UUID:bitmap:error:,
+  createLocalAdjustmentsMaskFromBitmapMask:UUID:error:. The retouch
+  masks therefore live in the SAME native mask archive system as
+  the repair/clone masks (the port's NativeMaskArchive assets), with
+  LocalAdjustmentMask(MaskIO) doing the on-disk save/load
+  (saveMasks:toPath:recompress:, loadMasksFromPath:...).
+- SkinMaskingSettings (AppCoreShared 0x3a5c7c) =
+  init(includeBodySkin:includeFaceSkin:includeEyebrows:includeLips:
+  includeHair:includeIrisAndPupil:includeSclera:includeClothes:) with
+  options.getter: MCSkinOptions - the measured AI skin segmentation
+  options shape (backlog item: SkinOptions metadata).
+- A real session database lives at the repo root ("Sarah - Outdoor
+  field studio.cosessiondb", 92 variants): ZVARIANTLAYER carries
+  ZSURFACESMOOTHNESSAMOUNT and ZMASKUUID but has no per-feature
+  retouch columns, and its ZCOMBINEDSETTINGS blobs are plain short
+  numeric strings - no retouched variants to read a stored crop
+  from.
