@@ -124,8 +124,18 @@ Relevant files:
   src/Sources/CaptureOneUI/COViewerView.swift
   src/Sources/CaptureOneUI/COStandardBrushController.swift
 
-The full Debug suite at this checkpoint: 1430 tests, 0 failures, 74
-skipped. The full Release suite is green at the same counts and exit 0.
+The full Debug suite at this checkpoint: 1434 tests, 0 failures, 75
+skipped (the one new skip is the env-gated original-oracle interop test,
+verified green with CAPTURE_NATIVE_COMPOSITE_REFERENCE configured). The
+full Release suite is green at the same counts and exit 0. The
+archive-side component-edit primitive landed after the compound-brush
+measurement: NativeMaskArchive.settingComponentRaster rewrites one
+compound component's drawing map in place (child UUID/name/CompParam
+preserved; only the child Map and the shared block table change), the
+original loads and renders the port-edited compound identically, and a
+chained edit on the original's compacted round-trip still works
+(NativeComponentRasterEditTests, including the native-recomposed
+root-only flavor).
 Since the stamp migration: the nested-component refusal proven as the
 original loader's behavior (968c8371, the composite oracle's list
 operation), the Heal-analysis TODO retired with the verified chain
