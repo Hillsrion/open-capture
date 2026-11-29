@@ -281,6 +281,39 @@ final class NativeRepairBrushGestureTests: XCTestCase {
         XCTAssertFalse(history.canUndo)
     }
 
+    func testAutoPickInputsUseTheSelectedFootprintAndExcludeItsBox() throws {
+        let geometry = try XCTUnwrap(NativeRawCanvasGeometry(rawWidth: 100, rawHeight: 100))
+        // Two arrows: the selected (index 1) at destination (50, 60) with a
+        // 20x12 zone box; the other at (10, 10) with its own box.
+        let arrows = [
+            NativeCoverArrow(rawType: 2, sourceXBits: Float(5).bitPattern, sourceYBits: Float(5).bitPattern,
+                             destinationXBits: Float(10).bitPattern, destinationYBits: Float(10).bitPattern),
+            NativeCoverArrow(rawType: 2, sourceXBits: Float(20).bitPattern, sourceYBits: Float(10).bitPattern,
+                             destinationXBits: Float(50).bitPattern, destinationYBits: Float(60).bitPattern)
+        ]
+        let boxes: [SIMD4<Int32>] = [SIMD4(4, 16, 4, 16), SIMD4(40, 60, 54, 66)]
+        let inputs = try XCTUnwrap(NativeRepairAutoPickInputs.rePick(arrowIndex: 1, arrows: arrows,
+                                                                     zoneBoxes: boxes,
+                                                                     rawSize: CGSize(width: 100, height: 100),
+                                                                     geometry: geometry))
+        XCTAssertEqual(inputs.target.x, 0.5, accuracy: 1e-6)
+        XCTAssertEqual(inputs.target.y, 0.6, accuracy: 1e-6)
+        // The re-pick window: the arrow's own box extent (20 wide) as the
+        // neutral full-falloff brush radius.
+        XCTAssertEqual(inputs.brushRadius, 0.1, accuracy: 1e-6)
+        // Only the OTHER arrow enters as existing, with its own box.
+        XCTAssertEqual(inputs.existingArrows.count, 1)
+        XCTAssertEqual(inputs.existingArrows[0].source.x, 0.05, accuracy: 1e-6)
+        XCTAssertEqual(inputs.existingArrows[0].source.y, 0.05, accuracy: 1e-6)
+        XCTAssertEqual(inputs.existingArrows[0].destination.x, 0.1, accuracy: 1e-6)
+        XCTAssertEqual(inputs.existingArrows[0].destination.y, 0.1, accuracy: 1e-6)
+        XCTAssertEqual(inputs.rawZoneBoxes, [SIMD4(4, 16, 4, 16)])
+        XCTAssertEqual(inputs.rawSize, CGSize(width: 100, height: 100))
+        XCTAssertNil(NativeRepairAutoPickInputs.rePick(arrowIndex: 2, arrows: arrows, zoneBoxes: boxes,
+                                                       rawSize: CGSize(width: 100, height: 100),
+                                                       geometry: geometry))
+    }
+
     private func fixture() throws -> (VariantBase, LayerBase, NativeMaskAsset, NativeRepairViewportProjection,
                                       GradientMaskViewportState) {
         let bytes = try XCTUnwrap(Data(base64Encoded:

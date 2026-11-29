@@ -418,9 +418,12 @@ public struct COViewerView: View {
     private var viewerContextMenu: some View {
         if commands.selectedCursorToolID == "Heal" || commands.selectedCursorToolID == "Clone" {
             Button("Auto-Pick Source") {
-                // TODO: Route this to the original selectedRepairArrowID once repair
-                // arrow selection state is reconstructed; first is the current fallback.
-                if let arrow = adjustmentController.currentVariant?.activeLayer?.repairArrows.first {
+                // The native repair layer re-picks the selected Cover arrow
+                // (the port's nativeRepairSelection, the original's
+                // selectedRepairArrowID surface); the legacy layer keeps
+                // its own first-arrow fallback.
+                if !autoPickNativeRepairSource(),
+                   let arrow = adjustmentController.currentVariant?.activeLayer?.repairArrows.first {
                     adjustmentController.autoPickSource(for: arrow)
                 }
             }
@@ -1164,6 +1167,45 @@ public struct COViewerView: View {
     private func stopNativeRepairHoldFeed() {
         nativeRepairHoldFeed?.invalidate()
         nativeRepairHoldFeed = nil
+    }
+
+    /// The native "Auto-Pick Source": re-run the decoded analysis for the
+    /// selected arrow's destination and move its Vec source in one history
+    /// item - the same source-move session a manual source drag commits.
+    /// Needs no viewer size: the normalized bridge lives on the frame's
+    /// raw-canvas geometry (NativeRawCanvasGeometry).
+    private func autoPickNativeRepairSource() -> Bool {
+        guard let selection = nativeRepairSelection,
+              let variant = adjustmentController.currentVariant, !variant.isReadOnly,
+              let layer = variant.activeLayer, selection.matches(variant: variant, layer: layer),
+              let asset = layer.nativeMaskAsset, selection.asset == asset,
+              let arrows = asset.coverMetadata?.arrows, arrows.indices.contains(selection.index),
+              let image,
+              let display = publishedNativeFrame,
+              display.image == ObjectIdentifier(image),
+              display.variant == ObjectIdentifier(variant),
+              display.layer == ObjectIdentifier(layer),
+              display.asset == asset,
+              display.frame.isCurrentSource() else { return false }
+        let geometry = display.frame.rawCanvas
+        guard let inputs = NativeRepairAutoPickInputs.rePick(arrowIndex: selection.index, arrows: arrows,
+                                                             zoneBoxes: asset.storedRepairZoneBoxes(),
+                                                             rawSize: geometry.rawSize,
+                                                             geometry: geometry) else { return false }
+        let picked = RetouchEngine.shared.autoPickNativeSource(
+            for: inputs.target, brushRadius: inputs.brushRadius, hardness: 1, opacity: 1,
+            existingArrows: inputs.existingArrows, rawZoneBoxes: inputs.rawZoneBoxes,
+            rawSize: inputs.rawSize, drawingRevision: 0, in: image)
+        guard let source = geometry.rawPixel(fromNormalizedImagePoint: picked),
+              let session = try? NativeCoverArrowSourceSession(variant: variant, layer: layer,
+                                                               index: selection.index) else { return false }
+        adjustmentController.flushPendingAdjustments()
+        guard (try? session.commitSource(source)) == true, let installed = layer.nativeMaskAsset else {
+            session.cancel()
+            return false
+        }
+        selectNativeRepairArrow(selection.index, variant: variant, layer: layer, asset: installed)
+        return true
     }
 
     @available(macOS 14.0, *)

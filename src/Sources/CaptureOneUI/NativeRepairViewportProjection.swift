@@ -86,24 +86,14 @@ struct NativeRepairViewportProjection {
 
     /// The analysis image's normalized space (the full canvas, origin top
     /// left): the auto-source search (RetouchEngine) takes and returns its
-    /// points there. The raw pixel is the Cover's top-down scanline space,
-    /// so the bridge composes the geometry's raw<->canvas transform the
-    /// same way the viewer-point paths do.
+    /// points there. The bridge lives on the geometry; this adapter takes
+    /// the Cover's raw pixel type.
     func normalizedImagePoint(fromRawPixel point: NativeCoverArrow.Point) -> CGPoint? {
-        let framePoint = CGPoint(x: CGFloat(point.x), y: geometry.rawSize.height - CGFloat(point.y))
-        guard let canvas = geometry.topLeftCanvasPoint(fromRawPoint: framePoint),
-              geometry.canvasSize.width > 0, geometry.canvasSize.height > 0 else { return nil }
-        let normalized = CGPoint(x: canvas.x / geometry.canvasSize.width,
-                                 y: canvas.y / geometry.canvasSize.height)
-        return Self.isFinite(normalized) ? normalized : nil
+        geometry.normalizedImagePoint(fromRawPixel: point)
     }
 
     func rawPixel(fromNormalizedImagePoint point: CGPoint) -> NativeCoverArrow.Point? {
-        let canvas = CGPoint(x: point.x * geometry.canvasSize.width,
-                             y: point.y * geometry.canvasSize.height)
-        guard let framePoint = geometry.rawPoint(fromTopLeftCanvasPoint: canvas) else { return nil }
-        return NativeCoverArrow.Point(x: Float(framePoint.x),
-                                      y: Float(geometry.rawSize.height - framePoint.y))
+        geometry.rawPixel(fromNormalizedImagePoint: point)
     }
 
     /// VariantLABaseLayer click: rounds the local AppKit point in Float32

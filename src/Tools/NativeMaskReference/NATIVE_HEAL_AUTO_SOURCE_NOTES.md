@@ -80,11 +80,20 @@ routes through `NativeCoverArrowTransaction.commitAutoStroke` ->
 with the stored zone boxes (the per-arrow ownership, exposed by
 `NativeMaskAsset.storedRepairZoneBoxes`) as the sealed rects, and
 COViewerView bridges the destination through
-`NativeRepairViewportProjection.normalizedImagePoint`/`rawPixel`. The
-search and the inpaint stages are byte-exact; the LIVE input cover keeps
+`NativeRepairViewportProjection.normalizedImagePoint`/`rawPixel` (now
+on `NativeRawCanvasGeometry` itself, so the frame's raw canvas can
+bridge without a viewer-sized projection). The Viewer's context-menu
+"Auto-Pick Source" re-picks the selected Cover arrow the same way:
+`NativeRepairAutoPickInputs.rePick` builds the analysis inputs (the
+arrow's own zone box as the neutral full-falloff window, the OTHER
+arrows and their boxes as the sealed rects - the original's exact
+re-pick window is not decoded), and the move commits through
+`NativeCoverArrowSourceSession` as one history item. The search and
+the inpaint stages are byte-exact; the LIVE input cover keeps
 the probe-validated approximation status (the original feeds the
 drawBuf's actual coverage, whose downscale law is not decoded). Still
-open: the Layers inspector's "Auto-Pick Source" action, the multi-dab
+open: the Layers inspector button (it needs the selection state shared
+out of the Viewer), the multi-dab
 stroke footprint in the analysis (the engine models the press dab), and
 the drawing-revision tracking noted in the search notes. This file
 freezes the contract those changes must reproduce.

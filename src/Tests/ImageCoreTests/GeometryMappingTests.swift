@@ -110,6 +110,20 @@ final class GeometryMappingTests: XCTestCase {
         XCTAssertNotEqual(mapping.outputSize, input.extent.size)
     }
 
+    func testNormalizedImageBridgeRoundTripsRawScanlinePixels() throws {
+        let geometry = try XCTUnwrap(NativeRawCanvasGeometry(rawWidth: 100, rawHeight: 100))
+        // The raw pixel is the Cover's top-down scanline space: (10, 25)
+        // raw is (0.10, 0.25) normalized on the identity canvas.
+        let normalized = try XCTUnwrap(geometry.normalizedImagePoint(fromRawPixel: .init(x: 10, y: 25)))
+        XCTAssertEqual(normalized.x, 0.10, accuracy: 1e-6)
+        XCTAssertEqual(normalized.y, 0.25, accuracy: 1e-6)
+        let roundTrip = try XCTUnwrap(geometry.rawPixel(fromNormalizedImagePoint: normalized))
+        XCTAssertEqual(roundTrip.x, 10, accuracy: 1e-4)
+        XCTAssertEqual(roundTrip.y, 25, accuracy: 1e-4)
+        XCTAssertNil(geometry.normalizedImagePoint(fromRawPixel: .init(x: .infinity, y: 0)))
+        XCTAssertNil(geometry.rawPixel(fromNormalizedImagePoint: CGPoint(x: CGFloat.nan, y: 0.5)))
+    }
+
     func testZeroKeystoneAmountKeepsIdentityGeometry() {
         let mapping = ICGeometryMapping(
             sourceSize: CGSize(width: 600, height: 400),

@@ -40,6 +40,52 @@ enum NativeRepairBrushToolRouting {
     }
 }
 
+/// The analysis inputs for re-picking a selected repair arrow's source
+/// ("Auto-Pick Source"): the target is the arrow's destination in the
+/// analysis image's normalized space, the other arrows enter as their
+/// normalized source/destination pairs with their stored zone boxes as
+/// the sealed rects, and the re-pick window is the arrow's OWN recorded
+/// footprint - its zone box, rebuilt as the neutral full-falloff brush
+/// whose stamp regenerates that extent. The original's exact re-pick
+/// window is not decoded; the arrow's own coverage is the choice that
+/// needs no tool state.
+struct NativeRepairAutoPickInputs {
+    let target: CGPoint
+    let brushRadius: CGFloat
+    let existingArrows: [(source: CGPoint, destination: CGPoint)]
+    let rawZoneBoxes: [SIMD4<Int32>]
+    let rawSize: CGSize
+
+    static func rePick(arrowIndex: Int, arrows: [NativeCoverArrow], zoneBoxes: [SIMD4<Int32>],
+                      rawSize: CGSize, geometry: NativeRawCanvasGeometry) -> Self? {
+        guard arrows.indices.contains(arrowIndex), arrowIndex < zoneBoxes.count,
+              rawSize.width > 0, rawSize.height > 0 else { return nil }
+        let arrow = arrows[arrowIndex]
+        guard let target = geometry.normalizedImagePoint(
+                  fromRawPixel: NativeCoverArrow.Point(x: arrow.destinationX, y: arrow.destinationY)) else { return nil }
+        var existing: [(source: CGPoint, destination: CGPoint)] = []
+        var boxes: [SIMD4<Int32>] = []
+        for (ordinal, other) in arrows.enumerated() where ordinal != arrowIndex {
+            guard ordinal < zoneBoxes.count,
+                  let source = geometry.normalizedImagePoint(
+                      fromRawPixel: NativeCoverArrow.Point(x: other.sourceX, y: other.sourceY)),
+                  let destination = geometry.normalizedImagePoint(
+                      fromRawPixel: NativeCoverArrow.Point(x: other.destinationX, y: other.destinationY))
+            else { continue }
+            existing.append((source, destination))
+            boxes.append(zoneBoxes[ordinal])
+        }
+        // The neutral full-falloff stamp (hardness 100) regenerates the box
+        // extent exactly: falloff 100 makes the outer extent the brush size.
+        let box = zoneBoxes[arrowIndex]
+        let extent = max(box[1] - box[0], box[3] - box[2])
+        guard extent > 0 else { return nil }
+        let longestEdge = max(rawSize.width, rawSize.height)
+        return Self(target: target, brushRadius: CGFloat(extent) / 2 / longestEdge,
+                    existingArrows: existing, rawZoneBoxes: boxes, rawSize: rawSize)
+    }
+}
+
 /// One non-airbrush repair gesture. Only final publication edits the
 /// owned Cover; pending brush samples never enter layer or history state.
 final class NativeRepairBrushGesture {

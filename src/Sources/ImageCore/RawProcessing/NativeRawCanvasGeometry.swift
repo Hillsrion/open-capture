@@ -85,6 +85,26 @@ public struct NativeRawCanvasGeometry: Equatable {
         return CGPoint(x: canvas.x, y: canvasSize.height - canvas.y)
     }
 
+    /// The analysis image's normalized space (the full canvas, origin top
+    /// left): the auto-source search (RetouchEngine) takes and returns its
+    /// points there. The raw pixel is the Cover's top-down scanline space,
+    /// so the bridge composes the raw<->canvas transform with the scanline
+    /// flip the viewer-point paths use.
+    public func normalizedImagePoint(fromRawPixel point: NativeCoverArrow.Point) -> CGPoint? {
+        let framePoint = CGPoint(x: CGFloat(point.x), y: rawSize.height - CGFloat(point.y))
+        guard let canvas = topLeftCanvasPoint(fromRawPoint: framePoint),
+              canvasSize.width > 0, canvasSize.height > 0 else { return nil }
+        let normalized = CGPoint(x: canvas.x / canvasSize.width, y: canvas.y / canvasSize.height)
+        return normalized.x.isFinite && normalized.y.isFinite ? normalized : nil
+    }
+
+    public func rawPixel(fromNormalizedImagePoint point: CGPoint) -> NativeCoverArrow.Point? {
+        let canvas = CGPoint(x: point.x * canvasSize.width, y: point.y * canvasSize.height)
+        guard let framePoint = rawPoint(fromTopLeftCanvasPoint: canvas) else { return nil }
+        return NativeCoverArrow.Point(x: Float(framePoint.x),
+                                      y: Float(rawSize.height - framePoint.y))
+    }
+
     private static func nativePair(_ point: CGPoint) -> (Double, Double)? {
         let x = Float(point.x), y = Float(point.y)
         return x.isFinite && y.isFinite ? (Double(x), Double(y)) : nil
