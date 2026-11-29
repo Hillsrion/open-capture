@@ -373,8 +373,174 @@ public enum SubmaskMenuEditor {
             variant.objectWillChange.send()
             NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
         }
-        // The original also sets layer.expandSubmasks = YES here; the port's
-        // layer model has no Layers-tool disclosure state yet.
+        // The original also sets layer.expandSubmasks = YES here (the measured
+        // createAndSelectSubmask), so the new submask's row is immediately
+        // revealed under the layer.
+        layer.expandSubmasks = true
+        return committed
+    }
+
+    // MARK: - The submask rows (measured)
+
+    /// One Layers-tool submask row. The native model is Capture One's
+    /// SubmaskViewModel (Main: initWithLayer:mask:submaskIndex: 0x1000b2404,
+    /// the classify pass and the row population 0x1000b12e8).
+    public struct SubmaskRowModel: Identifiable, Equatable {
+        /// The submask's index in the compound (the native submaskIndex).
+        public let index: Int
+        /// The component's stable identity.
+        public let id: UUID
+        /// nameOfSubmaskAtIndex:, with the measured "Submask" fallback
+        /// (COLocalizedString SUBMASK_FALLBACK_NAME_NO_INDEX).
+        public let name: String
+        /// The row's kind (the native submaskType byte re-mapped onto the
+        /// menu's Kind enum).
+        public let kind: Kind
+        /// The combination icon's mode: the first submask (index 0) carries
+        /// the native byte 3 that HIDES the combination view; later submasks
+        /// show their composition mode (Add 0 / Intersect 2 / Subtract 5).
+        public let combination: NativeMaskCompositionParameters.Mode?
+    }
+
+    /// The native row classifier (Main 0x1000b2a0c): the submask's maskType
+    /// selects 3 -> Linear Gradient, 4 -> Radial Gradient, 0x101 (257) ->
+    /// Luma Range; maskType 0 consults the COMaskMetadataKeyGenerator values
+    /// AISubject / AIBackground / AISkin, and everything else (no generator,
+    /// an unknown generator, or a metadata error) is Brush.
+    public static func kind(of component: NativeMaskArchive.CompositeMask.Component) -> Kind {
+        if (try? component.archive.lumaRangeParameters(for: component.id)) != nil {
+            return .lumaRange
+        }
+        if let procedural = try? component.archive.proceduralParameters(for: component.id) {
+            switch procedural.kind {
+            case .linear: return .linearGradient
+            case .radial: return .radialGradient
+            case .constant: break
+            }
+        }
+        switch NativeMaskMetadata.maskGenerator(in: component.nameData) {
+        case "AISubject": return .subject
+        case "AIBackground": return .background
+        case "AISkin": return .people
+        default: return .brush
+        }
+    }
+
+    /// The layer's submask rows, the outline tree's children of a layer row
+    /// (the native getChildWithIndex:ofItem: over the layer's submasks). A
+    /// layer with fewer than two components has no compound to disclose.
+    public static func submaskRowModels(for layer: LayerBase,
+                                        variant: VariantBase) throws -> [SubmaskRowModel] {
+        guard let asset = layer.nativeMaskAsset,
+              let compound = try asset.archive.compositeMask(for: asset.id),
+              compound.components.count > 1 else { return [] }
+        return try compound.components.enumerated().map { index, component in
+            SubmaskRowModel(
+                index: index,
+                id: component.id,
+                name: NativeMaskMetadata.submaskName(in: component.nameData)
+                    ?? SubmaskNaming.fallbackSubmaskName,
+                kind: kind(of: component),
+                combination: combinationIconMode(of: component, at: index))
+        }
+    }
+
+    /// The measured operation classifier (Main 0x1000b2cb4): the first
+    /// submask, and every composition mode the table maps to byte 3 (erase,
+    /// maximum, minimum - anything but Add 0, Intersect 2, Subtract 5),
+    /// HIDES the combination view; only those three modes carry an icon.
+    public static func combinationIconMode(of component: NativeMaskArchive.CompositeMask.Component,
+                                            at index: Int) -> NativeMaskCompositionParameters.Mode? {
+        guard index > 0, let mode = component.composition.mode else { return nil }
+        switch mode {
+        case .add, .intersect, .subtract: return mode
+        case .erase, .maximum, .minimum: return nil
+        }
+    }
+
+    /// The submask rename - the measured controlTextDidEndEditing: commit
+    /// (Main 0x1000b247c). The caller hands in the raw edited string; a name
+    /// that trims to empty, or equals the component's current name, commits
+    /// nothing. Otherwise one "Rename Mask" transaction (RENAME_SUBMASK_
+    /// ACTION_NAME) renames the component in place and re-selects the renamed
+    /// submask (changeActiveLocalAdjustmentLayer:newActiveSubmaskIndex: with
+    /// the model's own index, updateCursor:NO).
+    @discardableResult
+    public static func renameSubmask(_ rawName: String, at index: Int,
+                                    layer: LayerBase, variant: VariantBase,
+                                    expectedDatabaseGeneration: UUID? = nil) throws -> Bool {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return false }
+        let generation = expectedDatabaseGeneration ?? DataCoreManager.shared.databaseGeneration
+        let current = try LayerNativeMaskEditor.source(for: layer, in: variant,
+                                                       expectedDatabaseGeneration: generation)
+        guard let rootID = current.masks.first?.id else {
+            throw failure("The layer has no native mask root.")
+        }
+        guard let components = try current.compositeMask(for: rootID)?.components,
+              index >= 0, index < components.count else {
+            throw failure("The submask index is out of range.")
+        }
+        guard NativeMaskMetadata.submaskName(in: components[index].nameData) != name else {
+            return false
+        }
+        var result = try current.settingSubmaskName(name, at: index, for: rootID)
+        // The measured commit re-selects the renamed submask INSIDE the same
+        // transaction (changeActiveLocalAdjustmentLayer:newActiveSubmaskIndex:
+        // with the model's own index, updateCursor:NO) - so renaming an
+        // unselected row also selects it.
+        let rootName = try result.nameData(for: rootID)
+        let reselected = try NativeMaskMetadata.settingSelectedSubmaskIndex(index, in: rootName)
+        if reselected != rootName {
+            result = try result.settingNameData(reselected, for: rootID)
+        }
+        let asset = try NativeMaskAsset(archive: result, id: rootID)
+        let previous = COVariantHistorySnapshot(variant: variant)
+        var committed = false
+        COUndoRedoManager.shared.beginGrouping(for: variant, actionName: "Rename Mask")
+        layer.setNativeMaskAsset(asset)
+        variant.isModified = true
+        committed = MaskEditPersistence.commit(variant, restoring: previous,
+                                               expectedDatabaseGeneration: generation)
+        COUndoRedoManager.shared.endGrouping(for: variant)
+        if committed {
+            layer.objectWillChange.send()
+            variant.objectWillChange.send()
+            NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
+        }
+        return committed
+    }
+
+    /// Selects a submask in the layer's compound - the Modify button's
+    /// measured changeActiveLocalAdjustmentLayer:newActiveSubmaskIndex:
+    /// (Main 0x101281e68), which the original issues WITHOUT a temporal-
+    /// change group. `nil` is the collapse-of-the-active-layer reset
+    /// (newActiveSubmaskIndex: -1).
+    @discardableResult
+    public static func selectSubmask(at index: Int?,
+                                     layer: LayerBase, variant: VariantBase,
+                                     expectedDatabaseGeneration: UUID? = nil) throws -> Bool {
+        let generation = expectedDatabaseGeneration ?? DataCoreManager.shared.databaseGeneration
+        let current = try LayerNativeMaskEditor.source(for: layer, in: variant,
+                                                       expectedDatabaseGeneration: generation)
+        guard let rootID = current.masks.first?.id else {
+            throw failure("The layer has no native mask root.")
+        }
+        let rootName = try current.nameData(for: rootID)
+        let updated = try NativeMaskMetadata.settingSelectedSubmaskIndex(index, in: rootName)
+        guard updated != rootName else { return true }
+        let result = try current.settingNameData(updated, for: rootID)
+        let asset = try NativeMaskAsset(archive: result, id: rootID)
+        let previous = COVariantHistorySnapshot(variant: variant)
+        layer.setNativeMaskAsset(asset)
+        variant.isModified = true
+        let committed = MaskEditPersistence.commit(variant, restoring: previous,
+                                                  expectedDatabaseGeneration: generation)
+        if committed {
+            layer.objectWillChange.send()
+            variant.objectWillChange.send()
+            NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
+        }
         return committed
     }
 
@@ -401,6 +567,9 @@ public enum SubmaskNaming {
     public static let aiSelectSubmaskTemplate = "AI Select {i}"
     public static let lumaSubmaskTemplate = "Luma Range {i}"
     public static let fallbackSubmaskTemplate = "Submask {i}"
+    /// The unnamed-submask fallback (COLocalizedString
+    /// SUBMASK_FALLBACK_NAME_NO_INDEX): a bare "Submask", no index marker.
+    public static let fallbackSubmaskName = "Submask"
     /// defaultSubmaskNameForSubmask:'s AI generator map (0x1b6968): the
     /// segmentation submasks carry their own templates, never Brush's.
     public static let aiSubjectSubmaskTemplate = "Subject Mask {i}"

@@ -523,10 +523,10 @@ mode), and the apply's naming law through
 NativeLumaRangeMask.attaching(newSubmaskName:) -
 LayerNativeMaskEditor.addLuma and LumaRangeSession both uniquify the
 SUBMASK_LUMA template over the source's submask names before the add.
-Still open: layer.expandSubmasks has no port-side layer model field
-yet, and the submask ROWS (the SubmaskTableCellView disclosure list
-with its composition icons, editable names and the Modify button) are a
-future UI arc. The Layers-tool submask MENU VIEW is PORTED this pass:
+Still open (now closed by the next item, "The submask rows"):
+layer.expandSubmasks had no port-side layer model field and the submask
+ROWS were a future UI arc. The Layers-tool submask MENU VIEW is PORTED
+this pass:
 the "Add Mask" menu (ADD_SUBMASK_ACTION_NAME) in LayerInspectorView's
 footer - three operation sections in the xib's Add/Subtract/Intersect
 order, each with the nine kinds in the measured validation order, each
@@ -534,7 +534,75 @@ item calling SubmaskMenuEditor.createSubmask, disabled unless the
 active layer is the tool's adjustment layer; the Luma Range kind's UI
 delegate (the measured presentDialogForAddingNewLumaRangeSubmaskFor:
 seam) is wired on the tool's appearance into the tool's existing
-LumaRangeToolView popover.
+LumaRangeToolView popover. The rows are ported as the next item below.
+
+## The submask rows (measured)
+
+The Layers tool's outline rows (SubmaskTableCellView populate law
+0x1000b12e8, SubmaskViewModel.initWithLayer:mask:submaskIndex:
+0x1000b2404, LocalAdjustmentsInspectorTool's outline data source
+0x10127e7dc..0x10127e8b4):
+
+- The ROW CLASSIFIER (0x1000b2a0c): the submask's maskType selects
+  Luma parameters first (Luma Range), the procedural kind second
+  (3 = Linear Gradient, 4 = Radial Gradient), the type-1 generator
+  metadata third (AISubject / AIBackground / AISkin), and everything
+  else - no generator, an unknown generator, or a metadata error - is
+  Brush.
+- The NAME: nameOfSubmaskAtIndex: ?? "Submask"
+  (SUBMASK_FALLBACK_NAME_NO_INDEX, a bare name with no {i} marker).
+- The COMBINATION ICON (0x1000b1a80): byte 3 hides the view; the first
+  submask (index 0) always hides it; Add 0 / Intersect 2 / Subtract 5
+  carry an icon; the table maps erase 1, maximum 3, minimum 4, >5 and
+  a nil helper to hidden. Ported as SubmaskRowModel.combination, a
+  Mode? that is nil for every hidden case (an unrecognized raw mode
+  also maps to hidden, matching the native table law).
+- The TYPE ICONS: range_luma(_selected), subject_mask(_selected),
+  background_mask(_selected), people_mask(_selected), and the
+  cursor_tool_brush_group_* TIFFs for brush / gradient / radial.
+- The MODIFY BUTTON: visible ONLY on Luma Range rows
+  (COMBINE_MASKS_MODIFY_LABEL "Modify"); its action is
+  changeActiveLocalAdjustmentLayer:newActiveSubmaskIndex: (the model's
+  own index) + lumaRangeMask: (opens the Luma Range editor).
+- THE RENAME (controlTextDidEndEditing: 0x1000b247c): trim the edited
+  string; empty reverts the field; unchanged is a no-op; otherwise ONE
+  "Rename Mask" transaction (RENAME_SUBMASK_ACTION_NAME) renames the
+  component AND re-selects the renamed submask inside the same
+  transaction (changeActiveLocalAdjustmentLayer:newActiveSubmaskIndex:
+  with the model's own index, updateCursor:NO) - renaming an
+  unselected row also selects it.
+- THE SELECTION (changeActiveLocalAdjustmentLayer:
+  newActiveSubmaskIndex: 0x101281e68): issued WITHOUT a temporal-
+  change group, so selections never enter the undo history; -1 is the
+  collapse reset.
+- EXPAND / COLLAPSE (outlineViewItemDidExpand: 0x10127c094 /
+  outlineViewItemWillCollapse: 0x10127c120): expanding sets
+  layer.expandSubmasks YES; collapsing sets NO and, when the collapsed
+  layer is the active layer, defers a selection reset to -1; the
+  createAndSelectSubmaskWithMaskContents: commit also sets
+  expandSubmasks YES, so a new submask's row is immediately revealed.
+- DOUBLE-CLICK RENAME (doubleClickOutlineView: 0x10127b524): the
+  row's text field only (startEditingAtRow: ->
+  startEditingWithTextField:).
+
+Port relevance: PORTED. LayerBase.expandSubmasks (the measured
+LayerViewModel KVO field), SubmaskMenuEditor.SubmaskRowModel +
+submaskRowModels(for:variant:) (rows exist only for compounds with
+two or more components; the flat and single-component cases have no
+children, matching isItemExpandable), kind(of:) (the classifier),
+combinationIconMode(of:at:), renameSubmask (the trim/empty/unchanged
+no-ops, the one "Rename Mask" group, the in-transaction re-select,
+bounds-checked), selectSubmask(at:) (no history group), and
+createAndSelectSubmask's expandSubmasks = true. The UI:
+LayerInspectorView's layer stack discloses the rows per layer when
+expandSubmasks, with the measured combination/type icon laws, the
+editable name ("Mask name" placeholder, empty reverts), the Modify
+button on Luma rows only (select + open the Luma editor), tap-to-
+select, external-rename sync, and the expand/collapse toggle whose
+collapse clears the active layer's selection. Known deltas: the icons
+are SF-symbol stand-ins for the original TIFFs, and the deferred
+startUpdatingPreviewedStyleBrushOnLayerChange (the native's preview
+brush pause on collapse) is not yet modeled.
 
 ## The gradient tool's app-level commit (measured)
 

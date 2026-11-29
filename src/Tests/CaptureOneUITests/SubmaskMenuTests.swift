@@ -418,4 +418,205 @@ final class SubmaskMenuTests: XCTestCase {
         XCTAssertEqual(try renamedGraph.components[0].archive.raster(for: renamedGraph.components[0].id).pixels,
                        emptyPixels)
     }
+
+    // MARK: - The submask rows (the Layers-tool outline, measured)
+
+    /// The all-kinds compound: one component per measured row kind (the
+    /// SubmaskViewModel classify pass), each with the composition mode the
+    /// combination-icon law maps. The grid matches the drawn fixture (41x21).
+    private func makeAllKindsLayer() throws -> (VariantBase, LayerBase) {
+        let (variant, layer) = try makeEmptyVariant(layerName: "My Holiday")
+        let size = GradientMaskGeometry.Dimensions(width: 41, height: 21)
+        let linear = try GradientMaskGeometry.parameters(
+            linear: LinearGradientMask(start: CGPoint(x: 0.1, y: 0.5), end: CGPoint(x: 0.9, y: 0.5)),
+            dimensions: size)
+        let radial = try GradientMaskGeometry.parameters(
+            radial: RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5),
+                                       radius: CGSize(width: 0.6, height: 0.6), rotation: 0, feather: 0.2),
+            dimensions: size)
+        let luma = try NativeLumaRangeParameters(start: 64, end: 192, falloffStart: 0, falloffEnd: 255)
+        let generatorData: (String, String) throws -> Data = { generator, name in
+            try NativeMaskMetadata.settingMaskGenerator(generator,
+                in: try NativeMaskMetadata.settingSubmaskName(name, in: Data()))
+        }
+        let brushSource = UUID(), subjectSource = UUID(), backgroundSource = UUID()
+        let skinSource = UUID(), junkSource = UUID(), linearSource = UUID(), radialSource = UUID(), lumaSource = UUID()
+        var archive = try NativeMaskArchive.drawingMasks([
+            .init(id: brushSource, raster: drawn), .init(id: subjectSource, raster: drawn),
+            .init(id: backgroundSource, raster: drawn), .init(id: skinSource, raster: drawn),
+            .init(id: junkSource, raster: drawn)
+        ])
+        archive = try archive.settingProceduralMask(.init(id: linearSource, width: 41, height: 21,
+                                                          parameters: linear))
+        archive = try archive.settingProceduralMask(.init(id: radialSource, width: 41, height: 21,
+                                                          parameters: radial))
+        archive = try archive.addingCachedLumaMask(.init(id: lumaSource, raster: drawn, parameters: luma))
+        let root = UUID()
+        let compound = try archive.composingMask(root, components: [
+            .init(sourceID: brushSource, id: UUID()),
+            .init(sourceID: linearSource, id: UUID(), composition: .init(mode: .add)),
+            .init(sourceID: radialSource, id: UUID(), composition: .init(mode: .intersect)),
+            .init(sourceID: lumaSource, id: UUID(), composition: .init(mode: .subtract)),
+            .init(sourceID: subjectSource, id: UUID(), composition: .init(mode: .erase),
+                  nameData: try generatorData("AISubject", "Subject Mask 1")),
+            .init(sourceID: backgroundSource, id: UUID(), composition: .init(mode: .maximum),
+                  nameData: try generatorData("AIBackground", "Background Mask 1")),
+            .init(sourceID: skinSource, id: UUID(), composition: .init(mode: .minimum),
+                  nameData: try generatorData("AISkin", "People Mask 1")),
+            .init(sourceID: junkSource, id: UUID(), composition: .init(mode: .add),
+                  nameData: try generatorData("FutureAI", "Mystery"))
+        ])
+        layer.setNativeMaskAsset(try NativeMaskAsset(archive: compound, id: root))
+        return (variant, layer)
+    }
+
+    /// The measured classify pass (Main 0x1000b2a0c): the Luma parameters
+    /// select the Luma kind first, the procedural kind (3=linear, 4=radial)
+    /// second, the generator metadata (AISubject/AIBackground/AISkin) third,
+    /// and everything else - including an unknown generator - is Brush.
+    func testKindClassifierMapsEveryMeasuredRowKind() throws {
+        let (variant, layer) = try makeAllKindsLayer()
+        let rows = try SubmaskMenuEditor.submaskRowModels(for: layer, variant: variant)
+        XCTAssertEqual(rows.map(\.kind), [
+            .brush, .linearGradient, .radialGradient, .lumaRange,
+            .subject, .background, .people, .brush
+        ])
+    }
+
+    /// The measured row law: index order, the "Submask" fallback name
+    /// (SUBMASK_FALLBACK_NAME_NO_INDEX), the named components passing
+    /// through, and the combination icons - index 0 hides the view, only
+    /// Add/Intersect/Subtract carry an icon, and Erase/Maximum/Minimum hide
+    /// it exactly like the native's byte-3 table {0,1,3,4,>5 -> hidden}.
+    func testRowModelsFollowTheMeasuredRowLaw() throws {
+        let (variant, layer) = try makeAllKindsLayer()
+        let rows = try SubmaskMenuEditor.submaskRowModels(for: layer, variant: variant)
+
+        XCTAssertEqual(rows.count, 8)
+        XCTAssertEqual(rows.map(\.index), Array(0..<8))
+        XCTAssertEqual(rows.map(\.name), [
+            "Submask", "Submask", "Submask", "Submask",
+            "Subject Mask 1", "Background Mask 1", "People Mask 1", "Mystery"
+        ])
+        XCTAssertEqual(rows.map(\.combination), [
+            nil, .add, .intersect, .subtract, nil, nil, nil, .add
+        ])
+        // The row identity is the component's stable id.
+        let graph = try XCTUnwrap(try layer.nativeMaskAsset?.archive
+            .compositeMask(for: layer.nativeMaskAsset!.id))
+        XCTAssertEqual(rows.map(\.id), graph.components.map(\.id))
+    }
+
+    /// The outline discloses rows only for compounds: a flat layer and a
+    /// single-component compound have no children (isItemExpandable is false
+    /// unless the submasks array is non-empty, and a one-component compound
+    /// shows no submask rows).
+    func testSubmaskRowsRequireACompound() throws {
+        let (emptyVariant, emptyLayer) = try makeEmptyVariant(layerName: "My Holiday")
+        XCTAssertEqual(try SubmaskMenuEditor.submaskRowModels(for: emptyLayer, variant: emptyVariant), [])
+        let (variant, layer) = try makeCompoundVariant()
+        XCTAssertEqual(try SubmaskMenuEditor.submaskRowModels(for: layer, variant: variant), [])
+    }
+
+    /// The measured rename commit (controlTextDidEndEditing:, Main
+    /// 0x1000b247c): an empty or unchanged edit commits nothing, a real edit
+    /// lands as ONE "Rename Mask" transaction, and the bounds refuse.
+    func testRenameSubmaskCommitLaw() throws {
+        let (variant, layer) = try makeCompoundVariant()
+        let root = try XCTUnwrap(layer.nativeMaskAsset).id
+
+        // Nothing is committed for an empty name.
+        XCTAssertFalse(try SubmaskMenuEditor.renameSubmask("   ", at: 0, layer: layer, variant: variant))
+
+        // A real edit lands under one named transaction.
+        XCTAssertTrue(try SubmaskMenuEditor.renameSubmask("Alpha", at: 0, layer: layer, variant: variant))
+        XCTAssertEqual(NativeMaskMetadata.submaskName(in: try XCTUnwrap(
+            try layer.nativeMaskAsset?.archive.compositeMask(for: root)).components[0].nameData), "Alpha")
+        XCTAssertEqual(COUndoRedoManager.shared.stack(for: variant).currentItem?.name, "Rename Mask")
+
+        // Nothing is committed for an unchanged or trimmed-unchanged name.
+        XCTAssertFalse(try SubmaskMenuEditor.renameSubmask("Alpha", at: 0, layer: layer, variant: variant))
+        XCTAssertFalse(try SubmaskMenuEditor.renameSubmask(" Alpha ", at: 0, layer: layer, variant: variant))
+
+        // The bounds refuse.
+        XCTAssertThrowsError(try SubmaskMenuEditor.renameSubmask("X", at: -1, layer: layer, variant: variant))
+        XCTAssertThrowsError(try SubmaskMenuEditor.renameSubmask("X", at: 1, layer: layer, variant: variant))
+
+        // One undo reverts the rename.
+        COUndoRedoManager.shared.undo(for: variant)
+        let restored = try XCTUnwrap(try variant.activeLayer?.nativeMaskAsset?
+            .archive.compositeMask(for: root))
+        XCTAssertNil(NativeMaskMetadata.submaskName(in: restored.components[0].nameData))
+    }
+
+    /// The rename re-selects the renamed submask - the measured
+    /// changeActiveLocalAdjustmentLayer:newActiveSubmaskIndex: with the
+    /// model's own index, INSIDE the rename transaction: renaming an
+    /// unselected row also selects it.
+    func testRenameSelectsTheRenamedSubmask() throws {
+        // A one-component compound with nothing selected.
+        let (variant, layer) = try makeCompoundVariant()
+        let root = try XCTUnwrap(layer.nativeMaskAsset).id
+        var graph = try XCTUnwrap(try layer.nativeMaskAsset?.archive.compositeMask(for: root))
+        XCTAssertEqual(NativeMaskMetadata.selectedSubmaskIndex(in: graph.nameData), -1)
+        XCTAssertTrue(try SubmaskMenuEditor.renameSubmask("Alpha", at: 0, layer: layer, variant: variant))
+        graph = try XCTUnwrap(try layer.nativeMaskAsset?.archive.compositeMask(for: root))
+        XCTAssertEqual(NativeMaskMetadata.selectedSubmaskIndex(in: graph.nameData), 0)
+
+        // A two-component compound whose selection sits on the new submask:
+        // renaming the FIRST row moves the selection to it.
+        let (other, otherLayer) = try makeEmptyVariant(layerName: "My Holiday")
+        XCTAssertTrue(try SubmaskMenuEditor.createSubmask(kind: .brush, operation: .add, in: other))
+        let otherRoot = try XCTUnwrap(otherLayer.nativeMaskAsset).id
+        var otherGraph = try XCTUnwrap(try otherLayer.nativeMaskAsset?.archive
+            .compositeMask(for: otherRoot))
+        XCTAssertEqual(NativeMaskMetadata.selectedSubmaskIndex(in: otherGraph.nameData), 1)
+        XCTAssertTrue(try SubmaskMenuEditor.renameSubmask("Renamed", at: 0,
+                                                          layer: otherLayer, variant: other))
+        otherGraph = try XCTUnwrap(try otherLayer.nativeMaskAsset?.archive
+            .compositeMask(for: otherRoot))
+        XCTAssertEqual(NativeMaskMetadata.selectedSubmaskIndex(in: otherGraph.nameData), 0)
+    }
+
+    /// The Modify button's measured changeActiveLocalAdjustmentLayer:
+    /// newActiveSubmaskIndex: - issued WITHOUT a temporal-change group, so a
+    /// selection never enters the undo history. `nil` is the collapse reset
+    /// (newActiveSubmaskIndex: -1).
+    func testSelectSubmaskSetsAndClearsTheSelectionWithoutHistory() throws {
+        let (variant, layer) = try makeCompoundVariant()
+        let root = try XCTUnwrap(layer.nativeMaskAsset).id
+        let stack = COUndoRedoManager.shared.stack(for: variant)
+
+        XCTAssertTrue(try SubmaskMenuEditor.selectSubmask(at: 0, layer: layer, variant: variant))
+        var graph = try XCTUnwrap(try layer.nativeMaskAsset?.archive.compositeMask(for: root))
+        XCTAssertEqual(NativeMaskMetadata.selectedSubmaskIndex(in: graph.nameData), 0)
+        XCTAssertTrue(stack.isEmpty)
+
+        // Re-selecting the same submask stays a no-op success.
+        XCTAssertTrue(try SubmaskMenuEditor.selectSubmask(at: 0, layer: layer, variant: variant))
+        XCTAssertTrue(stack.isEmpty)
+
+        // The collapse reset clears it (index -1).
+        XCTAssertTrue(try SubmaskMenuEditor.selectSubmask(at: nil, layer: layer, variant: variant))
+        graph = try XCTUnwrap(try layer.nativeMaskAsset?.archive.compositeMask(for: root))
+        XCTAssertEqual(NativeMaskMetadata.selectedSubmaskIndex(in: graph.nameData), -1)
+        XCTAssertTrue(stack.isEmpty)
+    }
+
+    /// The measured createAndSelectSubmaskWithMaskContents: expands the
+    /// layer's submask rows, so a freshly created submask is immediately
+    /// revealed under its layer.
+    func testCreateSubmaskExpandsTheRows() throws {
+        let (variant, layer) = try makeEmptyVariant(layerName: "My Holiday")
+        XCTAssertFalse(layer.expandSubmasks)
+        XCTAssertTrue(try SubmaskMenuEditor.createSubmask(kind: .brush, operation: .add, in: variant))
+        XCTAssertTrue(layer.expandSubmasks)
+        XCTAssertEqual(try SubmaskMenuEditor.submaskRowModels(for: layer, variant: variant).count, 2)
+
+        // The AI path routes through the same commit.
+        let (other, otherLayer) = try makeEmptyVariant(layerName: "My Holiday")
+        XCTAssertTrue(try SubmaskMenuEditor.createAISubmask(kind: .subject, operation: .add,
+                                                             in: other, mask: aiMask))
+        XCTAssertTrue(otherLayer.expandSubmasks)
+    }
 }

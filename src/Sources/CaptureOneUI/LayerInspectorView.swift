@@ -80,45 +80,67 @@ public struct LayerInspectorView: View {
                     let reversedIndices = Array(variant.layers.indices.reversed())
                     ForEach(reversedIndices, id: \.self) { index in
                         let layer = variant.layers[index]
-                        LayerRow(
-                            layer: layer,
-                            isSelected: variant.activeLayerIndex == index,
-                            onToggleVisibility: { toggleVisibility(layer) }
-                        )
-                        .onTapGesture {
-                            controller.flushPendingAdjustments()
-                            variant.activeLayerIndex = index
-                            variant.objectWillChange.send()
-                            controller.refreshToolValues()
-                            controller.notifyMaskUpdated()
-                        }
-                        .contextMenu {
-                            if (layer.type == .heal || layer.type == .clone), layer.nativeMaskAsset?.coverMetadata == nil {
-                                Button("Reset Retouching") { controller.resetRetouching() }
-                                Divider()
+                        let submaskRows = self.submaskRows(for: layer)
+                        VStack(spacing: 1) {
+                            LayerRow(
+                                layer: layer,
+                                isSelected: variant.activeLayerIndex == index,
+                                isExpandable: !submaskRows.isEmpty,
+                                isExpanded: layer.expandSubmasks,
+                                onToggleExpand: { toggleSubmasks(layer) },
+                                onToggleVisibility: { toggleVisibility(layer) }
+                            )
+                            .onTapGesture {
+                                controller.flushPendingAdjustments()
+                                variant.activeLayerIndex = index
+                                variant.objectWillChange.send()
+                                controller.refreshToolValues()
+                                controller.notifyMaskUpdated()
+                            }
+                            .contextMenu {
+                                if (layer.type == .heal || layer.type == .clone), layer.nativeMaskAsset?.coverMetadata == nil {
+                                    Button("Reset Retouching") { controller.resetRetouching() }
+                                    Divider()
+                                }
+                                
+                                if layer.type != .background {
+                                    Button("Invert Mask") { editMask(.invert, layer: layer) }
+                                        .disabled(!LayerMaskEditor.supports(.invert, layer: layer, variant: variant))
+                                    Button("Fill Mask") { editMask(.fill, layer: layer) }
+                                        .disabled(!LayerMaskEditor.supports(.fill, layer: layer, variant: variant))
+                                    Button("Rasterize Mask") { editMask(.rasterize, layer: layer) }
+                                        .disabled(!LayerMaskEditor.supports(.rasterize, layer: layer, variant: variant))
+                                    Button("Clear Mask") { editMask(.clear, layer: layer) }
+                                        .disabled(!LayerMaskEditor.supports(.clear, layer: layer, variant: variant))
+                                    Divider()
+                                    Button("Refine Mask...") {
+                                        maskOperation = MaskOperation(mode: .refine, layer: layer)
+                                    }
+                                    .disabled(layer.nativeMaskAsset != nil || layer.mask == nil || layer.maskSize == nil)
+                                    Button("Feather Mask...") {
+                                        maskOperation = MaskOperation(mode: .feather, layer: layer)
+                                    }
+                                    .disabled(layer.nativeMaskAsset != nil || layer.mask == nil || layer.maskSize == nil)
+                                    Divider()
+                                    Button("Delete Layer", role: .destructive) {
+                                        removeLayer(layer)
+                                    }
+                                }
                             }
                             
-                            if layer.type != .background {
-                                Button("Invert Mask") { editMask(.invert, layer: layer) }
-                                    .disabled(!LayerMaskEditor.supports(.invert, layer: layer, variant: variant))
-                                Button("Fill Mask") { editMask(.fill, layer: layer) }
-                                    .disabled(!LayerMaskEditor.supports(.fill, layer: layer, variant: variant))
-                                Button("Rasterize Mask") { editMask(.rasterize, layer: layer) }
-                                    .disabled(!LayerMaskEditor.supports(.rasterize, layer: layer, variant: variant))
-                                Button("Clear Mask") { editMask(.clear, layer: layer) }
-                                    .disabled(!LayerMaskEditor.supports(.clear, layer: layer, variant: variant))
-                                Divider()
-                                Button("Refine Mask...") {
-                                    maskOperation = MaskOperation(mode: .refine, layer: layer)
-                                }
-                                .disabled(layer.nativeMaskAsset != nil || layer.mask == nil || layer.maskSize == nil)
-                                Button("Feather Mask...") {
-                                    maskOperation = MaskOperation(mode: .feather, layer: layer)
-                                }
-                                .disabled(layer.nativeMaskAsset != nil || layer.mask == nil || layer.maskSize == nil)
-                                Divider()
-                                Button("Delete Layer", role: .destructive) {
-                                    removeLayer(layer)
+                            // The submask disclosure rows (the native outline's
+                            // children of the layer item, shown while
+                            // layer.expandSubmasks is on).
+                            if layer.expandSubmasks {
+                                ForEach(submaskRows) { row in
+                                    SubmaskRow(
+                                        layer: layer,
+                                        row: row,
+                                        isSelected: selectedSubmaskIndex(of: layer) == row.index,
+                                        onRename: { name in renameSubmask(row, of: layer, to: name) },
+                                        onModify: { modifySubmask(row, of: layer) },
+                                        onSelect: { selectSubmask(row, of: layer) }
+                                    )
                                 }
                             }
                         }
@@ -270,6 +292,81 @@ public struct LayerInspectorView: View {
             _ = try SubmaskMenuEditor.createSubmask(kind: kind, operation: operation, in: variant)
         } catch {
             print("[LayerInspector] The submask action failed: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - The submask rows (measured)
+
+    /// The layer's submask row models (the native outline's children of a
+    /// layer item). Layers with fewer than two components disclose nothing.
+    private func submaskRows(for layer: LayerBase) -> [SubmaskMenuEditor.SubmaskRowModel] {
+        (try? SubmaskMenuEditor.submaskRowModels(for: layer, variant: variant)) ?? []
+    }
+
+    /// The compound's selected-submask metadata (the row selection state).
+    private func selectedSubmaskIndex(of layer: LayerBase) -> Int? {
+        guard let asset = layer.nativeMaskAsset,
+              let rootID = try? asset.archive.masks.first?.id,
+              let nameData = try? asset.archive.nameData(for: rootID) else { return nil }
+        let index = NativeMaskMetadata.selectedSubmaskIndex(in: nameData)
+        return index >= 0 ? index : nil
+    }
+
+    /// The disclosure toggle (the measured outlineViewItemDidExpand: /
+    /// outlineViewItemWillCollapse:). Collapsing the ACTIVE layer's rows also
+    /// resets the compound's submask selection - the native's deferred
+    /// changeActiveLocalAdjustmentLayer:newActiveSubmaskIndex:-1 (preceded by
+    /// startUpdatingPreviewedStyleBrushOnLayerChange, which the port's
+    /// controller does not yet model).
+    private func toggleSubmasks(_ layer: LayerBase) {
+        let expanding = !layer.expandSubmasks
+        layer.expandSubmasks = expanding
+        layer.objectWillChange.send()
+        if !expanding, variant.activeLayer === layer {
+            do {
+                _ = try SubmaskMenuEditor.selectSubmask(at: nil, layer: layer, variant: variant)
+            } catch {
+                print("[LayerInspector] Clearing the submask selection failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// The submask rename (the measured controlTextDidEndEditing: commit).
+    /// The empty-name revert is the caller's concern; the model layer turns
+    /// an empty or unchanged name into a no-op.
+    private func renameSubmask(_ row: SubmaskMenuEditor.SubmaskRowModel,
+                               of layer: LayerBase, to name: String) {
+        do {
+            _ = try SubmaskMenuEditor.renameSubmask(name, at: row.index,
+                                                    layer: layer, variant: variant)
+        } catch {
+            print("[LayerInspector] Renaming the submask failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// The Modify button (the measured configurationAction block): select the
+    /// submask, then open the Luma Range editor on it.
+    private func modifySubmask(_ row: SubmaskMenuEditor.SubmaskRowModel, of layer: LayerBase) {
+        do {
+            _ = try SubmaskMenuEditor.selectSubmask(at: row.index, layer: layer, variant: variant)
+        } catch {
+            print("[LayerInspector] Selecting the submask failed: \(error.localizedDescription)")
+        }
+        if let index = variant.layers.firstIndex(where: { $0 === layer }) {
+            variant.activeLayerIndex = index
+            variant.objectWillChange.send()
+        }
+        showLuma(.edit(row.id))
+    }
+
+    /// Row selection. The native's outlineViewSelectionDidChange: side
+    /// effects (0x10127f2a4) are not yet measured; the selection itself is
+    /// the compound's selected-submask metadata.
+    private func selectSubmask(_ row: SubmaskMenuEditor.SubmaskRowModel, of layer: LayerBase) {
+        do {
+            _ = try SubmaskMenuEditor.selectSubmask(at: row.index, layer: layer, variant: variant)
+        } catch {
+            print("[LayerInspector] Selecting the submask failed: \(error.localizedDescription)")
         }
     }
 
@@ -609,10 +706,29 @@ private struct MaskRefinementPopover: View {
 private struct LayerRow: View {
     @ObservedObject var layer: LayerBase
     let isSelected: Bool
+    let isExpandable: Bool
+    let isExpanded: Bool
+    let onToggleExpand: () -> Void
     let onToggleVisibility: () -> Void
     
     var body: some View {
         HStack(spacing: 8) {
+            // The submask disclosure (the native outline's arrow; expandable
+            // only while the compound has submask rows).
+            Group {
+                if isExpandable {
+                    Button(action: onToggleExpand) {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundColor(.gray)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Color.clear.frame(width: 12)
+                }
+            }
+            .frame(width: 12)
+            
             Image(systemName: layer.isVisible ? "eye.fill" : "eye.slash.fill")
                 .font(.system(size: 10))
                 .foregroundColor(layer.isVisible ? .white : .gray)
@@ -654,6 +770,123 @@ private struct LayerRow: View {
         case .adjustment: return "paintpalette.fill"
         case .clone: return "c.circle.fill"
         case .heal: return "h.circle.fill"
+        }
+    }
+}
+
+/// One submask row of the Layers tool's disclosure list (the native
+/// SubmaskTableCellView, 280x26: the composition icon, the editable name,
+/// and the Luma-only "Modify" button).
+private struct SubmaskRow: View {
+    @ObservedObject var layer: LayerBase
+    let row: SubmaskMenuEditor.SubmaskRowModel
+    let isSelected: Bool
+    let onRename: (String) -> Void
+    let onModify: () -> Void
+    let onSelect: () -> Void
+    
+    @State private var name: String
+    @State private var syncedName: String
+    
+    init(layer: LayerBase, row: SubmaskMenuEditor.SubmaskRowModel,
+         isSelected: Bool, onRename: @escaping (String) -> Void,
+         onModify: @escaping () -> Void, onSelect: @escaping () -> Void) {
+        self.layer = layer
+        self.row = row
+        self.isSelected = isSelected
+        self.onRename = onRename
+        self.onModify = onModify
+        self.onSelect = onSelect
+        _name = State(initialValue: row.name)
+        _syncedName = State(initialValue: row.name)
+    }
+    
+    var body: some View {
+        HStack(spacing: 6) {
+            // The combination icon (the native maskCombinationImageView):
+            // hidden for the first submask, otherwise the composition mode's
+            // icon (native add/subtract/intersect icons).
+            Group {
+                if let combination = row.combination {
+                    Image(systemName: Self.combinationIcon(combination))
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundColor(isSelected ? CaptureOneTheme.Colors.activeHighlight : .gray)
+                } else {
+                    Color.clear.frame(width: 10)
+                }
+            }
+            .frame(width: 10)
+            
+            // The type icon (the native maskTypeImageView; the original's
+            // range_luma/subject_mask/background_mask/people_mask/
+            // cursor_tool_brush_group_* TIFFs).
+            Image(systemName: Self.typeIcon(row.kind))
+                .font(.system(size: 9))
+                .foregroundColor(isSelected ? .white : .gray)
+            
+            // The editable name (the native POTableViewTextFieldCell,
+            // placeholder "Mask name"; empty edits revert to the model name).
+            TextField("Mask name", text: $name, onCommit: {
+                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    name = row.name
+                } else {
+                    onRename(trimmed)
+                }
+            })
+            .font(.system(size: 10))
+            .foregroundColor(isSelected ? .white : .gray)
+            .textFieldStyle(.plain)
+            
+            Spacer()
+            
+            // The "Modify" button (COMBINE_MASKS_MODIFY_LABEL), visible only
+            // on Luma Range rows; the native hides it for every other kind.
+            if row.kind == .lumaRange {
+                Button("Modify", action: onModify)
+                    .font(.system(size: 9))
+                    .buttonStyle(.borderless)
+            }
+        }
+        .padding(.leading, 28)
+        .padding(.trailing, 8)
+        .frame(height: 22)
+        .background(isSelected ? CaptureOneTheme.Colors.activeHighlight.opacity(0.15) : Color.clear)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onSelect)
+        .onChange(of: row.name) { newValue in
+            // An external rename (undo, another editor) refreshes the field
+            // unless it holds uncommitted user edits.
+            if name == syncedName { name = newValue }
+            syncedName = newValue
+        }
+    }
+    
+    /// The native icons: add / subtract / intersect (and their _selected
+    /// variants); the port uses SF-symbol stand-ins. Only those three modes
+    /// reach the row (the classifier hides every other composition mode).
+    private static func combinationIcon(_ mode: NativeMaskCompositionParameters.Mode) -> String {
+        switch mode {
+        case .add: return "plus"
+        case .subtract: return "minus"
+        default: return "xmark"
+        }
+    }
+    
+    /// The native row type icons (range_luma, subject_mask, background_mask,
+    /// people_mask, brush_mask, linear/radial_gradient_mask); the port uses
+    /// SF-symbol stand-ins.
+    private static func typeIcon(_ kind: SubmaskMenuEditor.Kind) -> String {
+        switch kind {
+        case .lumaRange: return "circle.lefthalf.filled"
+        case .subject: return "person.fill.viewfinder"
+        case .background: return "square.on.square"
+        case .people: return "person.2.fill"
+        case .aiSelect: return "wand.and.stars"
+        case .radialGradient: return "circle.circle"
+        case .linearGradient: return "rectangle.split.2x1"
+        case .brush: return "paintbrush.fill"
+        case .magicBrush: return "paintbrush.pointed.fill"
         }
     }
 }

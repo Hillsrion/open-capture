@@ -168,6 +168,10 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
     // MARK: - Gradient Masks (UI-204)
     public var linearGradient: LinearGradientMask?
     public var radialGradient: RadialGradientMask?
+    /// The Layers tool's disclosure state for this layer's submask rows
+    /// (the measured POLocalAdjLayer.expandSubmasks; the tool syncs its
+    /// outline with it and submask creation sets it).
+    public var expandSubmasks: Bool = false
     /// Raw native parameters retain Float bit patterns, arbitrary radial flags and
     /// axis vectors that a normalized UI ellipse cannot round-trip losslessly.
     public internal(set) var nativeProceduralParameters: NativeMaskArchive.ProceduralParameters?
