@@ -1206,3 +1206,71 @@ multiplies exactly the five skin amounts by layerOpacity/100
 stay absolute. Pinned by
 RetouchRenderingTests.testLayerOpacityScalesSkinFieldsButLeavesTeethAndEyesAbsolute
 and the ViewerProcessSettingsTests opacity assertions.
+
+
+### The per-face data model, the render gate and the value precedence (measured, pass 6)
+
+The per-face re-scope's missing contracts, all closed this pass:
+
+- THE VARIANT HOLDS THE PER-FACE LIST as a complex value:
+  ModelCore's converter table (DictionaryPropertyConverter<
+  Dictionary<Schema<VariantKey, VariantTypes>>>::getConverter<N, T>)
+  pins VariantKey 0 AND 1 = the adj-layer dictionaries
+  (Dictionary<Schema<AdjLayerKey...>>), 2 = List<ADJ-LAYER
+  dictionaries>, 3 = List<LOCAL-ADJ dictionaries>, 4 =
+  List<Dictionary<Schema<RetouchingLayerKey, RetouchingLayerTypes>>>
+  - the per-face list. POVariantSettingsFiller
+  fillRetouchingLayerProcessSettings: (AppCoreShared 0x119b4) reads
+  variant[MCMVariantKeys[4]] as the retouching layers.
+- THE PER-FACE DICTIONARY SCHEMA (36 keys, triple-verified: enum,
+  key-array, converter types): 0 Face = FaceInfo (complex {x,y,w,h
+  floats + a 5th float}); {MaskUUID: UUID, MaskCrop: Crop, Amount:
+  float} triplets for Blemish 1-3, DarkCircles 4-6, LeftIris 7-9,
+  LeftSclera 10-12, RightIris 13-15, RightSclera 16-18; 19/20
+  BothIris/BothSclera floats (NO mask); 21-24 FaceSculpting {UUID,
+  Crop, Contouring, Highlighting}; 25/26 IncludeNeck bools; 27-30
+  SkinEvening {UUID, Crop, Amount, Texture}; 31-34 TeethWhitening
+  {UUID, Crop, Brightness, Desaturation}; 35 Opacity float.
+- THE ADJ-LAYER MIRRORS (AdjLayerKey, from the GetRetouchingLayerValue
+  template pairings + the key array): 185 blemish, 186 darkCircles,
+  187 leftIris, 188 leftSclera, 189 rightIris, 190 rightSclera,
+  191 bothIris, 192 bothSclera, 193 sculptContouring, 196
+  skinEveningAmount, 197 skinEveningTexture, 198 teethBrightness,
+  199 teethDesaturation, 200 opacity; 201 =
+  RetouchingBlemishProtectionMaskUUID (UUID); 202/203 the include-neck
+  bools.
+- THE RENDER GATE (0x119b0c..0x11bc4): if variant[VariantKey 4] is
+  non-nil AND non-empty -> translate it. Otherwise look up
+  adjLayer[RetouchingBlemishProtectionMaskUUID] (the key object at
+  MCAdjLayerKeys[240]; ZRETOUCHINGBLEMISHPROTECTIONMASKUUID): if
+  nil -> SKIP the retouching fill entirely (no IC retouching fields
+  written); if non-nil -> substitute an EMPTY MCRetouchingLayerList,
+  so the translation fills faceCount 0 (and only the protection-mask
+  handle). LAW: variant-level amounts alone NEVER render retouch
+  effects - a face record is required for any effect.
+- THE TRANSLATION TAIL (0x41e5c4..0x41e648): IC+0x1f00 = the face
+  count actually filled (min 32); IC+0x1f04 = adjLayer[201]'s UUID
+  (the blemish protection mask) resolved through the SAME
+  (UUID)->handle provider block.
+- THE VALUE PRECEDENCE (GetRetouchingLayerValue<K,M>, 14
+  instantiations 0x41e820..0x421680): (1) the per-face dictionary
+  (RB-tree, key K); (2) the adj-layer dictionary (key M); (3) a scan
+  of the ADJ-LAYER LIST - each dictionary checked for key M; (4) the
+  default. Per-face amounts override the variant-level mirrors.
+- THE OBJC WRAPPERS (ModelCore 0x51618): MCRetouchingLayer
+  initWithDictionary: converts one NSDictionary (NSString keys via
+  converterForKey, the 36-key map) into the typed C++ dictionary -
+  the bridge a ZRETOUCHINGLAYER row (one per face: ZVARIANT, ZFACE,
+  the per-feature columns) crosses to reach the engine;
+  cloneWithDictionary:/count/objectForKey:/subscript expose it;
+  MCRetouchingLayerList wraps the array (initWithArray:/count/
+  objectAtIndex:/allObjects). The ZRETOUCHINGLAYER table is the
+  on-disk form of the per-face list.
+- NEW REUSABLE TECHNIQUE (no runtime probe needed): ModelCore's
+  key-object C arrays (MCMVariantKeys 0x1bf5b8, MCAdjLayerKeys
+  0x1c8bc8, MCRetouchingLayerKeys 0x1bbc38; __DATA_CONST) are fully
+  readable STATICALLY: xcrun dyld_info -fixups gives every element's
+  rebase target (the key object address) and nm's _MC*Key<Name>
+  symbols map object addresses to names. The retouching array index
+  == the enum; the adj array carries non-enum-indexed entries (240 =
+  enum 201's object), so trust the template args for enum values.
