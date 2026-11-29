@@ -5,14 +5,16 @@ import ImageCore
 
 /// The Viewer's cursor-tool surface that picks between drawing and erasing on
 /// a repair layer, decoded from the original binary: `-[VariantBrushLayer
-/// brushModeForCursorTool:]` (0x101284234) maps the active cursor tool plus a
-/// per-instance erase flag to the IC brush mode — the erase-capable tools
-/// select the odd (erasing) modes (tool 31 -> 3 when the flag is set, tool
-/// 29 -> the flag itself as mode 0/1, tool 45 -> 5, tool 46 -> 4). A repair
-/// layer has no brush subclass of its own, so it reuses the VariantBrushLayer
-/// mapping, and at ImageCore every odd mode erases the Cover identically
-/// (NATIVE_REPAIR_ERASE_NOTES.md). The erase cursor tool therefore routes a
-/// press to `.erasing`, never to the arrow targets.
+/// brushModeForCursorTool:]` (0x101284038) maps the active cursor tool to the
+/// IC brush mode — tool 29 (Draw Mask) -> (autoMask ? 2 : 0), tool 31 (Erase
+/// Mask) -> (autoMask ? 3 : 1), tool 45 (Heal) -> 101 + source/selection,
+/// tool 46 (Clone) -> 103, tool 51 -> 1, others -> 0. The erase is the odd
+/// (erasing) mode selected BY THE TOOL, and the autoMaskValue flag swaps the
+/// paint family, not the polarity. A repair layer has no brush subclass of
+/// its own, so it reuses the VariantBrushLayer mapping, and at ImageCore
+/// every odd mode erases the Cover identically (NATIVE_REPAIR_ERASE_NOTES).
+/// The erase cursor tool therefore routes a press to `.erasing`, never to
+/// the arrow targets.
 enum NativeRepairBrushToolRouting {
     static let eraseToolID = "EraseMask"
 
@@ -56,6 +58,10 @@ final class NativeRepairBrushGesture {
     private let viewport: GradientMaskViewportState
     private let seed: UInt32
     private let target: Target
+    /// The airbrush dab period from the stroke's brush settings
+    /// (BrushSettings.nativeAirbrushRate): 100 with the Airbrush Build-up
+    /// Effect checkbox on, else the movement-only spacing law.
+    private let rate: Int32
     private let start: CGPoint
     private let firstTick: Double
     private var samples: [NativeCoverBrushStroke.Sample] = []
@@ -89,6 +95,7 @@ final class NativeRepairBrushGesture {
         self.transaction = transaction; self.projection = projection
         self.generation = generation; self.viewport = viewport
         self.seed = seed; self.target = target
+        self.rate = settings.nativeAirbrushRate
         self.destination = destination
         self.start = start
         firstTick = (time * 1000).rounded(.towardZero)
@@ -143,12 +150,12 @@ final class NativeRepairBrushGesture {
         defer { samples.removeAll() }
         switch target {
         case let .manual(source, rawType):
-            return try transaction.commitStroke(samples: samples, seed: seed, rawType: rawType,
+            return try transaction.commitStroke(samples: samples, seed: seed, rawType: rawType, rate: rate,
                                                  sourcePoint: source, destinationPoint: destination)
         case let .selected(index):
-            return try transaction.extendStroke(samples: samples, seed: seed, index: index)
+            return try transaction.extendStroke(samples: samples, seed: seed, rate: rate, index: index)
         case .erasing:
-            return try transaction.eraseStroke(samples: samples, seed: seed)
+            return try transaction.eraseStroke(samples: samples, seed: seed, rate: rate)
         }
     }
 

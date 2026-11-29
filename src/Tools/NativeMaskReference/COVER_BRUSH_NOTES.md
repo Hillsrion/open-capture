@@ -165,3 +165,31 @@ ID. A rate >= 1 makes DrawPath REQUIRE the times array
 The port: `NativeCoverBrushStroke.deposits(for:rate:...)` /
 `applying(..., rate:)`; rate 0 keeps the movement-only law, so all
 existing call sites are unchanged.
+
+## The rate's app-side source (decoded)
+
+The Viewer passes the rate through the beginPathOnMask drawParameters
+argument (the pair's low word). VariantBrushLayer builds it in
+`drawParametersWithCursor:` (0x101284328): [[self brushSettings]
+airbrushValue] ? 100 : 0 - the constant 0x64 at 0x101284358. The rate
+is a FIXED 100 ms dab period, not a user slider; the settings panel
+exposes only the "Airbrush Build-up Effect" checkbox (BRUSH_AIRBRUSH,
+bound to brushSettings.airbrushValue, the registrar at 0x1012bdbe0).
+
+The checkbox also switches the event feed:
+`COMouseEventGeneratorWithCursorTool:event:` (0x10128436c) returns nil
+without the airbrush flag, otherwise
++[COMouseEventGenerator mouseEventGeneratorWithEvent:mask:
+maxWaitingTime:] (0x10147b3e0) with maxWaitingTime 0.033 s (the f64
+literal at 0x101638b10) and mask 0x44 - synthetic drag events every
+~30 Hz keep the stroke's timestamps advancing during a stationary
+hold.
+
+Port: BrushSettings.airbrushEnabled (the panel checkbox) ->
+BrushSettings.nativeAirbrushRate (the 100/0 law) ->
+NativeRepairBrushGesture.rate -> the transaction/archive stroke
+publishers -> NativeCoverBrushStroke.deposits. The synthetic event
+feed itself (the 30 Hz generator) is not yet ported: a stationary hold
+in the reconstruction produces no new gesture samples, so the clock
+only fires between real pointer moves.
+

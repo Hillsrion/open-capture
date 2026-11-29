@@ -58,6 +58,16 @@ public struct BrushSettingsToolView: View {
                         .foregroundColor(CaptureOneTheme.Colors.textSecondary)
                 }
                 .toggleStyle(CheckboxToggleStyle())
+
+                // BRUSH_AIRBRUSH in the original's settings panel: the
+                // checkbox gates the stroke's airbrush rate (100 ms dabs)
+                // and the synthetic drag-event feed while the cursor holds.
+                Toggle(isOn: binding(for: \.airbrushEnabled)) {
+                    Text("Airbrush Build-up Effect")
+                        .font(.system(size: 11))
+                        .foregroundColor(CaptureOneTheme.Colors.textSecondary)
+                }
+                .toggleStyle(CheckboxToggleStyle())
             }
             .padding(.vertical, 4)
         }

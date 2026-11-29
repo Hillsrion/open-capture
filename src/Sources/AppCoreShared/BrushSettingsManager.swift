@@ -19,8 +19,16 @@ public struct BrushSettings {
     public var flow: Float = 100.0
     public var penPressureEnabled: Bool = false
     public var autoMaskEnabled: Bool = false
-    
+    public var airbrushEnabled: Bool = false
+
     public init() {}
+
+    /// The BeginPath rate word (the low parameter pair word): 100 when the
+    /// "Airbrush Build-up Effect" checkbox is on, else 0 - the constant
+    /// 0x64 in -[VariantBrushLayer drawParametersWithCursor:]
+    /// (0x101284328..358) reading brushSettings.airbrushValue. The rate is
+    /// a fixed dab period in the stroke's millisecond ticks, not a slider.
+    public var nativeAirbrushRate: Int32 { airbrushEnabled ? 100 : 0 }
 }
 
 /// Reconstructed manager for coordinating brush properties across cursor tools.

@@ -158,6 +158,55 @@ final class NativeRepairBrushGestureTests: XCTestCase {
         XCTAssertNil(NativeRepairBrushToolRouting.eraseTarget(toolID: "DrawMask"))
     }
 
+    func testAirbrushSettingRoutesTheDecodedRateIntoEraseStrokes() throws {
+        // -[VariantBrushLayer drawParametersWithCursor:] (0x101284328..358):
+        // the rate word is 100 when the Airbrush Build-up Effect checkbox is
+        // on, else 0 - a fixed dab period, not a slider.
+        XCTAssertEqual(BrushSettings().nativeAirbrushRate, 0)
+        var airbrush = BrushSettings()
+        airbrush.airbrushEnabled = true
+        airbrush.size = 3; airbrush.opacity = 85; airbrush.flow = 60
+        XCTAssertEqual(airbrush.nativeAirbrushRate, 100)
+
+        let (variant, layer, original, projection, viewport) = try fixture()
+        let history = COUndoRedoManager.shared
+        defer { history.clearHistory(for: variant) }
+        var plain = BrushSettings()
+        plain.size = 3; plain.opacity = 85; plain.flow = 60
+        let start = CGPoint(x: 0.2, y: 1.4), source = NativeCoverArrow.Point(x: 2, y: 1)
+        let draw = try XCTUnwrap(NativeRepairBrushGesture(
+            transaction: try NativeCoverArrowTransaction(variant: variant, layer: layer),
+            projection: projection, generation: 7, viewport: viewport, seed: 21,
+            target: .manual(source: source, rawType: 2), start: start, time: 100,
+            settings: plain, tabletPressure: nil))
+        XCTAssertTrue(try draw.finish())
+        let drawn = try XCTUnwrap(layer.nativeMaskAsset)
+
+        // A stationary hold with advancing timestamps. The same seed for both
+        // erases isolates the rate: the movement-only law deposits just the
+        // press dab, the 100-tick clock deposits one dab per held period.
+        func heldErase(_ settings: BrushSettings) throws -> NativeMaskAsset {
+            // The undo restores the layer stack, so the target is whatever
+            // layer object is active now, not the fixture's instance.
+            let current = try XCTUnwrap(variant.activeLayer)
+            let erase = try XCTUnwrap(NativeRepairBrushGesture(
+                transaction: try NativeCoverArrowTransaction(variant: variant, layer: current),
+                projection: projection, generation: 7, viewport: viewport, seed: 22,
+                target: .erasing, start: start, time: 1, settings: settings, tabletPressure: nil))
+            for tick in 1...6 { XCTAssertTrue(erase.append(at: start, time: 1 + Double(tick) * 0.1, settings: settings,
+                                                          tabletPressure: nil, lockAxis: false)) }
+            XCTAssertTrue(try erase.finish())
+            return try XCTUnwrap(current.nativeMaskAsset)
+        }
+        let plainErase = try heldErase(plain)
+        history.undo(for: variant)
+        XCTAssertEqual(variant.activeLayer?.nativeMaskAsset, drawn)
+        let airbrushErase = try heldErase(airbrush)
+        XCTAssertNotEqual(plainErase.raster, drawn.raster)
+        XCTAssertNotEqual(airbrushErase.raster, drawn.raster)
+        XCTAssertNotEqual(airbrushErase.raster, plainErase.raster)
+    }
+
     private func fixture() throws -> (VariantBase, LayerBase, NativeMaskAsset, NativeRepairViewportProjection,
                                       GradientMaskViewportState) {
         let bytes = try XCTUnwrap(Data(base64Encoded:

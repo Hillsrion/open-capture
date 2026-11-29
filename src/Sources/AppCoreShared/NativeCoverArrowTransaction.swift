@@ -108,17 +108,17 @@ public final class NativeCoverArrowTransaction {
     /// Commits a mode-102 or mode-103 path against the frozen native grid.
     @discardableResult
     package func commitStroke(samples: [NativeCoverBrushStroke.Sample], seed: UInt32, rawType: UInt32,
-                              sourcePoint: NativeCoverArrow.Point,
+                              rate: Int32 = 0, sourcePoint: NativeCoverArrow.Point,
                               destinationPoint: NativeCoverArrow.Point) throws -> Bool {
         try validateContext()
         if let cover = source.coverMetadata, cover.type == rawType, cover.supportsExplicitRepairStroke {
             let painted = try source.archive.paintingExplicitRepairStroke(for: source.id, samples: samples,
-                seed: seed, edit: .append(source: sourcePoint, destination: destinationPoint))
+                seed: seed, edit: .append(source: sourcePoint, destination: destinationPoint), rate: rate)
             return try commit(painted, actionName: "Add Repair Stroke")
         }
         // TODO(native parity): mixed Vec roles retain their raw-only path
         // until their zone composition and fitting are verified separately.
-        let coverage = try NativeCoverBrushStroke.applying(samples, to: source.raster, seed: seed)
+        let coverage = try NativeCoverBrushStroke.applying(samples, to: source.raster, seed: seed, rate: rate)
         return try commitStroke(coverage: coverage, rawType: rawType, sourcePoint: sourcePoint,
                                 destinationPoint: destinationPoint)
     }
@@ -126,17 +126,18 @@ public final class NativeCoverArrowTransaction {
     /// Paints into the selected arrow, publishing one history item even when
     /// only ownership (not Gray8 coverage) changes.
     @discardableResult
-    package func extendStroke(samples: [NativeCoverBrushStroke.Sample], seed: UInt32, index: Int) throws -> Bool {
+    package func extendStroke(samples: [NativeCoverBrushStroke.Sample], seed: UInt32, rate: Int32 = 0,
+                              index: Int) throws -> Bool {
         try validateContext()
         guard source.coverMetadata?.arrows.indices.contains(index) == true else {
             throw Self.failure("The selected repair arrow does not exist.")
         }
         if source.coverMetadata?.supportsExplicitRepairStroke == true {
             let painted = try source.archive.paintingExplicitRepairStroke(for: source.id, samples: samples,
-                seed: seed, edit: .extend(index: index))
+                seed: seed, edit: .extend(index: index), rate: rate)
             return try commit(painted, actionName: "Extend Repair Stroke")
         }
-        let coverage = try NativeCoverBrushStroke.applying(samples, to: source.raster, seed: seed)
+        let coverage = try NativeCoverBrushStroke.applying(samples, to: source.raster, seed: seed, rate: rate)
         let result = try source.archive.extendingCoveredStroke(for: source.id, raster: coverage, index: index)
         return try commit(result, actionName: "Extend Repair Stroke")
     }
@@ -146,12 +147,13 @@ public final class NativeCoverArrowTransaction {
     /// leaving Vecs and the ownership map untouched - including when the
     /// stroke covers no drawing at all.
     @discardableResult
-    package func eraseStroke(samples: [NativeCoverBrushStroke.Sample], seed: UInt32) throws -> Bool {
+    package func eraseStroke(samples: [NativeCoverBrushStroke.Sample], seed: UInt32, rate: Int32 = 0) throws -> Bool {
         try validateContext()
         guard source.coverMetadata?.supportsExplicitRepairStroke == true else {
             throw Self.failure("Erasing needs a repair layer cover.")
         }
-        let erased = try source.archive.erasingExplicitRepairStroke(for: source.id, samples: samples, seed: seed)
+        let erased = try source.archive.erasingExplicitRepairStroke(for: source.id, samples: samples,
+                                                                     seed: seed, rate: rate)
         return try commit(erased, actionName: "Erase Repair Stroke")
     }
 

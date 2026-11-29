@@ -128,25 +128,61 @@ The main binary's layer-side mapping, all in the app process:
   cursor tool is a separate argument, so the tool-to-mode decision sits
   upstream of the layer entry.
 - `-[VariantBrushBaseLayer brushModeForCursorTool:]` (0x100f6cd9c) is
-  abstract. The VariantBrushLayer override (0x101284234) reads the
-  active cursor tool and a per-instance erase BOOL on the layer, and
-  maps: tool 51 -> 2, tool 46 -> 4, tool 45 -> 5, tool 32 -> 2, tool 31
-  -> (flag ? 3 : 2), tool 29 -> the flag itself as mode 0/1; tools above
-  44 take the former chain, others the latter. The erase is the odd
-  (erasing) mode of each paint family, selected by the flag.
+  abstract. The VariantBrushLayer override (0x101284038, decoded via its
+  selector stubs: invertIfNeededWithCursorTool: 0x10146e060 for the
+  active tool, brushSettings 0x1014481a0, autoMaskValue 0x1014456a0,
+  variant 0x1014c1be0, hasManualSourcePointForRepairArrow 0x1014652e0,
+  hasSelectedRepairArrow 0x101465620) maps: tool 29 -> (autoMask ? 2 :
+  0), tool 31 -> (autoMask ? 3 : 1), tool 45 -> 101 + ((hasManualSource
+  | hasSelectedArrow) ? 1 : 0) i.e. 101 without a source and 102 with
+  one, tool 46 -> 103, tool 51 -> 1, every other tool -> 0 (tools above
+  44 take the 45/46/51 chain, others the 29/31 chain). The erase is the
+  odd (erasing) mode selected BY THE TOOL - tool 31 is the Erase Mask
+  cursor tool - and the autoMask flag swaps the paint family (0/1
+  plain, 2/3 edge-detecting), not the draw/erase polarity.
+- The neighboring `COBrushTypeForCursorTool:` (0x101284234) is a
+  DIFFERENT table - the settings panel's brush type, not the IC mode:
+  tool 51 -> 2, tool 46 -> 4, tool 45 -> 5, tool 32 -> 2, tool 31 ->
+  (autoMask ? 3 : 2), tool 29 -> (autoMask ? 1 : 0). An earlier pass
+  misread this table as the mode mapping and its BOOL as an erase
+  flag; the stubs pin it to autoMaskValue.
 - No repair-specific brush layer class exists - the class dump has only
   VariantBrushBaseLayer, VariantBrushLayer and VariantMagicBrushLayer -
-  so a repair layer's erase goes through the same VariantBrushLayer
-  mapping. Since every odd mode erases the Cover identically at
-  ImageCore (above), the app's choice among them is output-irrelevant;
-  the decoded flag-selected mode is 3 (the paint family's erase).
-- The AppCoreShared side carries the same flag:
+  so a repair layer's strokes go through the same VariantBrushLayer
+  mapping (tool 45/46 -> 101/102/103; the Erase Mask tool -> 1 or 3).
+  Since every odd mode erases the Cover identically at ImageCore
+  (above), the erase tool's mode choice is output-irrelevant.
+- The AppCoreShared side carries an erase BOOL too:
   `-[ImageCoreBrushOperation initWithMaskHandle:strokeList:erase:
-  continueLast:]` (0x2459c0) stores an `erase` BOOL, and
+  continueLast:]` (0x2459c0) stores it, and
   `-[ImageCoreCommandManager brushMask:strokeList:erase:continueLast:
   completion:]` (0x238dbc) creates that operation for the mid-stroke
   batches; `main` (0x245a80) then only calls IC_MaskDrawPath with flags
   = (!continueLast)|2.
+
+## The airbrush setting (decoded)
+
+`-[VariantBrushLayer drawParametersWithCursor:]` (0x101284328) builds
+the low BeginPath word: it reads [[self brushSettings] airbrushValue]
+(stub 0x101441a60) and returns 100 when the checkbox is on, 0
+otherwise - the constant 0x64 at 0x101284358. The rate is a fixed dab
+period of 100 ms, NOT a user slider; the settings panel exposes only
+the "Airbrush Build-up Effect" checkbox (BRUSH_AIRBRUSH, bound to
+brushSettings.airbrushValue, registrar at 0x1012bdbe0).
+
+The checkbox also switches the event feed:
+`-[VariantBrushLayer COMouseEventGeneratorWithCursorTool:event:]`
+(0x10128436c) returns nil without the airbrush flag, otherwise
++[COMouseEventGenerator mouseEventGeneratorWithEvent:mask:
+maxWaitingTime:] (0x10147b3e0) with maxWaitingTime 0.033 s (the f64
+at 0x101638b10) and mask 0x44 - synthetic drag events every ~30 Hz so
+a stationary hold keeps advancing the stroke timestamps for the
+ImageCore dab clock.
+
+Port: `NativeRepairBrushGesture` passes the rate to
+`NativeCoverBrushStroke` (the clock law is already at byte parity);
+the synthetic event feed is not yet ported (a stationary hold in the
+reconstruction produces no new samples).
 
 Port: `NativeRepairBrushToolRouting` (CaptureOneUI) encodes the gate -
 the repair Cover owns the Heal/Clone authoring presses and the Erase

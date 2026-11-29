@@ -712,7 +712,7 @@ public struct NativeMaskArchive {
     /// intermediate state is not a writable document.
     package func paintingExplicitRepairStroke(for id: UUID, samples: [NativeCoverBrushStroke.Sample],
                                               seed: UInt32, edit: ExplicitRepairStroke,
-                                              maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
+                                              rate: Int32 = 0, maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
         guard let cover = try coverMetadata(for: id), cover.supportsExplicitRepairStroke
         else { throw RasterError.unsupportedRaster }
         let selected: Int
@@ -730,7 +730,7 @@ public struct NativeMaskArchive {
         }
         guard !samples.isEmpty else { return self }
         let before = try coveredDrawingRaster(for: id, maximumPixels: maximumPixels)
-        let dabs = try NativeCoverBrushStroke.deposits(for: samples, maximumDeposits: 65_536)
+        let dabs = try NativeCoverBrushStroke.deposits(for: samples, rate: rate, maximumDeposits: 65_536)
         let drawing = try NativeCoverBrushDab.applying(dabs, to: before, seed: seed, maximumPixels: maximumPixels)
         let replay = try NativeCoverBrushDab.zoneReplay(dabs, on: before, maximumPixels: maximumPixels)
         let drawingChanged = drawing != before
@@ -758,13 +758,14 @@ public struct NativeMaskArchive {
     /// map untouched: stale zone cells under an erased hole gate on the
     /// drawing, and even a no-coverage stroke clears the gains.
     package func erasingExplicitRepairStroke(for id: UUID, samples: [NativeCoverBrushStroke.Sample],
-                                             seed: UInt32, maximumPixels: Int = 64 * 1024 * 1024) throws
+                                             seed: UInt32, rate: Int32 = 0,
+                                             maximumPixels: Int = 64 * 1024 * 1024) throws
                                              -> NativeMaskArchive {
         guard let cover = try coverMetadata(for: id), cover.supportsExplicitRepairStroke
         else { throw RasterError.unsupportedRaster }
         guard !samples.isEmpty else { return self }
         let before = try coveredDrawingRaster(for: id, maximumPixels: maximumPixels)
-        let dabs = try NativeCoverBrushStroke.deposits(for: samples, maximumDeposits: 65_536)
+        let dabs = try NativeCoverBrushStroke.deposits(for: samples, rate: rate, maximumDeposits: 65_536)
         let drawing = try NativeCoverBrushDab.applying(dabs, to: before, seed: seed,
                                                        maximumPixels: maximumPixels, erasing: true)
         let unfitted = try replacingCoverVectors(cover.arrows, for: id, metadata: cover)
