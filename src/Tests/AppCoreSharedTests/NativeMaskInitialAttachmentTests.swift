@@ -62,6 +62,29 @@ final class NativeMaskInitialAttachmentTests: XCTestCase {
         XCTAssertNotNil(try savedLayer().nativeMaskAsset)
     }
 
+    /// The measured apply names the incoming Luma mask BEFORE the add
+    /// (AppCoreShared 0x3d2724..0x3d274c: uniqueSubmaskName:targetMask: over
+    /// the SUBMASK_LUMA template): "Luma Range 1", then "Luma Range 2" over
+    /// the grown compound, keeping the original submask's own name.
+    func testAddLumaNamesTheNewSubmaskWithTheUniquifiedLumaTemplate() throws {
+        let input = try drawing()
+        try install(input)
+        XCTAssertTrue(try LayerNativeMaskEditor.addLuma(luma(), mode: .add,
+                using: LayerNativeMaskEditor.source(for: layer, in: variant), to: layer, in: variant))
+        var asset = try XCTUnwrap(layer.nativeMaskAsset)
+        var graph = try XCTUnwrap(try asset.archive.compositeMask(for: asset.id))
+        XCTAssertEqual(graph.components.count, 2)
+        XCTAssertEqual(NativeMaskMetadata.submaskName(in: graph.components[0].nameData), "source drawing")
+        XCTAssertEqual(NativeMaskMetadata.submaskName(in: graph.components[1].nameData), "Luma Range 1")
+
+        XCTAssertTrue(try LayerNativeMaskEditor.addLuma(luma(), mode: .subtract,
+                using: LayerNativeMaskEditor.source(for: layer, in: variant), to: layer, in: variant))
+        asset = try XCTUnwrap(layer.nativeMaskAsset)
+        graph = try XCTUnwrap(try asset.archive.compositeMask(for: asset.id))
+        XCTAssertEqual(graph.components.count, 3)
+        XCTAssertEqual(NativeMaskMetadata.submaskName(in: graph.components[2].nameData), "Luma Range 2")
+    }
+
     func testDrawingLumaAttachmentSupportsAllThreeNativeModesAndOneStepHistory() throws {
         for mode: NativeMaskCompositionParameters.Mode in [.add, .intersect, .subtract] {
             let input = try drawing()

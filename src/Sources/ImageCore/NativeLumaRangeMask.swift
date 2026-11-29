@@ -69,8 +69,15 @@ public enum NativeLumaRangeMask {
     /// AppCoreShared LumaMaskingPreviewHelper policy, above ImageProcessing's
     /// generic add/replace wrapper. Adding to a compound restores its numeric
     /// selection (0x3d27f0..0x3d280c), not arbitrary old root metadata.
+    ///
+    /// The measured apply names the incoming handle BEFORE the add
+    /// (AppCoreShared 0x3d2724..0x3d274c: uniqueSubmaskName:targetMask: over
+    /// the SUBMASK_LUMA template, then
+    /// setSubmaskNameOnMaskHandle:newSubmaskName:error:), so the add's caller
+    /// supplies the already-uniquified submask name; nil keeps the incoming
+    /// mask's own userdata untouched (the edit/replace path never renames).
     public static func attaching(_ mask: NativeMaskArchive.CachedLumaMask, to source: NativeMaskArchive,
-                                 operation: Attachment) throws -> NativeMaskAsset {
+                                 operation: Attachment, newSubmaskName: String? = nil) throws -> NativeMaskAsset {
         guard source.masks.count == 1, let rootID = source.masks.first?.id else { throw Failure.invalidParameters }
         var input = try source.addingCachedLumaMask(mask)
         let edit: NativeMaskArchive.GraphEdit
@@ -78,6 +85,10 @@ public enum NativeLumaRangeMask {
         case let .add(mode):
             guard mode == .add || mode == .intersect || mode == .subtract else { throw Failure.invalidParameters }
             input = try input.settingCompositionParameters(NativeMaskCompositionParameters(mode: mode), for: mask.id)
+            if let newSubmaskName {
+                input = try input.settingNameData(
+                    NativeMaskMetadata.settingSubmaskName(newSubmaskName, in: mask.nameData), for: mask.id)
+            }
             edit = .add(sourceID: mask.id)
         case let .edit(component): edit = .replace(componentID: component, sourceID: mask.id)
         }

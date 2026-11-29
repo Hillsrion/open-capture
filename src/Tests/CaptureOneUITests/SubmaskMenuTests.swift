@@ -174,9 +174,50 @@ final class SubmaskMenuTests: XCTestCase {
         XCTAssertEqual(NativeMaskMetadata.selectedSubmaskIndex(in: graph.nameData), 2)
     }
 
-    func testLumaKindStaysOnItsOwnArc() throws {
+    /// The Luma Range kind's measured dispatch (Main 0x100227d54, kind 0):
+    /// the factory asks the UI delegate to present the range dialog with the
+    /// operation's blend mode - the submask itself is created by the dialog's
+    /// Apply, so no analytics runs on this path and the editor returns true
+    /// for the presentation, not for a committed submask.
+    func testLumaKindPresentsTheRangeDialogThroughTheDelegate() throws {
+        let (variant, _) = try makeEmptyVariant(layerName: "My Holiday")
+        var received: (VariantBase, NativeMaskCompositionParameters.Mode)?
+        SubmaskMenuEditor.lumaRangeDialogPresenter = { maskVariant, mode in
+            received = (maskVariant, mode)
+        }
+        defer { SubmaskMenuEditor.lumaRangeDialogPresenter = nil }
+        XCTAssertTrue(try SubmaskMenuEditor.createSubmask(kind: .lumaRange, operation: .add, in: variant))
+        XCTAssertEqual(received?.1, .add)
+        XCTAssertTrue(try SubmaskMenuEditor.createSubmask(kind: .lumaRange, operation: .intersect, in: variant))
+        XCTAssertEqual(received?.1, .intersect)
+        XCTAssertTrue(try SubmaskMenuEditor.createSubmask(kind: .lumaRange, operation: .subtract, in: variant))
+        XCTAssertEqual(received?.1, .subtract)
+        XCTAssertTrue(received?.0 === variant)
+    }
+
+    /// The measured guard (Main 0x100227e38..0x100227e58): while the image's
+    /// mask is a drawing mask the menu action silently does nothing.
+    func testLumaKindSilentlyDoesNothingWhileTheImageMaskIsADrawingMask() throws {
+        let (variant, _) = try makeEmptyVariant(layerName: "My Holiday")
+        variant.image?.isDrawingMask = true
+        var presented = false
+        SubmaskMenuEditor.lumaRangeDialogPresenter = { _, _ in presented = true }
+        defer { SubmaskMenuEditor.lumaRangeDialogPresenter = nil }
+        XCTAssertFalse(try SubmaskMenuEditor.createSubmask(kind: .lumaRange, operation: .add, in: variant))
+        XCTAssertFalse(presented)
+    }
+
+    /// A variant without an image TRAPS in the original (brk #1); the port
+    /// reports the failure. Without a delegate the port cannot present the
+    /// dialog at all.
+    func testLumaKindRequiresAnImageAndADelegate() throws {
         let (variant, _) = try makeEmptyVariant(layerName: "My Holiday")
         XCTAssertThrowsError(try SubmaskMenuEditor.createSubmask(kind: .lumaRange, operation: .add, in: variant))
+        let imageless = VariantBase(variantUUID: UUID().uuidString, image: nil, context: ObjectContext())
+        imageless.mcVariant = MCVariant(dictionary: [:])
+        SubmaskMenuEditor.lumaRangeDialogPresenter = { _, _ in }
+        defer { SubmaskMenuEditor.lumaRangeDialogPresenter = nil }
+        XCTAssertThrowsError(try SubmaskMenuEditor.createSubmask(kind: .lumaRange, operation: .add, in: imageless))
     }
 
     // MARK: - The AI segmentation kinds (measured from the SegmentationMaskingJobManager flow)

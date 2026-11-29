@@ -86,6 +86,9 @@ final class LumaRangeControllerTests: XCTestCase {
         let asset = try XCTUnwrap(layer.nativeMaskAsset)
         let child = try XCTUnwrap(asset.archive.compositeMask(for: asset.id)?.components.last)
         let params = try XCTUnwrap(child.archive.cachedLumaMask(for: child.id)?.parameters)
+        // The measured apply names the incoming Luma mask before the add
+        // (uniqueSubmaskName:targetMask: over the SUBMASK_LUMA template).
+        XCTAssertEqual(NativeMaskMetadata.submaskName(in: child.nameData), "Luma Range 1")
         XCTAssertEqual(params.start, 33); XCTAssertEqual(params.end, 211)
         XCTAssertEqual(params.radius, 1.2); XCTAssertEqual(params.sensitivity, 70); XCTAssertTrue(params.inverted)
         XCTAssertEqual(try savedLayer().nativeMaskAsset, asset)

@@ -312,9 +312,15 @@ selector table, the relative method lists and the msgSend trampolines:
      (RadialGradient): an EMPTY submask for the tool's cursor, carrying
      the operation's blend mode. The Magic Brush submask is exactly the
      tool-0x1e empty-submask leg.
-   - LumaRange (0): `presentDialogForAddingNewLumaRangeSubmaskFor:
-     blendMode:analyticsReporter:` (the port's LumaRangeInspectorLauncher
-     family) - unless the image's mask already `isDrawingMask`.
+   - LumaRange (0), decoded in full this pass (Main 0x100227e04..0x100227e94):
+     `[variant image].isDrawingMask` (the MOImage master-mask BOOL) gates the
+     action - while the image's mask is a drawing mask the factory SILENTLY
+     does nothing (no dialog, no submask, no analytics); a variant without an
+     image TRAPS (brk #1). Otherwise the blend mode comes from the same
+     op-to-mode table and the factory calls the menu action's UI DELEGATE:
+     `presentDialogForAddingNewLumaRangeSubmaskFor:blendMode:
+     analyticsReporter:` - the dialog's Apply creates the submask later, so
+     this path never runs trackSubmaskCreation (the empty-tool kinds do).
    - Subject (1) / Background (2) / People (3): the
      `document.segmentationMaskingJobManager` arc
      (createSkinMaskAsSubmaskFor:compositionMode:
@@ -445,6 +451,25 @@ selector table, the relative method lists and the msgSend trampolines:
      0x15/21 proxy open error, 0x23/35 settings-null (image under the
      proxy size, or the processor missing from the registry).
 
+7. THE LUMA APPLY'S NAMING LAW (measured this pass, AppCoreShared
+   0x3d2404..0x3d2810 - the dialog's publish for BOTH the add and the
+   replace/edit attachment): the incoming Luma mask is NAMED BEFORE the
+   graph add - uniqueSubmaskName:targetMask: (0x3d2724) over the
+   COLocalizedStrings SUBMASK_LUMA template ("Luma Range {i}"), then
+   setSubmaskNameOnMaskHandle:newSubmaskName:error: (0x3d274c) on the
+   incoming handle, THEN maskByAddingComponent (0x3d279c). After the add:
+   if the result isComposite, selectedSubmaskIndex ->
+   setSelectedSubmaskIndex: restores the NUMERIC selection
+   (0x3d27f0..0x3d280c). The function also carries a layer-rename leg
+   keyed on userRenamedLayer: (0x3d24cc): the NOT-renamed side runs
+   defaultGroupName + uniqueLayerName:existingLayers: (0x3d2dcc..0x3d2e18)
+   while the renamed side reads the layer's name (0x3d2a2c..0x3d2a4c) -
+   its exact trigger (the flat-to-compound promotion vs the function's
+   new-layer creation path, which also names through defaultGroupName) is
+   NOT yet fully traced, so the port does not rename layers on the Luma
+   apply. The replace path (topmostMaskPassingTest: +
+   maskByReplacingComponent:withComponent:error:) never renames.
+
 Port relevance: PORTED. SubmaskMenuEditor (AppCoreShared) carries the
 menu model (Kind/Operation + the measured op->mode table), the naming
 law (SubmaskNaming - templates, the scanner uniquifier, the
@@ -466,9 +491,17 @@ KEY is known; no session-file example fixes its JSON shape).
 NativeMaskArchive.settingSubmaskName(_:at:for:) is the measured
 maskBySettingSubmaskName:submaskIndex:error: (bounds-checked, other
 type-1 keys preserved). The Magic Brush controller's create leg now
-uniquifies MAGIC_BRUSH_MASK_LAYER_NAME. Still open: the Luma Range kind
-is its inspector-dialog arc; layer.expandSubmasks has no port-side layer
-model field yet.
+uniquifies MAGIC_BRUSH_MASK_LAYER_NAME. The Luma Range KIND is ported
+this pass: ImageBase.isDrawingMask (the MOImage master-mask BOOL),
+SubmaskMenuEditor.lumaRangeDialogPresenter (the measured UI-delegate
+seam - the editor dispatches the kind-0 guard + the op-to-mode blend
+mode), and the apply's naming law through
+NativeLumaRangeMask.attaching(newSubmaskName:) -
+LayerNativeMaskEditor.addLuma and LumaRangeSession both uniquify the
+SUBMASK_LUMA template over the source's submask names before the add.
+Still open: layer.expandSubmasks has no port-side layer model field
+yet, and the Layers-tool submask MENU VIEW (the SwiftUI surface that
+calls createSubmask) is a future UI arc.
 
 ## The gradient tool's app-level commit (measured)
 

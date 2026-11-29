@@ -388,9 +388,15 @@ Next, in order of evidence anchoring:
   SubmaskMenuEditor ports the menu model, SubmaskNaming the naming law,
   NativeMaskArchive.settingSubmaskName the measured
   maskBySettingSubmaskName:submaskIndex:error:, all pinned by
-  SubmaskMenuTests. Still open: the Luma Range kind (its inspector
-  dialog) and the layer.expandSubmasks disclosure field. The
-  Subject/Background/People kinds are DONE (the segmentation arc below).
+  SubmaskMenuTests. The Luma Range KIND is DONE too: the measured kind-0
+  dispatch (the MOImage isDrawingMask silent guard + the UI-delegate
+  presentDialogForAddingNewLumaRangeSubmaskFor: seam) and the apply's
+  naming law (the SUBMASK_LUMA template uniquified onto the incoming mask
+  before the add). Still open: the layer.expandSubmasks disclosure field,
+  the Layers-tool submask MENU VIEW (the SwiftUI surface calling
+  createSubmask), and the Luma apply's layer-rename leg (its trigger is
+  not yet fully traced). The Subject/Background/People kinds are DONE
+  (the segmentation arc below).
 - The low-value auto-mask decode leftovers: the fields-8/9 softening
   kernel is PARTIALLY DECODED with its constants anchored in the
   measured rows (the 3-4 chamfer scaled by 4 - +12 straight, +17

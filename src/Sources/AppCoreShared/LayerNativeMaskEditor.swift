@@ -168,7 +168,18 @@ public enum LayerNativeMaskEditor {
         // A caller may retain a shared per-image pack, not only source(for:)'s
         // owned projection. Select the actual bound root, never the first root.
         let owned = try source.isolatingMask(rootID)
-        let asset = try NativeLumaRangeMask.attaching(mask, to: owned, operation: .add(mode))
+        // The measured apply names the incoming Luma mask before the add
+        // (AppCoreShared 0x3d2724..0x3d274c: uniqueSubmaskName:targetMask:
+        // over the SUBMASK_LUMA template).
+        let submaskName: String
+        if let graph = try owned.compositeMask(for: rootID) {
+            submaskName = SubmaskNaming.uniqueSubmaskName(SubmaskNaming.lumaSubmaskTemplate,
+                                                          over: graph.components)
+        } else {
+            submaskName = SubmaskNaming.uniqueName(SubmaskNaming.lumaSubmaskTemplate, over: [])
+        }
+        let asset = try NativeLumaRangeMask.attaching(mask, to: owned, operation: .add(mode),
+                                                      newSubmaskName: submaskName)
         return try publish(asset, replacing: owned, to: layer, in: variant,
                            expectedDatabaseGeneration: expectedDatabaseGeneration ?? DataCoreManager.shared.databaseGeneration)
     }

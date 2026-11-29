@@ -99,6 +99,12 @@ public class ImageBase: BaseObject, ICImageMetadataProvider, SmartSelectionImage
     public var isPacked: Bool
     public var isCloud: Bool
     public var isCloudOnly: Bool
+    /// MOImage isDrawingMask (the image-level master-mask state, KVO-observed
+    /// in the original and default false): the submask menu's Luma Range kind
+    /// silently does nothing while the image's mask is a drawing mask
+    /// (Main 0x100227e38..0x100227e58) - measured with the menu's kind-0
+    /// dispatch.
+    public var isDrawingMask = false
     
     // MARK: - Reconstructed State (v16.5)
     public var isInsideCatalog: Bool = true

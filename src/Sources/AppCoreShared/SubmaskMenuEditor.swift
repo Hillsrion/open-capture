@@ -80,10 +80,38 @@ public enum SubmaskMenuEditor {
             }
             return try createEmptySubmaskForCursorTool(tool, operation: operation, in: variant)
         case .lumaRange:
-            throw failure("The Luma Range submask is created through its range dialog.")
+            return try presentLumaRangeDialog(operation: operation, in: variant)
         case .subject, .background, .people:
             return try startAISegmentationJob(kind: kind, operation: operation, in: variant)
         }
+    }
+
+    /// The UI delegate seam for the Luma Range kind - the measured
+    /// presentDialogForAddingNewLumaRangeSubmaskFor:blendMode:
+    /// analyticsReporter: (Main 0x100227e8c, on the menu action's uiDelegate).
+    /// The menu action itself only ASKS the delegate to present the range
+    /// dialog; the submask is created later by the dialog's Apply
+    /// (LumaRangeSession over NativeLumaRangeMask.attaching), so the
+    /// analytics tail never runs on this path in the original either.
+    public static var lumaRangeDialogPresenter:
+        ((VariantBase, NativeMaskCompositionParameters.Mode) -> Void)?
+
+    /// The Luma Range kind's measured dispatch (Main 0x100227d54, kind 0):
+    /// a variant without an image TRAPS in the original; while the image's
+    /// mask is a drawing mask the action silently does nothing (no dialog,
+    /// no submask, no analytics); otherwise the dialog is presented with the
+    /// operation's blend mode from the same op-to-mode table as every kind.
+    private static func presentLumaRangeDialog(operation: Operation,
+                                               in variant: VariantBase) throws -> Bool {
+        guard let image = variant.image else {
+            throw failure("The Luma Range submask requires the variant's image.")
+        }
+        guard !image.isDrawingMask else { return false }
+        guard let presenter = lumaRangeDialogPresenter else {
+            throw failure("The Luma Range submask is created through its range dialog.")
+        }
+        presenter(variant, operation.compositionMode)
+        return true
     }
 
     /// The AI kinds' measured dispatch (Main 0x100227d54): Subject and

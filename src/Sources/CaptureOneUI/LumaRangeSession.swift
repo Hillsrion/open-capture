@@ -39,7 +39,21 @@ final class LumaRangeSession {
             else { throw LumaRangeSession.failure("Luma Range requires a full-resolution developed RGB16 guide.") }
             let raster = try NativeLumaRangeMask.computedMask(guideRGB16: guide, width: width, height: height, parameters: parameters)
             let incoming = NativeMaskArchive.CachedLumaMask(id: UUID(), raster: raster, parameters: parameters)
-            return Processed(requestID: id, asset: try NativeLumaRangeMask.attaching(incoming, to: source, operation: operation))
+            // The measured apply names the incoming Luma mask before the add
+            // (AppCoreShared 0x3d2724..0x3d274c: uniqueSubmaskName:targetMask:
+            // over the SUBMASK_LUMA template, computed over the frozen source;
+            // the edit/replace path never renames).
+            var submaskName: String?
+            if case .add = operation {
+                if let graph = try source.compositeMask(for: source.masks[0].id) {
+                    submaskName = SubmaskNaming.uniqueSubmaskName(SubmaskNaming.lumaSubmaskTemplate,
+                                                                 over: graph.components)
+                } else {
+                    submaskName = SubmaskNaming.uniqueName(SubmaskNaming.lumaSubmaskTemplate, over: [])
+                }
+            }
+            return Processed(requestID: id, asset: try NativeLumaRangeMask.attaching(
+                incoming, to: source, operation: operation, newSubmaskName: submaskName))
         }
     }
 
