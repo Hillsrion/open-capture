@@ -44,6 +44,26 @@ public final class RetouchEngine {
 
     private init() {}
 
+    /// The process-wide drawing revision (decoded: the shared atomic
+    /// behind the pointer at drawBuf +0x18, fetch-added by
+    /// `CDrawBuf::EndPathAuto` at 0x1250c34 and captured by
+    /// `BeginPath` at 0x1250ae4..af8 into the path's seed). The
+    /// original's counter is process-wide and not serialized with
+    /// the Cover, so every committed IC-analog stroke advances it:
+    /// `BeginPath` reads the CURRENT value as the new path's dither
+    /// seed, and the stroke's `EndPath` increments for the next one.
+    private var drawingRevisionValue: UInt32 = 0
+
+    /// The revision a new stroke's BeginPath captures.
+    package func drawingRevision() -> UInt32 {
+        drawingRevisionValue
+    }
+
+    /// The committed stroke's EndPath advance.
+    package func advanceDrawingRevision() {
+        drawingRevisionValue &+= 1
+    }
+
     /// The image as the auto-mask analysis plane (the native's
     /// guide/AutoImage, `AutoMaskGetRGB16`'s source): the cached
     /// developed raster's RGBA8 scaled to the RGB16 domain the
@@ -63,8 +83,8 @@ public final class RetouchEngine {
     ///   - existingArrows: the layer's other arrows.
     ///   - drawingRevision: the drawing revision the new stroke's BeginPath
     ///     captures - the seed of its dithered blend into the coverage. The
-    ///     app-side layer model does not track revisions yet; 0 stands in
-    ///     until it does (TODO(native parity)).
+    ///     callers pass the process-wide counter (`drawingRevision()`),
+    ///     advanced by every committed stroke's EndPath.
     /// - Returns: the picked source center, normalized 0...1.
     public func autoPickSource(
         for targetPoint: CGPoint,

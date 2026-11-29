@@ -51,7 +51,6 @@ public struct COViewerView: View {
     /// The airbrush hold feed's runloop timer (nil without an active
     /// airbrush stroke).
     @State private var nativeRepairHoldFeed: Timer?
-    @State private var nativeRepairBrushRevision: UInt32 = 0
     private enum PointerOwner { case nativeRepair, legacyRetouch, other }
     @State private var pointerOwner: PointerOwner?
     @GestureState private var viewerDragActive = false
@@ -917,11 +916,12 @@ public struct COViewerView: View {
                       let settings = nativeRepairBrushSettings,
                       let transaction = try? NativeCoverArrowTransaction(variant: context.variant, layer: context.layer),
                       transaction.source == context.asset else { return true }
-                // Original BeginPath captures a transient drawing revision for
-                // dither. Its process-wide counter is not serialized in Cover.
-                nativeRepairBrushRevision &+= 1
+                // Original BeginPath captures the process-wide drawing
+                // revision (advanced by every committed stroke's EndPath -
+                // RetouchEngine's shared counter) as the dither seed.
+                let strokeSeed = RetouchEngine.shared.drawingRevision()
                 nativeRepairBrushGesture = NativeRepairBrushGesture(transaction: transaction, projection: context.projection,
-                    generation: context.frame.generation, viewport: context.viewport, seed: nativeRepairBrushRevision,
+                    generation: context.frame.generation, viewport: context.viewport, seed: strokeSeed,
                     target: target, start: gesture.startLocation, time: time,
                     settings: settings, tabletPressure: tabletPressure)
                 isFocused = true
@@ -1092,7 +1092,7 @@ public struct COViewerView: View {
             return (source, arrowDestination)
         }
         let zoneBoxes = asset.storedRepairZoneBoxes()
-        let revision = nativeRepairBrushRevision &+ 1
+        let revision = RetouchEngine.shared.drawingRevision()
         return .auto(resolver: { samples, rate in
             guard let picked = RetouchEngine.shared.autoPickNativeSource(
                 forStroke: samples, rate: rate,

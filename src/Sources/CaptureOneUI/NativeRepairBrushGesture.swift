@@ -245,14 +245,19 @@ final class NativeRepairBrushGesture {
                       tabletPressure: pressTabletPressure, lockAxis: false)
     }
 
-    /// Mouse-up stops sampling (0x100f6b780..7a8); it is not another dab.
+    /// Mouse-up stops sampling (0x100f6b7); it is not another dab.
+    /// The committed stroke's EndPath advances the process-wide
+    /// drawing revision (RetouchEngine's shared counter - the native
+    /// fetch-adds it in EndPathAuto) so the next stroke's BeginPath
+    /// captures a fresh dither seed.
     func finish() throws -> Bool {
         guard isActive else { return false }
         isActive = false
         defer { samples.removeAll() }
+        let committed: Bool
         switch target {
         case let .manual(source, rawType):
-            return try transaction.commitStroke(samples: samples, seed: seed, rawType: rawType, rate: rate,
+            committed = try transaction.commitStroke(samples: samples, seed: seed, rawType: rawType, rate: rate,
                                                  sourcePoint: source, destinationPoint: destination)
         case let .auto(resolver):
             // The release resolves the deferred stroke: the search runs on
@@ -260,14 +265,18 @@ final class NativeRepairBrushGesture {
             // publishes the coverage plus the auto-resolved Vec (options
             // 0x08) with the box-center destination as one item.
             guard let resolved = resolver(samples, rate) else { return false }
-            return try transaction.commitAutoStroke(samples: samples, seed: seed, rate: rate,
+            committed = try transaction.commitAutoStroke(samples: samples, seed: seed, rate: rate,
                                                     sourcePoint: resolved.source,
                                                     destinationPoint: resolved.destination)
         case let .selected(index):
-            return try transaction.extendStroke(samples: samples, seed: seed, rate: rate, index: index)
+            committed = try transaction.extendStroke(samples: samples, seed: seed, rate: rate, index: index)
         case .erasing:
-            return try transaction.eraseStroke(samples: samples, seed: seed, rate: rate)
+            committed = try transaction.eraseStroke(samples: samples, seed: seed, rate: rate)
         }
+        if committed {
+            RetouchEngine.shared.advanceDrawingRevision()
+        }
+        return committed
     }
 
     func selection(in installed: NativeMaskAsset) -> Int? {

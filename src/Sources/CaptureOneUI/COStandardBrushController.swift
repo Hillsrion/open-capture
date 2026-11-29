@@ -119,6 +119,11 @@ public class COStandardBrushController: ObservableObject {
            strokeVariant.layers.contains(where: { $0 === layer }) {
             applyAutoMaskGateIfNeeded(layer: layer, variant: strokeVariant)
             strokeVariant.isModified = true
+            // The committed stroke's EndPath advances the process-wide
+            // drawing revision (the native's modes 0..3 all run through
+            // EndPathAuto's fetch-add), so the next IC-analog stroke
+            // captures a fresh dither seed.
+            RetouchEngine.shared.advanceDrawingRevision()
             if let strokeSnapshot {
                 // Let the transaction reject a changed document generation and
                 // restore the initial stroke snapshot. Skipping commit here

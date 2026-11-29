@@ -569,4 +569,17 @@ final class RetouchAutoSourceTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - The process-wide drawing revision
+
+    /// The native law (EndPathAuto 0x1250c28..c3c): BeginPath
+    /// captures the CURRENT value of the shared counter and each
+    /// committed stroke's EndPath fetch-adds one for the next
+    /// stroke. The app's shared counter follows the same
+    /// capture-then-advance cadence.
+    func testDrawingRevisionAdvanceLaw() {
+        let before = RetouchEngine.shared.drawingRevision()
+        RetouchEngine.shared.advanceDrawingRevision()
+        XCTAssertEqual(RetouchEngine.shared.drawingRevision(), before &+ 1)
+    }
 }

@@ -1848,10 +1848,14 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
                                                              zoneBoxes: asset.storedRepairZoneBoxes(),
                                                              rawSize: geometry.rawSize,
                                                              geometry: geometry) else { return false }
+        // The re-pick simulates the arrow's next stroke with the
+        // process-wide drawing revision the stroke's BeginPath would
+        // capture (the shared counter, not a fixed seed).
         let picked = RetouchEngine.shared.autoPickNativeSource(
             for: inputs.target, brushRadius: inputs.brushRadius, hardness: 1, opacity: 1,
             existingArrows: inputs.existingArrows, rawZoneBoxes: inputs.rawZoneBoxes,
-            rawSize: inputs.rawSize, drawing: asset.raster, drawingRevision: 0, in: image)
+            rawSize: inputs.rawSize, drawing: asset.raster,
+            drawingRevision: RetouchEngine.shared.drawingRevision(), in: image)
         guard let source = geometry.rawPixel(fromNormalizedImagePoint: picked),
               let session = try? NativeCoverArrowSourceSession(variant: variant, layer: layer,
                                                                 index: selection.index) else { return false }

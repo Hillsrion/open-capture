@@ -66,7 +66,20 @@ zero placeholders, not native samples.
   two adjacent Q10 falloff entries. The falloff is quadratic inside the
   midpoint and cubic outside. The wide path (0x124f7ac..800 and
   0x124f950..99c) writes Q8 coverage to scratch, not directly to Gray8.
-- BeginPath saves the drawing revision at0x1250ae4..af8. EndPath hashes
+- BeginPath saves the drawing revision at0x1250ae4..af8 (the 32-bit
+  field at drawBuf+0x14, copied to the path slot at +0xd4). The
+  revision counter itself is a SHARED atomic behind the pointer at
+  drawBuf+0x18: `CDrawBuf::EndPathAuto` (0x1250c28..c3c) saves the
+  old value, `ldaddal`-adds one, and stores old+1 back into
+  drawBuf+0x14 - so BeginPath captures the CURRENT counter and each
+  committed stroke's EndPath advances it for the next stroke (a
+  continuation call's recursion consumes one more; the counter is
+  process-wide and not serialized with the Cover). The app mirrors
+  it with RetouchEngine's shared counter: `drawingRevision()`
+  captured at the stroke's BeginPath analog,
+  `advanceDrawingRevision()` at the committed stroke's EndPath
+  analog (the repair gesture's finish, the standard brush's
+  finishOpenStrokeIfNeeded). EndPath hashes
   that revision with the 64-pixel tile origins (X then Y;
   0x1264ef0..f18 and 0x12664fc..65a8). The Draw branch of
   `BlendDither16` (0x1248364..8418) restores precision to an old partial
