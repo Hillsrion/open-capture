@@ -194,21 +194,17 @@ package enum NativeAutoMask {
 
     /// Segment1 (0x125c81c): a right-first DFS over the pieces. A
     /// candidate must span at least nine bins and carry twice the
-    /// noise floor `min(total/50, 500)`; a cut at the widest empty
-    /// gap's midpoint is accepted only when both pieces reach the
-    /// floor, finalizing the left piece and re-queueing BOTH sides -
-    /// the right remainder first, then the left piece on the
-    /// backtrack - so every qualifying piece is bisected recursively
-    /// until the leaves fail the guards. The original emits up to 49
-    /// cuts per call ("Automask trimmed due to overflow." at
-    /// 0x125cdb0). The pieces cover `[0, n)` with the cut bin
-    /// excluded from both neighbours (every start after the first
-    /// sits at its edge + 1), each carrying its prefix mass; a
-    /// candidate that fails a guard is dropped, merging into the
-    /// last emitted piece. The valley's chain DP (the hysteresis
-    /// windows and the w13 refinement loop) reduces to the
-    /// widest-gap midpoint on every probe case; a pathological
-    /// histogram could differ.
+    /// noise floor `min(total/50, 500)`; the valley DP below locates
+    /// the cut, accepted only when both pieces reach the floor,
+    /// finalizing the left piece and re-queueing BOTH sides - the
+    /// right remainder first, then the left piece on the backtrack -
+    /// so every qualifying piece is bisected recursively until the
+    /// leaves fail the guards. The original emits up to 49 cuts per
+    /// call ("Automask trimmed due to overflow." at 0x125cdb0). The
+    /// pieces cover `[0, n)` with the cut bin excluded from both
+    /// neighbours (every start after the first sits at its edge + 1),
+    /// each carrying its prefix mass; a candidate that fails a guard
+    /// is dropped, merging into the last emitted piece.
     package static func segmentIntervals(sums: [Int]) -> [(start: Int, end: Int, mass: Int)] {
         let n = sums.count
         var prefix = [Int](repeating: 0, count: n + 1)
@@ -231,48 +227,149 @@ package enum NativeAutoMask {
                   prefix[end] - prefix[start] >= 2 * noiseFloor else {
                 continue
             }
-            var gapStart = -1
-            var gapLength = 0
-            var index = start
-            while index < end {
-                if sums[index] == 0 {
-                    var gapEnd = index
-                    while gapEnd < end && sums[gapEnd] == 0 {
-                        gapEnd += 1
+            // The w13 refinement: the DP re-runs on the narrowed
+            // region [w9, w10), then left-anchored, then
+            // right-anchored, until the region converges to at most
+            // three bins or the states run out - the cut exists only
+            // when at least one pass produced a live alt chain
+            // (B >= 1), and is the region's midpoint.
+            var w9 = start
+            var w10 = end
+            var state = 0
+            var found = false
+            var firstPass = true
+            while true {
+                if !firstPass, w9 + 3 >= w10 { break }
+                firstPass = false
+                guard state <= 2 else { break }
+                let interval: (start: Int, end: Int)
+                switch state {
+                case 1: interval = (start, w10)
+                case 2: interval = (w9, end)
+                default: interval = (w9, w10)
+                }
+                state += 1
+                let dp = valleyChain(sums: sums, start: interval.start, end: interval.end)
+                if dp.B >= 1 {
+                    found = true
+                    let t = dp.tail
+                    if t > w9 {
+                        let b = dp.bp[t - 1 - interval.start]
+                        if w10 > b {
+                            w9 = max(b, w9)
+                            w10 = min(t, w10)
+                            state = 0
+                        }
                     }
-                    if gapEnd - index > gapLength {
-                        gapLength = gapEnd - index
-                        gapStart = index
-                    }
-                    index = gapEnd
-                } else {
-                    index += 1
                 }
             }
-            guard gapLength > 0 else { continue }
-            let mid = (gapStart + gapStart + gapLength - 1) / 2
-            guard prefix[mid] - prefix[start] >= noiseFloor,
-                  prefix[end] - prefix[mid + 1] >= noiseFloor else {
+            guard found,
+                  prefix[w10] - prefix[start] >= noiseFloor,
+                  prefix[end] - prefix[w9] >= noiseFloor else {
                 continue
             }
-            cuts.append(mid)
-            pending.append((start, mid))
-            pending.append((mid, end))
+            cuts.append((w9 + w10) >> 1)
+            pending.append((start, (w9 + w10) >> 1))
+            pending.append(((w9 + w10) >> 1, end))
         }
         guard !cuts.isEmpty else {
             return [(0, n, total)]
         }
         // The bookends 0 and n bracket the sorted cuts; the assembly
-        // mirrors the original's final loop (0x125ce00).
+        // mirrors the original's final loop (0x125ce00): every piece
+        // after the first starts one bin past its edge (the cut bin
+        // belongs to neither side).
         var pieces: [(start: Int, end: Int, mass: Int)] = []
-        var previous = 0
-        for cut in cuts.sorted() + [n] {
-            let start = previous == 0 ? 0 : previous + 1
-            pieces.append((start: start, end: cut,
-                           mass: prefix[cut] - prefix[start]))
-            previous = cut
+        let edges = [0] + cuts.sorted() + [n]
+        for piece in 0..<(edges.count - 1) {
+            let start = piece == 0 ? 0 : edges[piece] + 1
+            let end = edges[piece + 1]
+            pieces.append((start: start, end: end,
+                           mass: prefix[end] - prefix[start]))
         }
         return pieces
+    }
+
+    /// The valley chain DP of one Segment1 pass (the passes A/B/C at
+    /// ImageCore 0x125ca64..0x125cbbc). Returns the alt chain's
+    /// accumulated value at the last bin, the chain tail there and
+    /// the back-pointer array - the w13 machine's narrowing inputs.
+    private static func valleyChain(sums: [Int], start: Int, end: Int)
+        -> (B: Int, tail: Int, bp: [Int]) {
+        let count = end - start
+        // Pass A: the running max of the 3-bin sliding-window sums
+        // (a 4-bin warm-up; the subtract keeps [i-2, i] from the
+        // fifth bin on).
+        var fw = [Int](repeating: 0, count: count)
+        var acc = 0
+        var runMax = 0
+        for i in start..<end {
+            acc += sums[i]
+            if i > start + 3 {
+                acc -= sums[i - 3]
+            }
+            runMax = max(acc, runMax)
+            fw[i - start] = runMax
+        }
+        // Pass B: walking 3-bin windows from the right, overwrite
+        // with the hysteresis value min(forwardMax, backwardMax)/3 -
+        // 2*bin - positive at valleys, negative on clusters.
+        var hyst = [Int](repeating: 0, count: count)
+        var window = 0
+        var backwardMax = 0
+        var x = end
+        while x >= start + 1 {
+            window += sums[x - 1]
+            if x <= end - 3 {
+                window -= sums[x + 2]
+            }
+            backwardMax = max(window, backwardMax)
+            // The original stores one slot past the end too (dead -
+            // pass C never reads it).
+            if x < end {
+                hyst[x - start] = min(backwardMax, fw[x - start]) / 3 - 2 * sums[x - 1]
+            }
+            x -= 1
+        }
+        // The walk stops one past the start, so the first slot keeps
+        // pass A's running max - the alt chain's hysteresis subtract
+        // reads it when the tail sits two bins past the start.
+        hyst[0] = fw[0]
+        // Pass C: the chain walk over the hysteresis array. A is the
+        // best chain, B the alt chain (seeded at the minimum), bp the
+        // back-pointer, tail the chain tail. The alt candidate
+        // subtracts hysteresis at cur-2 once the tail is three bins
+        // past the start and wins when it reaches the default.
+        var best = [Int](repeating: 0, count: count)
+        var alt = [Int](repeating: 0, count: count)
+        var bp = [Int](repeating: 0, count: count)
+        var tail = [Int](repeating: 0, count: count)
+        best[0] = fw[0]
+        alt[0] = Int.min
+        bp[0] = start
+        tail[0] = start
+        var altAcc = fw[0]
+        for i in (start + 1)..<end {
+            let cur = i - 1
+            let cand1 = best[cur - start] + hyst[i - start]
+            best[i - start] = cand1
+            bp[i - start] = bp[cur - start]
+            alt[i - start] = alt[cur - start]
+            tail[i - start] = tail[cur - start]
+            altAcc += hyst[i - start]
+            if cur - 2 >= start {
+                altAcc -= hyst[cur - 2 - start]
+                if altAcc >= cand1 {
+                    best[i - start] = altAcc
+                    bp[i - start] = cur - 1
+                }
+            }
+            if best[cur - start] >= alt[cur - start] {
+                alt[i - start] = best[cur - start]
+                tail[i - start] = i
+            }
+        }
+        return (alt[end - 1 - start], tail[end - 1 - start], bp)
     }
 
     /// The threshold walk (0x125d0fc..0x125d188, mirrored at

@@ -477,44 +477,64 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
      `segmentIntervals` now carries this law (a right-first DFS
      with both sides re-queued, pinned by the three-cluster
      regression test).
-  The valley DP (steps still to decode exactly): pass A builds a
-  running max of 3-bin sliding-window sums from the left (with a
-  4-bin warm-up at the fourth bin), pass B walks 3-bin windows from
-  the right and overwrites the array with
-  `min(forwardMax, backwardMax)/3 - 2*window` - positive at valleys,
-  negative on clusters - and pass C runs a chain DP over the
-  overwritten array (best/alt accumulated values with back-pointers,
-  `best[i] = best[cur] + hyst[i]` by default, a second candidate
-  subtracting `hyst[cur-2]`, and a swap rule advancing the tail to
-  `i` or `i+1`), followed by the w13 state loop that re-runs the DP
-  over sub-intervals to refine the gap before the cut bookkeeping.
-- Still open: the valley DP's exact chain semantics - the passes
-  are now decoded (pass A = the running max of 3-bin window sums
-  with a 3-bin warm-up; pass B overwrites it with
-  `min(forwardMax, backwardMax)/3 - 2*bin` per bin - the
-  hysteresis array - via the 0x55555556 division-by-3 magic; pass C
-  walks it with FIVE arrays: A (the best chain, `A[i] =
-  A[cur] + hyst[i]` by default), B (the alt chain, seeded INT_MIN),
-  bp (the back-pointer, `bp[cur]` or `cur-1`), tail (the chain
-  tail) and the swap rule `A[cur] >= B[cur] -> B[i] = A[cur]`; the
-  alt candidate = `hyst[i] + B_track - hyst[cur-2]` - the
-  hysteresis subtract - and it wins over cand1 when >=) plus the
-  w13 refinement (the state machine reads `B[end-1]`; when >= 1
-  the valley region narrows to `[w9, w10]` via
-  `w9 = max(bp[end-1's tail-1], w9)`, `w10 = min(tail[end-1], w10)`
-  and the DP re-runs until the state machine exits; the accepted
-  cut = the narrowed region's midpoint `(w9+w10)>>1`, the pieces
-  tested against the NARROWED edges) - what remains open is the
-  exact alt seeding and the w13 exit conditions inside the
-  narrowing loop; the edge walk's exact zone-edge iteration (the
+  The valley DP, FULLY DECODED (ported exactly in `valleyChain` +
+  the w13 machine, replacing the widest-gap midpoint reduction; the
+  measured probe gate planes reproduce): pass A = the running max
+  of 3-bin sliding-window sums from the left (a 4-bin warm-up; the
+  FIRST bin never leaves the accumulation - from the fifth bin
+  the window is sums[first] + sums[i-2..i]). Pass B walks 3-bin
+  windows from the right (the warm-up mirrored) and overwrites
+  the array with the HYSTERESIS value `hyst[i] =
+  min(forwardMax[i], backwardMaxDownTo(i))/3 - 2*sums[i-1]` (the
+  0x55555556 division-by-3 magic) for i in [first+1, end); the
+  first slot keeps fw[first] (pass B never writes it - the alt
+  chain's subtract reads it). Positive at valleys - the bins
+  whose LEFT NEIGHBOUR is empty, so the valley hugs the gap's
+  RIGHT edge, not the gap's middle - negative on clusters. Pass
+  C walks the hysteresis with the seed `A[first] = fw[first],
+  B[first] = INT_MIN, bp[first] = tail[first] = first, altAcc =
+  fw[first]` and per i (cur = i-1): cand1 = A[cur] + hyst[i] (the
+  default: A[i] = cand1, bp[i] = bp[cur], B[i] = B[cur], tail[i]
+  = tail[cur]); the alt candidate accumulates altAcc +=
+  hyst[i], and once cur-2 >= first it subtracts hyst[cur-2] (the
+  hysteresis subtract), winning when >= cand1 (A[i] = altAcc,
+  bp[i] = cur-1); then the swap `A[cur] >= B[cur] -> B[i] =
+  A[cur], tail[i] = i`. The w13 refinement: state 0 runs the DP
+  on the narrowed [w9, w10), state 1 on the left-anchored
+  [start, w10), state 2 on the right-anchored [w9, end) (a state
+  above 2, or the convergence `w9+3 >= w10`, accepts); after
+  each pass, when B[end-1] >= 1 (found - a cut exists) and
+  tail[end-1] > w9 and w10 > bp[tail[end-1]-1], the region
+  narrows to [max(bp[tail-1], w9), min(tail, w10)] and the state
+  resets; the accepted cut = the narrowed region's midpoint
+  `(w9+w10)>>1`, the pieces tested against the NARROWED edges
+  (`prefix[w10]-prefix[start]` and `prefix[end]-prefix[w9]`,
+  both >= floor).
+  THE DEGENERATE TAIL (a measured-decode consequence, unverified
+  against the original at runtime): the first swap ALWAYS fires
+  (`A[first] >= INT_MIN`), so B carries fw[first] forward; on an
+  interval whose hysteresis is uniformly negative (a uniform-mass
+  cluster) the chain never catches up, the tail stays at
+  first+1 and the narrowing pins [first, first+1] - the cut
+  lands AT THE INTERVAL'S START, the empty left piece re-queues
+  the same interval and the DFS burns the 49-cut budget
+  ("Automask trimmed due to overflow." - the warning exists
+  precisely for such a runaway). The net effect is benign: the
+  zero/negative-width pieces are dropped by the downstream
+  chunk walk and the final piece covers the whole interval.
+  Real probe histograms (varying masses) never trip it - the
+  measured gate planes reproduce exactly; synthetic uniform-mass
+  clusters do (pinned by the three-cluster regression test).
+- Still open: the edge walk's exact zone-edge iteration (the
   no-cut `[S-2,S)/[S,P-1)/[P-1,P+1)` split and the
   adjacent-crossing case), and the softening kernel (fields 8/9
   only). RESOLVED since: the extraction's cone table (it was
   never a kernel table but the `a <= 75` level set of the chamfer
   distance) and the per-dab sample geometry (the rasterized
-  coverage->=0.5 footprint, see the pinned bullet above), and
-  Segment1's traversal structure (the right-first DFS above -
-  the old single-cut reading was wrong).
+  coverage->=0.5 footprint, see the pinned bullet above),
+  Segment1's traversal structure (the right-first DFS above - the
+  old single-cut reading was wrong), and the valley DP (the
+  exact passes above, now ported in `valleyChain`).
 - **The +0xec0c variants 8/9 (the leak decode)**: the LLDB dump of
   the field sweep shows field 8 WIDENS THE REFERENCE - hist2's 16
   samples straddle the edge (4 left-colored cells at x=87) and

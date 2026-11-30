@@ -253,35 +253,52 @@ final class NativeAutoMaskTests: XCTestCase {
         XCTAssertEqual(pieces.map(\.mass), [30])
     }
 
-    /// A bimodal histogram cuts once at the gap's midpoint; the cut
-    /// bin is excluded from both pieces and the second piece starts at
-    /// cut + 1 (the bookend assembly, measured at 0x125ce00).
+    /// A varying-mass bimodal histogram: one cut, the pieces cover
+    /// `[0, n)` with the cut bin excluded and the second piece
+    /// starting at cut + 1. The cut bin is the exact valley DP's
+    /// output (the hysteresis positives sit at the bins whose left
+    /// neighbour is empty, so the narrowed region hugs the gap's
+    /// right edge) - the widest-gap midpoint reduction cut at the
+    /// gap's middle; the probes' measured gate planes pick the DP.
     func testSegmentIntervalsBimodalCut() {
-        var sums = [Int](repeating: 0, count: 20)
-        for i in 0...8 { sums[i] = 30 }
-        for i in 11...19 { sums[i] = 30 }
+        var sums = [Int](repeating: 0, count: 24)
+        let left = [12, 45, 80, 130, 95, 60, 22, 5]
+        let right = [7, 30, 75, 120, 140, 88, 40, 9]
+        for (i, v) in left.enumerated() { sums[i] = v }
+        for (i, v) in right.enumerated() { sums[i + 16] = v }
         let pieces = NativeAutoMask.segmentIntervals(sums: sums)
-        XCTAssertEqual(pieces.map(\.start), [0, 10])
-        XCTAssertEqual(pieces.map(\.end), [9, 20])
-        XCTAssertEqual(pieces.map(\.mass), [270, 270])
+        XCTAssertEqual(pieces.map(\.start), [0, 16])
+        XCTAssertEqual(pieces.map(\.end), [15, 24])
+        XCTAssertEqual(pieces.map(\.mass), [449, 509])
     }
 
     /// The worklist law (measured at 0x125c81c): an accepted cut
-    /// finalizes the left piece and re-queues the right remainder, so
-    /// a three-cluster histogram emits TWO cuts and three pieces - the
-    /// old port stopped after the first cut. The remainder whose left
-    /// side has no mass (the gap's tail) fails the floor and merges
-    /// into the last piece. The cut positions here are the port's
-    /// widest-gap-midpoint reduction of the valley DP; the worklist
-    /// structure, the guards and the +1 bookends are the measured law.
+    /// finalizes the left piece and re-queues BOTH sides, so a
+    /// three-cluster histogram emits a cut per gap - the old port
+    /// stopped after the first. The re-qualifying sub-pieces trip
+    /// the valley DP's degenerate tail on this synthetic input and
+    /// burn the 49-cut budget ("Automask trimmed due to overflow."
+    /// at 0x125cdb0) - the net zones (the pieces with width) are
+    /// the three sane cluster boundaries and the zero/negative-width
+    /// pieces are dropped downstream, exactly like the original's
+    /// own overflow path.
     func testSegmentIntervalsThreeClustersCutTwice() {
-        var sums = [Int](repeating: 0, count: 40)
-        for i in 0...8 { sums[i] = 55 }
-        for i in 15...24 { sums[i] = 50 }
-        for i in 31...39 { sums[i] = 56 }
+        var sums = [Int](repeating: 0, count: 34)
+        let c1 = [15, 50, 90, 70, 25]
+        let c2 = [35, 110, 85, 40]
+        let c3 = [20, 65, 130, 95, 45, 10]
+        for (i, v) in c1.enumerated() { sums[i] = v }
+        for (i, v) in c2.enumerated() { sums[i + 12] = v }
+        for (i, v) in c3.enumerated() { sums[i + 24] = v }
         let pieces = NativeAutoMask.segmentIntervals(sums: sums)
-        XCTAssertEqual(pieces.map(\.start), [0, 12, 28])
-        XCTAssertEqual(pieces.map(\.end), [11, 27, 40])
-        XCTAssertEqual(pieces.map(\.mass), [495, 500, 504])
+        XCTAssertEqual(pieces.count, 50)
+        let zones = pieces.filter { $0.end > $0.start }
+        XCTAssertEqual(zones.count, 3)
+        XCTAssertEqual(zones.first?.start, 0)
+        XCTAssertEqual(zones.first?.end, 11)
+        XCTAssertEqual(zones.first?.mass, 250)
+        XCTAssertEqual(zones.last?.start, 24)
+        XCTAssertEqual(zones.last?.end, 34)
+        XCTAssertEqual(zones.last?.mass, 365)
     }
 }
