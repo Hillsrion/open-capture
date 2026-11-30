@@ -348,12 +348,21 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
   on the zone's row sum and is TIGHT (the single column of the
   zone's cells); when the row never reaches the threshold the
   degenerate x-range is the FULL width (BY's and RC's no-cut middle
-  zones paint 0..127). The no-cut case with far-apart crossings
-  splits into the zones `[S-2,S)`, `[S,P-1)`, `[P-1,P+1)` (BY:
-  [29,31)x87, [31,36)x full, [36,38)x88; RC the same shifted) - the
-  exact iteration semantics of that split (and the adjacent-S/P
-  case, where RB painted only [P-2,P+1)) still want a walk
-  breakpoint trace.
+  zones paint 0..127). The far-apart-crossing split into the zones
+  `[S-2,S)`, `[S,P-1)`, `[P-1,P+1)` (BY: [29,31)x87, [31,36)x
+  full, [36,38)x88; RC the same shifted) is RESOLVED STRUCTURALLY:
+  the per-window x axis runs the SAME Segment1 (measured at
+  0x125d490: `AutoMaskSegment1(128, rowSums, &out)` - the recursive
+  bisection plus the valley DP on the window's 128-int row sum),
+  and each x interval then does its own threshold walk - a
+  two-cluster row emits one zone per cluster plus the edges
+  between them. The port's paintPass now carries this
+  (segmentIntervals on the row sum, then the per-interval walk);
+  the measured edge-stroke probe planes reproduce, and a
+  multi-cluster row paints both clusters (pinned by
+  testPaintPassSplitsMultiClusterRows). The adjacent-S/P case (RB
+  painted only [P-2,P+1)) and the exact off-by-ones of the window
+  bounds still want a runtime trace.
 - **The flood (probe-verified)**: after both passes, a bidirectional
   flood marks (bit 7) every map byte whose value & 0x82 == 2 (bit 1
   set, bit 7 clear) when the byte above or the byte before is
@@ -525,16 +534,18 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
   Real probe histograms (varying masses) never trip it - the
   measured gate planes reproduce exactly; synthetic uniform-mass
   clusters do (pinned by the three-cluster regression test).
-- Still open: the edge walk's exact zone-edge iteration (the
-  no-cut `[S-2,S)/[S,P-1)/[P-1,P+1)` split and the
-  adjacent-crossing case), and the softening kernel (fields 8/9
-  only). RESOLVED since: the extraction's cone table (it was
+- Still open: the softening kernel (fields 8/9 only), the
+  adjacent-S/P zone case (RB's [P-2,P+1)) and the window-bounds
+  off-by-ones (a runtime trace). RESOLVED since: the extraction's
+  cone table (it was
   never a kernel table but the `a <= 75` level set of the chamfer
   distance) and the per-dab sample geometry (the rasterized
   coverage->=0.5 footprint, see the pinned bullet above),
   Segment1's traversal structure (the right-first DFS above - the
-  old single-cut reading was wrong), and the valley DP (the
-  exact passes above, now ported in `valleyChain`).
+  old single-cut reading was wrong), the valley DP (the exact
+  passes above, now ported in `valleyChain`), and the far-apart-
+  crossing zone split (the per-window x-Segment1 at 0x125d490,
+  now ported in paintPass).
 - **The +0xec0c variants 8/9 (the leak decode)**: the LLDB dump of
   the field sweep shows field 8 WIDENS THE REFERENCE - hist2's 16
   samples straddle the edge (4 left-colored cells at x=87) and

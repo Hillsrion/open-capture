@@ -301,4 +301,42 @@ final class NativeAutoMaskTests: XCTestCase {
         XCTAssertEqual(zones.last?.end, 34)
         XCTAssertEqual(zones.last?.mass, 365)
     }
+
+    /// The per-window x axis runs the SAME Segment1 (measured at
+    /// 0x125d490: AutoMaskSegment1(128, rowSums, &out)) - a
+    /// multi-cluster row paints one zone per cluster, where the old
+    /// single tightest-chunk walk painted only the tighter cluster.
+    /// This is the structure behind the cross-stroke probe's
+    /// far-apart-crossing zone splits.
+    func testPaintPassSplitsMultiClusterRows() {
+        let width = NativeAutoMask.mapWidth
+        let height = NativeAutoMask.mapHeight
+        var cells = [Int](repeating: 0, count: width * height)
+        let leftCluster = [12, 45, 80, 130, 95, 60, 22]
+        let rightCluster = [7, 30, 75, 120, 140, 88, 40, 9]
+        for y in 34...40 {
+            for (i, v) in leftCluster.enumerated() { cells[y * width + 20 + i] += v }
+            for (i, v) in rightCluster.enumerated() { cells[y * width + 92 + i] += v }
+        }
+        var map = [UInt8](repeating: 0, count: width * height)
+        NativeAutoMask.paintPass(hist: NativeAutoMask.JointHistogram(cells: cells),
+                                 factor: 0.75, fill: 0x02, into: &map)
+        // A row inside the painted band: both clusters carry paint
+        // and the empty middle does not.
+        var leftPainted = false
+        var rightPainted = false
+        var middlePainted = false
+        for x in 0..<width where map[37 * width + x] & 0x02 != 0 {
+            if x < 60 {
+                leftPainted = true
+            } else if x > 60 {
+                rightPainted = true
+            } else {
+                middlePainted = true
+            }
+        }
+        XCTAssertTrue(leftPainted)
+        XCTAssertTrue(rightPainted)
+        XCTAssertFalse(middlePainted)
+    }
 }

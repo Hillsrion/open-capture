@@ -413,11 +413,15 @@ package enum NativeAutoMask {
     /// interval paint the sliding three-row windows OR'd with `fill`.
     /// The chunk `[C_L, C_R)` becomes the windows `[w, w+3)` for
     /// `w = C_L-2 ... C_R-3` (their union is the observed zone
-    /// `[C_L-2, C_R)`); each window's x-range comes from the same
-    /// walk on the row sum of the NEXT three rows `[w+1, w+4)`, with
-    /// the per-window threshold `trunc(mass * factor)` - and a ZERO
-    /// threshold paints the FULL width (the ccmp's nzcv 0x4 sets Z,
-    /// so `b.gt` falls through to the whole-interval paint).
+    /// `[C_L-2, C_R)`); each window's x axis runs the SAME Segment1
+    /// on its 128-int row sum (0x125d490: AutoMaskSegment1(128,
+    /// rowSums, &out) - the x axis gets the recursive bisection and
+    /// the valley DP, so a multi-cluster row emits one zone per
+    /// cluster), then per x interval the threshold walk paints
+    /// `[xL, xR)` with the per-interval threshold
+    /// `trunc(mass * factor)` - and a ZERO threshold paints the
+    /// FULL width (the ccmp's nzcv 0x4 sets Z, so `b.gt` falls
+    /// through to the whole-interval paint).
     package static func paintPass(hist: JointHistogram, factor: Float,
                                   fill: UInt8, into map: inout [UInt8]) {
         let width = NativeAutoMask.mapWidth
@@ -442,24 +446,34 @@ package enum NativeAutoMask {
             while windowStart <= lastWindow {
                 if windowStart + 3 <= height {
                     var rowSum = [Int](repeating: 0, count: width)
-                    var windowMass = 0
                     for y in (windowStart + 1)..<min(windowStart + 4, height) {
                         for x in 0..<width {
-                            let value = hist.cells[y * width + x]
-                            rowSum[x] += value
-                            windowMass += value
+                            rowSum[x] += hist.cells[y * width + x]
                         }
                     }
-                    let windowThreshold = Int(Float(windowMass) * factor)
-                    var xRange = 0..<width
-                    if windowThreshold > 0,
-                       let xChunk = tightestChunk(sums: rowSum, start: 0, end: width,
-                                                  threshold: windowThreshold) {
-                        xRange = xChunk.left..<xChunk.right
-                    }
-                    for y in windowStart..<(windowStart + 3) {
-                        for x in xRange {
-                            map[y * width + x] |= fill
+                    for xInterval in segmentIntervals(sums: rowSum) {
+                        let windowThreshold = Int(Float(xInterval.mass) * factor)
+                        // The x guard (0x125d4ec..0x125d500): a ZERO
+                        // threshold (or a degenerate interval) paints
+                        // the interval whole - the ccmp's nzcv 0x4
+                        // sets Z, so b.gt falls through to the direct
+                        // paint - while a positive threshold runs the
+                        // walk and skips the interval when no chunk
+                        // reaches it.
+                        var xRange = xInterval.start..<xInterval.end
+                        if windowThreshold > 0, xInterval.end > xInterval.start {
+                            guard let xChunk = tightestChunk(sums: rowSum,
+                                                            start: xInterval.start,
+                                                            end: xInterval.end,
+                                                            threshold: windowThreshold) else {
+                                continue
+                            }
+                            xRange = xChunk.left..<xChunk.right
+                        }
+                        for y in windowStart..<(windowStart + 3) {
+                            for x in xRange {
+                                map[y * width + x] |= fill
+                            }
                         }
                     }
                 }
