@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 26592a42 (Segment1's exact valley DP ported: passes A/B/C - the hysteresis min(fw,bw)/3 - 2*bin, the alt chain's subtract at cur-2, the swap rule - plus the w13 refinement machine; the cut lands at the gap's right edge, not its middle, and the measured probe gate planes reproduce exactly; the degenerate-tail runaway on uniform-mass clusters is documented and pinned; suites 1534/0/75 both configs)
+Checkpoint: 050a0a59 (the per-window x-Segment1 ported: the plane painting's x axis runs the same recursive bisection + valley DP on each window's row sum (measured at 0x125d490), with the exact zero-threshold- paints-whole / positive-threshold-walks guard; byte-exact parity against the native's dumped buffers holds; suites 1535/0/75 both configs)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
