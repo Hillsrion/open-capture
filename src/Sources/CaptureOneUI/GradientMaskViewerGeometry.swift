@@ -61,12 +61,33 @@ struct GradientMaskViewerGeometry {
         return normalized(CGPoint(x: a.x + cos(angle) * length, y: a.y + sin(angle) * length))
     }
 
-    enum LinearHandle: Equatable { case start, middle, end }
+    enum LinearHandle: Equatable { case start, middle, end, band }
     enum RadialHandle: Equatable { case center, left, right, top, bottom, rotation, feather }
 
     func linearHandle(at viewer: CGPoint, gradient: LinearGradientMask) -> LinearHandle? {
-        let handles: [(LinearHandle, CGPoint)] = [(.middle, gradient.middle), (.start, gradient.start), (.end, gradient.end)]
-        return nearestHandle(at: viewer, handles: handles)
+        // THE MEASURED HIT TEST (layerCursorAtViewPoint 0x1013b68d8): the
+        // stop line (the start boundary), then the start line (the end
+        // boundary), then the middle line, each within _hitTestLine's
+        // 10-point minimum distance and first match wins; a pointer strictly
+        // between the two boundary lines (_isPointBetweenLines) pans.
+        for (handle, center) in [(LinearHandle.start, gradient.start),
+                                 (.end, gradient.end), (.middle, gradient.middle)] {
+            let line = linearLine(through: center, gradient: gradient).compactMap { viewerPoint($0) }
+            guard line.count == 2 else { continue }
+            let dx = line[1].x - line[0].x, dy = line[1].y - line[0].y
+            let length = hypot(dx, dy)
+            guard length > 0.000001 else { continue }
+            if abs((viewer.x - line[0].x) * dy - (viewer.y - line[0].y) * dx) / length <= 10 {
+                return handle
+            }
+        }
+        guard let source = sourcePoint(viewer) else { return nil }
+        let a = pixels(gradient.start), b = pixels(gradient.end), p = pixels(source)
+        let dx = b.x - a.x, dy = b.y - a.y
+        let squared = dx * dx + dy * dy
+        guard squared > 0.000001 else { return nil }
+        let fraction = ((p.x - a.x) * dx + (p.y - a.y) * dy) / squared
+        return fraction > 0 && fraction < 1 ? .band : nil
     }
 
     func linearLine(through center: CGPoint, gradient: LinearGradientMask) -> [CGPoint] {
@@ -90,10 +111,37 @@ struct GradientMaskViewerGeometry {
         guard point != anchor else { return initial }
         var result = initial
         let delta = CGPoint(x: point.x - anchor.x, y: point.y - anchor.y)
-        if handle == .middle {
+        if handle == .band {
+            // THE MEASURED PAN (feedPanLinearOperation 0x1013b83f0): the band
+            // drag translates both boundaries by the drag's total delta; the
+            // weight is untouched, so the middle translates with them.
             result.start = CGPoint(x: initial.start.x + delta.x, y: initial.start.y + delta.y)
             result.end = CGPoint(x: initial.end.x + delta.x, y: initial.end.y + delta.y)
             result.middle = CGPoint(x: initial.middle.x + delta.x, y: initial.middle.y + delta.y)
+            return result
+        }
+        if handle == .middle {
+            // THE MEASURED ROTATION (feedRotateGradientOperation 0x1013b8990):
+            // the middle-line drag rotates BOTH boundaries about the weighted
+            // middle by the pointer's angular sweep (_angleFrom3Points); the
+            // middle and the weight are untouched. Shift snaps the gradient's
+            // on-screen direction to 45-degree multiples (the native adds the
+            // variant rotation to the raw axis angle before the pi/4
+            // rounding; the port measures the axis in viewer space instead).
+            let c = pixels(initial.middle), from = pixels(anchor), to = pixels(point)
+            var sweep = atan2(to.y - c.y, to.x - c.x) - atan2(from.y - c.y, from.x - c.x)
+            if snap, let vs = viewerPoint(initial.start), let ve = viewerPoint(initial.end) {
+                let screenAxis = atan2(ve.y - vs.y, ve.x - vs.x)
+                sweep = ((sweep + screenAxis) / (.pi / 4)).rounded() * (.pi / 4) - screenAxis
+            }
+            func revolve(_ source: CGPoint) -> CGPoint {
+                let q = pixels(source)
+                let d = CGPoint(x: q.x - c.x, y: q.y - c.y)
+                return normalized(CGPoint(x: c.x + d.x * cos(sweep) - d.y * sin(sweep),
+                                          y: c.y + d.x * sin(sweep) + d.y * cos(sweep)))
+            }
+            result.start = revolve(initial.start)
+            result.end = revolve(initial.end)
             return result
         }
         // THE MEASURED BOUNDARY DRAG (Main feedMoveGradientStopLineOperation
@@ -119,15 +167,46 @@ struct GradientMaskViewerGeometry {
         let from = pixels(anchor), to = pixels(point)
         let projected = ((to.x - from.x) * dx + (to.y - from.y) * dy) / squared
         let original = handle == .start ? a : b
-        var moved = normalized(CGPoint(x: original.x + projected * dx, y: original.y + projected * dy))
-        if snap { moved = snapped(moved, about: initial.middle) }
+        let moved = normalized(CGPoint(x: original.x + projected * dx, y: original.y + projected * dy))
         if handle == .start { result.start = moved } else { result.end = moved }
         let middle = pixels(initial.middle)
+        // The native weight: the middle's fraction measured from the END
+        // boundary (p1, 0%) toward the START (p2, 100%).
+        let weight = ((middle.x - b.x) * (a.x - b.x) + (middle.y - b.y) * (a.y - b.y)) / squared
+        if snap {
+            // THE MEASURED SHIFT ANCHOR (both boundary operations): the
+            // weighted middle stays ABSOLUTELY fixed - the dragged boundary
+            // slides along the axis while the OPPOSITE boundary compensates by
+            // -(weight / (1 - weight)) (or the mirror) of the projected slide.
+            // The weight itself is untouched. (The native computes the
+            // compensation per axis with NaN fallbacks for degenerate axes;
+            // the uniform form is identical whenever the axis is defined.)
+            let slide = CGPoint(x: pixels(moved).x - original.x, y: pixels(moved).y - original.y)
+            if handle == .start, weight < 1 {
+                let scale = weight / (1 - weight)
+                result.end = normalized(CGPoint(x: b.x - slide.x * scale, y: b.y - slide.y * scale))
+            } else if handle == .end, weight > 0 {
+                let scale = (1 - weight) / weight
+                result.start = normalized(CGPoint(x: a.x - slide.x * scale, y: a.y - slide.y * scale))
+            }
+            result.middle = initial.middle
+            result.isAsymmetrical = initial.isAsymmetrical
+            return result
+        }
         let fraction = ((middle.x - a.x) * dx + (middle.y - a.y) * dy) / squared
         if alternate {
+            // THE MEASURED OPTION ANCHOR: the middle keeps its absolute
+            // position and the weight re-derives as a distance fraction,
+            // clamped: the END-line operation clamps the weight below at 0
+            // (the middle lands on the moved END), the STOP-line operation
+            // clamps it above at 1 (the middle lands on the moved START).
             result.middle = initial.middle
             if handle == .end,
                hypot(middle.x - a.x, middle.y - a.y) > hypot(pixels(moved).x - a.x, pixels(moved).y - a.y) {
+                result.middle = moved
+            }
+            if handle == .start,
+               hypot(middle.x - b.x, middle.y - b.y) > hypot(pixels(moved).x - b.x, pixels(moved).y - b.y) {
                 result.middle = moved
             }
             result.isAsymmetrical = result.middle != CGPoint(x: (result.start.x + result.end.x) / 2,

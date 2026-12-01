@@ -256,9 +256,10 @@ final class GradientMaskViewerGeometryTests: XCTestCase {
         assertPoint(anchored.end, CGPoint(x: 0.84, y: 0.62))
         assertPoint(anchored.middle, initial.middle)
         XCTAssertTrue(anchored.isAsymmetrical)
-        // The pan (the middle handle) still translates the whole gradient.
-        let translated = g.editLinear(initial, handle: .middle, from: initial.middle,
-                                      to: CGPoint(x: 0.5, y: 0.6), alternate: true, snap: false)
+        // THE MEASURED BAND PAN (feedPanLinearOperation): a drag between the
+        // two boundary lines translates the whole gradient.
+        let translated = g.editLinear(initial, handle: .band, from: CGPoint(x: 0.3, y: 0.45),
+                                      to: CGPoint(x: 0.4, y: 0.65), alternate: true, snap: false)
         assertPoint(translated.start, CGPoint(x: 0.3, y: 0.5))
         assertPoint(translated.end, CGPoint(x: 0.7, y: 0.7))
         assertPoint(translated.middle, CGPoint(x: 0.5, y: 0.6))
@@ -286,12 +287,96 @@ final class GradientMaskViewerGeometryTests: XCTestCase {
         XCTAssertTrue(clamped.isAsymmetrical)
     }
 
+    /// THE MEASURED SHIFT ANCHOR (the shift branches of
+    /// feedMoveGradientStopLine/StartLineOperation): the weighted middle stays
+    /// ABSOLUTELY fixed while the dragged boundary slides along the axis and
+    /// the OPPOSITE boundary compensates by -(w / (1 - w)) (or the mirror) of
+    /// the projected slide. The middle and the weight are untouched - the old
+    /// invented 45-degree boundary snap is gone.
+    func testLinearShiftAnchorsTheMiddleAndCompensatesTheOppositeBoundary() throws {
+        let g = try geometry()
+        let initial = LinearGradientMask(start: CGPoint(x: 0.2, y: 0.3), end: CGPoint(x: 0.6, y: 0.5),
+                                         middle: CGPoint(x: 0.3, y: 0.35))
+        // The middle sits at w = 0.75 from the END, so dragging the START by
+        // the projected -0.625 (pixels (1200,1200) -> (-300,700), slide
+        // (-1500,-500)) moves the END by -3x that slide:
+        // (3600,2000) + (4500,1500) = (8100,3500) = (1.35, 0.875).
+        let shifted = g.editLinear(initial, handle: .start, from: initial.start,
+                                   to: CGPoint(x: -0.1, y: 0.4), alternate: true, snap: true)
+        assertPoint(shifted.start, CGPoint(x: -0.05, y: 0.175))
+        assertPoint(shifted.end, CGPoint(x: 1.35, y: 0.875))
+        assertPoint(shifted.middle, initial.middle)
+        XCTAssertEqual(shifted.isAsymmetrical, initial.isAsymmetrical)
+        // Dragging the END by the projected 0.6 (slide (1440,480)) moves the
+        // START by -((1 - w) / w) = -1/3 of the slide:
+        // (1200,1200) - (480,160) = (720,1040) = (0.12, 0.26).
+        let mirrored = g.editLinear(initial, handle: .end, from: initial.end,
+                                    to: CGPoint(x: 0.8, y: 0.8), alternate: false, snap: true)
+        assertPoint(mirrored.end, CGPoint(x: 0.84, y: 0.62))
+        assertPoint(mirrored.start, CGPoint(x: 0.12, y: 0.26))
+        assertPoint(mirrored.middle, initial.middle)
+        // A symmetric middle (w = 0.5) halves into a mirrored slide.
+        let symmetric = LinearGradientMask(start: CGPoint(x: 0.2, y: 0.3), end: CGPoint(x: 0.6, y: 0.5))
+        let half = g.editLinear(symmetric, handle: .start, from: symmetric.start,
+                                to: CGPoint(x: -0.1, y: 0.4), alternate: false, snap: true)
+        assertPoint(half.start, CGPoint(x: -0.05, y: 0.175))
+        assertPoint(half.end, CGPoint(x: 0.85, y: 0.625))
+        assertPoint(half.middle, symmetric.middle)
+        XCTAssertFalse(half.isAsymmetrical)
+    }
+
+    /// THE MEASURED STOP-LINE OPTION CLAMP (feedMoveGradientStopLineOperation
+    /// 0x1013b892c): the weight re-derives as |middle - p1| / |p2' - p1|
+    /// clamped to [0, 1] - once the dragged START crosses inside the anchored
+    /// middle, the middle lands ON the moved START.
+    func testLinearStartOptionClampsTheAnchoredMiddleOntoTheMovedStart() throws {
+        let g = try geometry()
+        var initial = LinearGradientMask(start: CGPoint(x: 0.2, y: 0.3), end: CGPoint(x: 0.6, y: 0.5),
+                                          middle: CGPoint(x: 0.45, y: 0.425))
+        initial.isAsymmetrical = true
+        // Drag the START toward the END: the projected slide is exactly 0.75,
+        // so the moved start (3000,1800) = (0.5, 0.45) is closer to the end
+        // (dist 632) than the anchored middle (2700,1700) is (dist 949).
+        let clamped = g.editLinear(initial, handle: .start, from: initial.start,
+                                   to: CGPoint(x: 0.5, y: 0.45), alternate: true, snap: false)
+        assertPoint(clamped.start, CGPoint(x: 0.5, y: 0.45))
+        assertPoint(clamped.end, initial.end)
+        assertPoint(clamped.middle, clamped.start)
+        XCTAssertTrue(clamped.isAsymmetrical)
+    }
+
+    /// THE MEASURED MIDDLE-LINE ROTATION (feedRotateGradientOperation
+    /// 0x1013b8990): the middle-line drag rotates BOTH boundaries about the
+    /// weighted middle by the pointer's angular sweep, and Shift snaps the
+    /// on-screen direction to 45-degree multiples.
+    func testLinearMiddleLineRotatesBothBoundariesAboutTheMiddle() throws {
+        let g = try geometry()
+        let initial = LinearGradientMask(start: CGPoint(x: 0.2, y: 0.5), end: CGPoint(x: 0.8, y: 0.5))
+        // A 30-degree sweep about the middle (3000,2000): the pointer at
+        // (3000 + 600*sqrt(3)/2, 2000 + 300).
+        let to = g.normalized(CGPoint(x: 3000 + 300 * 3.0.squareRoot(), y: 2300))
+        let rotated = g.editLinear(initial, handle: .middle, from: initial.middle,
+                                   to: to, alternate: true, snap: false)
+        assertPoint(rotated.middle, initial.middle)
+        let axis = g.pixels(CGPoint(x: rotated.end.x - rotated.start.x, y: rotated.end.y - rotated.start.y))
+        XCTAssertEqual(atan2(axis.y, axis.x), .pi / 6, accuracy: 0.000001)
+        XCTAssertEqual(hypot(axis.x, axis.y), 3600, accuracy: 0.000001)
+        XCTAssertEqual(g.pixels(rotated.start).x, 1441.155, accuracy: 0.001)
+        XCTAssertEqual(g.pixels(rotated.start).y, 1100, accuracy: 0.001)
+        // The same 30-degree sweep with Shift snaps the result to 45 degrees.
+        let snapped = g.editLinear(initial, handle: .middle, from: initial.middle,
+                                   to: to, alternate: false, snap: true)
+        let snappedAxis = g.pixels(CGPoint(x: snapped.end.x - snapped.start.x, y: snapped.end.y - snapped.start.y))
+        XCTAssertEqual(atan2(snappedAxis.y, snappedAxis.x), .pi / 4, accuracy: 0.000001)
+        assertPoint(snapped.middle, initial.middle)
+    }
+
     func testStationaryLinearHandlesPreserveAsymmetricGeometryWithEveryModifier() throws {
         let g = try geometry()
         var initial = LinearGradientMask(start: CGPoint(x: 0.2, y: 0.3), end: CGPoint(x: 0.8, y: 0.6),
                                          middle: CGPoint(x: 0.35, y: 0.375))
         initial.isAsymmetrical = true
-        let handles: [GradientMaskViewerGeometry.LinearHandle] = [.start, .middle, .end]
+        let handles: [GradientMaskViewerGeometry.LinearHandle] = [.start, .middle, .end, .band]
         for handle in handles {
             for alternate in [false, true] {
                 for snap in [false, true] {
@@ -321,7 +406,11 @@ final class GradientMaskViewerGeometryTests: XCTestCase {
         }
     }
 
-    func testNearestLinearHandleWinsInsideOverlappingHitAreasUnderProjection() throws {
+    /// THE MEASURED LINEAR HIT TEST (layerCursorAtViewPoint 0x1013b68d8): the
+    /// stop line, the start line, then the middle line, each within 10 viewer
+    /// points and FIRST MATCH WINS - a pointer near two lines resolves to the
+    /// earlier one - and a pointer strictly between the boundary lines pans.
+    func testLinearHandleHitTestFollowsTheNativeLineOrder() throws {
         let mappings = [ICGeometryMapping(sourceSize: sourceSize),
             ICGeometryMapping(sourceSize: sourceSize, rotationDegrees: 27,
                 cropRect: CGRect(x: 0.2, y: 0.1, width: 0.6, height: 0.7),
@@ -329,15 +418,24 @@ final class GradientMaskViewerGeometryTests: XCTestCase {
         for mapping in mappings {
             let g = try geometry(mapping: mapping, zoom: 1.7)
             let center = try XCTUnwrap(g.viewerPoint(CGPoint(x: 0.5, y: 0.5)))
-            let start = try XCTUnwrap(g.sourcePoint(CGPoint(x: center.x - 8, y: center.y)))
-            let end = try XCTUnwrap(g.sourcePoint(CGPoint(x: center.x + 8, y: center.y)))
+            let start = try XCTUnwrap(g.sourcePoint(CGPoint(x: center.x - 30, y: center.y)))
+            let end = try XCTUnwrap(g.sourcePoint(CGPoint(x: center.x + 30, y: center.y)))
             let gradient = LinearGradientMask(start: start, end: end)
-            let handles: [(GradientMaskViewerGeometry.LinearHandle, CGPoint)] = [
-                (.start, gradient.start), (.middle, gradient.middle), (.end, gradient.end)]
-            for (handle, source) in handles {
-                let viewer = try XCTUnwrap(g.viewerPoint(source))
-                XCTAssertEqual(g.linearHandle(at: viewer, gradient: gradient), handle)
-            }
+            XCTAssertEqual(g.linearHandle(at: try XCTUnwrap(g.viewerPoint(gradient.start)), gradient: gradient), .start)
+            XCTAssertEqual(g.linearHandle(at: try XCTUnwrap(g.viewerPoint(gradient.end)), gradient: gradient), .end)
+            XCTAssertEqual(g.linearHandle(at: try XCTUnwrap(g.viewerPoint(gradient.middle)), gradient: gradient), .middle)
+            // 15 points from every line, strictly inside the band: the pan.
+            XCTAssertEqual(g.linearHandle(at: CGPoint(x: center.x - 15, y: center.y), gradient: gradient), .band)
+            // 10 points from the stop line is still the stop; just past it and
+            // outside the band there is no handle at all.
+            XCTAssertEqual(g.linearHandle(at: CGPoint(x: center.x - 40, y: center.y), gradient: gradient), .start)
+            XCTAssertNil(g.linearHandle(at: CGPoint(x: center.x - 41.001, y: center.y), gradient: gradient))
+            // A narrow gradient: the middle point sits 8 points from the stop
+            // line, so the FIRST line wins - the nearest line does not.
+            let narrowStart = try XCTUnwrap(g.sourcePoint(CGPoint(x: center.x - 8, y: center.y)))
+            let narrowEnd = try XCTUnwrap(g.sourcePoint(CGPoint(x: center.x + 8, y: center.y)))
+            let narrow = LinearGradientMask(start: narrowStart, end: narrowEnd)
+            XCTAssertEqual(g.linearHandle(at: try XCTUnwrap(g.viewerPoint(narrow.middle)), gradient: narrow), .start)
         }
     }
 
@@ -356,10 +454,14 @@ final class GradientMaskViewerGeometryTests: XCTestCase {
         let g = try geometry()
         var linear = LinearGradientMask(start: CGPoint(x: 0.2, y: 0.5), end: CGPoint(x: 0.8, y: 0.5))
         let start = try XCTUnwrap(g.viewerPoint(linear.start))
-        XCTAssertEqual(g.linearHandle(at: CGPoint(x: start.x, y: start.y + 10), gradient: linear), .start)
-        XCTAssertNil(g.linearHandle(at: CGPoint(x: start.x, y: start.y + 10.001), gradient: linear))
+        // The control lines are perpendicular to the axis, so the probes
+        // offset along the axis (the x direction for this horizontal gradient).
+        XCTAssertEqual(g.linearHandle(at: CGPoint(x: start.x - 10, y: start.y), gradient: linear), .start)
+        XCTAssertNil(g.linearHandle(at: CGPoint(x: start.x - 10.001, y: start.y), gradient: linear))
+        // A middle coincident with the start: both control lines coincide, and
+        // the native's stop line is tested FIRST, so the start wins.
         linear.middle = linear.start
-        XCTAssertEqual(g.linearHandle(at: start, gradient: linear), .middle)
+        XCTAssertEqual(g.linearHandle(at: start, gradient: linear), .start)
         let radial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5),
             radius: CGSize(width: 0.4, height: 0.3), rotation: 0, feather: 0.2)
         let center = try XCTUnwrap(g.viewerPoint(radial.center))
