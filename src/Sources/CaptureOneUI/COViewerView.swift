@@ -649,7 +649,7 @@ public struct COViewerView: View {
             let gradient: RadialGradientMask
             if let initial, let handle {
                 gradient = drag.geometry.editRadial(initial, handle: handle, from: drag.anchor, to: point,
-                                                     snap: flags.contains(.shift))
+                                                     alternate: flags.contains(.option), snap: flags.contains(.shift))
             } else {
                 gradient = drag.geometry.newRadial(from: drag.anchor, to: point,
                                                     centered: flags.contains(.option), circle: flags.contains(.shift))

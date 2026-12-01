@@ -197,7 +197,7 @@ struct GradientMaskViewerGeometry {
             for sign in [CGFloat(1), -1] {
                 let candidate = CGPoint(x: origin.x + perpendicular.x * CGFloat(distance) * sign,
                                         y: origin.y + perpendicular.y * CGFloat(distance) * sign)
-                if others.allSatisfy({ hypot($0.x - candidate.x, $0.y - candidate.y) > 14 }),
+                if others.allSatisfy({ hypot($0.x - candidate.x, $0.y - candidate.y) > 10 }),
                    let source = sourcePoint(candidate) { return source }
             }
         }
@@ -214,56 +214,137 @@ struct GradientMaskViewerGeometry {
         }
         let center = centered ? anchor : normalized(CGPoint(x: a.x + dx / 2, y: a.y + dy / 2))
         let multiplier: CGFloat = centered ? 2 : 1
+        // feedCreateRadialOperation (0x1012f2b88) stores the native inner-edge
+        // fraction 0.5 for a new mask (the 7th word 0x3f000000), so the port's
+        // feather = 1 - 0.5. Option anchors the center at the drag start,
+        // Shift squares the drag to its largest component.
         return RadialGradientMask(center: center,
             radius: CGSize(width: abs(dx) * multiplier / mapping.sourceSize.width,
-                           height: abs(dy) * multiplier / mapping.sourceSize.height), rotation: 0, feather: 0.2)
+                           height: abs(dy) * multiplier / mapping.sourceSize.height), rotation: 0, feather: 0.5)
     }
 
     func editRadial(_ initial: RadialGradientMask, handle: RadialHandle, from anchor: CGPoint,
-                    to point: CGPoint, snap: Bool) -> RadialGradientMask {
+                    to point: CGPoint, alternate: Bool, snap: Bool) -> RadialGradientMask {
         guard point != anchor else { return initial }
         var result = initial
+        // THE MEASURED PAN (feedPanRadialOperation 0x1012f2e80): the center
+        // translates by the drag's total delta; the native reads no modifier.
         if handle == .center {
             result.center = CGPoint(x: initial.center.x + point.x - anchor.x, y: initial.center.y + point.y - anchor.y)
             return result
         }
         let c = pixels(initial.center), a = pixels(anchor), p = pixels(point)
+        // THE MEASURED ROTATION (feedRotateRadialOperation 0x1012f3558): the
+        // pointer's angular sweep about the center adds to the rotation of
+        // both half-axis vectors; the native reads NO modifier here - the
+        // old 45-degree snap was invented and is gone.
         if handle == .rotation {
-            var angle = CGFloat(initial.rotation) + (atan2(p.y - c.y, p.x - c.x) - atan2(a.y - c.y, a.x - c.x)) * 180 / .pi
-            if snap { angle = (angle / 45).rounded() * 45 }
-            result.rotation = Double(angle)
+            let sweep = atan2(p.y - c.y, p.x - c.x) - atan2(a.y - c.y, a.x - c.x)
+            result.rotation = initial.rotation + Double(sweep * 180 / .pi)
             return result
         }
+        // THE MEASURED RATIO LAW (distanceRatioChangeFromAnchorPoint:
+        // betweenPoint0:point1: 0x1012f50c4): every remaining operation scales
+        // from the drag's DISTANCE RATIO about an anchor point in source
+        // pixels, r = |to - anchor| / |from - anchor|, negated when the drag
+        // ray swings past 90 degrees around the anchor, and 1 when the drag
+        // starts on the anchor itself.
         let rotation = CGFloat(initial.rotation * .pi / 180)
-        let dx = p.x - a.x, dy = p.y - a.y
-        let localX = dx * cos(rotation) + dy * sin(rotation)
-        let localY = -dx * sin(rotation) + dy * cos(rotation)
-        let width = initial.radius.width * mapping.sourceSize.width
-        let height = initial.radius.height * mapping.sourceSize.height
-        if handle == .feather {
-            guard width > 0.000001 else { return result }
-            result.feather = max(0, min(1, initial.feather - Double(2 * localX / width)))
-        } else if handle == .left || handle == .right {
-            let edited = max(0.001, width + (handle == .left ? -2 : 2) * localX)
-            result.radius.width = edited / mapping.sourceSize.width
-            if snap { result.radius.height = edited / mapping.sourceSize.height }
-        } else {
-            let edited = max(0.001, height + (handle == .top ? -2 : 2) * localY)
-            result.radius.height = edited / mapping.sourceSize.height
-            if snap { result.radius.width = edited / mapping.sourceSize.width }
+        let halfWidth = initial.radius.width * mapping.sourceSize.width / 2
+        let halfHeight = initial.radius.height * mapping.sourceSize.height / 2
+        let u = CGPoint(x: halfWidth * cos(rotation), y: halfWidth * sin(rotation))
+        let v = CGPoint(x: -halfHeight * sin(rotation), y: halfHeight * cos(rotation))
+        // The native's 7th parameter is the inner-edge fraction (1 - feather).
+        let inner = CGFloat(1 - initial.feather)
+        let offset: CGPoint
+        switch handle {
+        case .left: offset = CGPoint(x: -u.x, y: -u.y)
+        case .right: offset = u
+        case .top: offset = CGPoint(x: -v.x, y: -v.y)
+        case .bottom: offset = v
+        default: offset = .zero
         }
-        // TODO(original parity): radial handle modifier behavior is reconstructed, not verified.
+        // Option on the anchor resize (feedResizeMaskOperation 0x1012f2f58):
+        // the ratio anchor slides toward the dragged anchor by
+        // (0.5 + inner / 2) of its offset, and the center afterwards
+        // re-derives from the signed ratio.
+        let ratioAnchor = alternate && offset != .zero
+            ? CGPoint(x: c.x + offset.x * (0.5 + inner / 2), y: c.y + offset.y * (0.5 + inner / 2))
+            : c
+        let start = CGPoint(x: a.x - ratioAnchor.x, y: a.y - ratioAnchor.y)
+        let end = CGPoint(x: p.x - ratioAnchor.x, y: p.y - ratioAnchor.y)
+        let startDistance = hypot(start.x, start.y)
+        var ratio = startDistance > 0 ? hypot(end.x, end.y) / startDistance : 1
+        var sweep = atan2(end.y, end.x) - atan2(start.y, start.x)
+        sweep = sweep.truncatingRemainder(dividingBy: 2 * .pi)
+        if sweep > .pi { sweep -= 2 * .pi }
+        if sweep <= -.pi { sweep += 2 * .pi }
+        if abs(sweep) > .pi / 2 { ratio = -ratio }
+        let magnitude = abs(ratio)
+        if handle == .left || handle == .right || handle == .top || handle == .bottom {
+            // The dragged anchor's own half axis always scales by the ratio;
+            // Shift scales the other axis by the same ratio.
+            var newU = u, newV = v
+            if handle == .left || handle == .right {
+                newU = CGPoint(x: u.x * ratio, y: u.y * ratio)
+                if snap { newV = CGPoint(x: v.x * ratio, y: v.y * ratio) }
+            } else {
+                newV = CGPoint(x: v.x * ratio, y: v.y * ratio)
+                if snap { newU = CGPoint(x: u.x * ratio, y: u.y * ratio) }
+            }
+            if alternate {
+                result.center = normalized(CGPoint(x: c.x + (c.x - ratioAnchor.x) * (ratio - 1),
+                                                    y: c.y + (c.y - ratioAnchor.y) * (ratio - 1)))
+            }
+            result.radius = CGSize(width: max(0.000001, hypot(newU.x, newU.y) * 2 / mapping.sourceSize.width),
+                                   height: max(0.000001, hypot(newV.x, newV.y) * 2 / mapping.sourceSize.height))
+        } else if handle == .feather {
+            // THE MEASURED INNER EDGE (feedResizeInnerEdgeOperation
+            // 0x1012f31c4): the inner fraction scales by the ratio
+            // (inner' = |ratio| * inner); pushing it past the outer edge
+            // swaps the two ellipses and INVERTS the mask, and Shift resizes
+            // about the feather band's midpoint (inner + 1) / 2 instead.
+            // The native also offers an outer-edge drag
+            // (feedResizeOuterEdgeOperation 0x1012f3388, inner' = inner /
+            // |ratio| with the same crossover) for the ring between the four
+            // anchors; the port's overlay has no ring hit region, so that
+            // operation stays unported.
+            let dragged = magnitude * inner
+            if snap {
+                if dragged <= (inner + 1) / 2 {
+                    let scale = inner * (1 - magnitude) + 1
+                    result.radius = CGSize(width: max(0.000001, initial.radius.width * scale),
+                                           height: max(0.000001, initial.radius.height * scale))
+                    result.feather = 1 - Double(dragged / scale)
+                } else {
+                    result.isInverted = !initial.isInverted
+                    result.radius = CGSize(width: max(0.000001, initial.radius.width * dragged),
+                                           height: max(0.000001, initial.radius.height * dragged))
+                    result.feather = 1 - Double(max(0, (inner * (1 - magnitude) + 1) / dragged))
+                }
+            } else if dragged <= 1 {
+                result.feather = 1 - Double(dragged)
+            } else {
+                result.isInverted = !initial.isInverted
+                result.radius = CGSize(width: max(0.000001, initial.radius.width * dragged),
+                                       height: max(0.000001, initial.radius.height * dragged))
+                result.feather = 1 - Double(1 / dragged)
+            }
+        }
         return result
     }
 
     private func nearestHandle<Handle>(at viewer: CGPoint, handles: [(Handle, CGPoint)]) -> Handle? {
-        // TODO(original UI parity): recover the exact native hit-target tolerance.
+        // THE MEASURED HIT TOLERANCE: the linear layer tests its handle lines
+        // with _hitTestLine's 10-point minimum distance (co-appcore 0x7995c)
+        // and the radial layer draws 10x10-point anchor ovals tested with
+        // pointIsNearTheEdge:distance: at 5 (an effective 10-point radius).
         var nearest: Handle?
         var nearestDistance: CGFloat = .infinity
         for (handle, source) in handles {
             guard let point = viewerPoint(source) else { continue }
             let distance = hypot(viewer.x - point.x, viewer.y - point.y)
-            if distance <= 14, distance < nearestDistance {
+            if distance <= 10, distance < nearestDistance {
                 nearest = handle
                 nearestDistance = distance
             }

@@ -310,9 +310,12 @@ final class GradientMaskViewerGeometryTests: XCTestCase {
             let initial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5),
                 radius: CGSize(width: 0.4, height: 0.3), rotation: 17, feather: feather, isInverted: true)
             for handle in handles {
-                for snap in [false, true] {
-                    let anchor = CGPoint(x: 0.201, y: 0.301)
-                    XCTAssertEqual(g.editRadial(initial, handle: handle, from: anchor, to: anchor, snap: snap), initial)
+                for alternate in [false, true] {
+                    for snap in [false, true] {
+                        let anchor = CGPoint(x: 0.201, y: 0.301)
+                        XCTAssertEqual(g.editRadial(initial, handle: handle, from: anchor, to: anchor,
+                                                      alternate: alternate, snap: snap), initial)
+                    }
                 }
             }
         }
@@ -349,19 +352,19 @@ final class GradientMaskViewerGeometryTests: XCTestCase {
         }
     }
 
-    func testHandleHitThresholdIsFourteenViewerPointsAndCoincidentTiesAreStable() throws {
+    func testHandleHitThresholdIsTenViewerPointsAndCoincidentTiesAreStable() throws {
         let g = try geometry()
         var linear = LinearGradientMask(start: CGPoint(x: 0.2, y: 0.5), end: CGPoint(x: 0.8, y: 0.5))
         let start = try XCTUnwrap(g.viewerPoint(linear.start))
-        XCTAssertEqual(g.linearHandle(at: CGPoint(x: start.x, y: start.y + 14), gradient: linear), .start)
-        XCTAssertNil(g.linearHandle(at: CGPoint(x: start.x, y: start.y + 14.001), gradient: linear))
+        XCTAssertEqual(g.linearHandle(at: CGPoint(x: start.x, y: start.y + 10), gradient: linear), .start)
+        XCTAssertNil(g.linearHandle(at: CGPoint(x: start.x, y: start.y + 10.001), gradient: linear))
         linear.middle = linear.start
         XCTAssertEqual(g.linearHandle(at: start, gradient: linear), .middle)
         let radial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5),
             radius: CGSize(width: 0.4, height: 0.3), rotation: 0, feather: 0.2)
         let center = try XCTUnwrap(g.viewerPoint(radial.center))
-        XCTAssertEqual(g.radialHandle(at: CGPoint(x: center.x, y: center.y + 14), gradient: radial), .center)
-        XCTAssertNil(g.radialHandle(at: CGPoint(x: center.x, y: center.y + 14.001), gradient: radial))
+        XCTAssertEqual(g.radialHandle(at: CGPoint(x: center.x, y: center.y + 10), gradient: radial), .center)
+        XCTAssertNil(g.radialHandle(at: CGPoint(x: center.x, y: center.y + 10.001), gradient: radial))
     }
 
     func testCoincidentFeatherHandlesAreOffsetAndKeepCapturedDragRatiosUnderProjection() throws {
@@ -391,20 +394,26 @@ final class GradientMaskViewerGeometryTests: XCTestCase {
                     XCTAssertEqual(g.radialHandle(at: displayed, gradient: initial), .feather)
                     for (handle, point) in handles where handle != .feather {
                         let viewer = try XCTUnwrap(g.viewerPoint(point))
-                        XCTAssertGreaterThan(hypot(displayed.x - viewer.x, displayed.y - viewer.y), 14)
+                        // The displaced feather handle only has to clear the
+                        // measured 10-point grab tolerance of the others.
+                        XCTAssertGreaterThan(hypot(displayed.x - viewer.x, displayed.y - viewer.y), 10)
                         XCTAssertEqual(g.radialHandle(at: viewer, gradient: initial), handle)
                     }
                     let anchor = try XCTUnwrap(g.sourcePoint(displayed))
-                    XCTAssertEqual(g.editRadial(initial, handle: .feather, from: anchor, to: anchor, snap: true), initial)
-                    let rotation = CGFloat(initial.rotation * .pi / 180)
-                    let distance = initial.radius.width * sourceSize.width * (feather == 0 ? -0.1 : 0.1)
-                    let captured = g.pixels(anchor)
-                    let target = g.normalized(CGPoint(x: captured.x + cos(rotation) * distance,
-                                                     y: captured.y + sin(rotation) * distance))
-                    let pointer = try XCTUnwrap(g.viewerPoint(target))
-                    let edited = g.editRadial(initial, handle: .feather, from: anchor,
-                        to: try XCTUnwrap(g.sourcePoint(pointer)), snap: false)
-                    XCTAssertEqual(edited.feather, feather == 0 ? 0.2 : 0.8, accuracy: 0.000001)
+                    XCTAssertEqual(g.editRadial(initial, handle: .feather, from: anchor, to: anchor,
+                                                alternate: false, snap: true), initial)
+                    // THE MEASURED INNER-EDGE LAW is a pure function of the
+                    // captured anchor, so the displaced handle drags from its
+                    // own captured position. Dragging the ring point inward
+                    // along its ray halves the drag ratio, halving the inner
+                    // fraction (feather 0 -> 0.5); a fully feathered mask
+                    // (inner fraction 0) cannot move at all.
+                    let inner = CGFloat(1 - feather)
+                    let edited = g.editRadial(initial, handle: .feather,
+                                              from: g.radialPoint(initial, angle: 0, factor: inner),
+                                              to: g.radialPoint(initial, angle: 0, factor: inner / 2),
+                                              alternate: false, snap: false)
+                    XCTAssertEqual(edited.feather, feather == 0 ? 0.5 : 1.0, accuracy: 0.000001)
                     XCTAssertEqual(edited.radius, initial.radius)
                     XCTAssertEqual(edited.center, initial.center)
                     XCTAssertEqual(edited.rotation, initial.rotation)
@@ -444,12 +453,13 @@ final class GradientMaskViewerGeometryTests: XCTestCase {
         assertPoint(radial.center, CGPoint(x: 0.4, y: 0.4))
         XCTAssertEqual(radial.radius.width, 0.4, accuracy: 0.000001)
         XCTAssertEqual(radial.radius.height, 0.2, accuracy: 0.000001)
+        XCTAssertEqual(radial.feather, 0.5, accuracy: 0.000001)
         var rotated = radial
         rotated.rotation = 90
         assertPoint(g.radialPoint(rotated, angle: 0), CGPoint(x: 0.4, y: 0.7))
         XCTAssertEqual(g.radialCurve(rotated).count, 193)
         let edited = g.editRadial(rotated, handle: .right, from: g.radialPoint(rotated, angle: 0),
-                                 to: CGPoint(x: 0.4, y: 0.8), snap: false)
+                                 to: CGPoint(x: 0.4, y: 0.8), alternate: false, snap: false)
         XCTAssertEqual(edited.radius.width, 0.5333333333, accuracy: 0.000001)
         XCTAssertEqual(edited.radius.height, radial.radius.height)
     }
@@ -457,19 +467,128 @@ final class GradientMaskViewerGeometryTests: XCTestCase {
     func testRadialCenterRotationAndFeatherEditingPreserveOtherParameters() throws {
         let g = try geometry()
         let initial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5), radius: CGSize(width: 0.4, height: 0.3), rotation: 0, feather: 0.25, isInverted: true)
-        let translated = g.editRadial(initial, handle: .center, from: initial.center, to: CGPoint(x: 1.2, y: -0.1), snap: false)
+        let translated = g.editRadial(initial, handle: .center, from: initial.center, to: CGPoint(x: 1.2, y: -0.1),
+                                      alternate: true, snap: false)
         assertPoint(translated.center, CGPoint(x: 1.2, y: -0.1))
         XCTAssertEqual(translated.radius, initial.radius)
         XCTAssertEqual(translated.feather, initial.feather)
         XCTAssertTrue(translated.isInverted)
         let rotation = g.editRadial(initial, handle: .rotation, from: CGPoint(x: 0.5, y: 0.3),
-                                    to: CGPoint(x: 0.7, y: 0.5), snap: true)
+                                    to: CGPoint(x: 0.7, y: 0.5), alternate: true, snap: true)
         XCTAssertEqual(rotation.rotation, 90, accuracy: 0.000001)
         let feather = g.editRadial(initial, handle: .feather, from: g.radialPoint(initial, angle: 0, factor: 0.75),
-                                   to: g.radialPoint(initial, angle: 0, factor: 0.5), snap: false)
+                                   to: g.radialPoint(initial, angle: 0, factor: 0.5), alternate: true, snap: false)
         XCTAssertEqual(feather.feather, 0.5, accuracy: 0.000001)
         XCTAssertEqual(feather.radius, initial.radius)
         XCTAssertTrue(feather.isInverted)
+    }
+
+    /// THE MEASURED ANCHOR RESIZE (feedResizeMaskOperation 0x1012f2f58): the
+    /// drag scales the handle's half axis by the pointer's DISTANCE RATIO from
+    /// the center - not by the drag's axis projection. An off-axis drag gives
+    /// sqrt(5)/2 here; the old invented law would have said 0.8.
+    func testRadialAnchorResizeUsesTheDragDistanceRatioNotTheAxisProjection() throws {
+        let g = try geometry()
+        let initial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5), radius: CGSize(width: 0.4, height: 0.3),
+                                         rotation: 0, feather: 0.5)
+        // Pixels: center (3000,2000), right handle (4200,2000), pointer
+        // (4200,2600): |end| = 600*sqrt(5), |start| = 1200.
+        let edited = g.editRadial(initial, handle: .right, from: CGPoint(x: 0.7, y: 0.5),
+                                  to: CGPoint(x: 0.7, y: 0.65), alternate: false, snap: false)
+        XCTAssertEqual(edited.radius.width, 0.2 * 2.2360679775, accuracy: 0.000001)
+        XCTAssertEqual(edited.radius.height, 0.3, accuracy: 0.000001)
+        assertPoint(edited.center, initial.center)
+        XCTAssertEqual(edited.feather, initial.feather)
+        XCTAssertFalse(edited.isInverted)
+        // Shift scales the OTHER axis by the same ratio - a uniform resize,
+        // not a forced circle.
+        let uniform = g.editRadial(initial, handle: .right, from: CGPoint(x: 0.7, y: 0.5),
+                                   to: CGPoint(x: 0.7, y: 0.65), alternate: false, snap: true)
+        XCTAssertEqual(uniform.radius.width, 0.2 * 2.2360679775, accuracy: 0.000001)
+        XCTAssertEqual(uniform.radius.height, 0.15 * 2.2360679775, accuracy: 0.000001)
+    }
+
+    /// THE MEASURED OPTION RESIZE (feedResizeMaskOperation's two alt blocks):
+    /// the ratio anchor slides toward the dragged handle by
+    /// (0.5 + inner/2) of its offset, and the center then re-derives as
+    /// center + (center - anchor) * (ratio - 1). A drag that swings the
+    /// pointer more than 90 degrees around the anchor NEGATES the ratio,
+    /// moving the center the other way.
+    func testRadialOptionResizeSlidesTheCenterByTheSignedRatio() throws {
+        let g = try geometry()
+        let initial = RadialGradientMask(center: CGPoint(x: 0.3, y: 0.4), radius: CGSize(width: 0.2, height: 0.15),
+                                         rotation: 0, feather: 0.5)
+        // Pixels: center (1800,1600), half-width 600; the ratio anchor slides
+        // to (2250,1600) = center + 0.75*u. Dragging the right handle from
+        // (2400,1600) to (2700,1600) gives the ratio 3.
+        let edited = g.editRadial(initial, handle: .right, from: CGPoint(x: 0.4, y: 0.4),
+                                  to: CGPoint(x: 0.45, y: 0.4), alternate: true, snap: false)
+        assertPoint(edited.center, CGPoint(x: 0.15, y: 0.4))
+        XCTAssertEqual(edited.radius.width, 0.6, accuracy: 0.000001)
+        XCTAssertEqual(edited.radius.height, 0.15, accuracy: 0.000001)
+        XCTAssertEqual(edited.feather, initial.feather)
+        // Dragging straight through to (900,1600): the ray swings a full 180
+        // degrees, so the ratio negates to -9 and the center moves the
+        // opposite way.
+        let flipped = g.editRadial(initial, handle: .right, from: CGPoint(x: 0.4, y: 0.4),
+                                  to: CGPoint(x: 0.15, y: 0.4), alternate: true, snap: false)
+        assertPoint(flipped.center, CGPoint(x: 1.05, y: 0.4))
+        XCTAssertEqual(flipped.radius.width, 1.8, accuracy: 0.000001)
+    }
+
+    /// THE MEASURED INNER EDGE (feedResizeInnerEdgeOperation 0x1012f31c4):
+    /// the inner fraction scales by the drag ratio; pushing it past the outer
+    /// edge swaps the two ellipses and INVERTS the mask. Shift resizes about
+    /// the feather band's midpoint (inner + 1) / 2 instead.
+    func testRadialFeatherScalesTheInnerEdgeAndInvertsPastTheOuterEdge() throws {
+        let g = try geometry()
+        let initial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5), radius: CGSize(width: 0.4, height: 0.3),
+                                         rotation: 0, feather: 0.5)
+        // Pixels: center (3000,2000), half-width 1200; the inner ring point
+        // (3600,2000) dragged to (3900,2000) scales the inner fraction 0.5
+        // by the ratio 1.5 (feather 0.5 -> 0.25), touching nothing else.
+        let edited = g.editRadial(initial, handle: .feather, from: g.radialPoint(initial, angle: 0, factor: 0.5),
+                                  to: g.radialPoint(initial, angle: 0, factor: 0.75), alternate: false, snap: false)
+        XCTAssertEqual(edited.feather, 0.25, accuracy: 0.000001)
+        XCTAssertEqual(edited.radius, initial.radius)
+        assertPoint(edited.center, initial.center)
+        XCTAssertEqual(edited.rotation, initial.rotation)
+        XCTAssertFalse(edited.isInverted)
+        // Dragging to (1500,2000) gives the ratio 2.5: the inner fraction
+        // would be 1.25, past the outer edge. The ellipses swap (the axes
+        // scale by 1.25) and the mask INVERTS.
+        let crossed = g.editRadial(initial, handle: .feather, from: g.radialPoint(initial, angle: 0, factor: 0.5),
+                                  to: CGPoint(x: 0.25, y: 0.5), alternate: false, snap: false)
+        XCTAssertTrue(crossed.isInverted)
+        XCTAssertEqual(crossed.radius.width, 0.5, accuracy: 0.000001)
+        XCTAssertEqual(crossed.radius.height, 0.375, accuracy: 0.000001)
+        XCTAssertEqual(crossed.feather, 0.2, accuracy: 0.000001)
+        // The same drag with Shift crosses the (inner + 1) / 2 bound instead:
+        // the axes still scale by the dragged 1.25, but the new inner fraction
+        // is (inner * (1 - 2.5) + 1) / 1.25 = 0.2 (feather 0.8).
+        let shifted = g.editRadial(initial, handle: .feather, from: g.radialPoint(initial, angle: 0, factor: 0.5),
+                                  to: CGPoint(x: 0.25, y: 0.5), alternate: false, snap: true)
+        XCTAssertTrue(shifted.isInverted)
+        XCTAssertEqual(shifted.radius.width, 0.5, accuracy: 0.000001)
+        XCTAssertEqual(shifted.radius.height, 0.375, accuracy: 0.000001)
+        XCTAssertEqual(shifted.feather, 0.8, accuracy: 0.000001)
+    }
+
+    /// THE MEASURED ROTATION (feedRotateRadialOperation 0x1012f3558): the
+    /// pointer's angular sweep adds to the rotation and NO modifier is read -
+    /// the old invented 45-degree snap is gone.
+    func testRadialRotationFollowsThePointerSweepWithoutSnapping() throws {
+        let g = try geometry()
+        let initial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5), radius: CGSize(width: 0.4, height: 0.3),
+                                         rotation: 10, feather: 0.5)
+        // A 30-degree sweep from the center: pointer at (3000 + 600*sqrt(3),
+        // 2600) relative to center (3000,2000).
+        let rotated = g.editRadial(initial, handle: .rotation, from: CGPoint(x: 0.7, y: 0.5),
+                                   to: g.normalized(CGPoint(x: 3000 + 600 * 3.0.squareRoot(), y: 2600)),
+                                   alternate: true, snap: true)
+        XCTAssertEqual(rotated.rotation, 40, accuracy: 0.000001)
+        XCTAssertEqual(rotated.radius, initial.radius)
+        XCTAssertEqual(rotated.feather, initial.feather)
     }
 
     func testHandleHitsUseProjectedViewerPointsIncludingOutsideImage() throws {
