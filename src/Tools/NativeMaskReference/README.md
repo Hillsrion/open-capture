@@ -19,9 +19,10 @@ including native root/child UUID alias and selection/name evidence.
 
 Supported 255/257 assets now have [layer/history ownership and atomic native
 persistence](NATIVE_ASSET_INTEGRATION_NOTES.md), including document reopen and
-cross-image snapshot transfers without flattening. Luma component add/edit is
-connected; other selected-component tools and original developed-guide pixels
-remain explicitly outstanding.
+cross-image snapshot transfers without flattening. Luma component add/edit and
+Refine/Feather on a compound or parametric selection are connected (the
+measured dialog chain, Main 0x1012cfff0/0x100f14904); other selected-component
+tools and original developed-guide pixels remain explicitly outstanding.
 The [wrapper-compatible graph editor](COMPOSITE_WRAPPER_NOTES.md) now supports
 add/replace/remove and one-step atomic application history, including attached
 collapse to drawing/gradient/Luma without flattening the other components.

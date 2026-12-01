@@ -130,7 +130,20 @@ final class NativeMaskMutationGuardTests: XCTestCase {
             // is empty; the remaining producers below still refuse.
             controller.computeLumaRange(start: 0, end: 255, falloffStart: 0, falloffEnd: 255, radius: 0)
             controller.runSubjectMasking()
-            XCTAssertNil(MaskRefinementSession(variant: variant, layer: layer))
+            // Refine/Feather is now a measured PRODUCER on a compound: the
+            // session resolves its SELECTED component input
+            // (selectedMaskForOperationClass 6/7, Main presentDialog) and
+            // only Apply - gated by the rasterize alert for a gradient
+            // selection - rewrites that child through the archive. Creating
+            // and dismissing the session mutates nothing (the compound leg
+            // of MaskRefinementSessionTests pins the Apply/Cancel law); the
+            // flat cached-Luma root keeps the flat refusal here.
+            if asset.kind == .composite {
+                let session = try XCTUnwrap(MaskRefinementSession(variant: variant, layer: layer))
+                session.cancel()
+            } else {
+                XCTAssertNil(MaskRefinementSession(variant: variant, layer: layer))
+            }
 
             XCTAssertEqual(history.currentItem?.id, baseline)
             XCTAssertFalse(history.canUndo)

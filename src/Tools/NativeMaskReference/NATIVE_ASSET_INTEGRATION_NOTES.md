@@ -66,18 +66,67 @@ storage: `/private/tmp/capture-native-asset-shared-loading.log`.
 
 ## Editing Boundary
 
-Legacy pixel producers now reject native graph targets before mutation/history/
-preview: Standard/Magic Brush, gradients, Refine/Feather, legacy Luma replacement,
+Legacy pixel producers reject native graph targets before mutation/history/
+preview: Standard/Magic Brush, gradients, legacy Luma replacement,
 Combine Masks and replacement of existing AI feature layers. Asynchronous
 callbacks also recheck target identity/asset ownership where they can publish.
 Independent new AI layers remain available; an unrelated native layer must not
 disable their creation. Generic drawing/gradient behavior is retained.
+Refine/Feather has left the refusal list: the compound layer is now a measured
+PRODUCER whose session targets the SELECTED component (see the Refine/Feather
+section below).
 
 This is a preservation boundary, not implementation of the missing component
 tools. TODOs in those paths explicitly require original selected-component
 commands instead of silent graph-to-drawing conversion. A changed document
 generation must still pass through the brush transaction's rollback/error path;
 merely skipping publication would leave unsaved pixels and a false Undo item.
+
+## Refine/Feather on a compound or parametric mask (measured)
+
+The dialog controllers live in the MAIN slice
+(`LocalAdjustmentRefineDialogController` 0x1012cfff0..0x1012d1950,
+`LocalAdjustmentFeatherDialogController` 0x100f14904..0x100f15f64), fully
+decodable through the chained-fixup ObjC metadata (the session's
+`/tmp/objc/` tooling). The measured chain, identical for both modes:
+
+- `presentDialog`: the offline image refuses with an alert (refine only);
+  `[variant activeLocalAdjustmentLayer]` becomes the target; `[layer mask
+  selectedMaskForOperationClass:6/7 error:]` (6 = refine, 7 = feather;
+  ImageProcessing 0x584c) resolves the SELECTED submask by index (the
+  selection test block at 0x5b9c: `index == selectedSubmaskIndex`, with the
+  loaded mask built through `maskHelper loadMaskWithHandle:`), or the mask
+  itself when it has no submasks. A nil result aborts with "An error occurred
+  while attempting to acquire the mask for refining/feathering.".
+- `[selected isParametric]` (IP 0x7308/0x3d1c: maskType in {3, 4} - the
+  linear/radial gradient kinds ONLY; not the constant fill (1), not the
+  cached Luma (257), not a drawing (0)) stashes the flag; a parametric
+  selection rasterizes SILENTLY for the session (`maskByRasterizingMask:`,
+  `setIsDirty:` on the clone) - no alert at open.
+- `[layer beginTemporalChanges]` wraps the whole dialog; the async IC
+  command is `refineMask:onFileRef:withSettingsFiller:withAmount:
+  onLayerIndex:completion:` (the refined handle lands on
+  `*MaskClonedHandle` under `@synchronized`).
+- `closeDialogIfPossible`: dialogState 1 (apply) vs 2 (cancel). APPLY: a
+  wasParametric session first asks `[Alerts shared] runRasterizeMaskAlert`;
+  a DECLINE runs the cancel branch (`cancelTemporalChanges`) with NO write;
+  a PROCEED persists the slider value under
+  `kPORefineingInitialValueKey`/`kPOFeatheringInitialValueKey` and
+  `commitTemporalChangesWithUndoAction:@"Refine Mask"/@"Feather Mask"`.
+  CANCEL: `cancelTemporalChanges`.
+- `refreshMaskWithRefine/Feather`: the cloned handle re-enters the layer's
+  mask through `maskByUpdatingOrAddingComponent:error:` + `setIsDirty:` +
+  `[layer setMask:]` - the SELECTED component's surgical rewrite, never a
+  flat-coverage replacement of the asset.
+
+The port (`MaskRefinementSession`) accepts non-cover asset layers: the input
+is the selected component's coverage (`editableDrawingComponent`), the
+preview composes `composedCoverage(substituting:)`, and Apply rewrites the
+child through the archive (`settingComponentRaster`; a 257 child through
+`convertingComponentRaster`; a procedural child converts first) behind the
+rasterize alert for {3,4}. The flat parametric primitive takes the same
+alert, and its parametric editing state clears on Apply so the next
+gradient evaluation cannot wipe the refine. Cover layers stay refused.
 
 ## Graph Commands
 

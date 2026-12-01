@@ -100,6 +100,12 @@ public enum LayerNativeMaskEditor {
         /// the measured deposit asks the rasterize alert for such a target
         /// before the stroke begins.
         public let componentIsProcedural: Bool
+        /// The selected component's raw native MaskType. The Refine/Feather
+        /// dialogs' measured `isParametric` (ImageProcessing 0x3d1c) is the
+        /// {3, 4} gradient kinds ONLY - not the constant fill (1), not the
+        /// cached Luma (257), not a drawing (0) - so their Apply gate reads
+        /// this raw value rather than `componentIsProcedural`.
+        public let componentMaskType: UInt32
         /// The selected component's own native MaskType is the cached-Luma
         /// (257): the measured deposit resolves it by its SELECTED INDEX
         /// (selectedMaskForOperationClass's selection test block, ImageProcessing
@@ -242,6 +248,7 @@ public enum LayerNativeMaskEditor {
                                          rootID: asset.id, componentID: component.id,
                                          raster: raster, components: components,
                                          componentIsProcedural: [1, 3, 4].contains(component.maskType),
+                                         componentMaskType: component.maskType,
                                          componentIsCachedLuma: componentIsCachedLuma)
     }
 

@@ -116,11 +116,11 @@ public struct LayerInspectorView: View {
                                     Button("Refine Mask...") {
                                         maskOperation = MaskOperation(mode: .refine, layer: layer)
                                     }
-                                    .disabled(layer.nativeMaskAsset != nil || layer.mask == nil || layer.maskSize == nil)
+                                    .disabled(layer.nativeMaskAsset?.coverMetadata != nil || layer.mask == nil || layer.maskSize == nil)
                                     Button("Feather Mask...") {
                                         maskOperation = MaskOperation(mode: .feather, layer: layer)
                                     }
-                                    .disabled(layer.nativeMaskAsset != nil || layer.mask == nil || layer.maskSize == nil)
+                                    .disabled(layer.nativeMaskAsset?.coverMetadata != nil || layer.mask == nil || layer.maskSize == nil)
                                     Divider()
                                     Button("Delete Layer", role: .destructive) {
                                         removeLayer(layer)
@@ -591,18 +591,29 @@ private struct MaskRefinementPopover: View {
     }
 
     private func beginPreview() {
-        guard layer.nativeMaskAsset == nil else { return }
+        // The measured compound leg (Main presentDialog): an asset-backed
+        // layer (a compound or cached Luma, never a Cover) opens the dialog
+        // too - the session resolves its own selected-component input; a
+        // nil session is the measured "cannot acquire the mask" refusal.
         controller.flushPendingAdjustments()
         session?.cancel()
         maskDisplay?.restore()
         session = MaskRefinementSession(variant: variant, layer: layer)
         guideSource = nil
         processingError = nil
-        if mode == .refine {
+        if session == nil {
+            processingError = mode == .refine
+                ? "An error occurred while attempting to acquire the mask for refining."
+                : "An error occurred while attempting to acquire the mask for feathering."
+        } else if mode == .refine {
+            // The guide and preview grid is the SESSION's input grid: the
+            // selected component's grid for a compound, the layer's own
+            // mask grid otherwise.
+            let grid = session?.inputGrid ?? (width: layer.maskWidth, height: layer.maskHeight)
             if let url = variant.image?.maskingImageURL,
                let settings = VariantProcessSettingsBuilder.makeMaskRefineSettings(for: variant, layer: layer) {
-                guideSource = MaskRefineGuideRenderer.Source(url: url, width: layer.maskWidth,
-                                                            height: layer.maskHeight, settings: settings)
+                guideSource = MaskRefineGuideRenderer.Source(url: url, width: grid.width,
+                                                            height: grid.height, settings: settings)
             } else {
                 processingError = "The full-resolution source or layer settings are unavailable."
             }

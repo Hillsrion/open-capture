@@ -823,6 +823,248 @@ final class MaskRefinementSessionTests: XCTestCase {
         XCTAssertFalse(COUndoRedoManager.shared.canUndo)
     }
 
+    // MARK: - The measured compound/parametric parity (Main presentDialog +
+    // closeDialogIfPossible + refreshMaskWith{Refine,Feather})
+
+    private func installCompoundFixture(gradientChild: Bool) throws
+        -> (asset: NativeMaskAsset, composedBefore: [Float],
+            rasterA: NativeMaskArchive.Raster, rasterB: NativeMaskArchive.Raster) {
+        let compoundRoot = UUID(), sourceA = UUID(), sourceB = UUID(),
+            copyA = UUID(), copyB = UUID()
+        let rasterA = NativeMaskArchive.Raster(width: 9, height: 5,
+            pixels: (0..<45).map { UInt8(30 + $0 % 97) })
+        let rasterB = NativeMaskArchive.Raster(width: 9, height: 5,
+            pixels: Array(repeating: 200, count: 45))
+        var archive: NativeMaskArchive
+        if gradientChild {
+            // The measured gradient-child fixture (the magic-brush
+            // procedural compound): a linear-gradient primitive child in
+            // front of a drawing child - the gradient is the SELECTED
+            // first component (maskType 3, isParametric).
+            let words: [Float] = [2, 3, 14, 9, 0.5]
+            let parameters = NativeMaskArchive.ProceduralParameters(
+                kind: .linear, data: Data(words.flatMap { value in
+                    (0..<4).map { UInt8(truncatingIfNeeded: value.bitPattern >> ($0 * 8)) } }))
+            archive = try NativeMaskArchive.drawingMasks([.init(id: sourceA, raster: rasterA)])
+            archive = try archive.settingProceduralMask(.init(id: sourceB, width: 9, height: 5,
+                                                              parameters: parameters))
+            archive = try archive.composingMask(compoundRoot, components: [
+                .init(sourceID: sourceB, id: copyB),
+                .init(sourceID: sourceA, id: copyA)
+            ])
+        } else {
+            archive = try NativeMaskArchive.drawingMasks([
+                .init(id: sourceA, raster: rasterA), .init(id: sourceB, raster: rasterB)])
+            archive = try archive.composingMask(compoundRoot, components: [
+                .init(sourceID: sourceA, id: copyA),
+                .init(sourceID: sourceB, id: copyB, composition: .init(opacity: 0.5, mode: .add))
+            ])
+        }
+        layer.setNativeMaskAsset(try NativeMaskAsset(archive: archive, id: compoundRoot))
+        variant.isModified = true
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        // The native persistence re-stamps every root and component UUID on
+        // each save (cloningMaskIDs, LayerMaskPersistence 0x75), so every
+        // post-save graph assertion reads the LIVE asset's own identifiers.
+        let asset = try XCTUnwrap(layer.nativeMaskAsset)
+        return (asset, try XCTUnwrap(layer.mask), rasterA, rasterB)
+    }
+
+    /// A compound layer's flat `mask` is only its derived coverage; the
+    /// session's input is the SELECTED component (selectedMaskForOperationClass
+    /// 6/7), and Apply rewrites THAT component through the archive
+    /// (maskByUpdatingOrAddingComponent:) - the other children keep their
+    /// coverage and the recomposed root replaces the layer's asset.
+    func testCompoundFeatherRefinesTheSelectedComponentThroughTheArchive() throws {
+        let (assetBefore, composedBefore, rasterA, rasterB) = try installCompoundFixture(gradientChild: false)
+        let graphBefore = try XCTUnwrap(try assetBefore.archive.compositeMask(for: assetBefore.id))
+        let selectedBefore = try graphBefore.components[0].archive
+            .raster(for: graphBefore.components[0].id).pixels
+        XCTAssertNotEqual(composedBefore, selectedBefore.map { Float($0) / 255 },
+                          "the flat coverage is the composition, not the selected component")
+
+        let session = try XCTUnwrap(MaskRefinementSession(variant: variant, layer: layer))
+        let apply = try request(session, applying: true)
+        let processed = apply.process()
+        XCTAssertEqual(session.apply(processed, for: apply), true)
+
+        let assetAfter = try XCTUnwrap(layer.nativeMaskAsset)
+        XCTAssertNotEqual(assetAfter, assetBefore)
+        let graph = try XCTUnwrap(try assetAfter.archive.compositeMask(for: assetAfter.id))
+        XCTAssertEqual(graph.components.count, 2)
+        XCTAssertEqual(try graph.components[0].archive.raster(for: graph.components[0].id).pixels,
+                       processed.map { UInt8((min(1, max(0, $0)) * 255).rounded()) },
+                       "the selected component carries the refined raster")
+        XCTAssertEqual(try graph.components[1].archive.raster(for: graph.components[1].id).pixels, rasterB.pixels,
+                       "the other component keeps its coverage")
+        XCTAssertNotEqual(layer.mask, composedBefore)
+        XCTAssertEqual(layer.mask, assetAfter.raster.pixels.map { Float($0) / 255 })
+        XCTAssertTrue(COUndoRedoManager.shared.canUndo)
+        // The published stack reopens with the refined asset.
+        XCTAssertEqual(try savedLayer().mask, layer.mask)
+        COUndoRedoManager.shared.undo(for: variant)
+        // The undo restores the stack as NEW runtime objects (the native
+        // persistence re-stamps UUIDs per save), so the restored asset is
+        // compared canonically: the composed coverage and the components'
+        // pre-refine rasters.
+        let restored = try XCTUnwrap(variant.layers.last?.nativeMaskAsset)
+        XCTAssertEqual(restored.raster.pixels, assetBefore.raster.pixels)
+        let restoredGraph = try XCTUnwrap(try restored.archive.compositeMask(for: restored.id))
+        XCTAssertEqual(restoredGraph.components.count, 2)
+        XCTAssertEqual(try restoredGraph.components[0].archive
+            .raster(for: restoredGraph.components[0].id).pixels, selectedBefore)
+        XCTAssertEqual(try restoredGraph.components[1].archive
+            .raster(for: restoredGraph.components[1].id).pixels, rasterB.pixels)
+        XCTAssertEqual(try savedLayer().mask, composedBefore)
+    }
+
+    /// The compound PREVIEW shows the composed coverage with the refined
+    /// component substituted; the canonical mask and the immutable asset
+    /// stay untouched, and a cancellation clears the preview.
+    func testCompoundPreviewShowsComposedCoverageAndCancelLeavesAssetUntouched() throws {
+        let (assetBefore, composedBefore, _, rasterB) = try installCompoundFixture(gradientChild: false)
+
+        let session = try XCTUnwrap(MaskRefinementSession(variant: variant, layer: layer))
+        let preview = try request(session)
+        let processed = preview.process()
+        XCTAssertTrue(session.showPreview(processed, for: preview))
+        // The composed substitution law (the first enabled child copies,
+        // each subsequent enabled child blends in list order).
+        let refinedA = processed.map { UInt8((min(1, max(0, $0)) * 255).rounded()) }
+        let expectedComposed = try NativeMaskCompositionParameters.blending(
+            rasterB.pixels, over: refinedA, mode: .add)
+        XCTAssertEqual(layer.renderingMask, expectedComposed.map { Float($0) / 255 })
+        XCTAssertEqual(layer.mask, composedBefore, "the canonical mask is not the preview")
+        XCTAssertEqual(layer.nativeMaskAsset, assetBefore, "the immutable asset is untouched")
+        session.cancel()
+        XCTAssertEqual(layer.renderingMask, composedBefore)
+        XCTAssertEqual(layer.nativeMaskAsset, assetBefore)
+        XCTAssertEqual(try savedLayer().mask, composedBefore)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+    }
+
+    /// The measured Apply gate for a parametric SELECTION (isParametric: the
+    /// {3,4} gradient kinds only): a DECLINE runs the cancel branch with no
+    /// write, a PROCEED converts the gradient child into a drawing carrying
+    /// the refined raster.
+    func testCompoundGradientSelectionApplyDeclinesWithoutWritingAndProceedsThroughConversion() throws {
+        let (assetBefore, _, rasterA, _) = try installCompoundFixture(gradientChild: true)
+        let graphBefore = try XCTUnwrap(try assetBefore.archive.compositeMask(for: assetBefore.id))
+        XCTAssertEqual(graphBefore.components[0].maskType, 3, "the selected child is a linear gradient")
+
+        LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = {
+            LocalAdjustmentsAlertResult(proceed: false, alertDisplayed: true)
+        }
+        defer { LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = nil }
+        let declining = try XCTUnwrap(MaskRefinementSession(variant: variant, layer: layer))
+        let declined = try request(declining, applying: true)
+        XCTAssertEqual(declining.apply(declined.process(), for: declined), false,
+                       "a declined rasterize alert writes nothing")
+        XCTAssertEqual(layer.nativeMaskAsset, assetBefore)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+        XCTAssertEqual(try savedLayer().nativeMaskAsset, assetBefore)
+
+        LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = {
+            LocalAdjustmentsAlertResult(proceed: true, alertDisplayed: true)
+        }
+        let session = try XCTUnwrap(MaskRefinementSession(variant: variant, layer: layer))
+        let apply = try request(session, applying: true)
+        let processed = apply.process()
+        XCTAssertEqual(session.apply(processed, for: apply), true)
+
+        let assetAfter = try XCTUnwrap(layer.nativeMaskAsset)
+        XCTAssertNotEqual(assetAfter, assetBefore)
+        let graph = try XCTUnwrap(try assetAfter.archive.compositeMask(for: assetAfter.id))
+        XCTAssertEqual(graph.components[0].maskType, 0, "the gradient child converted into a drawing")
+        XCTAssertEqual(try graph.components[0].archive.raster(for: graph.components[0].id).pixels,
+                       processed.map { UInt8((min(1, max(0, $0)) * 255).rounded()) },
+                       "the drawing child carries the refined raster")
+        XCTAssertEqual(try graph.components[1].archive.raster(for: graph.components[1].id).pixels, rasterA.pixels)
+        XCTAssertTrue(COUndoRedoManager.shared.canUndo)
+        COUndoRedoManager.shared.undo(for: variant)
+        // The restored stack's asset re-stamps its UUIDs per save; compare
+        // the restored gradient child canonically.
+        let restored = try XCTUnwrap(variant.layers.last?.nativeMaskAsset)
+        let restoredGraph = try XCTUnwrap(try restored.archive.compositeMask(for: restored.id))
+        XCTAssertEqual(restoredGraph.components[0].maskType, 3, "undo restores the gradient child")
+        XCTAssertEqual(try restoredGraph.components[0].archive
+            .raster(for: restoredGraph.components[0].id).pixels,
+                       try graphBefore.components[0].archive
+            .raster(for: graphBefore.components[0].id).pixels)
+        XCTAssertEqual(try restoredGraph.components[1].archive
+            .raster(for: restoredGraph.components[1].id).pixels, rasterA.pixels)
+    }
+
+    /// The flat parametric primitive takes the same measured gate: the
+    /// silent coverage feeds the preview, Apply asks the rasterize alert, a
+    /// decline writes nothing, and a proceed replaces the gradient WITH the
+    /// refined drawing - the parametric editing state clears so the next
+    /// gradient evaluation cannot wipe the refine off the layer.
+    func testFlatGradientFeatherAsksRasterizeAlertAndClearsParametricStateOnProceed() throws {
+        variant.activeLayerIndex = variant.layers.count - 1
+        XCTAssertTrue(try GradientMaskEditor.applyLinear(
+            LinearGradientMask(start: CGPoint(x: 0.8, y: 0.4), end: CGPoint(x: 0.1, y: 0.3)),
+            to: variant))
+        let parameters = try XCTUnwrap(layer.nativeProceduralParameters)
+        XCTAssertNotNil(layer.linearGradient)
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        let gradientCoverage = try XCTUnwrap(layer.mask)
+
+        LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = {
+            LocalAdjustmentsAlertResult(proceed: false, alertDisplayed: true)
+        }
+        defer { LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = nil }
+        let declining = try XCTUnwrap(MaskRefinementSession(variant: variant, layer: layer))
+        let declined = try request(declining, applying: true)
+        XCTAssertEqual(declining.apply(declined.process(), for: declined), false,
+                       "a declined rasterize alert writes nothing")
+        XCTAssertEqual(layer.nativeProceduralParameters, parameters)
+        XCTAssertNotNil(layer.linearGradient)
+        XCTAssertEqual(layer.mask, gradientCoverage)
+        XCTAssertFalse(COUndoRedoManager.shared.canUndo)
+
+        LocalAdjustmentsAlertUserProvider.rasterizeAlertRunner = {
+            LocalAdjustmentsAlertResult(proceed: true, alertDisplayed: true)
+        }
+        let session = try XCTUnwrap(MaskRefinementSession(variant: variant, layer: layer))
+        let apply = try request(session, applying: true)
+        XCTAssertEqual(session.apply(apply.process(), for: apply), true)
+        XCTAssertNil(layer.nativeProceduralParameters, "the parametric state cleared")
+        XCTAssertNil(layer.linearGradient)
+        XCTAssertNil(layer.radialGradient)
+        XCTAssertEqual(layer.mask?.count, gradientCoverage.count)
+        XCTAssertTrue(COUndoRedoManager.shared.canUndo)
+        COUndoRedoManager.shared.undo(for: variant)
+        let restored = try XCTUnwrap(variant.layers.last)
+        XCTAssertEqual(restored.nativeProceduralParameters, parameters, "undo restores the gradient")
+        XCTAssertEqual(restored.linearGradient != nil, true)
+        XCTAssertEqual(restored.mask, gradientCoverage)
+    }
+
+    /// A Cover layer's asset is not a refinable mask selection: the session
+    /// refuses (the measured coverMetadata seam; the original's repair
+    /// layers carry their own editing surface).
+    func testCoverLayerSessionIsRefused() throws {
+        let bytes = try XCTUnwrap(Data(base64Encoded:
+            "BFhDb27AQga+uv7KAAIEVFlQRcAAD0NhcHR1cmVPbmUgTWFza/4YA1ZFUgAAAgMA/gr//whNYXNrSW5mbyAiAANIZHIAIv8Y" +
+            "AQAAAAMAAAACAAAADAAAAAAAAAAAAAAA/iH//wlNYXNrSW5kZXgAIv///wQAAAAACFVzZXJJbmZvACIABEluZm8AIiQxMTEx" +
+            "MTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTH+Lf//BE5hbWUAIgD+Cf5BR////whNYXNrVHlwZQAiBAAAAAD+Ef//" +
+            "CUNvbXBQYXJhbQAi////EAEAAAAAAIA/AAAAAAAAAAD+IQNNYXAAAAIA//4K////BUNvdmVyACIA////A0hkcgAi/wwCAAAA" +
+            "AgAAAAAAAAD+Ff4j/kNJ/kN8//8DQmxrACIA/wNIZHIAIv8QAAAAAAAAAAAAAAAAAAAAAP4Z//8DSWR4ACIA/ggDZGF0AAAA" +
+            "/gj+N/5FbQ=="))
+        let id = try XCTUnwrap(UUID(uuidString: "11111111-1111-4111-8111-111111111111"))
+        let archive = try NativeMaskArchive(data: bytes).clearingCoverDrawing(for: id)
+        let asset = try NativeMaskAsset(archive: archive, id: id)
+        XCTAssertNotNil(asset.coverMetadata)
+        let coverVariant = VariantBase(variantUUID: UUID().uuidString, image: nil, context: nil)
+        let coverLayer = LayerBase(uuid: UUID().uuidString, name: "Heal", type: .heal, context: nil)
+        coverLayer.setNativeMaskAsset(asset)
+        coverVariant.layers.append(coverLayer)
+        coverVariant.activeLayerIndex = 0
+        XCTAssertNil(MaskRefinementSession(variant: coverVariant, layer: coverLayer))
+    }
+
     private func makeSession() throws -> MaskRefinementSession {
         try XCTUnwrap(MaskRefinementSession(variant: variant, layer: layer))
     }
