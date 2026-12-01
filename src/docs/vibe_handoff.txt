@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: d30869cb (the Refine/Feather compound and parametric selection law ported from the Main-slice dialog controllers: selectedMaskForOperationClass 6/7 resolves the selected submask, isParametric is {3,4} only with the silent open-time rasterize and the Apply-time rasterize alert whose decline cancels with no write, and the write-back goes through the archive's component API; the flat parametric primitive clears its editing state on Apply; five new session tests + the guard test's compound leg updated; suites 1540/0/75 both configs)
+Checkpoint: 466f488b (the measured linear gradient boundary-drag law ported from VariantLinearGradientLayer's feedMoveGradientStopLineOperation/feedMoveGradientStartLineOperation: the dragged boundary slides along the gradient axis by the drag's axis-projected component, the opposite boundary never moves, default keeps the middle's fraction, Option anchors the middle absolutely with the END-line clamp landing it on the moved END; replaces the port's unproven mirror law; suites 1541/0/75 both configs)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
