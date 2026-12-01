@@ -223,25 +223,67 @@ final class GradientMaskViewerGeometryTests: XCTestCase {
         assertPoint(radial.center, CGPoint(x: 0.3, y: 0.35))
     }
 
-    func testLinearEditsAreDerivedFromCapturedGeometryAndKeepMiddleDefined() throws {
+    /// THE MEASURED BOUNDARY DRAG (Main feedMoveGradientStopLineOperation
+    /// 0x1013b85c4 / feedMoveGradientStartLineOperation 0x1013b8c3c): the
+    /// boundary slides ALONG the gradient axis by the drag's axis-projected
+    /// component; the opposite boundary NEVER moves (no mirror); default
+    /// keeps the middle's FRACTION, Option anchors the middle absolutely.
+    func testLinearBoundarySlidesAlongTheAxisAndNeverMirrors() throws {
         let g = try geometry()
         let initial = LinearGradientMask(start: CGPoint(x: 0.2, y: 0.3), end: CGPoint(x: 0.6, y: 0.5))
-        let anchor = initial.start
-        _ = g.editLinear(initial, handle: .start, from: anchor, to: CGPoint(x: 0.1, y: 0.2), alternate: false, snap: false)
-        let edited = g.editLinear(initial, handle: .start, from: anchor, to: CGPoint(x: -0.1, y: 0.4), alternate: false, snap: false)
-        assertPoint(edited.start, CGPoint(x: -0.1, y: 0.4))
-        assertPoint(edited.end, CGPoint(x: 0.9, y: 0.4))
-        assertPoint(edited.middle, initial.middle)
+        // The drag's axis component: pixels a=(1200,1200) b=(3600,2000),
+        // drag=(-1800,400), projected=-0.625 -> the start slides to (-0.05, 0.175).
+        let edited = g.editLinear(initial, handle: .start, from: initial.start,
+                                  to: CGPoint(x: -0.1, y: 0.4), alternate: false, snap: false)
+        assertPoint(edited.start, CGPoint(x: -0.05, y: 0.175))
+        assertPoint(edited.end, initial.end)
+        // The original middle's fraction (0.5) is preserved: the middle slides
+        // proportionally with the moved start.
+        assertPoint(edited.middle, CGPoint(x: 0.275, y: 0.3375))
+        XCTAssertFalse(edited.isAsymmetrical)
+        // A drag PERPENDICULAR to the axis has no axis component: pixel
+        // delta (-2400, 7200) dots to zero with the axis (2400, 800), so the
+        // boundary cannot move off its line.
+        let perpendicular = g.editLinear(initial, handle: .start, from: initial.start,
+                                          to: CGPoint(x: -0.2, y: 2.1), alternate: false, snap: false)
+        assertPoint(perpendicular.start, initial.start)
+        assertPoint(perpendicular.end, initial.end)
+        // Option anchors the middle: the end slides, the middle keeps its
+        // absolute position and the weight re-derives (asymmetric).
+        let anchored = g.editLinear(initial, handle: .end, from: initial.end,
+                                    to: CGPoint(x: 0.8, y: 0.8), alternate: true, snap: false)
+        assertPoint(anchored.start, initial.start)
+        assertPoint(anchored.end, CGPoint(x: 0.84, y: 0.62))
+        assertPoint(anchored.middle, initial.middle)
+        XCTAssertTrue(anchored.isAsymmetrical)
+        // The pan (the middle handle) still translates the whole gradient.
         let translated = g.editLinear(initial, handle: .middle, from: initial.middle,
                                       to: CGPoint(x: 0.5, y: 0.6), alternate: true, snap: false)
         assertPoint(translated.start, CGPoint(x: 0.3, y: 0.5))
         assertPoint(translated.end, CGPoint(x: 0.7, y: 0.7))
         assertPoint(translated.middle, CGPoint(x: 0.5, y: 0.6))
-        let asymmetric = g.editLinear(initial, handle: .end, from: initial.end,
-                                     to: CGPoint(x: 0.8, y: 0.8), alternate: true, snap: false)
-        assertPoint(asymmetric.start, initial.start)
-        assertPoint(asymmetric.middle, CGPoint(x: 0.5, y: 0.55))
-        XCTAssertTrue(asymmetric.isAsymmetrical)
+    }
+
+    /// The measured END-line Option clamp (feedMoveGradientStartLineOperation
+    /// 0x1013b8f70: weight = 1 - dist(middle, start)/dist(newEnd, start),
+    /// fcsel-clamped below at 0): once the middle falls beyond the moved END,
+    /// the weight clamps and the middle lands ON the moved END.
+    func testLinearEndOptionClampsTheAnchoredMiddleOntoTheMovedEnd() throws {
+        let g = try geometry()
+        var initial = LinearGradientMask(start: CGPoint(x: 0.2, y: 0.3), end: CGPoint(x: 0.6, y: 0.5),
+                                         middle: CGPoint(x: 0.45, y: 0.425))
+        initial.isAsymmetrical = true
+        // Drag the END far toward the START, past the anchored middle:
+        // pixels a=(1200,1200) b=(3600,2000), drag=(-1500,-1500) ->
+        // projected=-0.75 -> the end lands at (1800, 1400) = (0.3, 0.35),
+        // closer to the start (dist 632) than the middle (2700,1700) is
+        // (dist 1581).
+        let clamped = g.editLinear(initial, handle: .end, from: initial.end,
+                                   to: CGPoint(x: 0.35, y: 0.125), alternate: true, snap: false)
+        assertPoint(clamped.start, initial.start)
+        assertPoint(clamped.end, CGPoint(x: 0.3, y: 0.35))
+        assertPoint(clamped.middle, clamped.end)
+        XCTAssertTrue(clamped.isAsymmetrical)
     }
 
     func testStationaryLinearHandlesPreserveAsymmetricGeometryWithEveryModifier() throws {

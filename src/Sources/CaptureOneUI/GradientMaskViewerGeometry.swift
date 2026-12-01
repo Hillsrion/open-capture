@@ -96,26 +96,46 @@ struct GradientMaskViewerGeometry {
             result.middle = CGPoint(x: initial.middle.x + delta.x, y: initial.middle.y + delta.y)
             return result
         }
-        let original = handle == .start ? initial.start : initial.end
-        var moved = CGPoint(x: original.x + delta.x, y: original.y + delta.y)
-        let opposite = handle == .start ? initial.end : initial.start
-        if snap { moved = snapped(moved, about: alternate ? opposite : initial.middle) }
+        // THE MEASURED BOUNDARY DRAG (Main feedMoveGradientStopLineOperation
+        // 0x1013b85c4 / feedMoveGradientStartLineOperation 0x1013b8c3c): the
+        // boundary slides ALONG THE GRADIENT AXIS by the drag's axis-projected
+        // component (the native projects both raw drag points onto the
+        // perpendicular line through the fixed boundary and takes the foot
+        // difference), and the OPPOSITE BOUNDARY NEVER MOVES - there is no
+        // mirror. The modifier semantics, measured on the current event's
+        // po_shiftKeyDown / po_altKeyDown:
+        // - default: the native weight is untouched, so the middle keeps its
+        //   FRACTION and slides proportionally with the boundary;
+        // - Option: the middle keeps its ABSOLUTE position (the weight
+        //   re-derives as the distance fraction; the END-line operation clamps
+        //   the weight below at 0, which lands the middle ON the moved END
+        //   once the middle falls beyond it);
+        // - Shift: the snap references the weighted middle (the exact native
+        //   snap arithmetic is still open; the port keeps the 45-degree snap).
+        let a = pixels(initial.start), b = pixels(initial.end)
+        let dx = b.x - a.x, dy = b.y - a.y
+        let squared = dx * dx + dy * dy
+        guard squared > 0.000001 else { return initial }
+        let from = pixels(anchor), to = pixels(point)
+        let projected = ((to.x - from.x) * dx + (to.y - from.y) * dy) / squared
+        let original = handle == .start ? a : b
+        var moved = normalized(CGPoint(x: original.x + projected * dx, y: original.y + projected * dy))
+        if snap { moved = snapped(moved, about: initial.middle) }
         if handle == .start { result.start = moved } else { result.end = moved }
-        // TODO(original parity): exact endpoint modifier semantics are not proven.
-        // Option edits one boundary; otherwise mirror about the captured 50% line.
+        let middle = pixels(initial.middle)
+        let fraction = ((middle.x - a.x) * dx + (middle.y - a.y) * dy) / squared
         if alternate {
-            let a = pixels(initial.start), b = pixels(initial.end), m = pixels(initial.middle)
-            let dx = b.x - a.x, dy = b.y - a.y
-            let squared = dx * dx + dy * dy
-            let fraction = squared > 0.000001 ? ((m.x - a.x) * dx + (m.y - a.y) * dy) / squared : 0.5
+            result.middle = initial.middle
+            if handle == .end,
+               hypot(middle.x - a.x, middle.y - a.y) > hypot(pixels(moved).x - a.x, pixels(moved).y - a.y) {
+                result.middle = moved
+            }
+            result.isAsymmetrical = result.middle != CGPoint(x: (result.start.x + result.end.x) / 2,
+                                                              y: (result.start.y + result.end.y) / 2)
+        } else {
             result.middle = CGPoint(x: result.start.x + (result.end.x - result.start.x) * fraction,
                                     y: result.start.y + (result.end.y - result.start.y) * fraction)
-            result.isAsymmetrical = true
-        } else {
-            let mirrored = CGPoint(x: 2 * initial.middle.x - moved.x, y: 2 * initial.middle.y - moved.y)
-            if handle == .start { result.end = mirrored } else { result.start = mirrored }
-            result.middle = initial.middle
-            result.isAsymmetrical = false
+            result.isAsymmetrical = initial.isAsymmetrical
         }
         return result
     }
