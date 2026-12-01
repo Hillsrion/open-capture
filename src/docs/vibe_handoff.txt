@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 8f57260f (the measured radial gradient handle laws ported from VariantRadialGradientLayer's control operations: the distance-ratio anchor resize with the 90-degree negation, the Option ratio-anchor slide with the center re-derivation, the Shift uniform scale, the inner-edge feather law with the swap+invert crossover and the Shift band-midpoint variant, the no-modifier rotation sweep, the 10-point hit tolerance, and the created inner fraction 0.5; suites 1545/0/75 both configs)
+Checkpoint: 81de9f80 (the measured linear gradient modifier and rotation laws ported from VariantLinearGradientLayer's feed operations: the Shift branch anchors the weighted middle with the opposite boundary compensating by -(w/(1-w)) of the projected slide, the stop-line Option clamp lands the anchored middle on the moved start, the middle-line drag rotates both boundaries about the middle with the Shift 45-degree screen-angle snap, and the pan moves to the band between the boundary lines behind the stop/start/middle line hit test at 10 points; suites 1548/0/75 both configs)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
