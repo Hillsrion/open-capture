@@ -90,13 +90,7 @@ public struct LayerInspectorView: View {
                                 onToggleExpand: { toggleSubmasks(layer) },
                                 onToggleVisibility: { toggleVisibility(layer) }
                             )
-                            .onTapGesture {
-                                controller.flushPendingAdjustments()
-                                variant.activeLayerIndex = index
-                                variant.objectWillChange.send()
-                                controller.refreshToolValues()
-                                controller.notifyMaskUpdated()
-                            }
+                            .onTapGesture { selectLayer(at: index) }
                             .contextMenu {
                                 if (layer.type == .heal || layer.type == .clone), layer.nativeMaskAsset?.coverMetadata == nil {
                                     Button("Reset Retouching") { controller.resetRetouching() }
@@ -114,10 +108,19 @@ public struct LayerInspectorView: View {
                                         .disabled(!LayerMaskEditor.supports(.clear, layer: layer, variant: variant))
                                     Divider()
                                     Button("Refine Mask...") {
+                                        // The measured right-click law
+                                        // (LocalAdjustmentsInspectorTool
+                                        // outlineView:menuForEvent: 0x10127f668):
+                                        // the clicked row is selected before
+                                        // the menu acts, so the dialog opens
+                                        // on the layer the original's
+                                        // activeLocalAdjustmentLayer holds.
+                                        selectLayer(at: index)
                                         maskOperation = MaskOperation(mode: .refine, layer: layer)
                                     }
                                     .disabled(layer.nativeMaskAsset?.coverMetadata != nil || layer.mask == nil || layer.maskSize == nil)
                                     Button("Feather Mask...") {
+                                        selectLayer(at: index)
                                         maskOperation = MaskOperation(mode: .feather, layer: layer)
                                     }
                                     .disabled(layer.nativeMaskAsset?.coverMetadata != nil || layer.mask == nil || layer.maskSize == nil)
@@ -269,14 +272,21 @@ public struct LayerInspectorView: View {
             .padding(.vertical, 4)
         }
         .onAppear { installLumaRangePresenter() }
-        .popover(item: $maskOperation) { operation in
-            MaskRefinementPopover(
-                variant: variant,
-                layer: operation.layer,
-                mode: operation.mode,
-                controller: controller,
-                onDismiss: { maskOperation = nil }
-            )
+        .onChange(of: maskOperation) { operation in
+            guard let operation else { return }
+            // The measured presentation (Main presentDialog): the dialog
+            // runs as a modal 347x100 window, not an anchored popover.
+            // Deferred out of the view update so the modal session never
+            // starts inside SwiftUI's transaction.
+            DispatchQueue.main.async {
+                MaskRefinementDialogPresenter.presentModal(
+                    variant: variant,
+                    layer: operation.layer,
+                    mode: operation.mode,
+                    toolController: controller,
+                    onDismiss: { maskOperation = nil }
+                )
+            }
         }
     }
 
@@ -464,6 +474,17 @@ public struct LayerInspectorView: View {
         }
     }
 
+    /// The row selection (the original selects the right-clicked row too -
+    /// outlineView:menuForEvent: 0x10127f668 selects by
+    /// selectRowIndexes:byExtendingSelection:NO before the menu acts).
+    private func selectLayer(at index: Int) {
+        controller.flushPendingAdjustments()
+        variant.activeLayerIndex = index
+        variant.objectWillChange.send()
+        controller.refreshToolValues()
+        controller.notifyMaskUpdated()
+    }
+
     private func performPersistedLayerEdit(_ actionName: String, _ edit: () -> Void) {
         let previous = COVariantHistorySnapshot(variant: variant)
         COUndoRedoManager.shared.performGrouped(for: variant, actionName: actionName) {
@@ -488,24 +509,36 @@ public struct LayerInspectorView: View {
     
 }
 
-private struct MaskOperation: Identifiable {
+private struct MaskOperation: Identifiable, Equatable {
     typealias Mode = MaskRefinementSession.Mode
 
     let id = UUID()
     let mode: Mode
     let layer: LayerBase
+
+    static func == (lhs: MaskOperation, rhs: MaskOperation) -> Bool {
+        lhs.mode == rhs.mode && lhs.layer === rhs.layer
+    }
 }
 
-private struct MaskRefinementPopover: View {
+/// The Refine/Feather dialog's content, laid out per the nib (a 347x100
+/// COUIContentView; the control frames below are the nib's ibDesignFrame
+/// values, flipped to SwiftUI's top-left origin). The window's title bar
+/// carries the dialog title; the measured POSliderControl keyboard law is
+/// restored by the hosting window.
+struct MaskRefinementDialog: View {
     @ObservedObject var variant: VariantBase
     @ObservedObject var layer: LayerBase
-    let mode: MaskOperation.Mode
+    let mode: MaskRefinementSession.Mode
+    /// Acquired by the presenter before the window exists - the measured
+    /// acquisition refusal fires without any window.
+    let session: MaskRefinementSession
     @ObservedObject var controller: AdjustmentToolController
+    let dialogWindow: MaskRefinementDialogWindow?
     let onDismiss: () -> Void
 
     @State private var amount: Double = 0
     @State private var showMask = true
-    @State private var session: MaskRefinementSession?
     @State private var maskDisplay: MaskRefinementMaskDisplaySession?
     @State private var originalMaskVisibilityMode = 0
     @State private var isProcessing = false
@@ -513,12 +546,15 @@ private struct MaskRefinementPopover: View {
     @State private var guideSource: MaskRefineGuideRenderer.Source?
     @State private var processingError: String?
 
-    init(variant: VariantBase, layer: LayerBase, mode: MaskOperation.Mode,
-         controller: AdjustmentToolController, onDismiss: @escaping () -> Void) {
+    init(variant: VariantBase, layer: LayerBase, mode: MaskRefinementSession.Mode,
+         session: MaskRefinementSession, controller: AdjustmentToolController,
+         dialogWindow: MaskRefinementDialogWindow?, onDismiss: @escaping () -> Void) {
         self.variant = variant
         self.layer = layer
         self.mode = mode
+        self.session = session
         self.controller = controller
+        self.dialogWindow = dialogWindow
         self.onDismiss = onDismiss
         _amount = State(initialValue: MaskRefinementDialogSettings().initialAmount(for: mode))
     }
@@ -526,90 +562,114 @@ private struct MaskRefinementPopover: View {
     private var amountBinding: Binding<Double> {
         Binding(get: { amount }, set: { value in
             guard value.isFinite else { return }
-            amount = min(mode == .refine ? 300 : 100, max(0, value))
+            amount = min(MaskRefinementDialogSettings.sliderMaximum(for: mode), max(0, value))
         })
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(mode == .refine ? "Refine Mask" : "Feather Mask")
-                .font(.system(size: 13, weight: .semibold))
-
-            HStack(spacing: 8) {
-                Text("Radius")
-                    .font(.system(size: 11))
-                Slider(value: amountBinding, in: 0...(mode == .refine ? 300 : 100))
-                    .disabled(isApplying)
-                TextField("Radius", value: amountBinding,
-                          format: .number.precision(.fractionLength(0...(mode == .feather ? 1 : 0))))
-                    .font(.system(size: 11, design: .monospaced))
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 50)
-                    .disabled(isApplying)
-                // TODO(original parity): POSliderControl keyboard increments are
-                // 1 (Shift: 10). Restore its key handling alongside the original
-                // 347x100 modal window; this view still uses a SwiftUI popover.
-            }
-
-            Toggle(originalMaskVisibilityMode == 3 ? "Display Grayscale Mask" : "Display Mask", isOn: $showMask)
-                .font(.system(size: 11))
-
-            if isProcessing {
-                ProgressView()
-                    .controlSize(.small)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
+        ZStack(alignment: .topLeading) {
+            Color.clear
+            // The slider band: the nib's full-width 347x22 POSliderControl.
+            sliderBand
+                .frame(width: 347, height: 22)
+                .position(x: 347 / 2, y: 9 + 11)
             if let processingError {
+                // The nib has no inline error slot - the original reports
+                // every measured failure before the window opens. The port's
+                // render-time failures take over the checkbox band (the mask
+                // display is already restored when they fire).
                 Text(processingError)
                     .font(.system(size: 11))
                     .foregroundColor(.red)
+                    .frame(width: 331, alignment: .leading)
+                    .position(x: 347 / 2, y: 34 + 12)
+            } else {
+                // The nib's "Display mask" checkbox: {97,42} {219,24},
+                // ON in the archive (the controller's viewer mode decides).
+                Toggle(originalMaskVisibilityMode == 3 ? "Display Grayscale Mask" : "Display Mask",
+                       isOn: $showMask)
+                    .font(.system(size: 11))
+                    .frame(width: 219, height: 24, alignment: .leading)
+                    .position(x: 97 + 219 / 2, y: 34 + 12)
             }
-
-            HStack {
-                Spacer()
-                Button("Cancel", action: cancel)
-                    .keyboardShortcut(.cancelAction)
-                Button("Apply", action: apply)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(amount <= 0 || session == nil || session?.isFinished == true || isApplying || processingError != nil)
+            if isProcessing {
+                // The nib's 16x16 indeterminate spinner: {322,46}.
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(width: 16, height: 16)
+                    .position(x: 322 + 8, y: 38 + 8)
             }
+            // The nib's button pair: Cancel {174,5} {82,32} (Escape) and
+            // Apply {264,5} {75,32} (Return).
+            Button("Cancel", action: cancel)
+                .keyboardShortcut(.cancelAction)
+                .frame(width: 82, height: 32)
+                .position(x: 174 + 41, y: 63 + 16)
+            Button("Apply", action: apply)
+                .keyboardShortcut(.defaultAction)
+                .disabled(amount <= 0 || session.isFinished || isApplying || processingError != nil)
+                .frame(width: 75, height: 32)
+                .position(x: 264 + 37.5, y: 63 + 16)
         }
-        .padding(14)
-        .frame(width: 310)
-        .onAppear(perform: beginPreview)
+        .frame(width: MaskRefinementDialogSettings.dialogContentSize.width,
+               height: MaskRefinementDialogSettings.dialogContentSize.height)
+        .onAppear {
+            installKeyboardStepping()
+            beginPreview()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .COAdjustmentUserEditDidBegin, object: controller)) { _ in
             cancel()
         }
         .onChange(of: amount) { _ in updatePreview() }
         .onChange(of: showMask) { _ in updateMaskVisibility() }
         .onDisappear {
-            session?.cancel()
+            session.cancel()
             maskDisplay?.restore()
             controller.notifyMaskUpdated()
         }
     }
 
+    /// The nib's POSliderControl decomposed as its parts: the localized
+    /// 'Radius' title, the track, and the editable value field. The slider
+    /// is not keyboard-focusable - the arrows belong to the window's
+    /// measured step law.
+    private var sliderBand: some View {
+        HStack(spacing: 8) {
+            Text(MaskRefinementDialogSettings.sliderTitle)
+                .font(.system(size: 11))
+            Slider(value: amountBinding,
+                   in: 0...MaskRefinementDialogSettings.sliderMaximum(for: mode))
+                .focusable(false)
+                .disabled(isApplying)
+            TextField(MaskRefinementDialogSettings.sliderTitle, value: amountBinding,
+                      format: .number.precision(.fractionLength(MaskRefinementDialogSettings.fractionDigits(for: mode))))
+                .font(.system(size: 11, design: .monospaced))
+                .multilineTextAlignment(.trailing)
+                .frame(width: 50)
+                .disabled(isApplying)
+        }
+        .padding(.horizontal, 8)
+    }
+
+    /// The measured POSliderControl key handling (the nib runtime attributes
+    /// stepSize=1, shiftStepSize=10), restored at the window level: arrows
+    /// step the amount (Shift: x10) while the value field is not editing.
+    private func installKeyboardStepping() {
+        dialogWindow?.keyboardStep = { forward, shiftPressed in
+            amount = MaskRefinementDialogSettings.steppedAmount(
+                from: amount, forward: forward, shiftPressed: shiftPressed, mode: mode)
+        }
+    }
+
     private func beginPreview() {
-        // The measured compound leg (Main presentDialog): an asset-backed
-        // layer (a compound or cached Luma, never a Cover) opens the dialog
-        // too - the session resolves its own selected-component input; a
-        // nil session is the measured "cannot acquire the mask" refusal.
         controller.flushPendingAdjustments()
-        session?.cancel()
-        maskDisplay?.restore()
-        session = MaskRefinementSession(variant: variant, layer: layer)
         guideSource = nil
         processingError = nil
-        if session == nil {
-            processingError = mode == .refine
-                ? "An error occurred while attempting to acquire the mask for refining."
-                : "An error occurred while attempting to acquire the mask for feathering."
-        } else if mode == .refine {
+        if mode == .refine {
             // The guide and preview grid is the SESSION's input grid: the
             // selected component's grid for a compound, the layer's own
             // mask grid otherwise.
-            let grid = session?.inputGrid ?? (width: layer.maskWidth, height: layer.maskHeight)
+            let grid = session.inputGrid
             if let url = variant.image?.maskingImageURL,
                let settings = VariantProcessSettingsBuilder.makeMaskRefineSettings(for: variant, layer: layer) {
                 guideSource = MaskRefineGuideRenderer.Source(url: url, width: grid.width,
@@ -622,7 +682,7 @@ private struct MaskRefinementPopover: View {
         isApplying = false
         maskDisplay = MaskRefinementMaskDisplaySession(controller: controller)
         guard maskDisplay?.hasOwnership == true else {
-            session?.cancel()
+            session.cancel()
             processingError = "Another mask dialog already owns the viewer preview."
             return
         }
@@ -633,7 +693,7 @@ private struct MaskRefinementPopover: View {
     }
 
     private func updatePreview() {
-        guard let session, !isApplying, processingError == nil else { return }
+        guard !isApplying, processingError == nil else { return }
         guard let request = session.request(mode: mode, amount: amount, applying: false,
                                             luminanceGuide: nil, guideSource: guideSource) else {
             reportRequestFailure()
@@ -643,7 +703,7 @@ private struct MaskRefinementPopover: View {
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result { try request.processChecked() }
             DispatchQueue.main.async {
-                guard self.session === session, session.isCurrent(request) else { return }
+                guard session.isCurrent(request) else { return }
                 switch result {
                 case .success(let processed): session.showPreview(processed, for: request)
                 case .failure: reportProcessingFailure(session, request: request)
@@ -660,7 +720,7 @@ private struct MaskRefinementPopover: View {
     }
 
     private func apply() {
-        guard let session, processingError == nil else { return }
+        guard processingError == nil else { return }
         guard let request = session.request(mode: mode, amount: amount, applying: true,
                                             luminanceGuide: nil, guideSource: guideSource) else {
             reportRequestFailure()
@@ -671,7 +731,7 @@ private struct MaskRefinementPopover: View {
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result { try request.processChecked() }
             DispatchQueue.main.async {
-                guard self.session === session, session.isCurrent(request) else { return }
+                guard session.isCurrent(request) else { return }
                 guard case .success(let processed) = result else {
                     reportProcessingFailure(session, request: request)
                     isProcessing = false
@@ -690,7 +750,7 @@ private struct MaskRefinementPopover: View {
     }
 
     private func cancel() {
-        session?.cancel()
+        session.cancel()
         isProcessing = false
         isApplying = false
         maskDisplay?.restore()
