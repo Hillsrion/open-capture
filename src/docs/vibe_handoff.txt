@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 050a0a59 (the per-window x-Segment1 ported: the plane painting's x axis runs the same recursive bisection + valley DP on each window's row sum (measured at 0x125d490), with the exact zero-threshold- paints-whole / positive-threshold-walks guard; byte-exact parity against the native's dumped buffers holds; suites 1535/0/75 both configs)
+Checkpoint: d30869cb (the Refine/Feather compound and parametric selection law ported from the Main-slice dialog controllers: selectedMaskForOperationClass 6/7 resolves the selected submask, isParametric is {3,4} only with the silent open-time rasterize and the Apply-time rasterize alert whose decline cancels with no write, and the write-back goes through the archive's component API; the flat parametric primitive clears its editing state on Apply; five new session tests + the guard test's compound leg updated; suites 1540/0/75 both configs)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
