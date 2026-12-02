@@ -92,29 +92,43 @@ public struct LayerInspectorView: View {
                             )
                             .onTapGesture { selectLayer(at: index) }
                             .contextMenu {
+                                // The measured right-click law
+                                // (LocalAdjustmentsInspectorTool
+                                // outlineView:menuForEvent: 0x10127f668):
+                                // the clicked row is selected before the menu
+                                // acts - every item's action selects its row
+                                // first so the active-layer state matches.
                                 if (layer.type == .heal || layer.type == .clone), layer.nativeMaskAsset?.coverMetadata == nil {
-                                    Button("Reset Retouching") { controller.resetRetouching() }
+                                    Button("Reset Retouching") {
+                                        selectLayer(at: index)
+                                        controller.resetRetouching()
+                                    }
                                     Divider()
                                 }
                                 
                                 if layer.type != .background {
-                                    Button("Invert Mask") { editMask(.invert, layer: layer) }
+                                    Button("Invert Mask") {
+                                        selectLayer(at: index)
+                                        editMask(.invert, layer: layer)
+                                    }
                                         .disabled(!LayerMaskEditor.supports(.invert, layer: layer, variant: variant))
-                                    Button("Fill Mask") { editMask(.fill, layer: layer) }
+                                    Button("Fill Mask") {
+                                        selectLayer(at: index)
+                                        editMask(.fill, layer: layer)
+                                    }
                                         .disabled(!LayerMaskEditor.supports(.fill, layer: layer, variant: variant))
-                                    Button("Rasterize Mask") { editMask(.rasterize, layer: layer) }
+                                    Button("Rasterize Mask") {
+                                        selectLayer(at: index)
+                                        editMask(.rasterize, layer: layer)
+                                    }
                                         .disabled(!LayerMaskEditor.supports(.rasterize, layer: layer, variant: variant))
-                                    Button("Clear Mask") { editMask(.clear, layer: layer) }
+                                    Button("Clear Mask") {
+                                        selectLayer(at: index)
+                                        editMask(.clear, layer: layer)
+                                    }
                                         .disabled(!LayerMaskEditor.supports(.clear, layer: layer, variant: variant))
                                     Divider()
                                     Button("Refine Mask...") {
-                                        // The measured right-click law
-                                        // (LocalAdjustmentsInspectorTool
-                                        // outlineView:menuForEvent: 0x10127f668):
-                                        // the clicked row is selected before
-                                        // the menu acts, so the dialog opens
-                                        // on the layer the original's
-                                        // activeLocalAdjustmentLayer holds.
                                         selectLayer(at: index)
                                         maskOperation = MaskOperation(mode: .refine, layer: layer)
                                     }
@@ -126,6 +140,7 @@ public struct LayerInspectorView: View {
                                     .disabled(layer.nativeMaskAsset?.coverMetadata != nil || layer.mask == nil || layer.maskSize == nil)
                                     Divider()
                                     Button("Delete Layer", role: .destructive) {
+                                        selectLayer(at: index)
                                         removeLayer(layer)
                                     }
                                 }
