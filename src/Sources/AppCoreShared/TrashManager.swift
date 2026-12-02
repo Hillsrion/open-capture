@@ -369,7 +369,11 @@ public final class TrashManager {
         }
 
         // Same-directory staging keeps originals recoverable until the database commit succeeds.
-        // TODO(original parity): recover interrupted staging directories when reopening a document.
+        // Measured divergence: the original has no staging step — POFileManager deletePath:
+        // (0x1d9a3c) collects identically-named siblings plus auxilliariesForFileAtPath: and
+        // removes them directly with removeItemAtPath:. Staging is a deliberate port-side
+        // safety mechanism, so interrupted-directory recovery has no native counterpart to
+        // reproduce; it stays a port robustness concern, not a parity item.
         var stagedFiles: [(source: URL, staged: URL)] = []
         var stagingDirectories: [URL] = []
         do {
@@ -429,8 +433,18 @@ public final class TrashManager {
             }
         }
 
-        // TODO(original parity): POFileManager also removes proprietary cache/proxy/mask
-        // assets and opaque selected-variant archives. Those cannot yet be located safely.
+        // BLOCKED(original parity): the native auxiliary groups beyond sidecars are
+        // document-bundle assets computed through ImagePathUtilities, not directory
+        // siblings: +[POFileManager initialize] (0x1d6e0c) enables all seven groups
+        // (sideCars, proxies, settings, masks, LCCs, ICCs, thumbnails) by default, and
+        // _auxilliariesForFileAtPath:useSettingsFolder: (0x1dc03c) resolves them via
+        // catalogProxyPathForImagePath:forWriting:inDocument: / proxyPathForImagePath:forWriting:,
+        // catalogFocusMaskPathForImagePath:forWriting:inDocument: / focusMaskPathForImagePath:forWriting:,
+        // imageSettingsPathForImagePath:settingsFolderName:forWriting:,
+        // LAMaskPathForImagePath:inSettingsFolder:forWriting: /
+        // CatalogLAMaskPathForImagePath:inDocument:forWriting:. The port's session model has
+        // no document bundle (no Proxies/Settings/Masks folders to resolve), so these groups
+        // cannot be located; deleting them blindly would eat unrelated user files.
     }
 
     /// Compatibility entry point. Use ``restoreThrowing(variant:session:)`` to observe failures.
@@ -652,8 +666,9 @@ public final class TrashManager {
                !fileManager.fileExists(atPath: movedPath) {
                 restoreModel(from: snapshot)
             }
-            // TODO(original parity): reconcile the database from the surviving file locations
-            // when rollback itself fails; report both failures until recovery can be guaranteed.
+            // NOT statically measurable: the native restore flow that would reconcile the
+            // database after a failed filesystem rollback lives in stripped Main-side code;
+            // the port reports both failures instead of guessing a source of truth.
             throw TrashError.fileOperationFailed(
                 source: movedPath, destination: snapshot.path,
                 description: "Database update failed: \(operationError.localizedDescription); rollback failed: \(error.localizedDescription)"
@@ -742,10 +757,17 @@ public final class TrashManager {
     }
 
     private func companionFiles(for imageURL: URL) -> [(url: URL, style: SidecarNamingStyle)] {
+        // Measured native law (POFileManager _auxilliariesForFileAtPath:useSettingsFolder:,
+        // 0x1dc03c): the includesSideCars group enumerates the directory and takes only
+        // same-basename siblings whose lowercased extension is in the constant array
+        // stored at _ICtoMCFileFormatDictionary.dict+0x400 by +[POFileManager initialize]
+        // (0x1d6e0c) — a single-element array: ["xmp"]. Entries with a different basename
+        // are skipped without any append-style check (0x1dc21c falls through to nextObject).
+        // The other asset groups (settings .cos, masks .comask, LCCs, ICCs, proxies,
+        // thumbnails) are document-bundle paths computed through ImagePathUtilities, not
+        // directory siblings; the port has no document bundle to compute them from.
         let directory = imageURL.deletingLastPathComponent()
         let basename = imageURL.deletingPathExtension().lastPathComponent.lowercased()
-        let completeName = imageURL.lastPathComponent.lowercased()
-        let supportedExtensions: Set<String> = ["xmp", "cos", "comask", "lcc", "icc"]
 
         guard let contents = try? fileManager.contentsOfDirectory(
             at: directory,
@@ -755,16 +777,11 @@ public final class TrashManager {
 
         return contents.compactMap { candidate in
             guard candidate != imageURL,
-                  supportedExtensions.contains(candidate.pathExtension.lowercased()) else { return nil }
-
-            let candidateName = candidate.lastPathComponent.lowercased()
-            if candidate.deletingPathExtension().lastPathComponent.lowercased() == basename {
-                return (candidate, .replacesExtension)
+                  candidate.pathExtension.lowercased() == "xmp",
+                  candidate.deletingPathExtension().lastPathComponent.lowercased() == basename else {
+                return nil
             }
-            if candidateName.hasPrefix(completeName + ".") {
-                return (candidate, .appendsExtension)
-            }
-            return nil
+            return (candidate, .replacesExtension)
         }.sorted { $0.url.path < $1.url.path }
     }
 

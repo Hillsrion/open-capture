@@ -12,6 +12,8 @@ final class ImageRenameTests: XCTestCase {
         try "raw".write(to: source, atomically: true, encoding: .utf8)
         try "xmp".write(to: root.appendingPathComponent("original.xmp"),
                         atomically: true, encoding: .utf8)
+        // Different-basename files are not sidecar-group members (measured
+        // _auxilliariesForFileAtPath: law) and stay untouched by the rename.
         try "appended".write(to: root.appendingPathComponent("original.nef.xmp"),
                              atomically: true, encoding: .utf8)
         let image = ImageBase(imageUUID: "rename-image", path: source.path, context: nil)
@@ -28,7 +30,8 @@ final class ImageRenameTests: XCTestCase {
         XCTAssertEqual(image.imageFileName, "renamed.nef")
         XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("renamed.xmp").path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("renamed.nef.xmp").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("renamed.nef.xmp").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("original.nef.xmp").path))
         let row = try DataCoreManager.shared.reader().fetchImageSettings(uuid: image.imageUUID)
         XCTAssertEqual(row["ZSIDECARPATH"] as? String, image.path)
         XCTAssertEqual(row["ZIMAGEFILENAME"] as? String, "renamed.nef")

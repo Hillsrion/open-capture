@@ -69,6 +69,8 @@ final class TrashManagerTests: XCTestCase {
 
         let sourceURL = captureURL.appendingPathComponent("portrait.nef")
         let xmpURL = captureURL.appendingPathComponent("portrait.xmp")
+        // Measured law: only same-basename .xmp siblings belong to the sidecar group;
+        // "portrait.nef.xmp" has a different basename and stays behind.
         let appendedXMPURL = captureURL.appendingPathComponent("portrait.nef.xmp")
         try writeFile(at: sourceURL)
         try writeFile(at: xmpURL)
@@ -84,7 +86,7 @@ final class TrashManagerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: sourceURL.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: trashURL.appendingPathComponent("portrait.nef").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: trashURL.appendingPathComponent("portrait.xmp").path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: trashURL.appendingPathComponent("portrait.nef.xmp").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: appendedXMPURL.path))
         XCTAssertTrue(image.isTrashed)
         XCTAssertTrue(variant.isReadOnly)
 
@@ -269,17 +271,26 @@ final class TrashManagerTests: XCTestCase {
         }
     }
 
-    func testPermanentDeleteRemovesOriginalAndAdjacentSidecars() throws {
+    func testPermanentDeleteRemovesOriginalAndXmpSidecarOnly() throws {
+        // Measured law: the includesSideCars group takes same-basename .xmp siblings
+        // only; other same-basename files are document-bundle assets the native
+        // resolves through ImagePathUtilities, never through directory enumeration.
         let sourceURL = rootURL.appendingPathComponent("delete-me.dng")
+        let xmpURL = rootURL.appendingPathComponent("delete-me.xmp")
         let settingsURL = rootURL.appendingPathComponent("delete-me.cos")
+        let foreignXmpURL = rootURL.appendingPathComponent("other.xmp")
         try writeFile(at: sourceURL)
+        try writeFile(at: xmpURL)
         try writeFile(at: settingsURL)
+        try writeFile(at: foreignXmpURL)
         let (_, variant) = makeVariant(path: sourceURL.path)
 
         try TrashManager.shared.deleteFromDiskThrowing(variants: [variant])
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: sourceURL.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: settingsURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: xmpURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: settingsURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: foreignXmpURL.path))
     }
 
     func testPermanentDeleteMissingSourceReportsFailure() {
