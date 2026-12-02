@@ -56,7 +56,10 @@ public enum LayerStackPersistence {
                 name: layer.name,
                 opacity: Double(layer.opacity),
                 isVisible: layer.isVisible,
-                maskUUID: bindings[layer.id] ?? layer.maskUUID
+                maskUUID: bindings[layer.id] ?? layer.maskUUID,
+                selectPoint: layer.layerSelectPoint.map { point in
+                    String(format: "%.6f;%.6f", point.x, point.y)
+                }
                 ) }
                 return try writer.synchronizeLocalLayers(variantUUID: variant.variantUUID, layers: records,
                                                          isModified: variant.isModified || plan?.file != nil)
@@ -105,8 +108,12 @@ public enum LayerStackPersistence {
             background.mcLayer = MCAdjLayer(dictionary: variant.mcVariant?.properties ?? [:])
         }
         variant.mcVariant?.layers = variant.layers.compactMap(\.mcLayer)
-        // TODO(original parity): selected compound/Luma component edits, face masks, repair-arrow
-        // payloads and cross-resolution masks still require their own durable formats.
+        // The layer's point-select address now persists (ZLAYERSELECTPOINT, the
+        // measured "x;y" form - see LayerBase.layerSelectPoint). Still open: face
+        // masks stay BLOCKED on the compiled engine, cross-resolution masks need the
+        // native resample law, and repair-arrow payloads stay PARKED on the spot
+        // columns that the real Sarah document leaves empty (ZSPOTS has no
+        // populated rows, so the payload layout is unverified).
         return true
     }
 }

@@ -8,14 +8,19 @@ public struct LocalLayerRecord {
     public var opacity: Double
     public var isVisible: Bool
     public var maskUUID: String?
+    /// The layer's point-select address in ZLAYERSELECTPOINT's "x;y" form
+    /// (measured on the real Sarah document's Dodge layers, six decimals).
+    public var selectPoint: String?
 
-    public init(rowID: Int64?, index: Int, name: String, opacity: Double, isVisible: Bool, maskUUID: String?) {
+    public init(rowID: Int64?, index: Int, name: String, opacity: Double, isVisible: Bool, maskUUID: String?,
+                selectPoint: String? = nil) {
         self.rowID = rowID
         self.index = index
         self.name = name
         self.opacity = opacity
         self.isVisible = isVisible
         self.maskUUID = maskUUID
+        self.selectPoint = selectPoint
     }
 }
 
@@ -932,7 +937,8 @@ public class DatabaseWriter {
                 let rowID: Int64
                 if let requestedID = layer.rowID, existing.contains(requestedID), !retained.contains(requestedID) {
                     let statement = try prepare("""
-                        UPDATE ZVARIANTLAYER SET ZINDEX = ?, ZNAME = ?, ZOPACITY = ?, ZENABLED = ?, ZMASKUUID = ?
+                        UPDATE ZVARIANTLAYER SET ZINDEX = ?, ZNAME = ?, ZOPACITY = ?, ZENABLED = ?, ZMASKUUID = ?,
+                            ZLAYERSELECTPOINT = ?
                         WHERE Z_PK = ? AND ZVARIANT = ?;
                         """, code: 25)
                     sqlite3_bind_int64(statement, 1, sqlite3_int64(layer.index))
@@ -940,16 +946,17 @@ public class DatabaseWriter {
                     sqlite3_bind_double(statement, 3, opacity)
                     sqlite3_bind_int(statement, 4, layer.isVisible ? 1 : 0)
                     bindValue(layer.maskUUID, to: statement, at: 5)
-                    sqlite3_bind_int64(statement, 6, requestedID)
-                    sqlite3_bind_int64(statement, 7, variantID)
+                    bindValue(layer.selectPoint, to: statement, at: 6)
+                    sqlite3_bind_int64(statement, 7, requestedID)
+                    sqlite3_bind_int64(statement, 8, variantID)
                     defer { sqlite3_finalize(statement) }
                     try executeDone(statement, code: 25)
                     rowID = requestedID
                 } else {
                     let statement = try prepare("""
                         INSERT INTO ZVARIANTLAYER
-                            (Z_ENT, ZVARIANT, ZINDEX, ZNAME, ZOPACITY, ZENABLED, ZMASKUUID)
-                        VALUES (23, ?, ?, ?, ?, ?, ?);
+                            (Z_ENT, ZVARIANT, ZINDEX, ZNAME, ZOPACITY, ZENABLED, ZMASKUUID, ZLAYERSELECTPOINT)
+                        VALUES (23, ?, ?, ?, ?, ?, ?, ?);
                         """, code: 25)
                     sqlite3_bind_int64(statement, 1, variantID)
                     sqlite3_bind_int64(statement, 2, sqlite3_int64(layer.index))
@@ -957,6 +964,7 @@ public class DatabaseWriter {
                     sqlite3_bind_double(statement, 4, opacity)
                     sqlite3_bind_int(statement, 5, layer.isVisible ? 1 : 0)
                     bindValue(layer.maskUUID, to: statement, at: 6)
+                    bindValue(layer.selectPoint, to: statement, at: 7)
                     defer { sqlite3_finalize(statement) }
                     try executeDone(statement, code: 25)
                     rowID = sqlite3_last_insert_rowid(database)

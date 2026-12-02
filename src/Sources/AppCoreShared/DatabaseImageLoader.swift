@@ -142,11 +142,17 @@ public enum DatabaseImageLoader {
                     layer.isVisible = (row["ZENABLED"] as? Int ?? 1) != 0
                     layer.mcLayer = MCAdjLayer(dictionary: row)
                     layer.mcLayer?.layerKey = String(rowID)
+                    layer.layerSelectPoint = Self.parseSelectPoint(row["ZLAYERSELECTPOINT"] as? String)
                     hydrateMask(layer)
-                    // TODO(original parity): decode clone/heal spot payloads,
-                    // face masks and cross-resolution/selected-submask editing.
-                    // LayerInspector exposes maskLoadingError for missing/unsupported assets
-                    // rather than silently hiding incomplete effects.
+                    // PARKED on real fixtures, schema measured: the spot payloads live
+                    // in ZVARIANTLAYER's ZSPOTS / ZRELATIVESPOTS / ZCORRESPONDINGPOINTS
+                    // VARCHAR columns, and the real Sarah document carries ZERO populated
+                    // rows (280 layers, none with repair spots), so the payload layout
+                    // cannot be verified. Face masks stay BLOCKED on the compiled engine,
+                    // and cross-resolution/selected-submask editing needs the native
+                    // resample law. LayerInspector exposes maskLoadingError for
+                    // missing/unsupported assets rather than silently hiding
+                    // incomplete effects.
                     return layer
                 }
                 variant.layers = [background] + localLayers
@@ -156,6 +162,18 @@ public enum DatabaseImageLoader {
             }
             return image
         }
+    }
+
+    /// ZLAYERSELECTPOINT's measured form: two doubles separated by ";", six
+    /// decimals ("4512.303223;2191.478760" from the real Sarah document's
+    /// Dodge layers). Anything else decodes as no point.
+    static func parseSelectPoint(_ raw: String?) -> CGPoint? {
+        guard let raw else { return nil }
+        let parts = raw.split(separator: ";", omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              let x = Double(parts[0].trimmingCharacters(in: .whitespaces)),
+              let y = Double(parts[1].trimmingCharacters(in: .whitespaces)) else { return nil }
+        return CGPoint(x: x, y: y)
     }
 
     static func resolveLocation(_ row: [String: Any], relativeTo root: URL) -> URL? {

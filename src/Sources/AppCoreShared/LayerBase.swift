@@ -23,6 +23,11 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
     public var type: LayerType
     /// Database identity is separate from the mask asset's UUID.
     public var databaseRowID: Int64?
+    /// The layer's point-select address (ZLAYERSELECTPOINT). Measured on the real
+    /// Sarah document's Dodge layers: two doubles separated by ";", six decimals,
+    /// e.g. "4512.303223;2191.478760" - the point on the image that addresses this
+    /// layer for point-based selection flows.
+    public var layerSelectPoint: CGPoint?
     public var maskUUID: String? {
         didSet {
             maskPreview = nil

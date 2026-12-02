@@ -1203,6 +1203,43 @@ final class LayerMaskPersistenceTests: XCTestCase {
         Data(values.flatMap { value in (0..<4).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) } })
     }
 
+    func testLayerSelectPointRoundTripsThroughZVariantLayer() throws {
+        // The measured ZLAYERSELECTPOINT form from the real Sarah document's
+        // Dodge layers: two doubles, semicolon-separated, six decimals.
+        layer.layerSelectPoint = CGPoint(x: 4512.303223, y: 2191.478760)
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+
+        let rows = try DataCoreManager.shared.reader().fetchVariantLayerRows()
+        let rowID = Int(layer.databaseRowID ?? -1)
+        let rawValue = rows.first { ($0["Z_PK"] as? Int) == rowID }?["ZLAYERSELECTPOINT"] as? String
+        XCTAssertEqual(rawValue, "4512.303223;2191.478760")
+
+        layer.layerSelectPoint = nil
+        let reloaded = try XCTUnwrap(savedLayer())
+        XCTAssertEqual(reloaded.layerSelectPoint?.x ?? 0, 4512.303223, accuracy: 0.000001)
+        XCTAssertEqual(reloaded.layerSelectPoint?.y ?? 0, 2191.478760, accuracy: 0.000001)
+
+        // Clearing the point persists NULL.
+        reloaded.layerSelectPoint = nil
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let cleared = try XCTUnwrap(savedLayer())
+        XCTAssertNil(cleared.layerSelectPoint)
+        let clearedRows = try DataCoreManager.shared.reader().fetchVariantLayerRows()
+        let clearedID = Int(cleared.databaseRowID ?? -1)
+        let clearedValue = clearedRows.first { ($0["Z_PK"] as? Int) == clearedID }?["ZLAYERSELECTPOINT"] as? String
+        XCTAssertNil(clearedValue)
+    }
+
+    func testParseSelectPointRejectsMalformedValues() {
+        XCTAssertEqual(DatabaseImageLoader.parseSelectPoint("4512.303223;2191.478760"),
+                       CGPoint(x: 4512.303223, y: 2191.478760))
+        XCTAssertNil(DatabaseImageLoader.parseSelectPoint(nil))
+        XCTAssertNil(DatabaseImageLoader.parseSelectPoint(""))
+        XCTAssertNil(DatabaseImageLoader.parseSelectPoint("4512.303223"))
+        XCTAssertNil(DatabaseImageLoader.parseSelectPoint("4512.303223;abc"))
+        XCTAssertNil(DatabaseImageLoader.parseSelectPoint("1;2;3"))
+    }
+
     private func images() throws -> [ImageBase] {
         try DatabaseImageLoader.loadImages(reader: DataCoreManager.shared.reader(), databaseURL: databaseURL, context: nil)
     }
