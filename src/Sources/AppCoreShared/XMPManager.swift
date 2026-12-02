@@ -83,11 +83,52 @@ public class XMPManager {
               let modDate = attributes[.modificationDate] as? Date else {
             return .synchronized
         }
-        
+
         if modDate > metadata.lastSyncDate {
             return .remoteChanges
         }
-        
+
         return .synchronized
+    }
+
+    // MARK: - Session XMP Auto-Sync Policy (measured)
+
+    /// The tri-state defaults key measured in the original: the
+    /// NSUserDefaults(Image) category reads one integer, "MetadataSyncing" -
+    /// greater than 0 enables autoload, greater than 1 also enables autosync
+    /// (category getters 0x1aa930 / 0x1aa954; MetadataSynchronizationManager
+    /// autoloadEnabled 0x1a07e4 / autosyncEnabled 0x1a0838 both return false
+    /// while the ignore window is active).
+    public static let metadataSyncingDefaultsKey = "MetadataSyncing"
+
+    private var autoSyncForVariantsIgnored = false
+
+    /// XMP is loaded from sidecars into the document automatically.
+    public var autoloadEnabled: Bool {
+        !autoSyncForVariantsIgnored
+            && UserDefaults.standard.integer(forKey: Self.metadataSyncingDefaultsKey) > 0
+    }
+
+    /// The document is also written back to XMP automatically.
+    public var autosyncEnabled: Bool {
+        !autoSyncForVariantsIgnored
+            && UserDefaults.standard.integer(forKey: Self.metadataSyncingDefaultsKey) > 1
+    }
+
+    /// Suppresses both auto policies (measured: ignoreAutoSyncForVariants has no
+    /// arguments - it opens a window during which the getters report disabled).
+    public func ignoreAutoSync() {
+        autoSyncForVariantsIgnored = true
+    }
+
+    /// Ends the suppression window (measured: acknowledgeAutoSyncForVariants).
+    public func acknowledgeAutoSync() {
+        autoSyncForVariantsIgnored = false
+    }
+
+    /// The policy tri-state as stored: 0 off, 1 load only, 2 load and sync.
+    public var policyValue: Int {
+        get { UserDefaults.standard.integer(forKey: Self.metadataSyncingDefaultsKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.metadataSyncingDefaultsKey) }
     }
 }

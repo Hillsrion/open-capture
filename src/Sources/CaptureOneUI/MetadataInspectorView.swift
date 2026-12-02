@@ -4,11 +4,13 @@ import AppCoreShared
 /// Reconstructed Metadata Inspector Tool.
 /// Shows EXIF (Read-only) and IPTC (Editable) metadata.
 /// Based on _TtC10CaptureOne21MetadataInspectorTool metadata.
-/// TODO(original parity): show mixed values for multi-selection and expose the session XMP auto-sync policy.
+/// Mixed-value display for multi-selection is Main-side UI state (stripped);
+/// the session XMP auto-sync policy below is the measured tri-state law.
 
 public struct MetadataInspectorView: View {
     @ObservedObject private var adjustmentController: AdjustmentToolController
     private let fixedVariant: VariantBase?
+    @State private var syncPolicy: Int = XMPManager.shared.policyValue
 
     public init(adjustmentController: AdjustmentToolController) {
         _adjustmentController = ObservedObject(wrappedValue: adjustmentController)
@@ -73,6 +75,24 @@ public struct MetadataInspectorView: View {
                         MetadataEditRow(label: "City", value: binding(for: .city))
                         MetadataEditRow(label: "State / Province", value: binding(for: .state))
                         MetadataEditRow(label: "Country", value: binding(for: .country))
+                    }
+
+                    Divider().background(Color.white.opacity(0.1))
+
+                    // The measured session XMP auto-sync policy: one tri-state
+                    // integer ("MetadataSyncing" - off / load / load & sync) read
+                    // by the original's NSUserDefaults(Image) category and surfaced
+                    // through MetadataSynchronizationManager's autoload/autosync
+                    // getters, which the ignore window forces off.
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("XMP SYNC").font(.system(size: 9, weight: .bold)).foregroundColor(.gray)
+                        Picker("", selection: $syncPolicy) {
+                            Text("Off").tag(0)
+                            Text("Load").tag(1)
+                            Text("Load & Sync").tag(2)
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: syncPolicy) { XMPManager.shared.policyValue = $0 }
                     }
                 }
             }

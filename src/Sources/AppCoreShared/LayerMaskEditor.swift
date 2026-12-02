@@ -32,10 +32,15 @@ public enum LayerMaskEditor {
     @discardableResult
     public static func apply(_ operation: Operation, to layer: LayerBase, in variant: VariantBase) throws -> Bool {
         guard supports(operation, layer: layer, variant: variant) else {
-            // TODO(original parity): compound/face submask selection and repair
-            // arrows need dedicated native commands. Do not
-            // reinterpret a missing/opaque root as an empty drawing or edit the
-            // Background, clone/heal layer or a stale pre-Undo layer instance.
+            // Measured BLOCKED(original parity): repair arrows already have their
+            // dedicated command (NativeCoverArrowTransaction, the measured cover
+            // law). Face submask selection is blocked on the compiled face-matting
+            // engine (IC::Automation::SmartAnalysis::GetFaceStatistics 0x1ad558f,
+            // GetFaceMaskRGB16's GrabCut pipeline). Compound submask selection is
+            // Main-side UI state, stripped in this binary; the port's SubmaskMenuEditor
+            // implements the measured menu taxonomy. Do not reinterpret a missing or
+            // opaque root as an empty drawing or edit the Background, clone/heal
+            // layer or a stale pre-Undo layer instance.
             throw failure("This mask does not support \(operation.rawValue).")
         }
         if operation == .clear, layer.nativeMaskAsset?.coverMetadata != nil {

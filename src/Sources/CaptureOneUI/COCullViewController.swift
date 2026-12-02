@@ -32,28 +32,6 @@ public struct CullGroup: Identifiable {
     public var variants: [VariantBase]
 }
 
-/// Legacy similarity grouping retained for callers predating TimeBasedGroupingEngine.
-public class COSimilarityGroupingEngine {
-    public static let shared = COSimilarityGroupingEngine()
-    
-    public func group(variants: [VariantBase], similarity: Double) -> [CullGroup] {
-        // TODO(original parity): replace this legacy round-robin compatibility API
-        // with SimilarityCalculator's recovered bitmap descriptor. Cull View uses
-        // the faithful metadata/time engine instead of this path.
-        guard !variants.isEmpty else { return [] }
-        
-        let numberOfGroups = max(1, Int(Double(variants.count) * (1.0 - similarity)))
-        var groups: [CullGroup] = (0..<numberOfGroups).map { CullGroup(name: "Group \($0 + 1)", variants: []) }
-        
-        for (index, variant) in variants.enumerated() {
-            let groupIndex = index % numberOfGroups
-            groups[groupIndex].variants.append(variant)
-        }
-        
-        return groups
-    }
-}
-
 public class COCullViewController: ObservableObject {
     @Published public var isGroupingEnabled: Bool = false {
         didSet { updateGroups() }
