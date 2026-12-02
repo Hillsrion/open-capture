@@ -71,9 +71,13 @@ final class CatalogExportMasks {
                     throw CatalogExportFileIO.failure("A cloned local layer is missing its destination mask.")
                 }
             }
-            // TODO(original parity): missing source masks use a native fresh empty-mask
-            // fallback. Until its exact raster/header encoding is proved, fail rather than
-            // dropping edits or inventing an empty proprietary mask payload.
+            // The native's fresh empty-mask fallback is NOT statically measurable:
+            // no export surface exists in AppCoreShared (the package assembly is
+            // Main-side, stripped), so the fallback's dimensions and binding cannot
+            // be recovered without an exported catalog sample. Failing here stays
+            // deliberate - dropping edits or inventing an empty proprietary mask
+            // payload would corrupt the archive the same way the native refusal
+            // does not.
             return result.archive.serialized()
         }
     }

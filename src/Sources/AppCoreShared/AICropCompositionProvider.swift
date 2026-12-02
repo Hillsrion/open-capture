@@ -59,8 +59,15 @@ public class AICropCompositionProvider {
         origin.x = min(1 - cropSize.width, max(0, origin.x))
         origin.y = min(1 - cropSize.height, max(0, origin.y))
 
-        // TODO(original parity): map the recovered 16.7 compositionType/method/
-        // anchor/sizing enum values and its seven-value guides record exactly.
+        // BLOCKED on the compiled engine: the compositionType/method/anchor/sizing
+        // enum values and the seven-value guides record live inside ImageCore's
+        // auto-crop family (IC_AutoCropExtractComposition 0x11e0aa8,
+        // IC_AutoCropCompositionGetPreferredMethod 0x11e0da0,
+        // ...GetPreferredSizePriority 0x11e0e74, ...GetNumberOfFaces 0x11e0f60,
+        // ...GetNumberOfSubjects 0x11e1024, ...ExtractGuides 0x11e111c,
+        // ...LimitToCrop 0x11e0c18, ...TransformToCanvasCoordinateSpace 0x11e0b6c,
+        // ...Free 0x11e0cc4) - AppCoreShared carries no ObjC wrapper around them,
+        // so the numeric mappings are not statically recoverable.
         return CGRect(origin: origin, size: cropSize)
     }
 

@@ -51,9 +51,14 @@ public enum CatalogExportPackage {
 
     /// Resolve assets against the borrowed immutable snapshot; the handle must not escape.
     /// `finalPackageURL` passed to the resolver has a canonical parent, NOT a staging path.
-    /// TODO(original parity): integrate native filteredImages/folder synchronization and the
-    /// remaining custom profile/EIP/temporary-storage resolvers before enabling Library UI.
-    /// Replacement is deliberately refused until native .backup restoration is implemented.
+    ///
+    /// The remaining integrations (native filteredImages/folder synchronization and the
+    /// custom profile/EIP/temporary-storage resolvers) are NOT statically measurable:
+    /// AppCoreShared carries no catalog-export class (only OriginalFilesExportActivity,
+    /// which is the originals export), the package assembly lives in Main's Swift
+    /// document controller (stripped symbols), and no exported .cocatalog/.backup
+    /// sample exists to diff against. Replacement stays deliberately refused until a
+    /// native .backup restoration can be measured.
     public static func export(
         from source: OpaquePointer, sourceDatabaseURL: URL,
         scope: CatalogExportGraph.Scope, to packageURL: URL,
