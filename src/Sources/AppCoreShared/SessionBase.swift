@@ -168,11 +168,17 @@ public class SessionBase: BaseObject {
             }
             return sorted
         }
+        // Measured: MOSession.addPathsToUserCollections:atIndex:withSettings:withParent:
+        // entityName: (0x15864) takes document.undoManager and runs the whole
+        // collection mutation inside disableUndoRegistration/enableUndoRegistration
+        // (0x1587c/0x15bcc) - collection-index changes are deliberately kept OUT of
+        // the document's undo history. The sort reproduces that window, so the
+        // reordered tree and rows register no undo here either.
+        undoManager.disableUndoRegistration()
         arrangedUserAlbumCollections = reorder(arrangedUserAlbumCollections)
         arrangedUserFavouriteCollections = reorder(arrangedUserFavouriteCollections)
+        undoManager.enableUndoRegistration()
         isDirty = true
-        // TODO(original parity): register collection-index changes with document undo history;
-        // the reconstructed COUndoRedoManager currently owns variant/layer edits only.
     }
     
     public func removeUserAlbum(uuid: String) throws {

@@ -111,7 +111,13 @@ public final class FolderCreationManager {
             ])
         }
         postFolderChange(folder, session: session)
-        // TODO(original parity): register creation/role reassignment in the document NSUndoManager.
+        // Measured: session-folder creation registers NO undo - MOSession.
+        // addPathsToSessionFolders:atIndex:withSettings:withParent: (0x15ed8)
+        // delegates into addPathsToUserCollections:atIndex:...:entityName:
+        // (0x15864), which runs the whole mutation inside
+        // disableUndoRegistration/enableUndoRegistration on document.undoManager
+        // (0x1587c/0x15bcc). Creation and role reassignment are deliberately kept
+        // out of the document's undo history, so nothing is registered here.
         return favorite
     }
 

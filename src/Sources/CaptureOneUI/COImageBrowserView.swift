@@ -694,7 +694,10 @@ struct COBrowserListNameCell: View {
             Button("Rename", action: onStartEditing)
             if let variant = image.primaryVariant {
                 Divider()
-                // TODO(original parity): make filesystem trash operations undoable in one document transaction.
+                // Undoable since the document-undo port: each trash/restore registers
+                // exactly one inverse group on the document's undo manager
+                // (CODocumentUndoManager, measured at POSessionImageDeletionController
+                // 0x22fabc/0x230c84), so one undo reverts the whole operation.
                 if image.isTrashed {
                     Button("Restore from Trash") {
                         AppCommandCenter.shared.restoreFromTrash(variant)
