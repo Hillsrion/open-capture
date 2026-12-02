@@ -288,9 +288,16 @@ public enum VariantProcessSettingsBuilder {
         // handle at +0x1f04): every layer's retouching pass consults the
         // same image-owned mask, so it rides each layer's retouching config.
         config.settings.retouching.blemishProtectionMask = globalRetouching.blemishProtectionMask
-        // TODO(original parity): older .cosessiondb schemas pack levels and curves in
-        // ZLEVELS* / ZGRADATIONCURVE blobs. Runtime/UI keys above are fully rendered;
-        // decode those opaque legacy payloads once their channel layout is verified.
+        // Measured on the real Sarah document (188 populated rows each): the ZLEVELS*
+        // VARCHAR packing is FOUR semicolon-separated doubles with six decimals
+        // ("1.000000;1.000000;1.000000;1.000000"), and ZGRADATIONCURVE* carries the
+        // curve as semicolon-separated "x,y" pairs (now parsed in points(_:), so
+        // the document's four real non-default 3-point curves render instead of
+        // falling back to the default). The levels' four channels stay BLOCKED on
+        // the compiled engine: MC2ICSettingsFiller.fillProcessSettings (0x3f9b30)
+        // reads them through ModelCore's C++ GetValue (0x3f9b80/0x3f9d60), and the
+        // real document's rows are all defaults, so the channel order cannot be
+        // disambiguated; the runtime/UI keys above remain the rendered source.
         return config
     }
 
@@ -590,6 +597,19 @@ private struct PropertySource {
         if let data = value(key) as? Data,
            let points = try? JSONDecoder().decode([CGPoint].self, from: data) {
             return points
+        }
+        if let string = value(key) as? String {
+            // The measured ZGRADATIONCURVE* VARCHAR form (real Sarah document,
+            // including a real non-default curve): semicolon-separated "x,y"
+            // pairs, three decimals - "0.000,0.000;0.353,0.565;1.000,1.000".
+            let pairs = string.split(separator: ";").compactMap { pair -> CGPoint? in
+                let parts = pair.split(separator: ",")
+                guard parts.count == 2,
+                      let x = Double(parts[0].trimmingCharacters(in: .whitespaces)),
+                      let y = Double(parts[1].trimmingCharacters(in: .whitespaces)) else { return nil }
+                return CGPoint(x: x, y: y)
+            }
+            if !pairs.isEmpty { return pairs }
         }
         return [CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 1)]
     }

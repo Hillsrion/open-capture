@@ -363,6 +363,30 @@ final class ViewerProcessSettingsTests: XCTestCase {
         XCTAssertEqual(byID[2]?.faces.first?.faceScale, 0.5)
     }
 
+    func testDatabaseCurveStringsRenderInsteadOfFallingBackToTheDefault() {
+        // The measured ZGRADATIONCURVE* VARCHAR form from the real Sarah
+        // document (four rows carry this exact 3-point curve): semicolon-
+        // separated "x,y" pairs, three decimals.
+        let variant = makeVariant(properties: [
+            "ZGRADATIONCURVE": "0.000,0.000;0.353,0.565;1.000,1.000",
+            "ZGRADATIONCURVEY": "0.000,0.000;1.000,1.000"
+        ])
+        let config = VariantProcessSettingsBuilder.makeSettings(for: variant)
+        let curve = config.gradationCurves.curveX
+        XCTAssertEqual(curve.count, 3)
+        XCTAssertEqual(curve.points[0].x, 0, accuracy: 0.0001)
+        XCTAssertEqual(curve.points[1].x, 0.353, accuracy: 0.0001)
+        XCTAssertEqual(curve.points[1].y, 0.565, accuracy: 0.0001)
+        XCTAssertEqual(curve.points[2].x, 1, accuracy: 0.0001)
+        // The luma curve's default two points still parse from the same form.
+        XCTAssertEqual(config.gradationCurves.curveL.count, 2)
+
+        // Malformed strings keep the default curve rather than an empty one.
+        let broken = makeVariant(properties: ["ZGRADATIONCURVE": "not;acurve"])
+        XCTAssertEqual(VariantProcessSettingsBuilder.makeSettings(for: broken)
+            .gradationCurves.curveX.count, 2)
+    }
+
     private func makeVariant(properties: [String: Any]) -> VariantBase {
         let variant = VariantBase(
             variantUUID: UUID().uuidString,
