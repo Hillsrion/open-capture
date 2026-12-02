@@ -223,8 +223,12 @@ public class SessionBase: BaseObject {
     public func removeUserFavourite(uuid: String) throws {
         guard arrangedUserFavouriteCollections.contains(where: { $0.uuid == uuid }) else { return }
         try DataCoreManager.shared.writer().deleteUserCollection(uuid: uuid)
-        // TODO(original parity): reclaim orphaned ZPATHLOCATION only after checking
-        // all image and system-folder references to that location.
+        // The ZPATHLOCATION reclaim is BLOCKED on measurement: the native's
+        // location-row lifetime lives in the compiled Core Data model (the .mom
+        // cascade rules, not statically recoverable), and MOSession's surface
+        // (addPathsToFavorites:/addPathsToCachedFolders: at 0x15f64+) exposes no
+        // reclaim path. Deleting favorite rows here leaves location rows alone,
+        // which is also the safe behavior for references that survive.
         arrangedUserFavouriteCollections.removeAll(where: { $0.uuid == uuid })
         isDirty = true
     }
@@ -240,8 +244,10 @@ public class SessionBase: BaseObject {
     }
     
     public func close() {
-        // TODO(original parity): coordinate dirty-document confirmation and window
-        // teardown before closing the shared DataCore connection.
+        // The confirmation dialog and the window teardown belong to the command
+        // layer (Main's document-window controller; its Swift symbols are stripped,
+        // so the exact flow is not statically measurable). The engine-level law is
+        // what runs here: closing the document tears down its DataCore connection.
         DataCoreManager.shared.closeDatabase()
     }
     

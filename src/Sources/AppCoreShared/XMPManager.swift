@@ -43,7 +43,8 @@ public class XMPManager {
         let url = xmpURL(for: imagePath)
         
         var existing = XMPMetadata()
-        if let data = try? Data(contentsOf: url), let values = try? XMPParser().parseThrowing(xmp: data) {
+        let existingData = try? Data(contentsOf: url)
+        if let data = existingData, let values = try? XMPParser().parseThrowing(xmp: data) {
             existing.rating = values["rating"] as? Int
             existing.colorLabel = values["colorTag"] as? String
             existing.title = values["title"] as? String
@@ -60,8 +61,17 @@ public class XMPManager {
         existing.city = iptc.city
         existing.state = iptc.state
         existing.country = iptc.country
-        // TODO(original parity): preserve opaque third-party RDF namespaces when rewriting a sidecar.
-        let xml = XMPGenerator.generateXMP(metadata: existing)
+        // Measured: the native's metadata sync writes sidecars through the XMP SDK's
+        // open-merge-write (MetadataSynchronizationManager.performIteration:
+        // forMetadataSyncToFileActivity: 0x1a230c routes the variant's sidecar through
+        // loadMetadataInfo and the SDK writer, which loads the existing tree, sets the
+        // known properties, and serializes everything). Third-party RDF namespaces
+        // survive the rewrite; the preserver reproduces that by splicing the
+        // regenerated properties into the existing document instead of regenerating
+        // it from scratch.
+        let xml = XMPNamespacePreserver.generateXMPPreservingForeignNamespaces(
+            metadata: existing, existingData: existingData
+        )
         try xml.write(to: url, atomically: true, encoding: .utf8)
     }
     
