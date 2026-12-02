@@ -17,7 +17,7 @@ import lldb
 
 SLIDE = [None]
 HITS = [0]
-MAX_HITS = 400
+MAX_HITS = 5000
 
 POST_SWEEP = 0x125d140
 POST_DRAIN = 0x125d168

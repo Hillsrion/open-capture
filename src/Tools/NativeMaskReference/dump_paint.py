@@ -12,7 +12,7 @@ import lldb
 SLIDE = [None]
 RECTS = [0]
 INNER = [0]
-MAX = 300
+MAX = 5000
 
 PAINT_SETUP = 0x125d5c4
 INNER_POST_SWEEP = 0x125d544
