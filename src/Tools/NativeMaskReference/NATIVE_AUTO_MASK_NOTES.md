@@ -534,9 +534,48 @@ slide = PC - 0x125b4d4; the return-site bps at 0x125bcf4,
   Real probe histograms (varying masses) never trip it - the
   measured gate planes reproduce exactly; synthetic uniform-mass
   clusters do (pinned by the three-cluster regression test).
-- Still open: the softening kernel (fields 8/9 only), the
-  adjacent-S/P zone case (RB's [P-2,P+1)) and the window-bounds
-  off-by-ones (a runtime trace). RESOLVED since: the extraction's
+- Still open: the softening kernel (fields 8/9 only - the DEFAULT
+  field 1300 that brushModeForCursorTool selects has NO softening,
+  so the app port does not need it; left decoded-partial on
+  purpose). RESOLVED 2026-12-02 (the live-oracle probe over the
+  edge stroke's four remaining pairs): the ADJACENT/DIAGONAL-S/P
+  ZONE CASE (RB) and the WINDOW-BOUNDS OFF-BY-ONES (both were the
+  same artifact class):
+  **The row-74 "paintings" are a shared-buffer artefact, not
+  painting**: the six per-pair work maps are packed 0x2580 (9600
+  = 75x128) bytes apart while each dump reads 0x80+9600, so every
+  map's row 74 IS the next buffer's 128-byte header - BY's dump
+  tail is byte-identical to RC's dump head, and RC's "row-74
+  0x02s" are GM's header bytes at RC's dump time (GM's own pass-1
+  dump still shows them 0). The old "all 0 in every probe" was one
+  schedule; the plane row 74 keeps whatever the neighbour left -
+  never a computed value (the port pins 0; the four new pair
+  tests assert rows 0..73).
+  **RB (Red-Blue) - the diagonal-adjacent corner, measured end to
+  end**: the region hist carries two DIAGONAL cells (87,38)x236 +
+  (88,39)x332 against the reference spike (88,39)x16. The y
+  walk's chunk is [38,40) (the walk probe's registers: the sweep
+  crosses at 40, the drain stops at 38, width 2 - the port's law)
+  and the per-window x walk finds [87,89) (the inner probe: cross
+  89, base 87 - the port's law). The dumped pass-2 map, however,
+  carries the 0x02 fill ONLY over the pass-1 cells [37,40)x[88,89)
+  - the five walk-covered diagonal cells ((36,87),(36,88),(37,87),
+  (38,87),(39,87)) read 0 at the dump point while the
+  paint-rectangle trace shows them painted (rows[37,40) and
+  rows[38,41) x[87,89), fill 0x02). The two native measurements
+  contradict on exactly those five INTERMEDIATE-state cells; the
+  PLANE - the gate's product - is byte-identical either way. The
+  port keeps its walk-law intermediates and the parity test pins
+  the byte-exact surfaces (the pass-1 zone + the plane; the
+  intermediate maps are not byte-compared for RB - the
+  `intermediateParity: false` leg).
+  **The four remaining pairs pinned** (RC/RG/BG join BY/GM; all
+  six pairs' hists + work maps + planes now shipped as fixtures):
+  RC = the BY crossing shifted four rows down (chunk [35,42),
+  windows [33,36)x87 .. [39,42)x88); RG/BG = the separating pairs
+  whose far-colour zones ([29,32) / [28,31) x87) stay flood-
+  unmarked (suppress 2) while the reference columns keep 0.
+  RESOLVED since: the extraction's
   cone table (it was
   never a kernel table but the `a <= 75` level set of the chamfer
   distance) and the per-dab sample geometry (the rasterized
