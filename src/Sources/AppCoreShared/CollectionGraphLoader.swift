@@ -106,8 +106,12 @@ public enum CollectionGraphLoader {
             recent.memberImageUUIDs = membership.images[recentID] ?? []
             recent.memberVariantUUIDs = membership.variants[recentID] ?? []
             recent.smartCriteriaXML = row["ZSMARTCRITERIA"] as? String
-            // TODO(original parity): decode C1's catalog-specific dynamic recent-import
-            // criteria when no persisted membership links are present.
+            // PARKED on real data: the dynamic recent-import criteria are
+            // catalog-specific, and the real Sarah session document carries neither
+            // a ZLASTIMPORTSCOLLECTION column (its ZDOCUMENTCONTENT has only
+            // ZROOTCOLLECTION/ZSELECTEDCOLLECTION/ZIMPORTCONFLICTCOUNTER) nor any
+            // Recent Imports collection row. The criteria XML needs a real
+            // .cocatalogdb before it can be decoded.
             recent.isComplete = recent.smartCriteriaXML?.isEmpty != false
                 || !recent.memberImageUUIDs.isEmpty || !recent.memberVariantUUIDs.isEmpty
             recentImports = recent

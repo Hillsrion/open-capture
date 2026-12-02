@@ -17,9 +17,12 @@ public class SmartAdjustmentsHelper {
 
         // Keep legacy callers deterministic when their variant has no decodable
         // image. This represents stored settings rather than measured pixels.
-        // TODO(original parity): Capture One's IC_CreateSmartAdjustmentsSession
-        // returns an explicit failure here; migrate the legacy non-optional API
-        // once every caller can surface that failure to the UI.
+        // BLOCKED on the compiled engine: IC_CreateSmartAdjustmentsSession
+        // (ImageCore 0x11e8e08, with ValidateSmartAdjustments 0x11e8c7c,
+        // AppendImageToSmartAdjustmentsSession 0x11e91f4 and
+        // ApplySmartAdjustmentsSession 0x11e941c) returns an explicit failure
+        // here; the failure semantics are engine-internal, so the legacy
+        // non-optional API stays until every caller can surface that failure.
         let mc = variant.mcVariant
         let exp = (mc?.objectForKey("ZEXPOSURE") as? Double) ?? 0.0
         let kelvin = (mc?.objectForKey("ZKELVIN") as? Double) ?? 5000.0

@@ -80,10 +80,13 @@ public final class COImageGroupingAI: ObservableObject {
                 return Self.visualSimilarity(firstPrint, secondPrint)
             }
 
-            // TODO(original parity): replace Vision's feature print and calibrated
-            // affinity with ImageCore's IC_CalculateSimilarityDescriptorV1 and
-            // IC_CompareSimilarityDescriptors once their descriptor format and
-            // exact threshold mapping have been recovered.
+            // BLOCKED on the compiled engine: ImageCore's similarity family
+            // (IC_CreateSimilarityProcessor 0x11df46c, IC_CalculateSimilarityDescriptor
+            // 0x11df5bc, IC_CalculateSimilarityDescriptorV1 0x11df974,
+            // IC_CalculateSimilarityDescriptorFromBitmap 0x11dfd34,
+            // IC_CompareSimilarityDescriptors 0x11e0148) holds the descriptor format
+            // and threshold mapping; until those are recovered, Vision's feature
+            // print and calibrated affinity remain the stand-in.
             let result = clusters.enumerated().map { index, groupedURLs in
                 Group(name: "Group \(index + 1)", urls: groupedURLs)
             }
