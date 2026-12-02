@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 963af3aa (the measured right-click row selection completed for every Layers menu item - outlineView:menuForEvent: selects the clicked row before the menu acts, so Reset Retouching, Invert, Fill, Rasterize, Clear, and Delete now select their row first, fixing Reset Retouching acting on the wrong active layer; suites 1557/0/75 both configs)
+Checkpoint: 12801668 (the measured blemish protection-mask interaction ported - the 0x32/0x33 BlemishProtectionBrush/Eraser cursor tools paint the variant-owned retouchingBlemishProtectionMask through the Main 0x100f6aa84 routing (never a layer), the Mark areas to protect + Reset Blemish Protection Mask UI, the snapshot round-trip that never dirties the variant, the IC tail rider carried into every layer retouching config, and the engine suppression under the inverse coverage; the raster stays variant-owned in memory + the undo snapshot with the UUID as the variant Z-key (the native stores it image-side); suites 1564/0/75 both configs)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
