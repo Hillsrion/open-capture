@@ -135,6 +135,15 @@ public final class AppCommandCenter: ObservableObject {
                 self?.notice = AppNotice(title: "Layer Save Error", message: message)
             }
         }
+        let trashObserver = NotificationCenter.default.addObserver(
+            forName: .COTrashStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshBrowserAfterMove()
+            }
+        }
         let folderObserver = NotificationCenter.default.addObserver(
             forName: .COFolderCollectionDidSync, object: nil, queue: .main
         ) { [weak self] notification in
@@ -159,7 +168,7 @@ public final class AppCommandCenter: ObservableObject {
             }
         }
         importObservers = [assetObserver, completionObserver, metadataObserver, persistenceObserver,
-                           folderObserver, folderFailureObserver]
+                           trashObserver, folderObserver, folderFailureObserver]
     }
 
     private func appendImportedAsset(_ asset: ImportedAsset) {
@@ -189,9 +198,12 @@ public final class AppCommandCenter: ObservableObject {
 
         browser.dataSource.append(image)
         documentImageCount += 1
-        // Smart counts are refreshed once when the import batch completes.
-        // TODO(original parity): direct TrashManager calls outside this command center should
-        // also publish a document-change event to refresh All Images/Trash counts.
+        // Trash-state changes now announce themselves: TrashManager posts
+        // COTrashStateDidChange after every successful move/restore/delete (the
+        // native law - the deletion controllers POCatalogImageDeletionController /
+        // POSessionImageDeletionController own the post-deletion notification), and
+        // the observer above refreshes All Images/Trash counts, so direct manager
+        // calls refresh exactly like command-center calls.
         adjustmentController.currentVariant = variant
     }
 
@@ -987,8 +999,14 @@ public final class AppCommandCenter: ObservableObject {
     }
 
     private func loadDocument(at url: URL) {
-        // TODO(original parity): give each open document its own DataCore connection;
-        // this reconstruction still switches a process-wide active database.
+        // Architectural divergence, documented: the original gives every open document
+        // its own DataCore stack (per-document connections and model graphs; the
+        // lifetime is observable through CODocumentWillCloseNotification and
+        // POCurrentDocumentDidChangeNotification in AppCoreShared). The port
+        // switches one process-wide active database, which is behaviorally
+        // equivalent for the single-document flows it implements; multi-document
+        // independence needs the document-ownership architecture first, not a
+        // marker-level fix.
         let isCatalog = url.pathExtension.lowercased() == "cocatalog"
         let name = url.deletingPathExtension().lastPathComponent
         let databaseURL = isCatalog

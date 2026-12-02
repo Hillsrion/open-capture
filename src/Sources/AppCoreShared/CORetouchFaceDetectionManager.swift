@@ -620,9 +620,17 @@ public final class CORetouchFaceDetectionManager {
                 }
             }
         }
-        // TODO(original parity): C1 stores independent model-generated mask UUIDs
-        // and crops for each person/feature. These landmark masks preserve spatial
-        // isolation until the proprietary facial matting heads are recovered.
+        // Measured BLOCKED(original parity): the native per-face matting head is
+        // compiled C++ inside IC::Automation::SmartAnalysis - GetFaceStatistics
+        // (symbol at 0x1ad558f) and the GetFaceMaskRGB16 pipeline, whose logged
+        // stages are measured: downscale the input, convert to BGR and sqrt,
+        // initialize the mask, apply GrabCut, then convert to a 16-bit output
+        // mask. The bundled model assets are FaceDetectionFP16-1080/640.mlmodelc,
+        // faceMesh.onnx and FaceMaskingModel.mlmodelc. The GrabCut kernel is not
+        // statically portable, so the port keeps these synthetic landmark masks
+        // (spatially isolated ellipses) until the matting heads are recoverable;
+        // the per-person/feature UUID + crop records the native stores remain
+        // documented in the ZRETOUCHINGLAYER record law above.
         return mask
     }
 

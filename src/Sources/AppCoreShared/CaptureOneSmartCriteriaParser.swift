@@ -40,8 +40,24 @@ public enum CaptureOneSmartCriteriaParser {
         case "IB_I_COLOR_TAG_INDEX":
             return COFilterPredicate(colorTags: [criterion])
         default:
-            // TODO(original parity): recover C1's complete key/operator taxonomy,
-            // including nested OR groups and range/text comparisons.
+            // Measured BLOCKED(original parity): the complete taxonomy is not
+            // statically recoverable. The native XML schema is fully measured -
+            // FilterXMLConverter deserializes nested MatchOperator groups
+            // (Kind AND/OR via _groupOperatorFromXML: 0x8a1cc, recursion through
+            // _filterGroupFromXML: 0x8a428) with per-Condition
+            // Enabled/Key/Operator/Criterion children (0x8a25c) and builds filters
+            // through filterWithModelKey:filterOperator:serializedCriterion:,
+            // mapping serializable keys to model keys via +[FilterKey
+            // modelKeyForSerializableKey:] 0x84bac over the dispatch_once-built
+            // MOVariant(Defaults) key tables (modelKeysForImgCoreKeys 0x8ddfc).
+            // The serializable-key namespace measured in AppCoreShared covers the
+            // IB_I_* settings vocabulary (BASIC_RATING, WIDTH, HEIGHT, ISO, LENSID,
+            // MULTISHOT_*, USER_CROP_*, EXP_*, plus the *_DEFAULT processing keys),
+            // but the smart-album UI's criteria registry is Main-side stripped.
+            // The port fails closed on unmeasurable shapes rather than guessing a
+            // decode; the verified single-condition subset matches the only real
+            // native sample (the Sarah document's "Cinq étoiles" album), and its
+            // empty-criteria form matches the session All-Images smart collection.
             return nil
         }
     }

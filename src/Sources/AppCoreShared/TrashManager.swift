@@ -1,6 +1,16 @@
 import DataCore
 import Foundation
 
+extension Notification.Name {
+    /// Posted after a successful trash-state change (move to trash, restore,
+    /// permanent delete). The native deletion controllers own the post-deletion
+    /// notification - every deletion routes through POCatalogImageDeletionController
+    /// or POSessionImageDeletionController, which surface ImageDeletionNotificationMessage
+    /// through the InAppNotificationCenter - so the manager, not each caller,
+    /// announces the change.
+    public static let COTrashStateDidChange = Notification.Name("COTrashStateDidChangeNotification")
+}
+
 /// Reconstructed trash management engine (CORE-204).
 ///
 /// Capture One uses a virtual trash collection for catalogs and moves originals into the
@@ -158,6 +168,7 @@ public final class TrashManager {
             if session.undoManager.isUndoRegistrationEnabled, session.undoManager.canUndo {
                 session.undoManager.setActionName(Self.moveToTrashActionName)
             }
+            notifyTrashStateDidChange(imageUUIDs: variants.compactMap { $0.image?.imageUUID })
             return
         }
 
@@ -213,6 +224,15 @@ public final class TrashManager {
         // in POSessionImageDeletionController.moveImagesToDocumentTrash 0x22fabc);
         // the in-app command layer owns the menu string there.
         registerTrashUndo(variants: variants, session: session)
+        notifyTrashStateDidChange(imageUUIDs: variants.compactMap { $0.image?.imageUUID })
+    }
+
+    /// Announces a completed trash-state change. The native deletion controllers
+    /// own this step - every deletion routes through them, so no caller can
+    /// bypass the document refresh the way direct manager calls used to.
+    private func notifyTrashStateDidChange(imageUUIDs: [String]) {
+        NotificationCenter.default.post(name: .COTrashStateDidChange, object: self,
+                                        userInfo: ["imageUUIDs": imageUUIDs])
     }
 
     /// Records the batch's inverse on the document's undo manager - the port's analog of
@@ -432,6 +452,7 @@ public final class TrashManager {
                 )
             }
         }
+        notifyTrashStateDidChange(imageUUIDs: images.map(\.imageUUID))
 
         // BLOCKED(original parity): the native auxiliary groups beyond sidecars are
         // document-bundle assets computed through ImagePathUtilities, not directory
@@ -567,6 +588,7 @@ public final class TrashManager {
             guard let session else { return }
             try manager.moveToTrashThrowing(variants: [variant], session: session)
         }
+        notifyTrashStateDidChange(imageUUIDs: [image.imageUUID])
     }
 
     private func moveCatalogVariantsToTrash(_ variants: [VariantBase]) throws {

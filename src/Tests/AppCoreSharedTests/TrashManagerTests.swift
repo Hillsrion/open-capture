@@ -19,6 +19,34 @@ final class TrashManagerTests: XCTestCase {
         try? FileManager.default.removeItem(at: rootURL)
     }
 
+    /// The manager owns the post-deletion notification (the native deletion
+    /// controllers surface it), so direct calls announce themselves like
+    /// command-center calls.
+    func testTrashStateChangePostsNotificationForEveryFlow() throws {
+        let sourceURL = rootURL.appendingPathComponent("announce.nef")
+        try writeFile(at: sourceURL)
+        let (image, variant) = makeVariant(path: sourceURL.path)
+        let session = makeSession(
+            captureURL: rootURL.appendingPathComponent("Capture"),
+            trashURL: rootURL.appendingPathComponent("Trash")
+        )
+
+        var postedUUIDs: [String] = []
+        let observer = NotificationCenter.default.addObserver(
+            forName: .COTrashStateDidChange, object: nil, queue: nil
+        ) { notification in
+            postedUUIDs += notification.userInfo?["imageUUIDs"] as? [String] ?? []
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        try TrashManager.shared.moveToTrashThrowing(variants: [variant], session: session)
+        XCTAssertEqual(postedUUIDs, [image.imageUUID])
+        try TrashManager.shared.restoreThrowing(variant: variant, session: session)
+        XCTAssertEqual(postedUUIDs, [image.imageUUID, image.imageUUID])
+        try TrashManager.shared.deleteFromDiskThrowing(variants: [variant])
+        XCTAssertEqual(postedUUIDs, [image.imageUUID, image.imageUUID, image.imageUUID])
+    }
+
     func testCatalogTrashIsVirtualAndRestorable() throws {
         let sourceURL = rootURL.appendingPathComponent("catalog.nef")
         try writeFile(at: sourceURL)
