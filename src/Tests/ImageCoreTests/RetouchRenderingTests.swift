@@ -313,6 +313,56 @@ final class RetouchRenderingTests: XCTestCase {
         XCTAssertEqual(values[13], 1, accuracy: 0.03)
     }
 
+    /// THE MEASURED PROTECTION LAW (the IC tail's blemishProtectionMask
+    /// handle at +0x1f04; the native tooltip: "Brush over areas to keep them
+    /// protected from blemish removal"): the variant-owned protection
+    /// coverage suppresses the blemish effect - a fully protected spike
+    /// keeps its original value while every unprotected spike still gets the
+    /// median. The protection raster shares the grids' identity alignment
+    /// with the input and rendered arrays (row 0 = the image's TOP row), so
+    /// the coverage sample at raster index 16 (row 3, col 1) protects the
+    /// spike rendered at output index 16.
+    func testBlemishProtectionSuppressesTheBlemishEffectUnderItsCoverage() {
+        var source = [Float](repeating: 0.2, count: 25)
+        source[16] = 1
+        source[8] = 1
+        let input = makeImage(redValues: source, width: 5)
+
+        func render(protection: [Float]?) -> [Float] {
+            var settings = IC_ProcessSettings()
+            settings.localAdjustments[0].maskData = [Float](repeating: 1, count: 25)
+            settings.localAdjustments[0].maskWidth = 5
+            settings.localAdjustments[0].maskHeight = 5
+            settings.localAdjustments[0].settings.retouching.blemishRemovalAmount = 80
+            if let protection {
+                settings.localAdjustments[0].settings.retouching.blemishProtectionMask =
+                    (5, 5, protection)
+            }
+            let output = LocalAdjustmentsOperation().execute(
+                input: input,
+                settings: settings,
+                parameters: SImageOperationAllParameters(
+                    settings: settings,
+                    quality: .render,
+                    fullSize: CGSize(width: 5, height: 5)
+                )
+            )
+            return renderRed(output, width: 5, height: 5)
+        }
+
+        var protection = [Float](repeating: 0, count: 25)
+        protection[16] = 1
+        let protected = render(protection: protection)
+        let plain = render(protection: nil)
+
+        // The protected spike keeps its original value; the unprotected one
+        // (and both without any protection) still gets the median.
+        XCTAssertEqual(protected[16], 1, accuracy: 0.03)
+        XCTAssertLessThan(protected[8], 0.9)
+        XCTAssertLessThan(plain[16], 0.9)
+        XCTAssertLessThan(plain[8], 0.9)
+    }
+
     private func makeImage(redValues: [Float], width: Int? = nil) -> CIImage {
         let imageWidth = width ?? redValues.count
         precondition(redValues.count.isMultiple(of: imageWidth))

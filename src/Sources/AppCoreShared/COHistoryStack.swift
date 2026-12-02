@@ -9,6 +9,12 @@ public struct COVariantHistorySnapshot {
     fileprivate let activeLayerIndex: Int
     fileprivate let isModified: Bool
     fileprivate let annotations: Data?
+    /// The variant-owned blemish protection mask (the measured variant-level
+    /// datum the protection strokes and the reset must restore on undo).
+    fileprivate let blemishProtectionMask: [Float]?
+    fileprivate let blemishProtectionMaskWidth: Int
+    fileprivate let blemishProtectionMaskHeight: Int
+    fileprivate let blemishProtectionMaskUUID: UUID?
 
     /// Recreates the persisted adjustment-layer graph captured with this snapshot.
     public func makeModelLayerCopies(regeneratingKeys: Bool = false) -> [MCAdjLayer] {
@@ -58,6 +64,10 @@ public struct COVariantHistorySnapshot {
         activeLayerIndex = variant.activeLayerIndex
         isModified = variant.isModified
         annotations = encodeHistory(variant.annotations)
+        blemishProtectionMask = variant.blemishProtectionMask
+        blemishProtectionMaskWidth = variant.blemishProtectionMaskWidth
+        blemishProtectionMaskHeight = variant.blemishProtectionMaskHeight
+        blemishProtectionMaskUUID = variant.blemishProtectionMaskUUID
     }
 
     fileprivate init(properties: [String: Any]) {
@@ -68,6 +78,10 @@ public struct COVariantHistorySnapshot {
         activeLayerIndex = 0
         isModified = true
         annotations = nil
+        blemishProtectionMask = nil
+        blemishProtectionMaskWidth = 0
+        blemishProtectionMaskHeight = 0
+        blemishProtectionMaskUUID = nil
     }
 
     public func apply(to variant: VariantBase) {
@@ -86,6 +100,17 @@ public struct COVariantHistorySnapshot {
         if let annotations,
            let decoded = try? JSONDecoder().decode(MCAnnotations.self, from: annotations) {
             variant.annotations = decoded
+        }
+        if blemishProtectionMaskUUID != variant.blemishProtectionMaskUUID
+            || blemishProtectionMaskWidth != variant.blemishProtectionMaskWidth
+            || blemishProtectionMaskHeight != variant.blemishProtectionMaskHeight
+            || blemishProtectionMask != variant.blemishProtectionMask {
+            variant.restoreBlemishProtectionMaskState(
+                uuid: blemishProtectionMaskUUID,
+                width: blemishProtectionMaskWidth,
+                height: blemishProtectionMaskHeight,
+                samples: blemishProtectionMask
+            )
         }
         variant.objectWillChange.send()
     }

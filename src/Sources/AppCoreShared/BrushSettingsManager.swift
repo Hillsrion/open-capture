@@ -10,6 +10,11 @@ public enum CursorToolType {
     case clone
     case pan
     case select
+    /// The blemish-protection cursor tools (ApplicationBusinessRules
+    /// CursorToolUtil.isBlemishProtectionCursorTool: 0x32 / 0x33) - they
+    /// paint the variant-owned protection mask, never a layer.
+    case blemishProtectionBrush
+    case blemishProtectionEraser
 }
 
 public struct BrushSettings {
@@ -40,6 +45,13 @@ public class BrushSettingsManager: ObservableObject {
     @Published public var eraseBrushSettings = BrushSettings()
     @Published public var healBrushSettings = BrushSettings()
     @Published public var cloneBrushSettings = BrushSettings()
+    /// The protection pair - the native persists its own family
+    /// (BlemishProtectionBrushEraser{Size,Hardness,Opacity,Flow,Airbrush,
+    /// UsesPressure} via BrushSettings
+    /// defaultsPersistedBlemishProtectionBrushEraserSettings:), separate
+    /// from the draw/erase brushes.
+    @Published public var blemishProtectionBrushSettings = BrushSettings()
+    @Published public var blemishProtectionEraserSettings = BrushSettings()
     
     @Published public var activeBrushTool: CursorToolType = .drawMask
     
@@ -59,6 +71,8 @@ public class BrushSettingsManager: ObservableObject {
         case .eraseMask: return eraseBrushSettings
         case .heal: return healBrushSettings
         case .clone: return cloneBrushSettings
+        case .blemishProtectionBrush: return blemishProtectionBrushSettings
+        case .blemishProtectionEraser: return blemishProtectionEraserSettings
         default: return nil
         }
     }
@@ -122,6 +136,8 @@ public class BrushSettingsManager: ObservableObject {
         case "EraseMask": return .eraseMask
         case "Heal": return .heal
         case "Clone": return .clone
+        case "BlemishProtectionBrush": return .blemishProtectionBrush
+        case "BlemishProtectionEraser": return .blemishProtectionEraser
         default: return nil
         }
     }

@@ -637,7 +637,7 @@ public final class AppCommandCenter: ObservableObject {
 
     public func handleToolbarAction(_ itemID: String) {
         switch itemID {
-        case "Select", "Pan", "Loupe", "Crop", "Straighten", "Rotate", "Keystone", "KeystoneVertical", "KeystoneHorizontal", "Heal", "Clone", "DrawLinearGradient", "DrawRadialGradient", "DirectColorEditor", "PickColorEditor", "DrawMask", "EraseMask", "Annotate", "EraseAnnotation", "DrawMagicBrush", "EraseMagicBrush", "FocusPicker":
+        case "Select", "Pan", "Loupe", "Crop", "Straighten", "Rotate", "Keystone", "KeystoneVertical", "KeystoneHorizontal", "Heal", "Clone", "DrawLinearGradient", "DrawRadialGradient", "DirectColorEditor", "PickColorEditor", "DrawMask", "EraseMask", "BlemishProtectionBrush", "BlemishProtectionEraser", "Annotate", "EraseAnnotation", "DrawMagicBrush", "EraseMagicBrush", "FocusPicker":
             self.selectedCursorToolID = itemID
         case "Import":
             presentImport()

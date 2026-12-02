@@ -291,6 +291,14 @@ public struct IC_RetouchingSettings {
     /// fields, never teeth or the eye amounts.
     public var layerOpacity: Float = 100
 
+    /// The blemish protection mask (the IC tail's blemishProtectionMask
+    /// handle at +0x1f04): the variant-owned protection raster on the raw
+    /// grid (normalized-source samples 0...1), recorded by the protection
+    /// cursor tools. The compiled engine consumes the handle image-side;
+    /// the port carries the samples and suppresses the blemish effect
+    /// under the coverage.
+    public var blemishProtectionMask: (width: Int, height: Int, samples: [Float])?
+
     public init() {}
 
     public var isNeutral: Bool {

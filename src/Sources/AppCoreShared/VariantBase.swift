@@ -210,4 +210,92 @@ public class VariantBase: BaseObject, ColorGradingTarget, Identifiable {
         active.repairArrows.append(arrow)
         isModified = true
     }
+
+    // MARK: - The blemish protection mask (measured: MOVariant's
+    // retouchingBlemishProtectionMask and its (State) accessors)
+
+    /// The protection mask's UUID - the Z-key property the adjustment layer
+    /// references (the adj-layer mirror 201, ZRETOUCHINGBLEMISHPROTECTION-
+    /// MASKUUID, read through the same variant property surface as the
+    /// retouching mirrors). The native stores the mask itself image-side
+    /// (getLAMaskWithUUID:); the port keeps the raster below and documents
+    /// the image-side store as the port approximation.
+    public var blemishProtectionMaskUUID: UUID? {
+        get {
+            (mcVariant?.objectForKey(CORetouchFaceDetectionManager.SettingsKeys.blemishProtectionMaskUUID) as? String)
+                .flatMap(UUID.init(uuidString:))
+        }
+        set {
+            objectWillChange.send()
+            if let newValue {
+                mcVariant?.setObject(newValue.uuidString,
+                                     forKey: CORetouchFaceDetectionManager.SettingsKeys.blemishProtectionMaskUUID)
+            } else {
+                mcVariant?.setObject(nil,
+                                     forKey: CORetouchFaceDetectionManager.SettingsKeys.blemishProtectionMaskUUID)
+            }
+            isModified = true
+        }
+    }
+
+    /// The variant-owned protection raster (normalized-source samples 0...1
+    /// on the raw grid) - the mask the blemish-protection cursor tools paint
+    /// (the measured routing: the protection tools target this mask, never a
+    /// layer). Lazily created by the first protection stroke, which also
+    /// records its UUID; the reset clears both.
+    public internal(set) var blemishProtectionMask: [Float]?
+    public internal(set) var blemishProtectionMaskWidth = 0
+    public internal(set) var blemishProtectionMaskHeight = 0
+
+    /// -[MOVariant retouchingBlemishProtectionMask]: the lazily-created mask
+    /// - the getter materializes the raster on the raw grid when the UUID is
+    /// set (or on the first paint) and records the UUID.
+    public func ensureBlemishProtectionMask(width: Int, height: Int) -> Bool {
+        guard width > 0, height > 0 else { return false }
+        if blemishProtectionMask?.count == width * height { return true }
+        blemishProtectionMask = [Float](repeating: 0, count: width * height)
+        blemishProtectionMaskWidth = width
+        blemishProtectionMaskHeight = height
+        if blemishProtectionMaskUUID == nil {
+            blemishProtectionMaskUUID = UUID()
+        }
+        return true
+    }
+
+    /// The protection stroke's live deposit (the raster's mid-gesture
+    /// update; the grid must already have been materialized).
+    public func setBlemishProtectionMask(_ samples: [Float]) {
+        guard blemishProtectionMaskWidth > 0, blemishProtectionMaskHeight > 0,
+              samples.count == blemishProtectionMaskWidth * blemishProtectionMaskHeight else { return }
+        blemishProtectionMask = samples
+    }
+
+    /// -[MOVariant(State) removeBlemishProtectionMask]: a nil UUID is a
+    /// NO-OP; otherwise the UUID property and the mask are cleared together.
+    public func removeBlemishProtectionMask() {
+        guard blemishProtectionMaskUUID != nil else { return }
+        blemishProtectionMaskUUID = nil
+        blemishProtectionMask = nil
+        blemishProtectionMaskWidth = 0
+        blemishProtectionMaskHeight = 0
+        objectWillChange.send()
+    }
+
+    /// The undo/redo restore path (the annotations apply pattern): writes
+    /// the Z-key and the raster without marking the variant modified - the
+    /// snapshot round-trip is not a user edit and must not dirty the
+    /// variant or publish a spurious mask identity.
+    func restoreBlemishProtectionMaskState(uuid: UUID?, width: Int, height: Int, samples: [Float]?) {
+        if let uuid {
+            mcVariant?.setObject(uuid.uuidString,
+                                 forKey: CORetouchFaceDetectionManager.SettingsKeys.blemishProtectionMaskUUID)
+        } else {
+            mcVariant?.setObject(nil,
+                                 forKey: CORetouchFaceDetectionManager.SettingsKeys.blemishProtectionMaskUUID)
+        }
+        blemishProtectionMask = samples
+        blemishProtectionMaskWidth = width
+        blemishProtectionMaskHeight = height
+        objectWillChange.send()
+    }
 }

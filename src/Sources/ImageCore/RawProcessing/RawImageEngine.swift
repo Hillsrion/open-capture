@@ -597,6 +597,23 @@ public class RawImageEngine {
                 hasher.combine(retouching.eyeBrightRightScleraAmount.bitPattern)
                 hasher.combine(retouching.eyeBrightBothIrisAmount.bitPattern)
                 hasher.combine(retouching.eyeBrightBothScleraAmount.bitPattern)
+                // The variant-owned protection raster rides the cache key:
+                // two strokes that differ only in coverage must not collide.
+                // The fold keeps the hash cheap on the raw grid - the sample
+                // count, its coverage total, and the stroke head.
+                if let protection = retouching.blemishProtectionMask {
+                    hasher.combine(protection.width)
+                    hasher.combine(protection.height)
+                    hasher.combine(protection.samples.count)
+                    var coverageTotal: Float = 0
+                    for sample in protection.samples { coverageTotal += sample }
+                    hasher.combine(coverageTotal.bitPattern)
+                    for sample in protection.samples.prefix(64) {
+                        hasher.combine(sample.bitPattern)
+                    }
+                } else {
+                    hasher.combine(0)
+                }
                 for balance in [
                     layer.settings.colorBalance.master,
                     layer.settings.colorBalance.shadow,
@@ -1014,7 +1031,15 @@ internal class LocalAdjustmentsOperation: ImageOperation {
             let filtered = output
                 .applyingFilter("CIMedianFilter")
                 .cropped(to: output.extent)
-            output = blend(filtered, over: output, amount: amount * 0.85)
+            let blended = blend(filtered, over: output, amount: amount * 0.85)
+            // THE MEASURED PROTECTION LAW (the IC tail's blemishProtectionMask
+            // handle at +0x1f04; the native tooltip: "Brush over areas to keep
+            // them protected from blemish removal"): the variant-owned
+            // protection coverage suppresses the blemish effect - fully
+            // protected pixels keep the original. The compiled engine's exact
+            // consumption is engine-side; the port restores protected pixels
+            // by the inverse coverage.
+            output = suppressBlemishUnderProtection(blended, original: output, settings: settings)
         }
 
         if settings.skinEveningAmount > 0 {
@@ -1104,6 +1129,37 @@ internal class LocalAdjustmentsOperation: ImageOperation {
         // so the per-face rect crop plus the shared generated role masks
         // stand as the documented approximation.
         return output
+    }
+
+    /// The protection coverage image on the retouching face-rect space (the
+    /// raw grid normalized top-left), mapped onto the processed extent.
+    /// The mask is the coverage's INVERSE: white keeps the blemish result,
+    /// black restores the protected original.
+    private func suppressBlemishUnderProtection(_ blended: CIImage, original: CIImage,
+                                                 settings: IC_RetouchingSettings) -> CIImage {
+        guard let protection = settings.blemishProtectionMask,
+              protection.width > 0, protection.height > 0,
+              protection.samples.count == protection.width * protection.height else { return blended }
+        let extent = original.extent
+        guard extent.width > 0, extent.height > 0 else { return blended }
+        // The blend mask is the INVERSE coverage: 0 coverage -> the blemish
+        // result, full coverage -> the original. The raster rides the same
+        // top-down grid the layer masks use, so it goes through the same
+        // CIImage(bitmapData:) construction createCIImage pins with the
+        // passing mask-render tests.
+        let inverse = protection.samples.map { 1 - $0 }
+        guard let mask = createCIImage(
+            from: inverse,
+            width: protection.width,
+            height: protection.height,
+            imageExtent: extent,
+            tileRect: nil,
+            outputExtent: extent
+        ) else { return blended }
+        return blended.applyingFilter("CIBlendWithMask", parameters: [
+            "inputBackgroundImage": original,
+            "inputMaskImage": mask
+        ])
     }
 
     private func blend(_ adjusted: CIImage, over original: CIImage, amount: CGFloat) -> CIImage {

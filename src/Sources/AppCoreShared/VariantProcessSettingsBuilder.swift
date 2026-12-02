@@ -163,7 +163,20 @@ public enum VariantProcessSettingsBuilder {
         settings.toneCurveID = source.string("ZTONE_CURVE") ?? "Auto"
 
         settings.colorCorrectionList = colorCorrections(source)
-        let globalRetouching = retouching(source)
+        var globalRetouching = retouching(source)
+        // THE MEASURED IC TAIL (the blemishProtectionMask handle at
+        // +0x1f04): the variant-owned protection raster rides the
+        // retouching settings. The compiled engine consumes the handle
+        // image-side; the port subtracts the coverage from the blemish
+        // effect in applyRetouching. A protection UUID without face
+        // records stays neutral (the measured render gate).
+        if let protectionMask = variant.blemishProtectionMask,
+           variant.blemishProtectionMaskWidth > 0, variant.blemishProtectionMaskHeight > 0,
+           protectionMask.count == variant.blemishProtectionMaskWidth * variant.blemishProtectionMaskHeight {
+            globalRetouching.blemishProtectionMask = (variant.blemishProtectionMaskWidth,
+                                                      variant.blemishProtectionMaskHeight,
+                                                      protectionMask)
+        }
 
         for (targetIndex, layer) in variant.layers.filter({ $0.type != .background }).prefix(16).enumerated() {
             settings.localAdjustments[targetIndex] = localAdjustment(
@@ -271,6 +284,10 @@ public enum VariantProcessSettingsBuilder {
             // and the layer's own explicit retouch keys contribute.
             config.settings.retouching = localRetouching
         }
+        // The protection raster is a single variant-owned rider (the IC tail
+        // handle at +0x1f04): every layer's retouching pass consults the
+        // same image-owned mask, so it rides each layer's retouching config.
+        config.settings.retouching.blemishProtectionMask = globalRetouching.blemishProtectionMask
         // TODO(original parity): older .cosessiondb schemas pack levels and curves in
         // ZLEVELS* / ZGRADATIONCURVE blobs. Runtime/UI keys above are fully rendered;
         // decode those opaque legacy payloads once their channel layout is verified.

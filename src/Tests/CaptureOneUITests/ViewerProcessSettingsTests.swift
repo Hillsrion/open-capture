@@ -238,6 +238,32 @@ final class ViewerProcessSettingsTests: XCTestCase {
         XCTAssertEqual(settings.noiseReduction.color, 50)
     }
 
+    func testBuilderCarriesTheVariantOwnedBlemishProtectionMaskIntoTheRetouchingSettings() {
+        // THE MEASURED IC TAIL (the blemishProtectionMask handle at
+        // +0x1f04): the variant-owned protection raster rides the
+        // retouching settings of every local adjustment.
+        let variant = makeVariant(properties: [:])
+        let local = LayerBase(uuid: "plain", name: "Plain", type: .adjustment, context: nil)
+        local.setMask([1], width: 1, height: 1)
+        variant.layers.append(local)
+        variant.ensureBlemishProtectionMask(width: 2, height: 3)
+        variant.setBlemishProtectionMask([0, 0.5, 1, 0.25, 0.75, 0])
+
+        let settings = VariantProcessSettingsBuilder.makeSettings(for: variant)
+
+        let carried = settings.localAdjustments[0].settings.retouching.blemishProtectionMask
+        XCTAssertEqual(carried?.width, 2)
+        XCTAssertEqual(carried?.height, 3)
+        XCTAssertEqual(carried?.samples, [0, 0.5, 1, 0.25, 0.75, 0])
+
+        // Without a protection mask nothing is carried - the field stays
+        // nil and the gate test's isNeutral law is untouched.
+        let bare = makeVariant(properties: [:])
+        bare.layers.append(LayerBase(uuid: "plain2", name: "Plain 2", type: .adjustment, context: nil))
+        XCTAssertNil(VariantProcessSettingsBuilder.makeSettings(for: bare)
+            .localAdjustments[0].settings.retouching.blemishProtectionMask)
+    }
+
     func testRetouchAmountsNeverRenderWithoutPerFaceRecords() {
         // THE MEASURED RENDER GATE (fillRetouchingLayerProcessSettings,
         // AppCoreShared 0x119b4): without per-face retouching-layer

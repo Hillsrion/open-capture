@@ -401,7 +401,7 @@ public struct COViewerView: View {
             let tool = commands.selectedCursorToolID
             if tool == "Pan" { NSCursor.openHand.push() }
             else if tool == "MoveOverlay" { NSCursor.resizeUpDown.push() }
-            else if ["DrawLinearGradient", "DrawRadialGradient", "Annotate", "Crop", "Rotate", "DrawMask", "EraseMask"].contains(where: { tool.contains($0) }) || tool.contains("Picker") {
+            else if ["DrawLinearGradient", "DrawRadialGradient", "Annotate", "Crop", "Rotate", "DrawMask", "EraseMask", "BlemishProtectionBrush", "BlemishProtectionEraser"].contains(where: { tool.contains($0) }) || tool.contains("Picker") {
                 NSCursor.crosshair.push()
             }
         } else {
@@ -472,6 +472,21 @@ public struct COViewerView: View {
                             COStandardBrushController.shared.handleMouseDrag(at: gesture.location, in: img, canvasSize: size, mode: tool == "DrawMask" ? .draw : .erase, pressure: pressure)
                         }
                     }
+                } else if tool == "BlemishProtectionBrush" || tool == "BlemishProtectionEraser" {
+                    // THE MEASURED PROTECTION ROUTING: the protection cursor
+                    // tools (0x32/0x33) paint the variant-owned protection
+                    // mask - no layer is resolved or created.
+                    if let img = image {
+                        let eventPressure = Float(NSApp.currentEvent?.pressure ?? 0)
+                        let pressure = eventPressure > 0 ? eventPressure : 1
+                        let mode: COStandardBrushController.BrushMode = tool == "BlemishProtectionBrush" ? .draw : .erase
+                        if dragStartOrigin == nil {
+                            dragStartOrigin = gesture.startLocation
+                            COStandardBrushController.shared.handleProtectionMouseDown(at: gesture.startLocation, in: img, canvasSize: size, mode: mode, pressure: pressure)
+                        } else {
+                            COStandardBrushController.shared.handleProtectionMouseDrag(at: gesture.location, in: img, canvasSize: size, mode: mode, pressure: pressure)
+                        }
+                    }
                 } else if tool == "Pan" {
                     handlePanDrag(gesture: gesture, size: size)
                 } else if tool == "MoveOverlay" {
@@ -521,7 +536,8 @@ public struct COViewerView: View {
                         }
                         dragStartOrigin = nil
                     }
-                    if tool == "DrawMask" || tool == "EraseMask" {
+                    if tool == "DrawMask" || tool == "EraseMask"
+                        || tool == "BlemishProtectionBrush" || tool == "BlemishProtectionEraser" {
                         if let variant = adjustmentController.currentVariant {
                             COStandardBrushController.shared.handleMouseUp(to: variant)
                         }

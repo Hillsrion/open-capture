@@ -28,8 +28,64 @@ public class COStandardBrushController: ObservableObject {
     private var strokeComponentTarget: LayerNativeMaskEditor.NativeComponentEditTarget?
     private var strokeComponentMask: [Float]?
     private var strokeComponentInitial: [Float]?
-    
+    /// The open blemish-protection gesture (the measured variant-owned
+    /// routing; no layer is resolved or touched).
+    private var strokeProtection = false
+    private var strokeProtectionInitial: [Float]?
+
     private init() {}
+
+    /// THE MEASURED PROTECTION ROUTING (Main 0x100f6aa84 + CursorToolUtil
+    /// isBlemishProtectionCursorTool: 0x32/0x33): the blemish-protection
+    /// brush and eraser paint the VARIANT-OWNED protection mask
+    /// (-[MOVariant retouchingBlemishProtectionMask]), never a layer mask.
+    /// No layer is resolved, selected or created; the mask materializes
+    /// lazily on the raw grid and its UUID is recorded on the variant.
+    public func handleProtectionMouseDown(
+        at point: CGPoint,
+        in image: ImageBase,
+        canvasSize: CGSize,
+        mode: BrushMode,
+        pressure: Float = 1
+    ) {
+        guard let variant = AdjustmentToolController.shared.currentVariant else { return }
+        finishOpenStrokeIfNeeded()
+        strokeSnapshot = COVariantHistorySnapshot(variant: variant)
+        strokeDatabaseGeneration = variant.hasLoadedPersistedLayers ? DataCoreManager.shared.databaseGeneration : nil
+        COUndoRedoManager.shared.beginGrouping(
+            for: variant,
+            actionName: mode == .draw ? "Blemish Protection Brush" : "Blemish Protection Eraser"
+        )
+        strokeVariant = variant
+        strokeProtection = true
+        BrushSettingsManager.shared.activeVariant = variant
+        applyProtectionBrush(
+            at: point,
+            image: image,
+            canvasSize: canvasSize,
+            mode: mode,
+            pressure: pressure,
+            variant: variant
+        )
+    }
+
+    public func handleProtectionMouseDrag(
+        at point: CGPoint,
+        in image: ImageBase,
+        canvasSize: CGSize,
+        mode: BrushMode,
+        pressure: Float = 1
+    ) {
+        guard strokeProtection, let variant = strokeVariant else { return }
+        applyProtectionBrush(
+            at: point,
+            image: image,
+            canvasSize: canvasSize,
+            mode: mode,
+            pressure: pressure,
+            variant: variant
+        )
+    }
     
     public func handleMouseDown(
         at point: CGPoint,
@@ -119,6 +175,30 @@ public class COStandardBrushController: ObservableObject {
 
     private func finishOpenStrokeIfNeeded() {
         guard let strokeVariant else { return }
+        if strokeProtection {
+            if strokeDidChange {
+                // The mask's UUID was recorded when the first protection
+                // stroke materialized the raster (the measured lazy
+                // getter); the variant-level datum restores through the
+                // history snapshot.
+                strokeVariant.isModified = true
+                if let strokeSnapshot {
+                    MaskEditPersistence.commit(strokeVariant, restoring: strokeSnapshot,
+                                               expectedDatabaseGeneration: strokeDatabaseGeneration)
+                }
+                AdjustmentToolController.shared.refreshToolValues()
+                AdjustmentToolController.shared.notifyMaskUpdated()
+            }
+            COUndoRedoManager.shared.endGrouping(for: strokeVariant)
+            self.strokeVariant = nil
+            strokeProtection = false
+            strokeProtectionInitial = nil
+            lastCanvasPoint = nil
+            strokeDidChange = false
+            strokeSnapshot = nil
+            strokeDatabaseGeneration = nil
+            return
+        }
         if strokeDidChange, let layer = strokeLayer, let target = strokeComponentTarget,
            strokeVariant.layers.contains(where: { $0 === layer }) {
             commitComponentStroke(layer: layer, variant: strokeVariant, target: target)
@@ -379,6 +459,73 @@ public class COStandardBrushController: ObservableObject {
         AdjustmentToolController.shared.notifyMaskUpdated()
     }
     
+    /// One protection drag: stamp the variant-owned protection raster (the
+    /// same dab kernel as the flat layer path) on the raw grid, with the
+    /// protection brush/eraser settings family.
+    private func applyProtectionBrush(
+        at point: CGPoint,
+        image: ImageBase,
+        canvasSize: CGSize,
+        mode: BrushMode,
+        pressure: Float,
+        variant: VariantBase
+    ) {
+        guard variant.isAlive, !variant.isReadOnly,
+              strokeDatabaseGeneration == nil
+                  || strokeDatabaseGeneration == DataCoreManager.shared.databaseGeneration,
+              canvasSize.width > 0, canvasSize.height > 0 else { return }
+        // The protection mask lives on the raw grid (the retouching records'
+        // grid - the native stores the mask image-side).
+        guard let layer = variant.activeLayer, layer.type == .adjustment,
+              let dimensions = try? GradientMaskGeometry.dimensions(layer: layer, image: variant.image) else { return }
+        let width = dimensions.width
+        let height = dimensions.height
+        guard width > 0, height > 0, variant.ensureBlemishProtectionMask(width: width, height: height) else { return }
+
+        let manager = BrushSettingsManager.shared
+        let settings = mode == .draw ? manager.blemishProtectionBrushSettings : manager.blemishProtectionEraserSettings
+
+        var mask = variant.blemishProtectionMask ?? [Float](repeating: 0, count: width * height)
+        if mask.count != width * height { return }
+        if strokeProtectionInitial?.count != mask.count {
+            strokeProtectionInitial = mask
+            lastCanvasPoint = nil
+        }
+        let initialMask = strokeProtectionInitial ?? mask
+        let effectivePressure = settings.penPressureEnabled ? max(0.05, min(1, pressure)) : 1
+        let diameter = max(1, CGFloat(settings.size) * CGFloat(effectivePressure))
+        let spacing = max(1, diameter * 0.2)
+        let samples = interpolatedPoints(from: lastCanvasPoint, to: point, spacing: spacing)
+        let display = displayGeometry(for: image, canvasSize: canvasSize, variant: variant)
+        var didApply = false
+        for sample in samples {
+            guard let normalized = normalizedImagePoint(
+                from: sample,
+                display: display,
+                canvasSize: canvasSize
+            ) else { continue }
+            didApply = stamp(
+                normalizedPoint: normalized,
+                display: display,
+                diameter: diameter,
+                pressure: effectivePressure,
+                settings: settings,
+                mode: mode,
+                width: width,
+                height: height,
+                initialMask: initialMask,
+                mask: &mask
+            ) || didApply
+        }
+        lastCanvasPoint = point
+        guard didApply else { return }
+        strokeDidChange = true
+        variant.setBlemishProtectionMask(mask)
+        variant.objectWillChange.send()
+        variant.isModified = true
+        AdjustmentToolController.shared.notifyMaskUpdated()
+    }
+
     private func applyBrush(
         at point: CGPoint,
         image: ImageBase,
