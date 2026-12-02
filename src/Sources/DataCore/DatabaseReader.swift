@@ -25,10 +25,10 @@ public class DatabaseReader {
                 let version = sqlite3_column_int(statement, 0)
                 let compVersion = sqlite3_column_int(statement, 1)
                 let author = String(cString: sqlite3_column_text(statement, 2))
-                let format = sqlite3_column_int(statement, 3)
+                let format = sqlite3_column_text(statement, 3).map { String(cString: $0) } ?? ""
                 
                 sqlite3_finalize(statement)
-                return DCVersionInfo(version: Int(version), compatibleVersion: Int(compVersion), author: author, format: Int(format))
+                return DCVersionInfo(version: Int(version), compatibleVersion: Int(compVersion), author: author, format: format)
             }
         }
         sqlite3_finalize(statement)
@@ -198,8 +198,12 @@ public class DatabaseReader {
         let columns = Set(try fetchRows(query: "PRAGMA table_info(ZRETOUCHINGLAYER);")
             .compactMap { $0["name"] as? String })
         guard Set(["Z_PK", "ZVARIANT", "ZFACE", "ZBLEMISHREMOVALMASKUUID"]).isSubset(of: columns) else {
-            // TODO(original parity): migrate historical ZFACERECT/ZFACESCALE and
-            // ZMASKUUID/ZPERSONINDEX layouts before interpreting them as modern faces.
+            // BLOCKED(original parity): the 16.7 binary carries no ZFACERECT/ZFACESCALE,
+            // ZPERSONINDEX or ZRETOUCHINGLAYER strings (checked AppCoreShared, ModelCore
+            // and Main slices), and the measured 16.7 session document has no
+            // ZRETOUCHINGLAYER table. The historical layouts belong to older versions
+            // absent from this binary; their migration law is not statically measurable
+            // and needs an older native document sample.
             throw NSError(domain: "DataCore", code: 24, userInfo: [NSLocalizedDescriptionKey:
                 "Historical retouching layers require native schema migration before catalog export."])
         }

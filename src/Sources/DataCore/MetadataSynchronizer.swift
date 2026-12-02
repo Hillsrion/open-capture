@@ -27,13 +27,16 @@ public final class MetadataSynchronizer {
     /// Repairs the historical sidecar entity identifier used by the reconstructed schema.
     public func validateSidecars() throws {
         let db = try requireDatabase()
-        let query = "SELECT COUNT(*) FROM ZSIDECAR WHERE Z_ENT != 29;"
+        // Resolved from the document's own ZENTITIES registry so documents from
+        // other schema versions keep their own ids; falls back to the measured
+        // native registry (Sidecar = 29 in the 16.7 session document).
+        let sidecarEntity = EntityIdentifiers.identifier(named: "Sidecar", in: db) ?? 29
+        let query = "SELECT COUNT(*) FROM ZSIDECAR WHERE Z_ENT != \(sidecarEntity);"
         let statement = try prepare(query, in: db)
         defer { sqlite3_finalize(statement) }
         guard sqlite3_step(statement) == SQLITE_ROW else { throw sqliteError(in: db) }
         if sqlite3_column_int(statement, 0) > 0 {
-            // TODO(original parity): resolve ZSIDECAR's entity id from Z_PRIMARYKEY for every schema version.
-            try execute("UPDATE ZSIDECAR SET Z_ENT = 29 WHERE Z_ENT != 29;", in: db)
+            try execute("UPDATE ZSIDECAR SET Z_ENT = \(sidecarEntity) WHERE Z_ENT != \(sidecarEntity);", in: db)
         }
     }
 

@@ -17,18 +17,19 @@ public class DatabaseCatalogManager {
         
         let manager = DataCoreManager.shared
         
-        // 1. Setup Catalog-specific settings
+        // 1. Setup Catalog-specific settings (DocumentSetting = 46 in the measured registry)
         let settingsQuery = """
         INSERT INTO ZDOCUMENTSETTING (Z_ENT, Z_PK, ZSETTINGKEY, ZSETTINGVALUE)
-        VALUES (1, 1, 'isInsideCatalog', '1');
+        VALUES (46, 1, 'isInsideCatalog', '1');
         """
         try manager.execute(query: settingsQuery)
-        
-        // 2. Initialize default collections (All Images, etc.)
+
+        // 2. Initialize default collections (All Images is CatalogAllImagesCollection = 40,
+        // not an album, in the measured registry)
         let allImagesUUID = UUID().uuidString
         let collectionQuery = """
         INSERT INTO ZCOLLECTION (Z_ENT, Z_PK, ZUUID, ZNAME, ZSORTORDER)
-        VALUES (2, 1, '\(allImagesUUID)', 'All Images', 'filename');
+        VALUES (40, 1, '\(allImagesUUID)', 'All Images', 'filename');
         """
         try manager.execute(query: collectionQuery)
         

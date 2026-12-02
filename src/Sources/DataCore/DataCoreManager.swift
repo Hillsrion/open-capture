@@ -64,12 +64,13 @@ public class DataCoreManager {
         try openDatabase(at: url)
         do {
             try execute(query: DatabaseSchema.createTablesQuery)
+            try execute(query: DatabaseSchema.seedEntitiesQuery)
             let escapedUUID = UUID().uuidString.replacingOccurrences(of: "'", with: "''")
             let timestamp = Date().timeIntervalSince1970
             try execute(query: """
                 INSERT INTO ZDOCUMENTCONTENT
                     (Z_ENT, Z_PK, ZDOCUMENTUUID, ZDOCUMENTTYPE, ZDATECREATED)
-                VALUES (1, 1, '\(escapedUUID)', \(documentType), \(timestamp));
+                VALUES (NULL, 1, '\(escapedUUID)', \(documentType), \(timestamp));
                 """)
             self.documentType = documentType
         } catch {
@@ -200,7 +201,8 @@ public struct DCVersionInfo {
     public let version: Int
     public let compatibleVersion: Int
     public let author: String
-    public let format: Int
+    /// The original writes a display string here ("16.5.9.7 Studio Mac").
+    public let format: String
 }
 
 // MARK: - Notifications

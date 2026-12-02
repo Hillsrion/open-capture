@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 
 /// Reconstructed SQLite Schema for Capture One.
 /// Based on disassembly of DataCore.
@@ -124,8 +125,8 @@ public struct DatabaseSchema {
     
     CREATE TABLE ZVERSIONINFO (
         Z_ENT INTEGER, Z_PK INTEGER PRIMARY KEY, ZVERSION INTEGER,
-        ZCOMPATIBLEVERSION INTEGER, ZAUTHOR VARCHAR, ZCOMPATIBILITY INTEGER,
-        ZFORMAT INTEGER
+        ZCOMPATIBLEVERSION INTEGER, ZAUTHOR VARCHAR, ZCOMPATIBILITY VARCHAR,
+        ZFORMAT VARCHAR
     );
     
     CREATE TABLE ZDOCUMENTCONTENT (
@@ -168,7 +169,48 @@ public struct DatabaseSchema {
         Z_ENT INTEGER NOT NULL, Z_PK INTEGER PRIMARY KEY NOT NULL,
         ZCOLLECTION INTEGER NOT NULL, ZIMAGE INTEGER NOT NULL
     );
+
+    CREATE TABLE ZENTITIES (
+        Z_ENT INTEGER PRIMARY KEY, ZNAME VARCHAR
+    );
     """
+
+    /// The entity-id registry the native writer seeds into every new document.
+    /// Measured from the original "Sarah - Outdoor field studio.cosessiondb"
+    /// (ZFORMAT "16.5.9.7 Studio Mac"): the ids are not contiguous (14 and 33
+    /// are absent), which is why per-document resolution must go through
+    /// ZENTITIES instead of hard-coded numbers.
+    public static let nativeEntityRegistry: [(id: Int, name: String)] = [
+        (1, "Collection"), (2, "AlbumCollection"), (3, "FolderCollection"),
+        (4, "TempFolderCollection"), (5, "SmartCollection"), (6, "VariantCollection"),
+        (7, "ProjectCollection"), (8, "VirtualFolderCollection"), (9, "WCSCollection"),
+        (10, "SlideshowCollection"), (11, "TrashCollection"), (12, "Image"),
+        (13, "VariantMetadata"), (15, "Variant"), (16, "VariantLayer"),
+        (17, "VariantAdjustmentLayer"), (18, "VariantDefaultLayer"),
+        (19, "VariantStyleLayer"), (20, "VariantCombinedLayer"), (21, "ProcessHistory"),
+        (22, "LocalAdjustmentsBaseLayer"), (23, "LocalAdjustmentsLayer"),
+        (24, "LocalAdjustmentsStyleLayer"), (25, "CapturePilot"), (26, "Session"),
+        (27, "Catalog"), (28, "EnabledOutputRecipe"), (29, "Sidecar"),
+        (30, "Keywords"), (31, "VariantKeywords"), (32, "VersionInfo"),
+        (34, "DocumentContent"), (35, "CollectionVariantLink"),
+        (36, "CatalogFolderCollection"), (37, "SelectedVariants"), (38, "PathLocation"),
+        (39, "CatalogInternalImagesCollection"), (40, "CatalogAllImagesCollection"),
+        (41, "ImageInCollectionProperties"), (42, "VariantLayerLocalAdjustmentLink"),
+        (43, "CloneLayer"), (44, "Keyword"), (45, "Synonym"),
+        (46, "DocumentSetting"), (47, "ImageInCollection"),
+        (48, "VariantInCollection"), (49, "CloudCollection"), (50, "CompareVariants")
+    ]
+
+    /// Seeds the measured native ZENTITIES registry (48 rows) into a freshly created document.
+    public static let seedEntitiesQuery: String = {
+        let values = nativeEntityRegistry
+            .map { "(\($0.id), '\($0.name)')" }
+            .joined(separator: ",\n        ")
+        return """
+        INSERT INTO ZENTITIES (Z_ENT, ZNAME) VALUES
+        \(values);
+        """
+    }()
     
     // MARK: - Column Names (Constants for type safety)
     public enum Image: String {
@@ -181,5 +223,34 @@ public struct DatabaseSchema {
         case uuid = "ZVARIANTUUID"
         case isModified = "ZISMODIFIED"
         case image = "ZIMAGE"
+    }
+}
+
+/// Resolves Core Data entity ids (Z_ENT) the way the original does: from the
+/// document's own ZENTITIES registry, which varies across schema versions
+/// (the measured 16.7 session registry skips ids 14 and 33).
+public enum EntityIdentifiers {
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    /// The measured native registry, keyed by entity name.
+    public static let native: [String: Int] = Dictionary(
+        uniqueKeysWithValues: DatabaseSchema.nativeEntityRegistry.map { ($0.name, $0.id) }
+    )
+
+    /// Resolves the entity id for `name` from the document's own ZENTITIES
+    /// table, falling back to the measured native registry for documents
+    /// written before the registry was seeded.
+    public static func identifier(named name: String, in db: OpaquePointer?) -> Int? {
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        let query = "SELECT Z_ENT FROM ZENTITIES WHERE ZNAME = ? LIMIT 1;"
+        guard let db, sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else {
+            return native[name]
+        }
+        sqlite3_bind_text(statement, 1, name, -1, transient)
+        if sqlite3_step(statement) == SQLITE_ROW {
+            return Int(sqlite3_column_int64(statement, 0))
+        }
+        return native[name]
     }
 }
