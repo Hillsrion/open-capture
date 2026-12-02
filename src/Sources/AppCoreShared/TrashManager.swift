@@ -33,6 +33,14 @@ public final class TrashManager {
         }
     }
 
+    /// The undo action name measured at POCatalogImageDeletionController 0x1d0b00:
+    /// localizedStringForKey:@"Move To Trash" value:@"" table:nil on the main bundle,
+    /// passed to setActionName: only while the document's undo manager both allows
+    /// registration and can undo (isUndoRegistrationEnabled 0x1d0a40, canUndo
+    /// 0x1d0a6c). The headless port has no localization bundle, so the key itself is
+    /// the recorded string.
+    private static let moveToTrashActionName = "Move To Trash"
+
     private struct MovedFile {
         let originalURL: URL
         let trashedURL: URL
@@ -146,6 +154,10 @@ public final class TrashManager {
                 }
                 throw error
             }
+            registerTrashUndo(variants: variants, session: session)
+            if session.undoManager.isUndoRegistrationEnabled, session.undoManager.canUndo {
+                session.undoManager.setActionName(Self.moveToTrashActionName)
+            }
             return
         }
 
@@ -196,6 +208,33 @@ public final class TrashManager {
                 )
             }
             throw error
+        }
+        // The session controller leaves the group unnamed (measured: no setActionName
+        // in POSessionImageDeletionController.moveImagesToDocumentTrash 0x22fabc);
+        // the in-app command layer owns the menu string there.
+        registerTrashUndo(variants: variants, session: session)
+    }
+
+    /// Records the batch's inverse on the document's undo manager - the port's analog of
+    /// the swap closure the generic mover registers at 0x230c84 (registerUndoWithTarget:
+    /// handler: with the source/destination arrays exchanged, so undo moves every file
+    /// back). One closure per batch restores each trashed image once; during playback
+    /// those restores re-register the re-trash onto the opposing stack, which is how
+    /// the original builds its redo entry. The session is captured weakly: the manager
+    /// lives on the session, so a live closure always has a live session.
+    private func registerTrashUndo(variants: [VariantBase], session: SessionBase) {
+        var representatives: [VariantBase] = []
+        var seenImages = Set<String>()
+        for variant in variants {
+            guard let image = variant.image, seenImages.insert(image.imageUUID).inserted else { continue }
+            representatives.append(variant)
+        }
+        guard !representatives.isEmpty else { return }
+        session.undoManager.registerUndo(withTarget: self) { [weak session] manager in
+            guard let session else { return }
+            for variant in representatives {
+                try manager.restoreThrowing(variant: variant, session: session)
+            }
         }
     }
 
@@ -432,6 +471,13 @@ public final class TrashManager {
                 }
                 throw error
             }
+            // The inverse machinery registers the re-trash for whatever the restore
+            // changed (the undoKey model at 0x1d3070 registers every inverse the same
+            // way), so undoing an explicit catalog restore trashes the image again.
+            session.undoManager.registerUndo(withTarget: self) { [weak session] manager in
+                guard let session else { return }
+                try manager.moveToTrashThrowing(variants: [variant], session: session)
+            }
             return
         }
 
@@ -493,10 +539,20 @@ public final class TrashManager {
             throw error
         }
 
-        // TODO(original parity): register the source/destination pairs and membership changes
-        // with the document's undo manager, as POSessionImageDeletionController does. These
-        // records currently support explicit restoration only within the current process;
-        // persistence of a restore location after reopening has not been verified in C1.
+        // Measured at POSessionImageDeletionController.moveSourcePaths:toDestinationPaths:
+        // 0x230c84: the generic mover always registers its inverse on the document's
+        // undo manager (registerUndoWithTarget:handler: with the two path arrays
+        // exchanged), runs the copy itself with setRegisterUndo:NO and synchronous
+        // matching self.synchronous || isUndoing || isRedoing, drops pairs whose source
+        // file no longer exists, and uniquifies destination collisions through
+        // makeUniqueImageFilePath: (the restore's uniquification above). The session
+        // record this port keeps is the same in-process state the native's swap
+        // closure captures, so undoing a restore moves the files back into the trash
+        // folder and re-marks the image trashed.
+        session.undoManager.registerUndo(withTarget: self) { [weak session] manager in
+            guard let session else { return }
+            try manager.moveToTrashThrowing(variants: [variant], session: session)
+        }
     }
 
     private func moveCatalogVariantsToTrash(_ variants: [VariantBase]) throws {
@@ -528,8 +584,13 @@ public final class TrashManager {
             }
         }
 
-        // TODO(original parity): preserve the exact NSUndoManager action name and selection
-        // behavior of POCatalogImageDeletionController; collection links now follow its helper.
+        // Measured at POCatalogImageDeletionController.moveVariantsToDocumentTrash 0x1d08c8:
+        // the collection's selection changes to the next suitable variants (with the
+        // original selection, before the move) when the command asks for it, and after the
+        // move the document's undo manager gets setActionName:@"Move To Trash" (localized,
+        // gated on isUndoRegistrationEnabled 0x1d0a40 and canUndo 0x1d0a6c). The selection
+        // step belongs to the UI layer - this headless engine has no selection service -
+        // and the action name is applied by the caller above.
     }
 
     private func moveSessionImageToTrash(_ image: ImageBase, trashFolder: URL) throws {

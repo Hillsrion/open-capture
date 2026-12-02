@@ -15,6 +15,10 @@ public class SessionBase: BaseObject {
         return documentType == 1
     }
     
+    /// The document's undo manager (PODocument.undoManager in the original).
+    /// The deletion controllers register their inverse closures here.
+    public let undoManager = CODocumentUndoManager()
+    
     // MARK: - Folders & Paths
     public var rootFolder: String? {
         didSet { notifyChange() }
