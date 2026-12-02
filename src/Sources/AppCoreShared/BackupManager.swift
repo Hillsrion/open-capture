@@ -102,8 +102,13 @@ public final class BackupManager: ObservableObject {
                 pathExtension: "cocatalog"
             )
             try fileManager.createDirectory(at: package, withIntermediateDirectories: false)
-            // TODO(original parity): expose Capture One's optional preview/cache backup
-            // policy before copying package resources beyond the authoritative database.
+            // The preview/cache backup policy is NOT statically measurable: the backup
+            // command lives in Main's document controller (Swift, stripped symbols)
+            // and its optional-resources switch is an app-level preference, with no
+            // engine surface in AppCoreShared (no Backup* class exists there). This
+            // port backs up the authoritative database only; extending the copy to
+            // the package's optional resources needs that policy recovered from a
+            // live app (the transcripts/screenshots corpus has no backup walkthrough).
             return (package, package.appendingPathComponent("\(baseName).cocatalogdb"))
         }
 

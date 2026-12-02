@@ -30,9 +30,14 @@ public final class EIPManager {
     }
 
     /// Packs a RAW image and optional Capture One settings/profile files into a flat EIP ZIP archive.
-    /// TODO(original parity): add the proprietary LCC/mask payload taxonomy once real packages
-    /// containing those entries are available; the public reconstruction currently preserves RAW,
-    /// `.cos`, ICC and the minimal manifest required by its own reader.
+    ///
+    /// The payload taxonomy stays PARKED on real packages: the native framework's
+    /// surface is measured (EIP_Create 0x12298, EIP_Extract 0x127d0, EIP_Update
+    /// 0x12d0c, EIP_RemoveEntry 0x14210, EIP_IsEip 0x13cdc, EIP_GetPackageInfo
+    /// 0x13244, and EIP_GetLensCastCalibInfo 0x1377c - the LCC calibration reader),
+    /// but the entry names and layouts live in the compiled framework, so the
+    /// reconstruction preserves RAW, `.cos`, ICC and the minimal manifest its own
+    /// reader requires until a real package with those entries is available.
     public func packToEIP(rawURL: URL, settingsURL: URL?, iccURL: URL?, outputURL: URL) throws {
         try validateInputFile(rawURL, expectedExtensions: Self.rawExtensions, role: "RAW")
         if let settingsURL {
@@ -116,8 +121,13 @@ public final class EIPManager {
     }
 
     /// Replaces the existing .cos payload, or inserts one if the EIP did not contain settings.
-    /// TODO(original parity): the EIP framework updates an archive entry in place; this safe
-    /// reconstruction rewrites the complete ZIP because Foundation exposes no equivalent API.
+    ///
+    /// Measured: the native EIP framework updates an archive entry in place -
+    /// EIP_Update (0x12d0c in the EIP.framework arm64 slice) reaches the internal
+    /// _UpdateFileInZip (0x32280) over an embedded zlib (deflate/adler32/crc32 are
+    /// exported from the framework itself). This safe reconstruction rewrites the
+    /// complete ZIP because Foundation exposes no equivalent API; the observable
+    /// package contents are identical.
     public func updateSettings(in eipURL: URL, newSettingsURL: URL) throws {
         try validateInputFile(newSettingsURL, expectedExtensions: ["cos"], role: "settings")
 
