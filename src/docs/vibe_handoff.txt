@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 5f27fb63 (the measured radial outer-edge drag, edge-ring hits, and create minimums ported from VariantRadialGradientLayer: feedResizeOuterEdgeOperation keeps the inner ellipse fixed with inner' = inner / |ratio| about the center, its crossover past the inner ellipse swaps and inverts (radius *= inner, inner' = |ratio| / inner), and Shift resizes about the band midpoint (inner + 1) / 2 with the same crossover; layerCursorAtViewPoint resolves the outer then inner ellipse edges at 5 viewer points behind the point handles; both create ops refuse a drag of 10 view points or less; suites 1557/0/75 both configs)
+Checkpoint: 963af3aa (the measured right-click row selection completed for every Layers menu item - outlineView:menuForEvent: selects the clicked row before the menu acts, so Reset Retouching, Invert, Fill, Rasterize, Clear, and Delete now select their row first, fixing Reset Retouching acting on the wrong active layer; suites 1557/0/75 both configs)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
