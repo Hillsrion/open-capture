@@ -630,6 +630,19 @@ public struct COViewerView: View {
             gradientDragRejected = true
             return
         }
+        // THE MEASURED CREATE MINIMUMS (feedCreateLinearOperation
+        // 0x1013b8178 / feedCreateRadialOperation 0x1012f2b88): a create
+        // drag whose view-space length is 10 points or less never runs its
+        // op - nothing is created or previewed until the drag exceeds it,
+        // and the last created state persists if it shrinks back under it.
+        let isCreateDrag: Bool
+        if case .linear(nil, nil) = drag.edit { isCreateDrag = true }
+        else if case .radial(nil, nil) = drag.edit { isCreateDrag = true }
+        else { isCreateDrag = false }
+        if isCreateDrag, !drag.geometry.createDragMeetsMinimum(from: gesture.startLocation,
+                                                               to: gesture.location) {
+            return
+        }
         guard let point = drag.geometry.sourcePoint(gesture.location) else { return }
         let flags = NSEvent.modifierFlags
         switch drag.edit {

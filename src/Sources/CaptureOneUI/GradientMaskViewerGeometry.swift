@@ -62,7 +62,7 @@ struct GradientMaskViewerGeometry {
     }
 
     enum LinearHandle: Equatable { case start, middle, end, band }
-    enum RadialHandle: Equatable { case center, left, right, top, bottom, rotation, feather }
+    enum RadialHandle: Equatable { case center, left, right, top, bottom, rotation, feather, outerEdge }
 
     func linearHandle(at viewer: CGPoint, gradient: LinearGradientMask) -> LinearHandle? {
         // THE MEASURED HIT TEST (layerCursorAtViewPoint 0x1013b68d8): the
@@ -251,7 +251,60 @@ struct GradientMaskViewerGeometry {
     }
 
     func radialHandle(at viewer: CGPoint, gradient: RadialGradientMask) -> RadialHandle? {
-        nearestHandle(at: viewer, handles: radialHandles(gradient))
+        // THE MEASURED RING HITS (layerCursorAtViewPoint 0x1012f2104): after
+        // the anchor points, the OUTER ellipse's edge (gradientBeginPath ->
+        // resizeOuterEdge:) is tested, then the INNER ellipse's edge
+        // (gradientEndPath -> resizeInnerEdge:) - each path edge at 5 viewer
+        // points. The edge rings fall back behind the drawn point handles.
+        if let handle = nearestHandle(at: viewer, handles: radialHandles(gradient)) { return handle }
+        guard let source = sourcePoint(viewer) else { return nil }
+        let grab = pixels(source)
+        if let outer = radialEdgeViewerDistance(gradient, factor: 1, viewer: viewer, grabPixels: grab),
+           outer <= 5 {
+            return .outerEdge
+        }
+        if let inner = radialEdgeViewerDistance(gradient, factor: CGFloat(1 - gradient.feather),
+                                                viewer: viewer, grabPixels: grab),
+           inner <= 5 {
+            return .feather
+        }
+        return nil
+    }
+
+    /// The viewer-space distance from a grab point to the ellipse edge at
+    /// `factor` (1 = the outer ellipse; the inner fraction = the inner one):
+    /// the ray from the center through the grab meets the ellipse, and both
+    /// points are mapped back to viewer space.
+    private func radialEdgeViewerDistance(_ gradient: RadialGradientMask, factor: CGFloat,
+                                          viewer: CGPoint, grabPixels: CGPoint) -> CGFloat? {
+        let rotation = CGFloat(gradient.rotation * .pi / 180)
+        let halfWidth = gradient.radius.width * mapping.sourceSize.width / 2 * factor
+        let halfHeight = gradient.radius.height * mapping.sourceSize.height / 2 * factor
+        guard halfWidth > 0, halfHeight > 0 else { return nil }
+        let center = pixels(gradient.center)
+        let dx = grabPixels.x - center.x, dy = grabPixels.y - center.y
+        var lx = cos(rotation) * dx + sin(rotation) * dy
+        var ly = -sin(rotation) * dx + cos(rotation) * dy
+        if lx == 0, ly == 0 {
+            // A grab at the exact center: measure to the width-side edge.
+            lx = halfWidth
+            ly = 0
+        }
+        let t = 1 / ((lx / halfWidth) * (lx / halfWidth) + (ly / halfHeight) * (ly / halfHeight)).squareRoot()
+        let ex = lx * t, ey = ly * t
+        let edge = normalized(CGPoint(x: center.x + ex * cos(rotation) - ey * sin(rotation),
+                                      y: center.y + ex * sin(rotation) + ey * cos(rotation)))
+        guard let edgeViewer = viewerPoint(edge) else { return nil }
+        return hypot(viewer.x - edgeViewer.x, viewer.y - edgeViewer.y)
+    }
+
+    /// THE MEASURED CREATE MINIMUMS (feedCreateLinearOperation 0x1013b8178,
+    /// feedCreateRadialOperation 0x1012f2b88): both create ops refuse a drag
+    /// whose view-space length is 10 points or less - the op never runs, so
+    /// nothing is created or previewed until the drag exceeds it, and the
+    /// last created state persists if the drag shrinks back under it.
+    func createDragMeetsMinimum(from start: CGPoint, to end: CGPoint) -> Bool {
+        hypot(end.x - start.x, end.y - start.y) > 10
     }
 
     private func displacedFeatherHandle(_ gradient: RadialGradientMask,
@@ -383,11 +436,6 @@ struct GradientMaskViewerGeometry {
             // (inner' = |ratio| * inner); pushing it past the outer edge
             // swaps the two ellipses and INVERTS the mask, and Shift resizes
             // about the feather band's midpoint (inner + 1) / 2 instead.
-            // The native also offers an outer-edge drag
-            // (feedResizeOuterEdgeOperation 0x1012f3388, inner' = inner /
-            // |ratio| with the same crossover) for the ring between the four
-            // anchors; the port's overlay has no ring hit region, so that
-            // operation stays unported.
             let dragged = magnitude * inner
             if snap {
                 if dragged <= (inner + 1) / 2 {
@@ -408,6 +456,36 @@ struct GradientMaskViewerGeometry {
                 result.radius = CGSize(width: max(0.000001, initial.radius.width * dragged),
                                        height: max(0.000001, initial.radius.height * dragged))
                 result.feather = 1 - Double(1 / dragged)
+            }
+        } else if handle == .outerEdge {
+            // THE MEASURED OUTER EDGE (feedResizeOuterEdgeOperation
+            // 0x1012f3388): dragging the outer ellipse's edge scales the
+            // mask while the INNER ellipse stays fixed (inner' = inner /
+            // |ratio|); pushing the outer edge past the inner ellipse swaps
+            // the two ellipses and INVERTS the mask, and Shift resizes about
+            // the feather band's midpoint (inner + 1) / 2 instead. The
+            // native reads no Option here.
+            if snap {
+                if magnitude >= (inner + 1) / 2 {
+                    result.radius = CGSize(width: max(0.000001, initial.radius.width * magnitude),
+                                           height: max(0.000001, initial.radius.height * magnitude))
+                    result.feather = 1 - Double(max(0, (inner + 1) / magnitude - 1))
+                } else {
+                    result.isInverted = !initial.isInverted
+                    let scale = inner + 1 - magnitude
+                    result.radius = CGSize(width: max(0.000001, initial.radius.width * scale),
+                                           height: max(0.000001, initial.radius.height * scale))
+                    result.feather = 1 - Double(magnitude / scale)
+                }
+            } else if magnitude >= inner {
+                result.radius = CGSize(width: max(0.000001, initial.radius.width * magnitude),
+                                       height: max(0.000001, initial.radius.height * magnitude))
+                result.feather = 1 - Double(inner / magnitude)
+            } else {
+                result.isInverted = !initial.isInverted
+                result.radius = CGSize(width: max(0.000001, initial.radius.width * inner),
+                                       height: max(0.000001, initial.radius.height * inner))
+                result.feather = 1 - Double(magnitude / inner)
             }
         }
         return result

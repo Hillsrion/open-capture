@@ -390,7 +390,7 @@ final class GradientMaskViewerGeometryTests: XCTestCase {
 
     func testStationaryRadialHandlesDoNotSnapClampOrChangeGeometry() throws {
         let g = try geometry()
-        let handles: [GradientMaskViewerGeometry.RadialHandle] = [.center, .left, .right, .top, .bottom, .rotation, .feather]
+        let handles: [GradientMaskViewerGeometry.RadialHandle] = [.center, .left, .right, .top, .bottom, .rotation, .feather, .outerEdge]
         for feather in [-0.2, 0.3, 1.2] {
             let initial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5),
                 radius: CGSize(width: 0.4, height: 0.3), rotation: 17, feather: feather, isInverted: true)
@@ -703,5 +703,124 @@ final class GradientMaskViewerGeometryTests: XCTestCase {
         for (handle, source) in g.radialHandles(radial) {
             XCTAssertEqual(g.radialHandle(at: try XCTUnwrap(g.viewerPoint(source)), gradient: radial), handle)
         }
+    }
+
+    /// THE MEASURED OUTER EDGE (feedResizeOuterEdgeOperation 0x1012f3388):
+    /// dragging the outer ellipse's edge scales the mask while the inner
+    /// ellipse stays fixed (inner' = inner / |ratio|). The native reads no
+    /// Option on this operation.
+    func testRadialOuterEdgeResizesKeepingTheInnerEllipse() throws {
+        let g = try geometry()
+        let initial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.6), radius: CGSize(width: 0.4, height: 0.3),
+                                         rotation: 27, feather: 0.4)
+        let anchor = g.radialPoint(initial, angle: 0.7)
+        let to = CGPoint(x: initial.center.x + (anchor.x - initial.center.x) * 1.5,
+                         y: initial.center.y + (anchor.y - initial.center.y) * 1.5)
+        let edited = g.editRadial(initial, handle: .outerEdge, from: anchor, to: to,
+                                  alternate: true, snap: false)
+        XCTAssertEqual(edited.radius.width, 0.6, accuracy: 0.000001)
+        XCTAssertEqual(edited.radius.height, 0.45, accuracy: 0.000001)
+        XCTAssertEqual(edited.feather, 0.6, accuracy: 0.000001)
+        XCTAssertEqual(edited.center, initial.center)
+        XCTAssertEqual(edited.rotation, initial.rotation)
+        XCTAssertEqual(edited.isInverted, initial.isInverted)
+    }
+
+    /// Pushing the outer edge past the inner ellipse (|ratio| < inner) swaps
+    /// the two ellipses and inverts the mask: the outer becomes the old inner
+    /// (radius *= inner) and the dragged edge becomes the new inner fraction.
+    func testRadialOuterEdgeCrossoverPastTheInnerEdgeSwapsAndInverts() throws {
+        let g = try geometry()
+        let initial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.6), radius: CGSize(width: 0.4, height: 0.3),
+                                         rotation: 27, feather: 0.5, isInverted: true)
+        let anchor = g.radialPoint(initial, angle: 0.7)
+        let to = CGPoint(x: initial.center.x + (anchor.x - initial.center.x) * 0.25,
+                         y: initial.center.y + (anchor.y - initial.center.y) * 0.25)
+        let edited = g.editRadial(initial, handle: .outerEdge, from: anchor, to: to,
+                                  alternate: false, snap: false)
+        XCTAssertEqual(edited.radius.width, 0.2, accuracy: 0.000001)
+        XCTAssertEqual(edited.radius.height, 0.15, accuracy: 0.000001)
+        XCTAssertEqual(edited.feather, 0.5, accuracy: 0.000001)
+        XCTAssertEqual(edited.isInverted, false)
+    }
+
+    /// Shift resizes about the feather band's midpoint (inner + 1) / 2: at
+    /// |ratio| = 0.8 the inner fraction collapses toward the center, and at
+    /// |ratio| = 0.5 (inside the midpoint) only the inversion flips.
+    func testRadialOuterEdgeShiftResizesAboutTheBandMidpoint() throws {
+        let g = try geometry()
+        let initial = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5), radius: CGSize(width: 0.4, height: 0.3),
+                                         rotation: 17, feather: 0.5)
+        let anchor = g.radialPoint(initial, angle: 0.9)
+        func drag(_ ratio: CGFloat) -> CGPoint {
+            CGPoint(x: initial.center.x + (anchor.x - initial.center.x) * ratio,
+                    y: initial.center.y + (anchor.y - initial.center.y) * ratio)
+        }
+        let identity = g.editRadial(initial, handle: .outerEdge, from: anchor, to: drag(1),
+                                    alternate: false, snap: true)
+        XCTAssertEqual(identity, initial)
+        let shrunk = g.editRadial(initial, handle: .outerEdge, from: anchor, to: drag(0.8),
+                                  alternate: false, snap: true)
+        XCTAssertEqual(shrunk.radius.width, 0.32, accuracy: 0.000001)
+        XCTAssertEqual(shrunk.radius.height, 0.24, accuracy: 0.000001)
+        XCTAssertEqual(shrunk.feather, 0.125, accuracy: 0.000001)
+        XCTAssertEqual(shrunk.isInverted, false)
+        let crossed = g.editRadial(initial, handle: .outerEdge, from: anchor, to: drag(0.5),
+                                   alternate: false, snap: true)
+        XCTAssertEqual(crossed.radius.width, 0.4, accuracy: 0.000001)
+        XCTAssertEqual(crossed.radius.height, 0.3, accuracy: 0.000001)
+        XCTAssertEqual(crossed.feather, 0.5, accuracy: 0.000001)
+        XCTAssertEqual(crossed.isInverted, true)
+    }
+
+    /// THE MEASURED RING HITS (layerCursorAtViewPoint 0x1012f2104): the
+    /// outer ellipse's edge resolves to the outer-edge drag before the inner
+    /// ellipse's edge resolves to the feather, each path edge within 5
+    /// viewer points.
+    func testRadialEdgeRingHitsFollowTheNativeOrder() throws {
+        let mapping = ICGeometryMapping(sourceSize: sourceSize, rotationDegrees: 27,
+            cropRect: CGRect(x: 0.2, y: 0.1, width: 0.6, height: 0.7), flipVertical: true, keystoneTiltY: 14)
+        let g = try geometry(mapping: mapping, zoom: 1.7)
+        let gradient = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5), radius: CGSize(width: 0.4, height: 0.3),
+                                          rotation: 17, feather: 0.4)
+        let center = try XCTUnwrap(g.viewerPoint(gradient.center))
+        let outer = try XCTUnwrap(g.viewerPoint(g.radialPoint(gradient, angle: .pi / 4)))
+        let inner = try XCTUnwrap(g.viewerPoint(g.radialPoint(gradient, angle: 3 * .pi / 4, factor: 0.6)))
+        XCTAssertEqual(g.radialHandle(at: outer, gradient: gradient), .outerEdge)
+        XCTAssertEqual(g.radialHandle(at: inner, gradient: gradient), .feather)
+        // The band also hits inside the edge (the mask side).
+        let inward = CGPoint(x: center.x - outer.x, y: center.y - outer.y)
+        let inwardLength = hypot(inward.x, inward.y)
+        XCTAssertEqual(g.radialHandle(at: CGPoint(x: outer.x + inward.x / inwardLength * 3,
+                                                  y: outer.y + inward.y / inwardLength * 3),
+                                       gradient: gradient), .outerEdge)
+        // The 5-point boundary is exact under a similarity mapping, so a
+        // circle with no keystone pins it.
+        let plain = try geometry(zoom: 2)
+        let circle = RadialGradientMask(center: CGPoint(x: 0.5, y: 0.5),
+                                        radius: CGSize(width: 0.3, height: 0.3), rotation: 0, feather: 0.4)
+        let circleCenter = try XCTUnwrap(plain.viewerPoint(circle.center))
+        let circleEdge = try XCTUnwrap(plain.viewerPoint(plain.radialPoint(circle, angle: .pi / 4)))
+        let radius = hypot(circleEdge.x - circleCenter.x, circleEdge.y - circleCenter.y)
+        let unit = CGPoint(x: (circleEdge.x - circleCenter.x) / radius, y: (circleEdge.y - circleCenter.y) / radius)
+        XCTAssertEqual(plain.radialHandle(at: circleEdge, gradient: circle), .outerEdge)
+        XCTAssertEqual(plain.radialHandle(at: CGPoint(x: circleEdge.x + unit.x * 4.9,
+                                                      y: circleEdge.y + unit.y * 4.9),
+                                          gradient: circle), .outerEdge)
+        XCTAssertNil(plain.radialHandle(at: CGPoint(x: circleEdge.x + unit.x * 5.1,
+                                                    y: circleEdge.y + unit.y * 5.1),
+                                        gradient: circle))
+    }
+
+    /// THE MEASURED CREATE MINIMUMS (feedCreateLinearOperation 0x1013b8178,
+    /// feedCreateRadialOperation 0x1012f2b88): both create ops refuse a
+    /// drag of 10 view points or less - only strictly longer drags create.
+    func testCreateDragMinimumRefusesTenViewPointsOrLess() throws {
+        let g = try geometry()
+        XCTAssertFalse(g.createDragMeetsMinimum(from: .zero, to: .zero))
+        XCTAssertFalse(g.createDragMeetsMinimum(from: .zero, to: CGPoint(x: 6, y: 8)))
+        XCTAssertFalse(g.createDragMeetsMinimum(from: .zero, to: CGPoint(x: 10, y: 0)))
+        XCTAssertTrue(g.createDragMeetsMinimum(from: .zero, to: CGPoint(x: 10.001, y: 0)))
+        XCTAssertTrue(g.createDragMeetsMinimum(from: .zero, to: CGPoint(x: 6, y: 8.001)))
     }
 }
