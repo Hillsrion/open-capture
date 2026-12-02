@@ -80,9 +80,14 @@ public class POImporter: ObservableObject {
 
         // Native ImporterWindowController packages "path" / "destinationPath"
         // in modalImportFromPath: / modalImportToPath: (0x1010b10e4 / 0x1010b11c8).
-        // TODO(original parity): verify the persistence lifetime of the native
-        // documentContent.setImportDestinationCustomPath: at 0x1010b0f60. This
-        // contextual launch intentionally changes only the importer's in-memory options.
+        // Measured: the native's setImportDestinationCustomPath: is a bare ret
+        // (MODocumentContent 0x1409fc - a @dynamic Core Data attribute), so the
+        // custom path set by Main's import launch (the call site at 0x1010b0f60,
+        // followed by runModal: and resetImporterWindowController) persists with
+        // the document on the next save; MOSession carries the same attribute as
+        // a session column (importDestinationCustomPath 0x16774). This contextual
+        // launch deliberately diverges: the override stays in memory for the one
+        // import run and does not rewrite the document's remembered import path.
         if let destinationURL {
             var launchSettings = settings
             launchSettings.destinationFolderType = .customFolder

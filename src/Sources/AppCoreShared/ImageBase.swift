@@ -199,9 +199,13 @@ public class ImageBase: BaseObject, ICImageMetadataProvider, SmartSelectionImage
             kCGImageSourceThumbnailMaxPixelSize: 2_048,
             kCGImageSourceShouldCacheImmediately: true
         ]
-        // TODO(original parity): Capture One samples the developed preview texture,
-        // including active adjustments. Until that texture is exposed here, decode
-        // the oriented source image rather than fabricating a luminance plane.
+        // BLOCKED on the compiled engine, measured: the native computes luma and
+        // histograms over the DEVELOPED preview texture (adjustments applied) inside
+        // ImageCore's C++ (ICP_AddHistogramJob exported at 0x11cde30 in the
+        // ImageCore slice, reached through ICPackageHistogramJob; POHistogram
+        // 0x66e660 is only the value holder). Until the port's development pipeline
+        // is exposed here, decode the oriented source image rather than fabricating
+        // a luminance plane.
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
             ?? CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             return nil
