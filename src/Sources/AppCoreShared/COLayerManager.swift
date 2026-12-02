@@ -10,8 +10,10 @@ public class COLayerManager {
     
     /// Creates and adds a new layer of the specified type to the variant.
     public func createLayer(for variant: VariantBase, name: String, type: LayerBase.LayerType) -> LayerBase {
-        // TODO(original parity): AI and brush callers also need to persist their
-        // generated raster masks; the Layers inspector commits this row separately.
+        // Generated rasters persist through the same measured native path the Layers
+        // inspector commits with: the .comask pack (IC_MaskSave64 0x11d8868 layout)
+        // plus the ZVARIANTLAYER row binding (ZMASKUUID). The AI callers run that
+        // commit after their undo group; detached variants keep the mask in memory.
         let layer = LayerBase(
             uuid: UUID().uuidString,
             name: name,
@@ -45,6 +47,7 @@ public class COLayerManager {
                     layer = COLayerManager.shared.createLayer(for: variant, name: "Subject", type: .adjustment)
                     layer?.setMask(result.samples, width: result.width, height: result.height)
                 }
+                self.persistGeneratedMask(on: variant)
                 completion(layer)
             }
         }
@@ -71,6 +74,7 @@ public class COLayerManager {
                     layer = COLayerManager.shared.createLayer(for: variant, name: "Background", type: .adjustment)
                     layer?.setMask(result.samples, width: result.width, height: result.height)
                 }
+                self.persistGeneratedMask(on: variant)
                 completion(layer)
             }
         }
@@ -97,8 +101,21 @@ public class COLayerManager {
                     layer = COLayerManager.shared.createLayer(for: variant, name: "Skin", type: .adjustment)
                     layer?.setMask(result.samples, width: result.width, height: result.height)
                 }
+                self.persistGeneratedMask(on: variant)
                 completion(layer)
             }
+        }
+    }
+
+    /// Commits the generated raster through the measured native persistence path
+    /// (.comask pack plus the ZVARIANTLAYER ZMASKUUID binding). Detached variants -
+    /// no loaded stack or no database row - keep the mask in memory only, the same
+    /// way LayerStackPersistence reports false for them.
+    func persistGeneratedMask(on variant: VariantBase) {
+        do {
+            _ = try LayerStackPersistence.synchronize(variant)
+        } catch {
+            print("[COLayerManager] Generated mask persistence failed: \(error.localizedDescription)")
         }
     }
 }

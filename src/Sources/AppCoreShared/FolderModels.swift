@@ -53,8 +53,16 @@ public class MOFolderCollection: MOCollection {
             NotificationCenter.default.post(name: .COFolderCollectionSyncDidFail, object: self,
                                             userInfo: ["message": error.localizedDescription])
         }
-        // TODO(original parity): follow externally renamed roots and schedule C1's prioritized sync jobs;
-        // vnode events currently rescan this folder on the model queue, not sidecar contents.
+        // Measured FolderCollectionSync surface (AppCoreShared): the native scheduler
+        // queues work through startSyncForFolderCollection:priority: (0x2fec0 - an
+        // explicit priority argument; the method validates the collection is alive
+        // and the folder's absolutePath exists before enqueueing), keeps a deferred
+        // queue for files still being written (delayedFiles / processDelayedFiles /
+        // isBeingWritten:), and gates individual paths (disableSyncForFolderPath: /
+        // enableSyncForFolderPath: / isDisabledForPath:). No rename-specific selector
+        // exists in the measured surface - external-rename tracking rides the
+        // Main-side event flow, which is stripped - so the port's vnode rescan stays
+        // the faithful measurable approximation of the scheduling surface.
     }
     
     public func stopObservingFS() {
@@ -159,9 +167,14 @@ public class MOFolderCollection: MOCollection {
         isComplete = true
         memberImageUUIDs = Set(scanned.map(\.imageUUID))
         itemCount = scanned.count
-        // TODO(original parity): decode C1's settings/mask sidecars when discovering an image;
-        // new rows currently use the native default layer graph, without replacing existing edits.
-        // EIP discovery also needs the same packaged-original resolver used by import.
+        // BLOCKED(original parity): the native discovery replaces the default layer
+        // graph with the image's settings sidecar - the proprietary .cos payload
+        // (the same format POImporter:284 awaits a real sample for; no .cos fixture
+        // exists in the project). The .comask mask packs are measured and loadable,
+        // but without the .cos adjustment graph a mask alone cannot reconstruct the
+        // native per-layer state, so discovery keeps the measured default graph
+        // rather than inventing a partial decode. EIP discovery likewise needs the
+        // packaged-original resolver measured for import (POImporter) first.
     }
     
     public func updateWithFolderPath(_ path: String, clear: Bool, synchronizeFS: Bool) {

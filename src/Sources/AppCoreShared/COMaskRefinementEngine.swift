@@ -16,8 +16,12 @@ public enum COMaskRefinementEngine {
             return mask
         }
 
-        // Persisted drawing coverage is Gray8. TODO(original parity): retain native
-        // Gray16/Float precision if those mask formats are added to the document model.
+        // Persisted drawing coverage is Gray8 in the measured native pack
+        // (IC_MaskSave64 0x11d8868 -> saveDrawBuf 0x126cdf8 -> writeDrawBufList
+        // 0x126df9c). BLOCKED(original parity): no Gray16 or Float mask-format
+        // tokens exist in any 16.7 slice, and precision negotiation happens inside
+        // the compiled mask-handle code; higher-precision formats are not
+        // statically portable until a native document sample carries one.
         let raster = NativeMaskArchive.Raster(width: width, height: height,
                                               pixels: mask.map { UInt8((clamp($0) * 255).rounded()) })
         guard let result = try? NativeDrawingMaskFeather.feather(raster, radius: radius) else { return mask }
