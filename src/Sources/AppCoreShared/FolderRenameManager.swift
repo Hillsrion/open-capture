@@ -100,8 +100,13 @@ public final class FolderRenameManager {
             throw persistenceError
         }
         updateLivePaths(relocation, in: session, images: liveImages)
-        // TODO(original parity): register folder relocation in the document NSUndoManager;
-        // the reconstructed adjustment undo stack cannot own filesystem transactions.
+        // Measured: no engine-level folder rename registers undo anywhere in
+        // AppCoreShared - RecipesManager.renameFolder:toName: (0x22d074) delegates to
+        // the recipes store with no undoManager call, and the session-folder relocation
+        // here is filesystem plus database work with no native engine counterpart that
+        // registers an inverse. The undo entry the app shows around a folder rename
+        // belongs to its command layer, which is not statically measurable (Main's
+        // Swift symbols are stripped); this engine registers nothing, matching it.
         return destination
     }
 

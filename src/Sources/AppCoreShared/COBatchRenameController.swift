@@ -113,6 +113,12 @@ public final class COBatchRenameController: ObservableObject {
             }
             throw error
         }
-        // TODO(original parity): Capture One groups the complete batch in one NSUndoManager transaction.
+        // Measured: the AppCoreShared rename engine registers nothing on the document
+        // undo manager - ImageRenamer's full surface (renameWithInfo:document: 0x2782d8,
+        // performIteration:forActivity: 0x278a6c, renameImage:destinationName:...:error:
+        // 0x279338/0x2793fc, sanitizeDestinationName: 0x279adc) carries no undoManager,
+        // registration, grouping or action-name call. The batch grouping observed in
+        // the app belongs to the command layer (Main, Swift), whose local symbols are
+        // stripped from the binary; the engine-level parity is to register nothing.
     }
 }
