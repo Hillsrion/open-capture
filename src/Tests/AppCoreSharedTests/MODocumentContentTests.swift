@@ -9,11 +9,17 @@ import XCTest
 final class MODocumentContentTests: XCTestCase {
 
     override func setUpWithError() throws {
-        UserDefaults.standard.removeObject(forKey: "useImportCounterAsCaptureCounter")
+        for key in ["useImportCounterAsCaptureCounter",
+                    "selectedRecipeName", "enabledRecipeNames"] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 
     override func tearDown() {
-        UserDefaults.standard.removeObject(forKey: "useImportCounterAsCaptureCounter")
+        for key in ["useImportCounterAsCaptureCounter",
+                    "selectedRecipeName", "enabledRecipeNames"] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 
     // MARK: - The raw-minus-one storage law
@@ -148,6 +154,79 @@ final class MODocumentContentTests: XCTestCase {
                        "0x10004 truncated to int16 is 4")
         XCTAssertEqual(content.importCounter, -0x10004,
                        "the adjustment used the untruncated 0x10004")
+    }
+
+    // MARK: - The recipe family (setSelectedRecipeName: 0x140258,
+    // enabledRecipeNames 0x140304, enableRecipeWithName: 0x140310,
+    // disableRecipeWithName: 0x140450)
+
+    func testSetSelectedRecipeNameMirrorsTheNewName() {
+        let content = MODocumentContent(managedObjectContext: nil)
+        XCTAssertNil(UserDefaults.standard.string(forKey: "selectedRecipeName"))
+
+        content.setSelectedRecipeName("JPEG")
+        XCTAssertEqual(content.selectedRecipeName, "JPEG")
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "selectedRecipeName"),
+                       "JPEG",
+                       "the new name mirrors into the defaults")
+
+        content.setSelectedRecipeName("TIFF 16-bit")
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "selectedRecipeName"),
+                       "TIFF 16-bit",
+                       "the mirror follows every non-nil store")
+
+        // A nil store leaves the mirror untouched (measured: the
+        // defaults write only happens for a non-nil name).
+        UserDefaults.standard.setValue("Originals", forKey: "selectedRecipeName")
+        content.setSelectedRecipeName(nil)
+        XCTAssertNil(content.selectedRecipeName)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "selectedRecipeName"),
+                       "Originals",
+                       "a nil store does not touch the mirror")
+    }
+
+    func testEnableRecipeWithNameIsIdempotentAndMirrors() {
+        let content = MODocumentContent(managedObjectContext: nil)
+        content.enableRecipeWithName("JPEG")
+        XCTAssertEqual(content.enabledRecipeNames, ["JPEG"])
+        XCTAssertEqual(
+            UserDefaults.standard.stringArray(forKey: "enabledRecipeNames"),
+            ["JPEG"],
+            "the enabled names mirror into the defaults")
+
+        // The already-enabled path returns before any write.
+        UserDefaults.standard.removeObject(forKey: "enabledRecipeNames")
+        content.enableRecipeWithName("JPEG")
+        XCTAssertEqual(content.enabledRecipeNames, ["JPEG"],
+                       "the enabled set does not duplicate")
+        XCTAssertNil(
+            UserDefaults.standard.stringArray(forKey: "enabledRecipeNames"),
+            "the no-op path writes nothing")
+    }
+
+    func testDisableRecipeWithNameRemovesEveryMatch() {
+        let content = MODocumentContent(managedObjectContext: nil)
+        content.enableRecipeWithName("JPEG")
+        content.enableRecipeWithName("TIFF 16-bit")
+        XCTAssertEqual(content.enabledRecipeNames, ["JPEG", "TIFF 16-bit"])
+
+        // The measured no-op guard keeps enable from duplicating, but
+        // the disable walk deletes EVERY matching row - seed a
+        // duplicate the way other writers could leave one.
+        content.enabledRecipeNames.append("JPEG")
+        XCTAssertEqual(content.enabledRecipeNames,
+                       ["JPEG", "TIFF 16-bit", "JPEG"])
+
+        content.disableRecipeWithName("JPEG")
+        XCTAssertEqual(content.enabledRecipeNames, ["TIFF 16-bit"],
+                       "every matching row goes")
+        XCTAssertEqual(
+            UserDefaults.standard.stringArray(forKey: "enabledRecipeNames"),
+            ["TIFF 16-bit"])
+
+        content.disableRecipeWithName("JPEG")
+        XCTAssertEqual(content.enabledRecipeNames, ["TIFF 16-bit"],
+                       "a missing name changes nothing")
     }
 
     // MARK: - The preference delegation

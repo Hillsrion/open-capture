@@ -222,6 +222,68 @@ public final class MODocumentContent: BaseObject {
         rawImportCounterIncrement = value.map { $0.intValue }
     }
 
+    // MARK: - The recipe family
+
+    /// The EnabledOutputRecipe rows' names. The original keeps a
+    /// to-many enabledRecipes relationship of EnabledOutputRecipe
+    /// entity rows and derives the names through
+    /// valueForKeyPath:@"enabledRecipes.name" (0x140304; the KVC path
+    /// CFString 0x5e7c00). The port keeps the names as the
+    /// documented substitution for the rows.
+    public internal(set) var enabledRecipeNames: [String] = []
+
+    /// The selected recipe name the super store keeps (the original's
+    /// dynamic Core Data accessor, selref 0x661e90).
+    private var rawSelectedRecipeName: String?
+
+    /// Measured -[MODocumentContent setSelectedRecipeName:]
+    /// (0x140258): the store rides the super accessor, then the NEW
+    /// name - read back after the store - mirrors into the user
+    /// defaults under "selectedRecipeName" (CFString 0x5e7be0), and
+    /// only when non-nil: a nil store leaves the mirror untouched.
+    public var selectedRecipeName: String? {
+        rawSelectedRecipeName
+    }
+
+    public func setSelectedRecipeName(_ name: String?) {
+        willChangeValue(forKey: "selectedRecipeName")
+        rawSelectedRecipeName = name
+        didChangeValue(forKey: "selectedRecipeName")
+        if let name {
+            UserDefaults.standard.setValue(name, forKey: "selectedRecipeName")
+        }
+    }
+
+    /// Measured enableRecipeWithName: (0x140310): a no-op when the
+    /// name is already enabled ([[self enabledRecipeNames]
+    /// containsObject:] returns early, before any write); otherwise
+    /// an EnabledOutputRecipe row is inserted
+    /// (insertNewObjectForEntityNamed: with the entity name
+    /// CFString 0x5dbcc0), given the name (setValue:forKey:@"name",
+    /// key CFString 0x5d1f40) and added to the enabledRecipes
+    /// to-many; the enabled names then mirror into the user defaults
+    /// under "enabledRecipeNames" (CFString 0x5e7c20). The port
+    /// appends the name as the row substitution.
+    public func enableRecipeWithName(_ name: String) {
+        guard !enabledRecipeNames.contains(name) else { return }
+        enabledRecipeNames.append(name)
+        UserDefaults.standard.setValue(
+            enabledRecipeNames, forKey: "enabledRecipeNames")
+    }
+
+    /// Measured disableRecipeWithName: (0x140450): walks a SNAPSHOT
+    /// of the enabledRecipes to-many (arrayWithArray: - the mutation
+    /// happens while enumerating a copy) and removes EVERY row whose
+    /// name matches, deleting each row from the context
+    /// (deleteObject:); the enabled names then mirror into the user
+    /// defaults under "enabledRecipeNames". No KVO brackets on this
+    /// surface.
+    public func disableRecipeWithName(_ name: String) {
+        enabledRecipeNames.removeAll { $0 == name }
+        UserDefaults.standard.setValue(
+            enabledRecipeNames, forKey: "enabledRecipeNames")
+    }
+
     // MARK: - The manual/reset surface
 
     /// Measured resetCounter (0x1418cc): setCaptureCounterManually:(1)
