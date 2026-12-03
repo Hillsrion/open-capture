@@ -323,8 +323,8 @@ final class TempAndSmartCollectionTests: XCTestCase {
         let smart = MOSmartCollection()
         XCTAssertTrue(smart.isSmartAlbum,
                       "the measured constant-YES getter renders as the creation-set flag (0x163f34)")
-        XCTAssertNil(smart.variantCount,
-                     "the variantCount stub answers nil (0x163a70)")
+        XCTAssertEqual(smart.variantCount(), 0,
+                       "the variantCount stub answers nil/zero (0x163a70)")
         XCTAssertEqual(smart.countOfVariants(), 0,
                        "the count rides the unported content machinery and reports zero (0x163a78)")
         XCTAssertEqual(smart.countOfVariantsCalls, 1)

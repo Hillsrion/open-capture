@@ -211,13 +211,13 @@ final class MOProjectCollectionTests: XCTestCase {
 
     func testContentIsLazyAndRunsThePendingResetFlow() {
         let project = makeProject()
-        XCTAssertNil(project.content,
-                     "the nil content warns and answers nil (CFString 0x5e94a0)")
+        XCTAssertNotNil(project.content,
+                       "the lazy initContent builds a real content (0x15d5e8)")
         XCTAssertEqual(project.initContentCalls, 1,
-                       "the lazy initContent demand records (0x15d5e8 - the m33 target)")
+                       "the successful build satisfies the lazy read")
         _ = project.content
-        XCTAssertEqual(project.initContentCalls, 2,
-                       "every nil read demands initContent again (the original re-attempts each read)")
+        XCTAssertEqual(project.initContentCalls, 1,
+                       "a non-nil content does not re-attempt (only a nil build re-runs, CFString 0x5e94a0)")
         let stored = NSObject()
         project.setContent(stored)
         XCTAssertEqual(project.content, stored,
@@ -483,6 +483,110 @@ final class MOProjectCollectionTests: XCTestCase {
         XCTAssertEqual(project.imageIDsToFetchForCatalogCalls, 1,
                        "a catalog document dispatches to the catalog fetch")
         XCTAssertEqual(project.imageIDsToFetchForSessionCalls, 1)
+    }
+
+    // MARK: - The content getters (milestone 35)
+
+    func testInitContentBuildsTheContentAndSnapshotsTheRowIDs() {
+        let project = makeProject()
+        project.setContent(nil)
+        project.initContent()
+        XCTAssertEqual(project.initContentCalls, 1)
+        XCTAssertEqual(project.transientImageLinkInsertCalls, 1,
+                      "the transient MOImageInCollection batch demand records")
+        let content = project.content as? CollectionContent
+        XCTAssertNotNil(content,
+                        "initContent builds a real CollectionContent (initWithImageLinks:forCollection: 0x450280)")
+        XCTAssertEqual(content?.selectedRowIdsLoadCalls, 1,
+                       "the SelectedVariantsDatabaseHelper selected load records (0x455580)")
+        XCTAssertEqual(content?.compareRowIdsLoadCalls, 1,
+                       "the compare load records (0x455280)")
+        XCTAssertEqual(project.checkPrimaryAndCompareVariantsCalls, 1,
+                      "the checkPrimaryAndCompareVariants demand records (0x443060)")
+        XCTAssertEqual(project.selectedVariantRowIDsStore, [],
+                       "the selected rowID snapshot stores (0x15d7cc)")
+        XCTAssertEqual(project.compareVariantsRowIDsStore, [],
+                       "the compare rowID snapshot stores (0x15d848)")
+        // The proxy save/clear/restore bracket: a proxy set during
+        // initContent survives the walk.
+        let smart = MOSmartCollection()
+        project.setSmartCollectionAsContentOwnerProxy(smart)
+        project.setContent(nil)
+        project.initContent()
+        XCTAssertEqual(project.contentOwnerProxy, smart,
+                      "the saved proxy restores after the build (0x15d87c)")
+    }
+
+    func testContentGettersAnswerTheAccessorsChains() {
+        let project = makeProject()
+        let content = project.content as! CollectionContent
+        XCTAssertTrue(project.imageLinks() === content.imageLinksAccessor,
+                      "imageLinks answers the content's imageLinks accessor (0x15da34 -> 0x126f60)")
+        XCTAssertTrue(project.unfilteredVariants() === content.unfilteredVariantsAccessor,
+                      "unfilteredVariants answers the unfiltered accessor (0x15db08)")
+        XCTAssertTrue(project.resultingVariants() === content.filteredVariantsAccessor,
+                      "resultingVariants answers the with-selection accessor (0x15dbdc)")
+        XCTAssertTrue(project.unfilteredVariants()?.allVariants().isEmpty ?? false,
+                      "the variants chain rides allVariants (0x13d95c)")
+        XCTAssertTrue(project.selectedVariants()?.isEmpty ?? false,
+                      "selectedVariants rides the selection indexes (0x13f38c)")
+        XCTAssertTrue(project.compareVariants()?.isEmpty ?? false,
+                      "compareVariants rides the compare indexes")
+        XCTAssertTrue(project.images()?.isEmpty ?? false,
+                      "images rides the unfiltered accessor's images surface (0x126e04)")
+        XCTAssertTrue(project.filteredImages()?.isEmpty ?? false,
+                      "filteredImages rides the resulting accessor (0x126e48)")
+        XCTAssertEqual(project.variantCount(), 0,
+                       "the project's own variantCount is the constant zero (0x15e004)")
+        XCTAssertEqual(project.countOfVariants(), 0,
+                      "countOfVariants rides variantCountForFilter (0x15e00c)")
+        XCTAssertEqual(content.variantCountForFilterCalls, 1)
+    }
+
+    func testPrimaryVariantFamilyForwardsToTheProxyElseTheBase() {
+        let project = makeProject()
+        XCTAssertNil(project.primaryVariant,
+                     "the nil-proxy branch rides the CollectionBase rowid getter (0x61c38)")
+        XCTAssertEqual(project.primaryVariantFetchCalls, 1)
+        let variant = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        project.setPrimaryVariant(variant)
+        XCTAssertEqual(project.primaryVariantSetCalls, 1,
+                       "the nil-proxy branch forwards to the CollectionBase setter (0x61d14)")
+        XCTAssertTrue(project.primaryVariant === variant,
+                      "the mirror store answers")
+        // A proxy: the proxy's own surfaces answer (0x15ddf8/0x15de9c).
+        let smart = MOSmartCollection()
+        smart.setPrimaryVariant(variant)
+        project.setSmartCollectionAsContentOwnerProxy(smart)
+        XCTAssertTrue(project.primaryVariant === variant,
+                      "the proxy's own primaryVariant answers")
+        XCTAssertEqual(project.primaryVariantSetCalls, 1,
+                       "the proxy branch does not touch the project's base setter")
+        project.setSelectedVariants([], withPrimaryVariant: nil)
+        XCTAssertEqual(smart.setSelectedVariantsCalls, 1,
+                       "the pair forwards to the proxy (the smart inherits the MOCollection base 0x125fd0)")
+    }
+
+    func testVariantSurfacesDispatchOnTheProxy() {
+        let project = makeProject()
+        let content = project.content as! CollectionContent
+        XCTAssertTrue(project.variants()?.isEmpty ?? false,
+                      "the nil-proxy branch rides the MOCollection chain (0x15e094)")
+        XCTAssertEqual(content.variantsForFilterCalls, 0)
+        let smart = MOSmartCollection()
+        project.setSmartCollectionAsContentOwnerProxy(smart)
+        _ = project.variants()
+        XCTAssertEqual(content.variantsForFilterCalls, 1,
+                       "the proxy branch answers [content variantsForFilter:[super unfilter]]")
+        _ = project.filteredVariants()
+        XCTAssertEqual(content.variantsForFilterCalls, 2,
+                       "filteredVariants rides the super FILTER compound (0x15e170)")
+        _ = project.images()
+        XCTAssertEqual(content.imagesForVariantFilterCalls, 1,
+                       "images rides imagesForVariantFilter with the super unfilter (0x15e24c)")
+        _ = project.filteredImages()
+        XCTAssertEqual(content.imagesForVariantFilterCalls, 2,
+                       "filteredImages rides the super filter (0x15e328)")
     }
 }
 

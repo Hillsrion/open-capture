@@ -81,6 +81,136 @@ public class MOCollection: CollectionBase {
         return un
     }
 
+    // MARK: - The content surface and the variant delegation family
+
+    /// The _content ivar (offset 120, ivar slot 0x66c080) stand-in.
+    public internal(set) var rawBaseContent: NSObject?
+
+    /// The recorded lazy-build demands of the content getter (the
+    /// [[CollectionContent alloc] initWithCollection:self] build with
+    /// its readPersistedImageLinks demand, then
+    /// checkPrimaryAndCompareVariants).
+    public internal(set) var baseContentBuildCalls = 0
+
+    /// Measured MOCollection content (0x11f014): the main-thread
+    /// assert ([NSThread isMainThread] over the POAssertionHandler
+    /// failure path), then a nil _content lazily builds
+    /// [[CollectionContent alloc] initWithCollection:self] (0x133d34,
+    /// which rides [self readPersistedImageLinks]) and issues
+    /// checkPrimaryAndCompareVariants; the stored ivar answers. The
+    /// persisted-link read is unported - the port records the build
+    /// demand and answers the stand-in store.
+    public var content: NSObject? {
+        get {
+            if rawBaseContent == nil {
+                baseContentBuildCalls += 1
+            }
+            return rawBaseContent
+        }
+        set { rawBaseContent = newValue }
+    }
+
+    /// Measured MOCollection includesChildContents (0x12a8b8): the
+    /// constant NO.
+    public var includesChildContents: Bool { false }
+
+    /// The _cachedVariantCount ivar (ivar slot 0x66c0e4) stand-in -
+    /// the plain ivar getter 0x12bd24.
+    public internal(set) var cachedVariantCount: NSNumber?
+
+    /// Measured MOCollection variantCount (0x1259e0): a non-nil
+    /// _content ivar answers the content path
+    /// ([[content unfilteredVariants] count]); a nil content with
+    /// includesChildContents YES and a non-variant-based collection
+    /// answers the cached count stand-in, falling back to the
+    /// readPersistedImageLinks enumeration (recorded, answers zero);
+    /// a variant-based collection falls through to the content path.
+    public func variantCount() -> Int {
+        if rawBaseContent != nil || !includesChildContents || isVariantBased {
+            return ((content as? CollectionContent)?
+                .unfilteredVariantsAccessor?.variants.count ?? 0)
+        }
+        if let cached = cachedVariantCount {
+            return cached.intValue
+        }
+        return 0
+    }
+
+    /// Measured MOCollection countOfVariants (0x125c28): the pure
+    /// dynamic forward [self variantCount].
+    public func countOfVariants() -> Int {
+        variantCount()
+    }
+
+    /// Measured MOCollection unfilteredVariants (0x125d18): the chain
+    /// [[self content] unfilteredVariants] - the content's unfiltered
+    /// accessor.
+    public func unfilteredVariants() -> CollectionContentVariants? {
+        (content as? CollectionContent)?.unfilteredVariants
+    }
+
+    /// Measured MOCollection resultingVariants (0x125cd4): the chain
+    /// [[self content] filteredVariants] - the content's filtered
+    /// (with-selection) accessor.
+    public func resultingVariants() -> CollectionContentVariants? {
+        (content as? CollectionContent)?.filteredVariants
+    }
+
+    /// Measured MOCollection variants (0x125c2c): the chain
+    /// [[[self content] unfilteredVariants] allVariants].
+    public func variants() -> [Any]? {
+        unfilteredVariants()?.allVariants()
+    }
+
+    /// Measured MOCollection filteredVariants (0x125c90): the chain
+    /// [[self resultingVariants] allVariants].
+    public func filteredVariants() -> [Any]? {
+        resultingVariants()?.allVariants()
+    }
+
+    /// Measured MOCollection selectedVariants (0x125d5c): the chain
+    /// [[self resultingVariants] selectedVariants].
+    public func selectedVariants() -> [Any]? {
+        (resultingVariants() as? CollectionContentVariantsWithSelection)?
+            .selectedVariants()
+    }
+
+    /// Measured MOCollection compareVariants (0x125e00): the chain
+    /// [[self resultingVariants] compareVariants].
+    public func compareVariants() -> [Any]? {
+        (resultingVariants() as? CollectionContentVariantsWithSelection)?
+            .compareVariants()
+    }
+
+    /// Measured MOCollection imageLinks (0x126f60): the chain
+    /// [[self content] imageLinks] - the content's imageLinks
+    /// accessor.
+    public func imageLinks() -> CollectionContentImageLinks? {
+        (content as? CollectionContent)?.imageLinks
+    }
+
+    /// Measured MOCollection images (0x126e04): the chain
+    /// [[self content] unfilteredVariants] images].
+    public func images() -> [Any]? {
+        unfilteredVariants()?.images.map { $0 }
+    }
+
+    /// Measured MOCollection filteredImages (0x126e48): the chain
+    /// [[self resultingVariants] images].
+    public func filteredImages() -> [Any]? {
+        resultingVariants()?.images.map { $0 }
+    }
+
+    /// Measured MOCollection setSelectedVariants:withPrimaryVariant:
+    /// (0x125fd0): the main-thread assert, then the per-variant
+    /// selection build (the countByEnumeratingWithState walk over the
+    /// variants) - the selection machinery rides the content items;
+    /// the port records the demand.
+    public internal(set) var setSelectedVariantsCalls = 0
+    public func setSelectedVariants(_ variants: [Any], withPrimaryVariant primary: Any?) {
+        setSelectedVariantsCalls += 1
+    }
+
     /// Measured MOCollection awakeFromInsert (0x11e8e4): tail-jumps to
     /// awakeFromInsertWithDocumentUUID:rootCollectionUUID: with nil/nil.
     public func awakeFromInsert() {
@@ -691,7 +821,7 @@ public class MOSmartCollection: MOCollection {
     /// reports empty); any other collection logs the warning
     /// "!!! MOSmartCollection content !_isDeletingAndNotDetached"
     /// (CFString 0x5e95c0) and returns nil.
-    public var content: NSObject? {
+    public override var content: NSObject? {
         get {
             if isSelectedCollection || isDetachedFromProject {
                 return rawContent
@@ -783,15 +913,16 @@ public class MOSmartCollection: MOCollection {
     /// (variantCountForFilter:). Both branches ride the unported
     /// content machinery - the port records the demand and reports
     /// zero.
-    public func countOfVariants() -> Int {
+    public override func countOfVariants() -> Int {
         countOfVariantsCalls += 1
         return 0
     }
 
     /// Measured MOSmartCollection variantCount (0x163a70): an EMPTY
     /// stub - the selector declares an object return and the body
-    /// answers nil.
-    public var variantCount: NSObject? { nil }
+    /// answers nil (x0 = 0); in the count contexts the nil reads as
+    /// zero.
+    public override func variantCount() -> Int { 0 }
 
     /// The record of the reset demand: the flattened
     /// SmartCollectionBase reset (0x24467c) walks
@@ -1135,7 +1266,7 @@ public class MOSmartCollection: MOCollection {
     /// variantsForFilter:[self unfilter]] (0x472c20). The content
     /// query is unported; the port records the demand and reports
     /// empty.
-    public func variants() -> [Any]? {
+    public override func variants() -> [Any]? {
         variantsCalls += 1
         return nil
     }
@@ -1143,7 +1274,7 @@ public class MOSmartCollection: MOCollection {
     /// Measured MOSmartCollection filteredVariants (0x163c14):
     /// the variants twin over [self FILTER] (the full compound, not
     /// the unfilter) - variantsForFilter: with the smart filter.
-    public func filteredVariants() -> [Any]? {
+    public override func filteredVariants() -> [Any]? {
         filteredVariantsCalls += 1
         return nil
     }
@@ -1151,14 +1282,14 @@ public class MOSmartCollection: MOCollection {
     /// Measured MOSmartCollection images (0x163cec): the gate then
     /// [[[self project] content] imagesForVariantFilter:[self
     /// unfilter]].
-    public func images() -> [Any]? {
+    public override func images() -> [Any]? {
         imagesCalls += 1
         return nil
     }
 
     /// Measured MOSmartCollection filteredImages (0x163dc4): the
     /// images twin over [self FILTER].
-    public func filteredImages() -> [Any]? {
+    public override func filteredImages() -> [Any]? {
         filteredImagesCalls += 1
         return nil
     }
@@ -1166,7 +1297,7 @@ public class MOSmartCollection: MOCollection {
     /// Measured MOSmartCollection compareVariants (0x163e9c): the
     /// gate then [[self project] compareVariants] - the project's
     /// own compare surface.
-    public func compareVariants() -> [Any]? {
+    public override func compareVariants() -> [Any]? {
         compareVariantsCalls += 1
         return nil
     }

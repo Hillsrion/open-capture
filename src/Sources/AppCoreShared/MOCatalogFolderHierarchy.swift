@@ -105,8 +105,12 @@ public class MOCatalogFolderCollection: MOFolderCollection {
     /// (0x11d230): [[self documentContent]
     /// foldersIncludeSubfolderContents]; the MOCollection base returns
     /// NO (0x12a8b8). The document-content object is unported, so the
-    /// port keeps the flag as a stored property.
-    public var includesChildContents = false
+    /// port keeps the flag behind the raw store.
+    public var rawIncludesChildContents = false
+    public override var includesChildContents: Bool {
+        get { rawIncludesChildContents }
+        set { rawIncludesChildContents = newValue }
+    }
     /// The session-folder-collection kind substitution: the original
     /// distinguishes MOSessionFolderCollection (classref 0x669960) and
     /// MOTempFolderCollection (0x669958) entity subclasses in the

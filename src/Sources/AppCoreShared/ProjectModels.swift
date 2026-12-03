@@ -935,19 +935,29 @@ public class MOProjectCollection: ProjectCollectionBase {
     /// [content setSelectedVariantsWithRowIDs:[self
     /// selectedVariantRowIDs]] over [self resultingVariants]
     /// (0x469fa0). The port keeps the ivar stand-in and records the
-    /// flow's demands.
-    public var content: NSObject? {
-        if rawProjectContent == nil {
-            initContentCalls += 1
+    /// flow's demands. A nil _content runs the real initContent
+    /// (m35) - a successful build satisfies the read (the original
+    /// only re-attempts while the build keeps answering nil, the
+    /// "!!! %@ content failed initialization" warning CFString
+    /// 0x5e94a0).
+    public override var content: NSObject? {
+        get {
+            if rawProjectContent == nil {
+                initContent()
+            }
+            guard let stored = rawProjectContent else { return nil }
+            if contentResetPending, contentOwnerProxy == nil {
+                contentResetPending = false
+                contentResortCalls += 1
+                contentRefilterCalls += 1
+                contentSetSelectedVariantsCalls += 1
+            }
+            return stored
         }
-        guard let stored = rawProjectContent else { return nil }
-        if contentResetPending, contentOwnerProxy == nil {
-            contentResetPending = false
-            contentResortCalls += 1
-            contentRefilterCalls += 1
-            contentSetSelectedVariantsCalls += 1
-        }
-        return stored
+        // The base's mutability renders the measured setContent:
+        // (0x161808) - the plain ivar store (the same law the named
+        // setContent method carries).
+        set { rawProjectContent = newValue }
     }
 
     /// Measured setContent: (0x161808): the plain _content ivar store
@@ -1093,7 +1103,9 @@ public class MOProjectCollection: ProjectCollectionBase {
             setContentOwnerProxy(nil)
         }
         detachedContentBuildCalls += 1
-        return NSObject()
+        return CollectionContent(
+            links: [], selectedVariantsRowIDs: [], compareVariantsRowIDs: [],
+            owner: smart)
     }
 
     /// Measured undetachCollectionContentForSmartCollection:
@@ -1399,6 +1411,215 @@ public class MOProjectCollection: ProjectCollectionBase {
             _ = imageIDsToFetchForSession()
         }
         return []
+    }
+
+    // MARK: - The content getters (milestone 35: 0x15d5e8..0x15e3a4)
+
+    /// The proxy-manipulation warning (CFString 0x5e94c0, the
+    /// POAssertionHandler failure the content-subset getters raise
+    /// when a smart collection is the selected collection): "In
+    /// general the project should not be directly manipulated using
+    /// its content 'subsets' when a smart collection is the selected
+    /// collection". The original's handler logs and CONTINUES; the
+    /// port rides assertionFailure (traps in Debug - tests never set
+    /// a proxy over these getters).
+    private static let proxyManipulationWarning =
+        "In general the project should not be directly manipulated using its content "
+        + "'subsets' when a smart collection is the selected collection"
+
+    /// Measured initContent (0x15d5e8): the main-thread assert;
+    /// [self fetchImages]; the transient MOImageInCollection batch
+    /// ([context insertNewObjectsForEntityNamed: numberOfObjects:
+    /// [images count] asTransient:1], classref 0x6697f0); a discarded
+    /// [NSDate timeIntervalSinceReferenceDate] clock probe
+    /// (classref 0x6699d0); the per-image finalize +
+    /// setCollection:self loop; the proxy save/clear bracket;
+    /// [[CollectionContent alloc] initWithImageLinks:forCollection:]
+    /// (0x450280) + setContent:; the selected/compare rowID
+    /// snapshots over [self resultingVariants] (each demanded TWICE -
+    /// the rowIDs from the first call, the indexes from the second);
+    /// [self checkPrimaryAndCompareVariants] (0x443060); the proxy
+    /// restore. The image/link machinery is unported - the batch
+    /// demand records and the real CollectionContent build runs over
+    /// the empty link set.
+    public internal(set) var checkPrimaryAndCompareVariantsCalls = 0
+    public func initContent() {
+        initContentCalls += 1
+        let images = fetchImages()
+        transientImageLinkInsertCalls += 1
+        for image in images {
+            finalizeTransientImageInCollectionWithImageCalls += 1
+            setCollectionOnLinkCalls += 1
+            _ = image
+        }
+        let savedProxy = contentOwnerProxy
+        setContentOwnerProxy(nil)
+        let content = CollectionContent(links: [], forCollection: self)
+        setContent(content)
+        if let rv1 = resultingVariants() as? CollectionContentVariantsWithSelection,
+           let rv2 = resultingVariants() as? CollectionContentVariantsWithSelection {
+            setSelectedVariantRowIDs(rv1.rowIDs(at: rv2.selectedIndexes))
+        }
+        if let rv3 = resultingVariants() as? CollectionContentVariantsWithSelection,
+           let rv4 = resultingVariants() as? CollectionContentVariantsWithSelection {
+            setCompareVariantsRowIDs(rv3.rowIDs(at: rv4.compareVariantsIndexes))
+        }
+        checkPrimaryAndCompareVariantsCalls += 1
+        setContentOwnerProxy(savedProxy)
+    }
+
+    /// The per-image finalizeTransientImageInCollectionWithImage:
+    /// (0x44ae40) demand record of the initContent loop.
+    public internal(set) var finalizeTransientImageInCollectionWithImageCalls = 0
+    /// The [link setCollection:self] (0x462a00) demand record of the
+    /// initContent loop.
+    public internal(set) var setCollectionOnLinkCalls = 0
+
+    /// Measured imageLinks (0x15da34): the proxy-set assert
+    /// (POAssertionHandler, MOProjectCollection.m:646) then the
+    /// main-thread assert, then the super forward (objc_msgSendSuper2)
+    /// to the MOCollection chain [[self content] imageLinks].
+    public override func imageLinks() -> CollectionContentImageLinks? {
+        if contentOwnerProxy != nil {
+            assertionFailure(Self.proxyManipulationWarning)
+        }
+        return super.imageLinks()
+    }
+
+    /// Measured unfilteredVariants (0x15db08): the same law over
+    /// MOProjectCollection.m:651.
+    public override func unfilteredVariants() -> CollectionContentVariants? {
+        if contentOwnerProxy != nil {
+            assertionFailure(Self.proxyManipulationWarning)
+        }
+        return super.unfilteredVariants()
+    }
+
+    /// Measured resultingVariants (0x15dbdc): the same law over
+    /// MOProjectCollection.m:656.
+    public override func resultingVariants() -> CollectionContentVariants? {
+        if contentOwnerProxy != nil {
+            assertionFailure(Self.proxyManipulationWarning)
+        }
+        return super.resultingVariants()
+    }
+
+    /// Measured selectedVariants (0x15dcb0): a proxy set answers the
+    /// PROXY's own selectedVariants (the smart inherits the
+    /// MOCollection chain over its own content slot); a nil proxy
+    /// forwards to the super chain.
+    public override func selectedVariants() -> [Any]? {
+        if let proxy = contentOwnerProxy {
+            return proxy.selectedVariants()
+        }
+        return super.selectedVariants()
+    }
+
+    /// Measured compareVariants (0x15dd54): the selectedVariants twin.
+    public override func compareVariants() -> [Any]? {
+        if let proxy = contentOwnerProxy {
+            return proxy.compareVariants()
+        }
+        return super.compareVariants()
+    }
+
+    /// Measured primaryVariant (0x15ddf8): a proxy set answers the
+    /// proxy's own; a nil proxy forwards to the CollectionBase
+    /// rowid-backed getter (0x61c38).
+    public override var primaryVariant: BaseObject? {
+        if let proxy = contentOwnerProxy {
+            return proxy.primaryVariant
+        }
+        return super.primaryVariant
+    }
+
+    /// Measured setPrimaryVariant: (0x15de9c): a proxy set forwards to
+    /// the proxy and ENDS (no super); a nil proxy forwards to the
+    /// CollectionBase setter (0x61d14, the rowid-equality no-op
+    /// law).
+    public override func setPrimaryVariant(_ value: BaseObject?) {
+        if let proxy = contentOwnerProxy {
+            proxy.setPrimaryVariant(value)
+            return
+        }
+        super.setPrimaryVariant(value)
+    }
+
+    /// Measured setSelectedVariants:withPrimaryVariant: (0x15df40): a
+    /// proxy set forwards to the proxy (the smart's own m29 law);
+    /// a nil proxy forwards to the MOCollection base (0x125fd0, the
+    /// main-thread assert + the per-variant selection build).
+    public override func setSelectedVariants(
+        _ variants: [Any], withPrimaryVariant primary: Any?
+    ) {
+        if let proxy = contentOwnerProxy {
+            proxy.setSelectedVariants(variants, withPrimaryVariant: primary)
+            return
+        }
+        super.setSelectedVariants(variants, withPrimaryVariant: primary)
+    }
+
+    /// Measured variantCount (0x15e004): the constant zero (x0 = 0) -
+    /// the project itself carries no variants.
+    public override func variantCount() -> Int { 0 }
+
+    /// Measured countOfVariants (0x15e00c): the content feeds
+    /// variantCountForFilter: with [super unfilter] (the
+    /// objc_msgSendSuper2 forward, NOT the proxy-forwarding own
+    /// override), under the main-thread assert.
+    public override func countOfVariants() -> Int {
+        let content = self.content
+        let un = super.unfilter()
+        return (content as? CollectionContent)?.variantCountForFilter(un) ?? 0
+    }
+
+    /// Measured variants (0x15e094): a proxy set answers
+    /// [[self content] variantsForFilter:[super unfilter]] (0x472c20);
+    /// a nil proxy forwards to the MOCollection chain
+    /// [[[content] unfilteredVariants] allVariants].
+    public override func variants() -> [Any]? {
+        if contentOwnerProxy != nil {
+            let content = self.content
+            let un = super.unfilter()
+            return (content as? CollectionContent)?.variantsForFilter(un) ?? []
+        }
+        return super.variants()
+    }
+
+    /// Measured filteredVariants (0x15e170): the variants twin over
+    /// [super filter] (the full compound).
+    public override func filteredVariants() -> [Any]? {
+        if contentOwnerProxy != nil {
+            let content = self.content
+            let fl = super.filter()
+            return (content as? CollectionContent)?.variantsForFilter(fl) ?? []
+        }
+        return super.filteredVariants()
+    }
+
+    /// Measured images (0x15e24c): a proxy set answers
+    /// [[self content] imagesForVariantFilter:[super unfilter]]
+    /// (0x44e660); a nil proxy forwards to the MOCollection chain.
+    public override func images() -> [Any]? {
+        if contentOwnerProxy != nil {
+            let content = self.content
+            let un = super.unfilter()
+            return (content as? CollectionContent)?
+                .imagesForVariantFilter(un).map { $0 } ?? []
+        }
+        return super.images()
+    }
+
+    /// Measured filteredImages (0x15e328): the images twin over
+    /// [super filter].
+    public override func filteredImages() -> [Any]? {
+        if contentOwnerProxy != nil {
+            let content = self.content
+            let fl = super.filter()
+            return (content as? CollectionContent)?
+                .imagesForVariantFilter(fl).map { $0 } ?? []
+        }
+        return super.filteredImages()
     }
 
     /// Measured sortOrder (0x15ee1c) and manualSortIndexes (0x15d990):

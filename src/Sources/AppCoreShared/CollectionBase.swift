@@ -41,6 +41,50 @@ public class CollectionBase: BaseObject {
     // MARK: - Relationships
     public weak var parent: CollectionBase?
     @Published public var children: [CollectionBase] = []
+
+    // MARK: - The primary variant (the rowid-backed to-one)
+
+    /// The _m_primaryVariant ivar (offset 40, ivar slot 0x66b970)
+    /// stand-in.
+    public internal(set) var mPrimaryVariant: BaseObject?
+
+    /// The recorded to-one fetch demand of the primaryVariant getter.
+    public internal(set) var primaryVariantFetchCalls = 0
+
+    /// Measured CollectionBase primaryVariant (0x61c38): the
+    /// rowid-backed to-one getter - a non-nil mirror answers
+    /// directly; a nil mirror fetches through the context
+    /// ([[self row] primaryVariant] feeding
+    /// objectForClass:withRowID: 0x458960 over classref 0x669840)
+    /// under the [self lock] and caches the answer into the mirror.
+    /// The row/context machinery is unported - the port records the
+    /// fetch demand and answers the mirror.
+    public var primaryVariant: BaseObject? {
+        if let stored = mPrimaryVariant { return stored }
+        primaryVariantFetchCalls += 1
+        return nil
+    }
+
+    /// Measured CollectionBase primaryVariantHasBeenSet (0x61bc0):
+    /// the mirror's non-nil test.
+    public var primaryVariantHasBeenSet: Bool { mPrimaryVariant != nil }
+
+    /// Measured CollectionBase primaryVariantIsNil (0x61c00): the
+    /// mirror's nil test.
+    public var primaryVariantIsNil: Bool { mPrimaryVariant == nil }
+
+    /// Measured CollectionBase setPrimaryVariant: (0x61d14): the
+    /// rowid-equality no-op law - the stored relation equals
+    /// ([arg rowid] == [[self row] primaryVariant]) skips the store;
+    /// otherwise the KVO-bracketed store with the reverse-relation
+    /// maintenance. The row machinery is unported - the port keeps
+    /// the plain mirror store and records the demand.
+    public internal(set) var primaryVariantSetCalls = 0
+    public func setPrimaryVariant(_ value: BaseObject?) {
+        primaryVariantSetCalls += 1
+        mPrimaryVariant = value
+    }
+
     
     // MARK: - Initialization
     public init(uuid: String, context: ObjectContext?) {
