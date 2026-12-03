@@ -1203,6 +1203,204 @@ public class MOProjectCollection: ProjectCollectionBase {
         return super.filter()
     }
 
+    // MARK: - The user-collections walks (0x15ba00/0x15bd54/0x15bf68)
+
+    /// Measured userCollections (0x15ba00): the children walk keeping
+    /// the USER collections - skipping [self catalogCollection] (the
+    /// pointer compare), the allImagesCollection, the
+    /// MOCatalogFolderCollection kind (classref 0x669ba0), the
+    /// lastCapturesCollection AND the children whose PARENT is it, the
+    /// lastImportsCollection and the children whose parent is it, and
+    /// the trashCollection. The isEqual: compares render as identity -
+    /// the built-in getters answer the mirror stand-ins; the parent
+    /// compares only fire when the built-in answers non-nil (an
+    /// unset mirror is the port's stand-in for the CD fault that
+    /// never answers nil in the original).
+    public var userCollections: [CollectionBase] {
+        let catalog = catalogCollection
+        let allImages = allImagesCollection
+        let lastCaptures = lastCapturesCollection
+        let lastImports = lastImportsCollection
+        let trash = trashCollection
+        return children.filter { child in
+            if child === catalog { return false }
+            if child === allImages { return false }
+            if child is MOCatalogFolderCollection { return false }
+            if child === lastCaptures { return false }
+            if let lastCaptures = lastCaptures, child.parent === lastCaptures { return false }
+            if child === lastImports { return false }
+            if let lastImports = lastImports, child.parent === lastImports { return false }
+            if child === trash { return false }
+            return true
+        }
+    }
+
+    /// Measured cloudCollections (0x15bd54): the children walk keeping
+    /// the MOCloudCollection-kind children (classref 0x669810) minus
+    /// the catalogCollection. The cloud-collection class is unported -
+    /// no child can pass the kind test in the port; the walk answers
+    /// empty.
+    public var cloudCollections: [CollectionBase] {
+        _ = catalogCollection
+        return []
+    }
+
+    /// Measured folderCollectionsIncludingTransient: (0x15bf68): the
+    /// allCollections walk skipping the seven built-ins
+    /// (trash/capture/allImages/lastCaptures/lastImports/moveTo/
+    /// process, isEqual: each); the including flag gates the
+    /// per-entry isTransient filter - with YES the filter is SKIPPED
+    /// entirely (the 0x15c1f0 tbnz jumps past the isTransient test,
+    /// reusing the branch's w0), with NO a transient entry skips.
+    public func folderCollectionsIncludingTransient(_ including: Bool) -> [MOCollection] {
+        let skips: [MOCollection?] = [
+            trashCollection, captureCollection, allImagesCollection,
+            lastCapturesCollection, lastImportsCollection,
+            moveToCollection, processCollection,
+        ]
+        return allCollections.filter { entry in
+            if skips.contains(where: { $0 === entry }) { return false }
+            if !including && entry.isTransient { return false }
+            return true
+        }
+    }
+
+    /// Measured allFolderCollections (0x15c2c0): the tail call with
+    /// YES.
+    public var allFolderCollections: [MOCollection] {
+        folderCollectionsIncludingTransient(true)
+    }
+
+    /// Measured nonTransientFolderCollections (0x15c2c8): the tail call
+    /// with NO.
+    public var nonTransientFolderCollections: [MOCollection] {
+        folderCollectionsIncludingTransient(false)
+    }
+
+    // MARK: - The insertion family (0x15b554/0x15b5d0/0x15beec)
+
+    /// The recorded class-factory demands: [cls
+    /// collectionWithName:parent:] (0x443ac0) and [cls
+    /// collectionWithName:parent:transient:index:] (0x443b00) - the CD
+    /// creation machinery is unported; the demands record and nil
+    /// answers.
+    public internal(set) var collectionWithNameParentCalls = 0
+    public internal(set) var collectionWithNameParentTransientIndexCalls = 0
+
+    /// Measured insertUserCollectionNamed:class: (0x15b554): the
+    /// "userCollections" KVO bracket (CFString 0x5e92e0) around the
+    /// class factory [cls collectionWithName:name parent:self].
+    public func insertUserCollectionNamed(
+        _ name: String, class collectionClass: AnyClass
+    ) -> CollectionBase? {
+        willChangeValue(forKey: "userCollections")
+        collectionWithNameParentCalls += 1
+        didChangeValue(forKey: "userCollections")
+        return nil
+    }
+
+    /// Measured insertUserCollectionNamed:class:atIndex: (0x15b5d0):
+    /// the index resolves against the user collections' position in
+    /// the children - when index < [userCollections count], the
+    /// neighbor at that index maps through [children
+    /// indexOfObject:neighbor]; otherwise the insertion index is
+    /// [children count]; then the "userCollections" bracket around
+    /// [cls collectionWithName:name parent:self
+    /// transient:[self isTransient] index:resolvedIndex].
+    public func insertUserCollectionNamed(
+        _ name: String, class collectionClass: AnyClass, at index: Int
+    ) -> CollectionBase? {
+        let users = userCollections
+        let resolved: Int
+        if index < users.count {
+            resolved = children.firstIndex { $0 === users[index] } ?? children.count
+        } else {
+            resolved = children.count
+        }
+        willChangeValue(forKey: "userCollections")
+        collectionWithNameParentTransientIndexCalls += 1
+        didChangeValue(forKey: "userCollections")
+        return nil
+    }
+
+    /// Measured insertFolderCollectionNamed:class: (0x15beec): the
+    /// "foldersCollections" KVO bracket (CFString 0x5e9320 - the
+    /// plural "folders" is the original's own key) around the plain
+    /// factory [cls collectionWithName:name parent:self].
+    public func insertFolderCollectionNamed(
+        _ name: String, class collectionClass: AnyClass
+    ) -> CollectionBase? {
+        willChangeValue(forKey: "foldersCollections")
+        collectionWithNameParentCalls += 1
+        didChangeValue(forKey: "foldersCollections")
+        return nil
+    }
+
+    // MARK: - catalogCollection (0x15b6f8)
+
+    /// Measured catalogCollection (0x15b6f8): the block built and
+    /// performed on the main thread with waitUntilDone (POBlockOps
+    /// classref 0x6698e0, 0x45a4c0). The block (invoke 0x15b828): a
+    /// NON-root project answers ITSELF; the catalog root answers the
+    /// _catalogCollection ivar (slot 0x66c2f8) when set, otherwise
+    /// fetches ([[context] objectsOfType:[MOCatalogInternalImagesCollection
+    /// entityName] (classref 0x669db8)] anyObject) or creates ([context
+    /// insertNewObjectForEntityNamed:] + setName:@"Catalog" (CFString
+    /// 0x5e9300) + setParent:self) into the ivar. The port renders the
+    /// block synchronously: the non-root SELF answer and the ivar
+    /// answer are real; the fetch-or-create records (the class is
+    /// unported).
+    public internal(set) var catalogCollectionBlockCalls = 0
+    public internal(set) var catalogCollectionFetchOrCreateCalls = 0
+    public var catalogCollection: CollectionBase? {
+        catalogCollectionBlockCalls += 1
+        if !isCatalogRootProject { return self }
+        if let stored = storedCatalogCollection { return stored }
+        catalogCollectionFetchOrCreateCalls += 1
+        return nil
+    }
+
+    // MARK: - The image-fetch family (0x15c348/0x15c8b0/0x15cd18)
+
+    /// Measured imageIDsToFetchForCatalog (0x15c348): the db's
+    /// syncReading:error: query over the document content's root
+    /// collection (the rootCollectionHasBeenSet checks), with the
+    /// logAtFile:andLine:withMessage:/closeDueToError: failure paths -
+    /// the sqlite layer is unported; the demand records and the empty
+    /// ID set answers.
+    public internal(set) var imageIDsToFetchForCatalogCalls = 0
+    public func imageIDsToFetchForCatalog() -> [Int64] {
+        imageIDsToFetchForCatalogCalls += 1
+        return []
+    }
+
+    /// Measured imageIDsToFetchForSession (0x15c8b0): the db/_ent/rowid
+    /// machinery (the trash collection's rowid among the entity
+    /// numbers) - unported; the demand records and the empty ID set
+    /// answers.
+    public internal(set) var imageIDsToFetchForSessionCalls = 0
+    public func imageIDsToFetchForSession() -> [Int64] {
+        imageIDsToFetchForSessionCalls += 1
+        return []
+    }
+
+    /// Measured fetchImages (0x15cd18): the document-type dispatch - 1
+    /// (catalog) fetches through imageIDsToFetchForCatalog, otherwise
+    /// imageIDsToFetchForSession - then [[context] objectsForClass:
+    /// MOImage (classref 0x669800) withRowIDs:] (0x458b60). The object
+    /// machinery is unported; the demands record and the empty set
+    /// answers.
+    public internal(set) var fetchImagesCalls = 0
+    public func fetchImages() -> [BaseObject] {
+        fetchImagesCalls += 1
+        if let document = owningDocument as? SessionBase, document.documentType == 1 {
+            _ = imageIDsToFetchForCatalog()
+        } else {
+            _ = imageIDsToFetchForSession()
+        }
+        return []
+    }
+
     /// Measured sortOrder (0x15ee1c) and manualSortIndexes (0x15d990):
     /// the same proxy-forwarding law - the proxy's own sortOrder/
     /// manualSortIndexes answer when the proxy is set, else super. The

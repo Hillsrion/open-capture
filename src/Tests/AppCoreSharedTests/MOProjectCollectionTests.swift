@@ -395,4 +395,108 @@ final class MOProjectCollectionTests: XCTestCase {
         XCTAssertNotNil(project.filter(),
                        "the forwarded filter is the smart's own m26 compound")
     }
+
+    // MARK: - The user-collections walks (milestone 34)
+
+    func testUserCollectionsWalkSkipsTheBuiltInsAndTheirChildren() {
+        let project = makeProject()
+        let smart = MOSmartCollection()
+        let folder = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        let catalogFolder = MOCatalogFolderCollection(uuid: UUID().uuidString, context: nil)
+        let lastCaptures = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        project.mLastCapturesCollection = lastCaptures
+        let captureChild = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        captureChild.parent = lastCaptures
+        let trashChild = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        project.mTrashCollection = trashChild
+        project.children = [smart, folder, catalogFolder, captureChild, trashChild]
+        let users = project.userCollections
+        XCTAssertEqual(users.count, 2,
+                       "the walk keeps the user collections (0x15ba00): the catalog-kind, the lastCaptures child, the trash child and the built-ins skip")
+        XCTAssertTrue(users[0] === smart && users[1] === folder,
+                      "the survivors are the smart album and the plain folder")
+    }
+
+    func testFolderCollectionsWalkAppliesTheTransientGate() {
+        let project = makeProject()
+        let kept = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        let transient = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        transient.addStates(0x40)  // the BaseObject transient bit
+        let trashEntry = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        project.mTrashCollection = trashEntry
+        project.mAllCollections = [trashEntry, kept, transient]
+        let including = project.folderCollectionsIncludingTransient(true)
+        XCTAssertTrue(including.count == 2
+                      && including[0] === kept && including[1] === transient,
+                      "including YES skips only the seven built-ins (0x15bf68)")
+        let excluding = project.folderCollectionsIncludingTransient(false)
+        XCTAssertEqual(excluding.count, 1)
+        XCTAssertTrue(excluding[0] === kept,
+                      "including NO additionally filters the transient entries")
+        XCTAssertTrue(project.allFolderCollections.count == 2,
+                      "the all tail call passes YES (0x15c2c0)")
+        XCTAssertTrue(project.nonTransientFolderCollections.count == 1,
+                      "the non-transient tail call passes NO (0x15c2c8)")
+    }
+
+    func testInsertFamilyBracketsAndRecordsTheFactoryDemands() {
+        let project = BracketRecorderProject(uuid: UUID().uuidString, context: nil)
+        XCTAssertNil(project.insertUserCollectionNamed("My Album", class: MOSmartCollection.self),
+                     "the CD class factory is unported - nil answers (0x15b554)")
+        XCTAssertEqual(project.willKeys, ["userCollections"],
+                       "the insert brackets the userCollections key (CFString 0x5e92e0)")
+        XCTAssertEqual(project.didKeys, ["userCollections"])
+        XCTAssertEqual(project.collectionWithNameParentCalls, 1)
+        XCTAssertNil(project.insertUserCollectionNamed("My Album", class: MOSmartCollection.self, at: 5))
+        XCTAssertEqual(project.collectionWithNameParentTransientIndexCalls, 1,
+                       "the out-of-range index resolves to the children count (0x15b5d0)")
+        XCTAssertEqual(project.willKeys.count, 2)
+        XCTAssertNil(project.insertFolderCollectionNamed("My Folder", class: MOTempFolderCollection.self))
+        XCTAssertEqual(project.willKeys.last, "foldersCollections",
+                       "the folder insert brackets the original's own plural key (CFString 0x5e9320)")
+        XCTAssertEqual(project.collectionWithNameParentCalls, 2)
+    }
+
+    func testCatalogCollectionAnswersSelfForNonRootProjects() {
+        let project = makeProject()
+        XCTAssertEqual(project.catalogCollection, project,
+                       "a non-root project's block answers ITSELF (0x15b980)")
+        XCTAssertEqual(project.catalogCollectionBlockCalls, 1,
+                       "the main-thread block demand records (0x15b6f8)")
+        XCTAssertEqual(project.catalogCollectionFetchOrCreateCalls, 0,
+                       "the fetch-or-create path only runs for the catalog root")
+        XCTAssertTrue(project.cloudCollections.isEmpty,
+                      "the unported MOCloudCollection kind test admits nothing (0x15bd54)")
+    }
+
+    func testFetchImagesDispatchesOnTheDocumentType() {
+        let project = makeProject()
+        XCTAssertTrue(project.fetchImages().isEmpty,
+                      "the unported object machinery answers empty (0x15cd18)")
+        XCTAssertEqual(project.fetchImagesCalls, 1)
+        XCTAssertEqual(project.imageIDsToFetchForSessionCalls, 1,
+                       "a documentless project fetches the session way")
+        XCTAssertEqual(project.imageIDsToFetchForCatalogCalls, 0)
+        let catalog = MOCatalog(documentUUID: UUID().uuidString, context: nil)
+        project.owningDocument = catalog
+        XCTAssertTrue(project.fetchImages().isEmpty)
+        XCTAssertEqual(project.imageIDsToFetchForCatalogCalls, 1,
+                       "a catalog document dispatches to the catalog fetch")
+        XCTAssertEqual(project.imageIDsToFetchForSessionCalls, 1)
+    }
+}
+
+/// The KVO bracket recorder for the insertion family (the m30 gotcha:
+/// Foundation KVO registration traps on the @Published name key).
+private final class BracketRecorderProject: MOProjectCollection {
+    var willKeys: [String] = []
+    var didKeys: [String] = []
+    override func willChangeValue(forKey key: String) {
+        willKeys.append(key)
+        super.willChangeValue(forKey: key)
+    }
+    override func didChangeValue(forKey key: String) {
+        didKeys.append(key)
+        super.didChangeValue(forKey: key)
+    }
 }
