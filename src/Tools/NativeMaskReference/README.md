@@ -44,7 +44,7 @@ native repair pixel synthesis remains separate work.
 Original output-20 early cuts and RAW/ICC pixel parity remain unproven; this
 split does not establish original RAW/ICC pixels. The old thumbnail-based Apply,
 random histogram and inert Cancel have been replaced; see the session notes.
-Full vector/source-session regression (2026-11-05):1,214 tests in each unfiltered
+Full vector/source-session regression (2026-12-03):1,607 tests in each unfiltered
 Debug and optimized Release suite pass with all thirteen reference tools
 enabled; only the opt-in genuine RAW fixture is skipped. Details/logs and the
 remaining viewer/render boundaries are in `NATIVE_REPAIR_VIEWER_NOTES.md`.

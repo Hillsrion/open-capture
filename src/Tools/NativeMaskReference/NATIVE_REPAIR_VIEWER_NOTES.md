@@ -299,3 +299,17 @@ layer with the same UUID/asset nor a read-only variant permits deletion.
 Logs: `/private/tmp/capture-native-repair-delete-debug.log` and
 `/private/tmp/capture-native-repair-delete-release.log`. These are command
 and transaction checks, not manual AppKit focus or visual parity tests.
+
+The full accumulated suite (through `bfac6652`) passes 1,607 tests in each
+unfiltered Debug and optimized Release run with all thirteen reference tools
+rebuilt and enabled against the original frameworks: zero failures, one
+opt-in genuine RAW skip. Debug: 506.942 seconds; Release: 245.923 seconds.
+Skip decomposition under the reference grid: without any environment
+variables 75 tests skip; with the six mask, composite, wrapper, refine,
+sparse-refine and resize references 45 skip; with all thirteen only the
+genuine RAW opt-in remains. That fixture requires a real camera RAW file via
+`CAPTURE_FULL_RESOLUTION_RAW_TEST_IMAGE`, and the reference session's Canon
+CR3 volume is offline. The same neutral-decode loader contract is covered
+unconditionally by SyntheticRAWGuideTests against Apple's installed CFA
+decoder. No Swift source changed in this regression; it re-verifies the
+accumulated oracle-backed parity surface end to end.
