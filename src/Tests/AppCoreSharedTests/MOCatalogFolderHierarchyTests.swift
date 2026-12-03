@@ -1107,4 +1107,20 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
         XCTAssertEqual(folder.updateCloudSyncFlagsCalls, 0)
         XCTAssertEqual(folder.invalidateImagePropertiesCacheCalls, 0)
     }
+
+    // MARK: - directlyContainedImagesIncludingTrashed (0x11dc28)
+
+    func testDirectlyContainedImagesIncludingTrashedKeepsTrashedImages() {
+        let folder = catalog.addFolderAtPath("/Volumes/A/x", transient: false)
+        let kept = makeImage("/Volumes/A/x/a.raw")
+        let trashed = makeImage("/Volumes/A/x/b.raw")
+        trashed.isTrashed = true
+        folder.directlyContainedImages = [kept, trashed]
+
+        let images = folder.directlyContainedImagesIncludingTrashed()
+        XCTAssertEqual(images.count, 2,
+                       "the measured getter keeps trashed images in the walk")
+        XCTAssertTrue(images.contains { $0 === kept })
+        XCTAssertTrue(images.contains { $0 === trashed })
+    }
 }

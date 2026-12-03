@@ -383,6 +383,18 @@ public class MOCatalogFolderCollection: MOFolderCollection {
         }
         return true
     }
+
+    /// Measured MOCatalogFolderCollection
+    /// directlyContainedImagesIncludingTrashed (0x11dc28): walks the
+    /// directly-contained image links and collects each link's image
+    /// into a set (classref 0x669dc8 - the same image-set class
+    /// removeVariants:' prologue builds), returning the set as an
+    /// array; trashed images stay in. The port's directlyContainedImages
+    /// is the identity-unique membership analog the add/remove paths
+    /// maintain, so the measured getter resolves to it.
+    public func directlyContainedImagesIncludingTrashed() -> [ImageBase] {
+        directlyContainedImages
+    }
 }
 
 /// The measured MOCatalog folder-hierarchy family (AppCoreShared
@@ -1187,7 +1199,7 @@ public class MOCatalog: SessionBase {
             for folder in nonTransientFolderCollectionsOfRoot() {
                 guard folder.folderPath?.isEqualToPathComponent(fromDir) == true
                 else { continue }
-                for image in folder.directlyContainedImages {
+                for image in folder.directlyContainedImagesIncludingTrashed() {
                     if image.path.isEqualToPathComponent(toPaths[index]) {
                         folder.removeVariants(image.variants)
                     }
