@@ -1060,4 +1060,19 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
                        "the super body drops the event without a context")
         XCTAssertEqual(folder.fsContentsDidChangeCalls, 0)
     }
+
+    // MARK: - MOCollection makePersistable (0x12b8f8)
+
+    func testMakePersistableCascadesIntoTheContainedImages() {
+        let folder = catalog.addFolderAtPath("/Volumes/A/x", transient: true)
+        let image = makeImage("/Volumes/A/x/a.raw")
+        folder.directlyContainedImages.append(image)
+        image.addStates(0x40)
+
+        folder.makePersistable()
+        XCTAssertFalse(folder.isTransient,
+                       "the base law cleared the collection's transient bit")
+        XCTAssertFalse(image.isTransient,
+                       "a collection that was transient cascades into its images")
+    }
 }
