@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 82333821 milestone 26 - the MOSmartCollection criteria/filter family (smartCriteria + setSmartCriteria: 0x1630b4 identical no-op, _smartCriteriaChanged 0x163170 the isSelectedCollection gate, the unfilter 0x1631ac AND compound, the filter 0x1632e0 doubling quirk - the base 0x12a260 dispatches unfilter virtually so the smart compound rides in twice, the manager-delegation records 0x1633fc..0x1634cc, the KVO round-trip 0x162ffc with the measured 0x67fc88 context + the deinit context removal); TempAndSmartCollectionTests 15; suites 1805/0/75 both configs.
+Checkpoint: 7ff5dfa3 milestone 27 - the MOSmartCollection variants cluster (projectAddVariants: 0x1635a8 / projectRemoveVariants: 0x163688: the detached Sanity-check asserts MOSmartCollection.m:294/299 + the super addVariants:/removeVariants: forwarding recorded; addVariants: 0x163768 and removeAllImages 0x16376c EMPTY stubs); TempAndSmartCollectionTests 17; suites 1807/0/75 both configs.
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
