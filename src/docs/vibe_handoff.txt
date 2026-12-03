@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: cb0f68b9 (Port the measured directlyContainedImagesIncludingTrashed (milestone 9): 0x11dc28 - walks directlyContainedImageLinks into a 0x669dc8 set, array back, trashed kept; the getter resolves to the port's directlyContainedImages and rebuildFoldersFromRelocatedImages(from:to:) now walks the measured getter; suites 1747/0/75 both configs)
+Checkpoint: 78467caf (Port the measured sorting-reset and metadata-statistics tail (milestone 10): resetToAutomaticSortingIfNeeded 0x11f290 with the supportsManualSorting/isSortingManually gates and the [SortIDs defaultSortID] fallback; invalidateMetadataStatistics 0x27b230 = [metadataStatistics invalidateStatistics]; +[SortIDs defaultSortID] 0x248598 branching on the BrowserDefaultCollectionSortAscending preference; the reinit tail wired; suites 1750/0/75 both configs)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
