@@ -100,13 +100,11 @@ public final class MetadataSynchronizationManager {
 
     // MARK: - Queueing (0x1a088c / 0x1a1168 / 0x1a1f78 / 0x1a1de4)
 
-    /// Hook for the pump integration: invoked when the original would hand a
-    /// fresh activity to [ActivityMonitor sharedInstance]
-    /// (addActivity:forObject:userInfo: then startThreadedActivity:). The
-    /// ActivityMonitor itself - a 37-method surface with the activityThread:
-    /// pump loop, registration, app nap and per-document termination - is not
-    /// yet reconstructed; callers drive performIteration(_:for:) directly.
-    public var onActivityRegistered: ((Activity) -> Void)?
+    /// The original hands every fresh activity to
+    /// [ActivityMonitor sharedInstance] (addActivity:forObject:userInfo:
+    /// then startThreadedActivity:). The seam allows tests to isolate the
+    /// manager from the shared singleton.
+    public var activityMonitor: ActivityMonitor = .shared
 
     /// Measured 0x1a088c: enqueues images for the autoload activity, reusing
     /// the owned activity while one is open. A fresh activity receives the
@@ -126,7 +124,8 @@ public final class MetadataSynchronizationManager {
         activity.total += added
         if !existed {
             activity.incrementNumProcessedAfterIteration = true
-            onActivityRegistered?(activity)
+            activityMonitor.addActivity(activity, forObject: self, userInfo: nil)
+            activityMonitor.startThreadedActivity(activity)
         }
     }
 
@@ -159,7 +158,8 @@ public final class MetadataSynchronizationManager {
         activity.variants = variants.map { $0 as AnyObject }
         activity.total = images.count
         activity.document = variants.first?.syncDocument
-        onActivityRegistered?(activity)
+        activityMonitor.addActivity(activity, forObject: self, userInfo: nil)
+        activityMonitor.startThreadedActivity(activity)
     }
 
     /// Measured 0x1a1f78: queues variants for the file sync, reusing the
@@ -182,7 +182,8 @@ public final class MetadataSynchronizationManager {
         }
         activity.total = activity.variantsToSynchronize.count
         if !existed {
-            onActivityRegistered?(activity)
+            activityMonitor.addActivity(activity, forObject: self, userInfo: nil)
+            activityMonitor.startThreadedActivity(activity)
         }
     }
 
@@ -426,3 +427,9 @@ public final class MetadataSynchronizationManager {
         }
     }
 }
+
+/// The pump contract the original checks before starting a thread
+/// (respondsToSelector: performIteration:forActivity: 0x65e020) and calls at
+/// completion (iterationsDoneForActivity: 0x65c508); the manager's methods
+/// already match it.
+extension MetadataSynchronizationManager: ActivityMonitorDriver {}

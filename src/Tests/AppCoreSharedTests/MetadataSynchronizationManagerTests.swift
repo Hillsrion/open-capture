@@ -11,11 +11,18 @@ final class MetadataSynchronizationManagerTests: XCTestCase {
     private let defaultsKey = XMPManager.metadataSyncingDefaultsKey
     private var previousDefault: Any?
     private var manager: MetadataSynchronizationManager!
+    private var monitor: ActivityMonitor!
 
     override func setUpWithError() throws {
         previousDefault = UserDefaults.standard.object(forKey: defaultsKey)
         UserDefaults.standard.set(2, forKey: defaultsKey)
         manager = MetadataSynchronizationManager()
+        // A fresh monitor with the measured shutting-down guard held closed:
+        // enqueueing registers the activity without spawning the pump thread,
+        // so the tests drive the iterations directly like the pump would.
+        monitor = ActivityMonitor()
+        monitor.shuttingDown = true
+        manager.activityMonitor = monitor
     }
 
     override func tearDownWithError() throws {
@@ -108,8 +115,6 @@ final class MetadataSynchronizationManagerTests: XCTestCase {
         let first = makeImage()
         first.syncDocument = document
         let second = makeImage()
-        var registered: [Activity] = []
-        manager.onActivityRegistered = { registered.append($0) }
 
         manager.addImagesForAutoload([first, second])
         let activity = try! XCTUnwrap(manager.metadataAutoLoadActivity)
@@ -118,13 +123,14 @@ final class MetadataSynchronizationManagerTests: XCTestCase {
         XCTAssertEqual(activity.itemsToAutoload.count, 2)
         XCTAssertTrue(activity.incrementNumProcessedAfterIteration)
         XCTAssertNotNil(activity.document)
-        XCTAssertEqual(registered.count, 1)
+        XCTAssertTrue(activity.owner === manager, "the monitor registers the manager as the driving owner")
+        XCTAssertEqual(monitor.allActivities.count, 1)
 
         manager.addImagesForAutoload([second, makeImage()])
         XCTAssertEqual(manager.metadataAutoLoadActivity, activity)
         XCTAssertEqual(activity.total, 3)
         XCTAssertEqual(activity.itemsToAutoload.count, 3)
-        XCTAssertEqual(registered.count, 1, "the reused activity is not re-registered")
+        XCTAssertEqual(monitor.allActivities.count, 1, "the reused activity is not re-registered")
     }
 
     func testAddImagesForAutoloadDisabledRespectsPolicyAndIgnoreWindow() {
@@ -195,13 +201,11 @@ final class MetadataSynchronizationManagerTests: XCTestCase {
         let variantA = TestSyncVariant(owner: imageA)
         let variantA2 = TestSyncVariant(owner: imageA)
         let variantB = TestSyncVariant(owner: imageB)
-        var registered: [Activity] = []
-        manager.onActivityRegistered = { registered.append($0) }
         manager.macUIEnabled = { false }
 
         manager.addVariantsForReload([variantA, variantA2, variantB])
-        XCTAssertEqual(registered.count, 1)
-        let activity = try! XCTUnwrap(registered.first as? MetadataReloadActivity)
+        XCTAssertEqual(monitor.allActivities.count, 1)
+        let activity = try! XCTUnwrap(monitor.allActivities.first as? MetadataReloadActivity)
         XCTAssertEqual(activity.type, Activity.metadataReloadType)
         XCTAssertTrue(activity.isCancellable)
         XCTAssertEqual(activity.images.count, 2, "both variants share image A")
@@ -211,8 +215,8 @@ final class MetadataSynchronizationManagerTests: XCTestCase {
         XCTAssertEqual(imageB.autoloadPending, [true])
 
         manager.addVariantsForReload([variantB])
-        XCTAssertEqual(registered.count, 2, "each call registers a fresh activity")
-        XCTAssertNotEqual(registered[0], registered[1])
+        XCTAssertEqual(monitor.allActivities.count, 2, "each call registers a fresh activity")
+        XCTAssertNotEqual(monitor.allActivities[0], monitor.allActivities[1])
     }
 
     func testAddVariantsForReloadPresentsTheOfflineAlertOnlyFromTheMacUI() {
@@ -220,8 +224,6 @@ final class MetadataSynchronizationManagerTests: XCTestCase {
         offline.isOffline = true
         let variant = TestSyncVariant(owner: offline)
         var alertShown = 0
-        var registered = 0
-        manager.onActivityRegistered = { _ in registered += 1 }
         manager.offlineImagesAlert = { _, _, _, _ in
             alertShown += 1
             return true
@@ -230,24 +232,22 @@ final class MetadataSynchronizationManagerTests: XCTestCase {
         manager.macUIEnabled = { false }
         manager.addVariantsForReload([variant])
         XCTAssertEqual(alertShown, 0)
-        XCTAssertEqual(registered, 1)
+        XCTAssertEqual(monitor.allActivities.count, 1)
 
         manager.macUIEnabled = { true }
         manager.addVariantsForReload([variant])
         XCTAssertEqual(alertShown, 1)
-        XCTAssertEqual(registered, 2)
+        XCTAssertEqual(monitor.allActivities.count, 2)
     }
 
     func testAddVariantsForReloadCancelAbandonsTheReload() {
         let offline = makeImage()
         offline.isOffline = true
         let variant = TestSyncVariant(owner: offline)
-        var registered = 0
-        manager.onActivityRegistered = { _ in registered += 1 }
         manager.offlineImagesAlert = { _, _, _, _ in false }
 
         manager.addVariantsForReload([variant])
-        XCTAssertEqual(registered, 0)
+        XCTAssertEqual(monitor.allActivities.count, 0)
     }
 
     // MARK: - Reload iteration (0x1a1700)
@@ -329,8 +329,6 @@ final class MetadataSynchronizationManagerTests: XCTestCase {
     func testSyncVariantMetadataReusesTheOwnedActivityAndDeduplicates() {
         let image = makeImage()
         let variant = TestSyncVariant(owner: image)
-        var registered = 0
-        manager.onActivityRegistered = { _ in registered += 1 }
 
         manager.syncVariantMetadata([variant])
         let activity = try! XCTUnwrap(manager.metadataSyncToFileActivity)
@@ -341,7 +339,7 @@ final class MetadataSynchronizationManagerTests: XCTestCase {
         manager.syncVariantMetadata([variant])
         XCTAssertEqual(activity.variantsToSynchronize.count, 1, "the same variant is not queued twice")
         XCTAssertEqual(activity.total, 1)
-        XCTAssertEqual(registered, 1)
+        XCTAssertEqual(monitor.allActivities.count, 1)
     }
 
     func testSyncVariantMetadataReturnsUnderQuickLook() {
