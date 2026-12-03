@@ -269,7 +269,7 @@ public class MOCatalogFolderCollection: MOFolderCollection {
     /// tail-jump to removeAllImageProperties. The port's membership
     /// model keeps image settings by construction (they live on the
     /// images, not the links).
-    public func removeAllImages() {
+    public override func removeAllImages() {
         removeAllVariantAndImageLinks(keepImageSettings: true)
         removeAllImageProperties()
     }

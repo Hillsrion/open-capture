@@ -588,6 +588,55 @@ final class MOProjectCollectionTests: XCTestCase {
         XCTAssertEqual(content.imagesForVariantFilterCalls, 2,
                        "filteredImages rides the super filter (0x15e328)")
     }
+
+    // MARK: - The mutators (milestone 36)
+
+    /// The measured detach sequence: the smart fills its content
+    /// slot (detachFromProject 0x162b74) and the project's detach
+    /// joins it into the detached set.
+    private func detach(_ smart: MOSmartCollection, of project: MOProjectCollection) {
+        smart.detachFromProject()
+        project.detachCollectionContentForSmartCollection(smart)
+    }
+
+    func testAddVariantsForwardsThenWalksTheDetachedSmarts() {
+        let project = makeProject()
+        let smart = MOSmartCollection()
+        detach(smart, of: project)
+        project.addVariants([])
+        XCTAssertEqual(project.addVariantsCalls, 1,
+                       "the [super addVariants:] forward records the base demand (0x121978)")
+        XCTAssertEqual(smart.projectAddVariantsCalls, 1,
+                       "the detached smart joins the walk (projectAddVariants: 0x45bd00)")
+        XCTAssertEqual(project.keywordAccumulationCalls, 1,
+                       "the keyword accumulation demand records (the mutable-set walk)")
+    }
+
+    func testRemoveVariantsWalksTheDetachedSmartsThenForwards() {
+        let project = makeProject()
+        let smart = MOSmartCollection()
+        detach(smart, of: project)
+        project.removeVariants([])
+        XCTAssertEqual(smart.projectRemoveVariantsCalls, 1,
+                       "the detached walk precedes the super forward (0x15e800)")
+        XCTAssertEqual(project.removeVariantsCalls, 1,
+                       "the [super removeVariants:] forward records (0x12775c)")
+    }
+
+    func testTheDeleteCascadeAndRemoveAllImagesRideTheDetachedCopy() {
+        let project = makeProject()
+        let smart = MOSmartCollection()
+        detach(smart, of: project)
+        project.removeAllImages()
+        XCTAssertEqual(project.removeAllImagesCalls, 1,
+                       "the [super removeAllImages] forward records (0x12870c)")
+        project.deleteFromManagedObjectContext(keepImageSettings: true)
+        XCTAssertEqual(smart.undetachCollectionContentCalls, 1,
+                       "the cascade rides the detached COPY - the smart deletes itself (the 0x163770 detached branch)")
+        project.childDidRemoveVariantLinks([])
+        XCTAssertEqual(project.childDidRemoveVariantLinksCalls, 1,
+                       "the link/variant machinery demand records (0x15e938)")
+    }
 }
 
 /// The KVO bracket recorder for the insertion family (the m30 gotcha:

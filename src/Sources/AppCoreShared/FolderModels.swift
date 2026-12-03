@@ -211,6 +211,40 @@ public class MOCollection: CollectionBase {
         setSelectedVariantsCalls += 1
     }
 
+    /// Measured MOCollection addVariants: (0x121978): a
+    /// variant-based collection walks the variants creating the
+    /// missing links ([self linkForVariant:] 0x455100,
+    /// createNewLinkForVariant: 0x445680, addObject:); the
+    /// non-variant-based walk collects the variants' images
+    /// ([variant image] 0x44daa0). The link/image machinery is
+    /// unported - the demand records.
+    public internal(set) var addVariantsCalls = 0
+    public func addVariants(_ variants: [Any]) {
+        addVariantsCalls += 1
+    }
+
+    /// Measured MOCollection removeVariants: (0x12775c): collects the
+    /// per-variant links ([self linkForVariant:]) and their images for
+    /// the removal walk. The link machinery is unported - the demand
+    /// records.
+    public internal(set) var removeVariantsCalls = 0
+    public func removeVariants(_ variants: [Any]) {
+        removeVariantsCalls += 1
+    }
+
+    /// Measured MOCollection removeAllImages (0x12870c): the
+    /// removeAllVariantAndImageLinks_keepImageSettings: demand
+    /// (0x45d940); an includesChildContents collection also notifies
+    /// the parent (childWillRemoveImageLinks: 0x4431a0) and clears
+    /// the content's links ([[self content] removeImageLinks:]
+    /// 0x45dae0); the analytics-reporter tail
+    /// (analyticsReporterWithDocument: 0x43f9a0). The machinery is
+    /// unported - the demand records.
+    public internal(set) var removeAllImagesCalls = 0
+    public func removeAllImages() {
+        removeAllImagesCalls += 1
+    }
+
     /// Measured MOCollection awakeFromInsert (0x11e8e4): tail-jumps to
     /// awakeFromInsertWithDocumentUUID:rootCollectionUUID: with nil/nil.
     public func awakeFromInsert() {
@@ -1179,11 +1213,11 @@ public class MOSmartCollection: MOCollection {
     /// stub - the variant-row machinery the projectAddVariants:
     /// forwarding targets lives up the base chain, and the smart
     /// collection's own surface is a no-op.
-    public func addVariants(_ variants: [Any]) {}
+    public override func addVariants(_ variants: [Any]) {}
 
     /// Measured MOSmartCollection removeAllImages (0x16376c): an
     /// EMPTY stub like addVariants:.
-    public func removeAllImages() {}
+    public override func removeAllImages() {}
 
     // MARK: - The delete cascade, the row insert and the list
     // getters (0x163770, 0x163968, 0x163b3c..0x163e9c)

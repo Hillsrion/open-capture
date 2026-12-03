@@ -1622,6 +1622,87 @@ public class MOProjectCollection: ProjectCollectionBase {
         return super.filteredImages()
     }
 
+    // MARK: - The mutators (milestone 36: 0x15e404..0x15ed20)
+
+    /// The detached-smarts walk helper: the mutable set's members as
+    /// smart collections.
+    private var detachedSmarts: [MOSmartCollection] {
+        (detachedSmartCollections?.allObjects as? [MOSmartCollection]) ?? []
+    }
+
+    /// Measured addVariants: (0x15e404): the [super addVariants:]
+    /// forward comes FIRST (objc_msgSendSuper2, before any local
+    /// work), then the detached-smarts walk ([smart
+    /// projectAddVariants:variants], 0x45bd00), then the keyword
+    /// accumulation - the per-variant valueForKey/cast:/
+    /// componentsSeparatedByString: walk into a mutable set
+    /// (classref 0x6697c0) - and the document keyword-cache update:
+    /// the library's isKeywordStringInLibrary: filter
+    /// (predicateWithBlock:, 0x45aec0) drops the known strings, and
+    /// when unknown strings remain they feed
+    /// keywordLibraryByAddingKeywordStrings: (0x453d80) +
+    /// updateKeywordLibrary: (0x4714e0) on
+    /// [[self document] documentKeywordCache]. The keyword machinery
+    /// is unported - the demand records; the super forward and the
+    /// detached walk are real.
+    public internal(set) var keywordAccumulationCalls = 0
+    public override func addVariants(_ variants: [Any]) {
+        super.addVariants(variants)
+        for smart in detachedSmarts {
+            smart.projectAddVariants(variants)
+        }
+        keywordAccumulationCalls += 1
+    }
+
+    /// Measured removeVariants: (0x15e800): the DETACHED WALK comes
+    /// first ([smart projectRemoveVariants:variants], 0x45bd40),
+    /// THEN the [super removeVariants:] forward - the reverse of the
+    /// addVariants: order.
+    public override func removeVariants(_ variants: [Any]) {
+        for smart in detachedSmarts {
+            smart.projectRemoveVariants(variants)
+        }
+        super.removeVariants(variants)
+    }
+
+    /// Measured childDidRemoveVariantLinks: (0x15e938): for each
+    /// removed link the variant no longer referenced by THIS project
+    /// - none of [variant collectionLinks] answers a collection
+    /// whose [project] is self - collects into a
+    /// arrayWithCapacity: array; a non-empty collection runs
+    /// [self removeVariants:] then [self refilter] (0x45d2c0). The
+    /// link/variant machinery is unported - the demand records.
+    public internal(set) var childDidRemoveVariantLinksCalls = 0
+    public func childDidRemoveVariantLinks(_ links: [Any]) {
+        childDidRemoveVariantLinksCalls += 1
+    }
+
+    /// Measured removeAllImages (0x15ebc4): the detached-smarts walk
+    /// ([smart removeAllImages], 0x45d860 - the smart's own empty
+    /// stub), then the [super removeAllImages] forward.
+    public override func removeAllImages() {
+        for smart in detachedSmarts {
+            smart.removeAllImages()
+        }
+        super.removeAllImages()
+    }
+
+    /// Measured deleteFromManagedObjectContext_keepImageSettings:
+    /// (0x15ecd4): the walk rides a COPY of the detached set
+    /// ([[self detachedSmartCollections] copy]) so the cascade may
+    /// mutate the set - each smart deletes itself
+    /// (deleteFromManagedObjectContext_keepImageSettings:,
+    /// 0x4472c0 - the smart's own m29 cascade) - then the [super
+    /// deleteFromManagedObjectContext_keepImageSettings:] forward.
+    public override func deleteFromManagedObjectContext(
+        keepImageSettings: Bool
+    ) {
+        for smart in detachedSmarts {
+            smart.deleteFromManagedObjectContext(keepImageSettings: keepImageSettings)
+        }
+        super.deleteFromManagedObjectContext(keepImageSettings: keepImageSettings)
+    }
+
     /// Measured sortOrder (0x15ee1c) and manualSortIndexes (0x15d990):
     /// the same proxy-forwarding law - the proxy's own sortOrder/
     /// manualSortIndexes answer when the proxy is set, else super. The
