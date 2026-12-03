@@ -979,6 +979,131 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertEqual(second, 0,
                        "the exhausted state answers 0")
     }
+
+    // MARK: - The variant-change transaction (milestone 44)
+
+    func testTheInsertionTransaction() {
+        let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner)
+        let variantA3 = FixtureContentVariant(rowid: 330, index: 2)
+        built.imageA.itemVariants.append(variantA3)
+        built.content.variantsWillChange(
+            .insertion, valuesAtIndexes: IndexSet(integer: 2), forImageLink: built.linkA)
+        XCTAssertTrue(owner.atWillKeys.isEmpty,
+                      "an insertion brackets nothing in the will (0x1385d0)")
+        XCTAssertNotNil(built.content.changingVariantItemIndexes,
+                        "the will stashes the shifted at-indexes")
+        XCTAssertEqual(built.content.changingVariantItemIndexes, IndexSet(integer: 2),
+                       "the pick-relative at-index shifts by the pick's item index")
+        built.content.variantsDidChange(
+            .insertion, valuesAtIndexes: IndexSet(integer: 2), forImageLink: built.linkA)
+        XCTAssertEqual(built.content.items.map { $0.data[2] }, [300, 310, 330, 320],
+                       "the new item lands at the stashed position (insertObjects:atIndexes:)")
+        XCTAssertEqual(built.content.items[2].data, [101, 201, 330, 2],
+                       "the built item rides the link/image/variant rowids and the variant index")
+        XCTAssertEqual(built.content.imageLinksAccessor?.indexes, IndexSet([0, 3]),
+                       "the link starts above the group shift up (0x13c840)")
+        XCTAssertEqual(built.content.imageLinksAccessor?.map, [0, 3],
+                       "the sparse link map materializes")
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<4))
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<4))
+        XCTAssertNil(built.content.filteredVariantsAccessor?.map,
+                     "the full-range identity keeps the map nil")
+        XCTAssertNil(built.content.changingVariantItemIndexes,
+                     "the did clears the stash")
+        XCTAssertEqual(owner.atWillKeys,
+                       ["unfilteredVariants", "resultingVariants"],
+                       "the insertion wills bracket the unfiltered then the filtered (0x139188/0x139210)")
+        XCTAssertEqual(owner.atDidKeys,
+                       ["resultingVariants", "unfilteredVariants"],
+                       "the insertion dids bracket the filtered then the unfiltered (0x1392b8/0x139310)")
+    }
+
+    func testTheRemovalTransactionAndTheSelection() {
+        let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner, selected: [310])
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.selectedIndexes,
+                       IndexSet(integer: 1))
+        built.content.variantsWillChange(
+            .removal, valuesAtIndexes: IndexSet(integer: 1), forImageLink: built.linkA)
+        XCTAssertEqual(owner.atWillKeys,
+                       ["unfilteredVariants", "resultingVariants"],
+                       "a removal brackets both accessors in the will (the hard-coded change 3)")
+        built.content.variantsDidChange(
+            .removal, valuesAtIndexes: IndexSet(integer: 1), forImageLink: built.linkA)
+        XCTAssertEqual(built.content.items.map { $0.data[2] }, [300, 320],
+                       "the stashed item leaves (removeObjectsAtIndexes:)")
+        XCTAssertEqual(built.content.imageLinksAccessor?.indexes, IndexSet([0, 1]),
+                       "the link starts above the group shift down")
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.indexes, IndexSet([0, 1]))
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.selectedIndexes, IndexSet(),
+                       "the selected member inside the removed range leaves the selection (the window drop)")
+        XCTAssertEqual(owner.valueDidKeys, ["selectedVariants"],
+                       "the count drop issues selectedVariantsDidChange (the did's rank bracket)")
+        XCTAssertNil(built.content.changingVariantItemIndexes,
+                     "the did clears the stash")
+        XCTAssertEqual(owner.atDidKeys,
+                       ["resultingVariants", "unfilteredVariants"])
+    }
+
+    func testTheEmptyDidChangeLeavesTheStash() {
+        let built = makeTwoLinkContent()
+        built.content.variantsWillChange(
+            .insertion, valuesAtIndexes: IndexSet(integer: 0), forImageLink: built.linkA)
+        XCTAssertNotNil(built.content.changingVariantItemIndexes)
+        built.content.variantsDidChange(
+            .insertion, valuesAtIndexes: IndexSet(), forImageLink: built.linkA)
+        XCTAssertNotNil(built.content.changingVariantItemIndexes,
+                       "the measured quirk: an EMPTY at-indexes did returns BEFORE the stash clear (0x138d1c)")
+        XCTAssertEqual(built.content.items.count, 3,
+                       "the empty did changes nothing")
+        built.content.variantsDidChange(
+            .insertion, valuesAtIndexes: IndexSet(integer: 0), forImageLink: built.linkA)
+        XCTAssertNil(built.content.changingVariantItemIndexes,
+                     "the real did clears the stash")
+        XCTAssertEqual(built.content.items.map { $0.data[2] }, [300, 300, 310, 320],
+                       "the re-issued did inserts at the stashed position")
+    }
+
+    func testTheCollapsedInsertionNeverJoinsTheFilteredSurface() {
+        let linkA = FixtureContentLink(rowid: 101)
+        let imageA = FixtureContentImage(rowid: 201)
+        let variantA1 = FixtureContentVariant(rowid: 300, index: 0)
+        let variantA2 = FixtureContentVariant(rowid: 310, index: 1)
+        let variantA3 = FixtureContentVariant(rowid: 330, index: 2)
+        imageA.itemVariants = [variantA1, variantA2]
+        imageA.itemPick = variantA1
+        linkA.itemImage = imageA
+        let holder = FixtureContentOwnerCollection(uuid: UUID().uuidString, context: nil)
+        holder.collapsedImages = [201]
+        linkA.itemCollection = holder
+        let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
+        let content = CollectionContent(
+            links: [linkA], selectedVariantsRowIDs: [], compareVariantsRowIDs: [],
+            owner: owner)
+        XCTAssertEqual(content.items.map { $0.data[2] }, [300, 310])
+        imageA.itemVariants.append(variantA3)
+        content.variantsWillChange(
+            .insertion, valuesAtIndexes: IndexSet(integer: 2), forImageLink: linkA)
+        content.variantsDidChange(
+            .insertion, valuesAtIndexes: IndexSet(integer: 2), forImageLink: linkA)
+        XCTAssertEqual(content.items.map { $0.data[2] }, [300, 310, 330])
+        XCTAssertEqual(content.items[2].marks & 0x80, 0x80,
+                       "a non-first variant of a collapsed image takes the 0x80 mark (0x1394b0)")
+        XCTAssertEqual(content.unfilteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<3),
+                       "the unfiltered include block never checks the marks (flag 0)")
+        XCTAssertEqual(content.filteredVariantsAccessor?.indexes,
+                       IndexSet([0, 1]),
+                       "the filtered include block rejects the 0x80-marked item (flag 1, 0x139530)")
+        XCTAssertEqual(content.filteredVariantsAccessor?.map, [0, 1],
+                       "the sparse filtered map materializes")
+        XCTAssertEqual(owner.atWillKeys, ["unfilteredVariants"],
+                       "the filtered bracket never fires - the empty rank stash skips it")
+        XCTAssertEqual(owner.atDidKeys, ["unfilteredVariants"])
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol

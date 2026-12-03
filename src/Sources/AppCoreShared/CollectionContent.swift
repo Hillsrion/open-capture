@@ -476,6 +476,29 @@ public class CollectionContentImageLinks: CollectionContentBase {
     init(content: CollectionContent) {
         super.init(content: content, type: 0)
     }
+
+    /// Measured variantsDidChange:atItemIndexes:
+    /// forImageLinkAtIndex: (0x13c840): the next link start
+    /// (indexGreaterThanIndex: over the link set, NSNotFound
+    /// returns) shifts by the at-indexes count - POSITIVE for an
+    /// insertion, NEGATIVE for a removal - then updateMap; the other
+    /// changes raise.
+    public func variantsDidChange(
+        _ change: NSKeyValueChange, atItemIndexes: IndexSet, forImageLinkAtIndex linkIndex: Int
+    ) {
+        guard let next = indexes.integerGreaterThan(linkIndex) else { return }
+        switch change {
+        case .insertion:
+            shiftIndexes(startingAt: next, by: atItemIndexes.count)
+        case .removal:
+            shiftIndexes(startingAt: next, by: -atItemIndexes.count)
+        default:
+            assertionFailure(
+                "the change is not insertion/removal (0x13c8f0)")
+            return
+        }
+        updateMap()
+    }
 }
 
 /// Measured __Collection_Content_Variants__ (superclass
@@ -502,6 +525,124 @@ public class CollectionContentVariants: CollectionContentBase {
     /// ordered-set contents.
     public func allVariants() -> [Any] {
         variants.map { $0 }
+    }
+
+    // MARK: - The variant-change engine (milestone 44: 0x13cd58/0x13d208)
+
+    /// The measured _changingFilteredItemIndexes ivar (offset 48):
+    /// the item-space stash of the changing members.
+    public private(set) var changingFilteredItemIndexes: IndexSet?
+
+    /// The measured _changingFilteredIndexes ivar (offset 56): the
+    /// rank-space translation riding the owner bracket.
+    public private(set) var changingFilteredIndexes: IndexSet?
+
+    /// Measured variantsWillChange:atItemIndexes:forKey:
+    /// forImageLinkAtIndex:includeItemIndexInFilter: (0x13cd58): a
+    /// non-nil item stash trips the m:2001 assert; an EMPTY
+    /// at-indexes returns before any work; both stashes are fresh;
+    /// an INSERTION fills the item stash through the include block
+    /// (a nil block includes EVERY index); a REMOVAL fills it with
+    /// the CONTAINED members only; the RANK TRANSLATION interleaves
+    /// the changing members with the existing set - the boundary
+    /// starts at the first existing member at/after the link index
+    /// (indexGreaterThanOrEqualToIndex:), the rank at the count of
+    /// members below it, each changing member past the boundary
+    /// advances the boundary consuming a rank, each member lands at
+    /// the running rank; then the base
+    /// variantIndexesWillChange:atIndexes:forKey: bracket fires over
+    /// the RANK stash (the With_Selection override intercepts).
+    public func variantsWillChange(
+        _ change: NSKeyValueChange, atItemIndexes: IndexSet, forKey key: String,
+        forImageLinkAtIndex linkIndex: Int,
+        includeItemIndexInFilter: ((Int, inout ObjCBool) -> Bool)?
+    ) {
+        if changingFilteredItemIndexes != nil {
+            assertionFailure(
+                "the changing filtered stash is already set (MOCollectionContent.m:2001, 0x5d4fe0)")
+        }
+        guard !atItemIndexes.isEmpty else { return }
+        var itemStash = IndexSet()
+        switch change {
+        case .insertion:
+            for index in atItemIndexes {
+                var stop = ObjCBool(false)
+                if let include = includeItemIndexInFilter, !include(index, &stop) {
+                    continue
+                }
+                itemStash.insert(index)
+            }
+        case .removal:
+            for index in atItemIndexes where indexes.contains(index) {
+                itemStash.insert(index)
+            }
+        default:
+            assertionFailure(
+                "the change is not insertion/removal (0x13d04c)")
+        }
+        var rankStash = IndexSet()
+        if !itemStash.isEmpty {
+            // A NSNotFound boundary (no existing member at/after the
+            // link index) lands every member at the running rank -
+            // the append case.
+            let start = indexes.integerGreaterThanOrEqualTo(linkIndex) ?? NSNotFound
+            var boundary = start
+            var rank = Self.countOfIndexes(indexes, below: start)
+            for member in itemStash {
+                while member > boundary {
+                    boundary = indexes.integerGreaterThan(boundary) ?? NSNotFound
+                    rank += 1
+                }
+                rankStash.insert(rank)
+                rank += 1
+            }
+        }
+        changingFilteredItemIndexes = itemStash
+        changingFilteredIndexes = rankStash
+        variantIndexesWillChange(change, atIndexes: rankStash, forKey: key)
+    }
+
+    /// Measured variantsDidChange:atItemIndexes:forKey:
+    /// forImageLinkAtIndex:includeItemIndexInFilter: (0x13d208): an
+    /// EMPTY at-indexes returns; the item stash must be set (the
+    /// m:2079 assert) with the rank stash; an INSERTION
+    /// forward-shifts the index set over the item-stash ranges
+    /// (ascending) then unions the stash; a REMOVAL subtracts the
+    /// stash then inverse-shifts over the ranges (descending); then
+    /// updateMap; the base variantIndexesDidChange:atIndexes:
+    /// forKey: bracket fires over the RANK stash (the With_Selection
+    /// override intercepts); both stashes clear.
+    public func variantsDidChange(
+        _ change: NSKeyValueChange, atItemIndexes: IndexSet, forKey key: String,
+        forImageLinkAtIndex linkIndex: Int,
+        includeItemIndexInFilter: ((Int, inout ObjCBool) -> Bool)?
+    ) {
+        guard !atItemIndexes.isEmpty else { return }
+        guard let itemStash = changingFilteredItemIndexes,
+              let rankStash = changingFilteredIndexes else {
+            assertionFailure(
+                "the changing stashes are missing (MOCollectionContent.m:2079, 0x5d4fe0)")
+            return
+        }
+        switch change {
+        case .insertion:
+            for range in itemStash.rangeView {
+                shiftIndexes(startingAt: range.lowerBound, by: range.count)
+            }
+            indexes.formUnion(itemStash)
+        case .removal:
+            indexes.subtract(itemStash)
+            for range in itemStash.rangeView.reversed() {
+                shiftIndexes(startingAt: range.upperBound, by: -range.count)
+            }
+        default:
+            assertionFailure(
+                "the change is not insertion/removal (0x13d398)")
+        }
+        updateMap()
+        variantIndexesDidChange(change, atIndexes: rankStash, forKey: key)
+        changingFilteredItemIndexes = nil
+        changingFilteredIndexes = nil
     }
 }
 
@@ -1812,6 +1953,243 @@ public class CollectionContent: NSObject {
         filteredVariantsAccessor.variantsChanged(
             atItemIndexes: changedIndexes, forKey: ownerFilteredVariantsKey,
             includeItemIndexInFilter: { _ in false })
+    }
+
+    // MARK: - The variant-change transaction (milestone 44: 0x1385d0/0x138af0)
+
+    /// The demand records of the variant-change transaction.
+    public internal(set) var variantsWillChangeCalls = 0
+    public internal(set) var variantsDidChangeCalls = 0
+
+    /// The measured _changingVariantItemIndexes ivar (the slot
+    /// 0x66c198): the stash of the in-flight at-item indexes.
+    public internal(set) var changingVariantItemIndexes: IndexSet?
+
+    /// Measured variantsWillChange:valuesAtIndexes:forImageLink:
+    /// (0x1385d0): the main-thread assert (m:1190); the empty
+    /// content asserts (m:1191); a deleted link asserts (m:1192);
+    /// the change rides the NSKeyValueChange kinds (the measured
+    /// range test accepts 1..4); a non-nil stash raises; an EMPTY
+    /// at-indexes is the bare return; the located variant is the
+    /// image's pick (the m:1208 assert on NSNotFound or a link-rowid
+    /// mismatch); a REMOVAL wider than the group asserts
+    /// (m:1214); the stash is the caller's at-indexes (the
+    /// PICK-RELATIVE variant-list positions) mutable-copied then
+    /// SHIFTED by the pick's item index (the item-absolute
+    /// translation); the removal/replace changes bracket the
+    /// unfiltered then the filtered accessor's
+    /// variantsWillChange:atItemIndexes:forKey:forImageLinkAtIndex:
+    /// with the HARD-CODED removal change and a nil include block;
+    /// the insertion/setting changes bracket nothing here.
+    public func variantsWillChange(
+        _ change: NSKeyValueChange, valuesAtIndexes: IndexSet, forImageLink link: BaseObject
+    ) {
+        variantsWillChangeCalls += 1
+        guard !items.isEmpty else {
+            assertionFailure("the empty content (MOCollectionContent.m:1191, 0x5d4fe0)")
+            return
+        }
+        if link.isDeleted {
+            assertionFailure("the deleted image link (MOCollectionContent.m:1192, 0x5e8a00)")
+        }
+        if changingVariantItemIndexes != nil {
+            assertionFailure("the changing stash is already set (0x5ea40)")
+        }
+        guard !valuesAtIndexes.isEmpty else { return }
+        guard let source = link as? CollectionContentItemBuilding,
+              let image = source.itemImage,
+              let pick = image.itemPick else {
+            assertionFailure("the picked variant is not in the content (MOCollectionContent.m:1208, 0x5e8a60)")
+            return
+        }
+        let pickIndex = indexOfVariantWithRowId(pick.rowid)
+        guard pickIndex != NSNotFound,
+              items.indices.contains(pickIndex),
+              items[pickIndex].data[0] == source.rowid else {
+            assertionFailure("the picked variant is not in the content (MOCollectionContent.m:1208, 0x5e8a60)")
+            return
+        }
+        let next = imageLinksAccessor.indexes.integerGreaterThan(pickIndex) ?? items.count
+        if change == .removal {
+            let width = min(next, items.count) - pickIndex
+            if width <= valuesAtIndexes.count {
+                // The measured branch algebra (cmp width, count; b.hi
+                // skips the assert): the assert fires when the
+                // removal is NOT a partial one (the whole-group
+                // removal goes through the remove family).
+                assertionFailure(
+                    "the removal is not partial (MOCollectionContent.m:1214, 0x5e8a80)")
+            }
+        }
+        // The stash shift (shiftIndexesStartingAtIndex:0 by:pickIndex -
+        // every member lands at +pickIndex, the item-absolute
+        // translation of the pick-relative at-indexes).
+        var stash = IndexSet(valuesAtIndexes.map { $0 + pickIndex })
+        changingVariantItemIndexes = stash
+        if change == .removal || change == .replacement {
+            unfilteredVariantsAccessor.variantsWillChange(
+                .removal, atItemIndexes: stash, forKey: ownerUnfilteredVariantsKey,
+                forImageLinkAtIndex: pickIndex, includeItemIndexInFilter: nil)
+            filteredVariantsAccessor.variantsWillChange(
+                .removal, atItemIndexes: stash, forKey: ownerFilteredVariantsKey,
+                forImageLinkAtIndex: pickIndex, includeItemIndexInFilter: nil)
+        }
+    }
+
+    /// Measured variantsDidChange:valuesAtIndexes:forImageLink:
+    /// (0x138af0): the main-thread assert (m:1236), the empty
+    /// content, the deleted link (m:1238), the stash REQUIRED (a
+    /// nil stash raises - the inverted guard from the will); an
+    /// EMPTY at-indexes returns WITHOUT the stash clear (the
+    /// measured quirk); the group start is the stash's first index
+    /// or the link-set member below it (the m:1208-family asserts
+    /// on NSNotFound or a rowid mismatch); a REMOVAL removes the
+    /// stashed items then brackets the imageLinks accessor's
+    /// variantsDidChange:atItemIndexes:forImageLinkAtIndex:, the
+    /// filtered and the unfiltered accessor's
+    /// variantsDidChange:atItemIndexes:forKey:... with the
+    /// hard-coded removal change and nil include blocks; an
+    /// INSERTION builds one item per at-index over the image's
+    /// variant list (data[0] the link rowid, data[1] the variant's
+    /// image rowid, data[2] the variant rowid, data[3] the variant
+    /// index; the 0x80 mark when the image is collapsed and the
+    /// at-index is not the first), brackets the unfiltered then
+    /// the filtered accessor's will (the include blocks evaluate
+    /// the predicates - the metadata engine is unported, the
+    /// demands record and the benign default answers true; the
+    /// FILTERED block also rejects the 0x80-marked items),
+    /// insertObjects:atIndexes: over the stash, then the imageLinks
+    /// did and the filtered/unfiltered dids (nil blocks); a
+    /// REPLACEMENT runs the removal then the insertion; every path
+    /// clears the stash except the empty-at-indexes return.
+    public func variantsDidChange(
+        _ change: NSKeyValueChange, valuesAtIndexes: IndexSet, forImageLink link: BaseObject
+    ) {
+        variantsDidChangeCalls += 1
+        guard !items.isEmpty else {
+            assertionFailure("the empty content (0x138bd8)")
+            return
+        }
+        if link.isDeleted {
+            assertionFailure("the deleted image link (MOCollectionContent.m:1238, 0x5e8aa0)")
+        }
+        guard let stash = changingVariantItemIndexes else {
+            assertionFailure("the changing stash is missing (0x5ea40)")
+            return
+        }
+        guard !valuesAtIndexes.isEmpty else { return }
+        guard let source = link as? CollectionContentItemBuilding else { return }
+        let groupStart: Int
+        if valuesAtIndexes.first != 0 {
+            groupStart = imageLinksAccessor.indexes.integerLessThan(stash.first ?? 0) ?? NSNotFound
+        } else {
+            groupStart = stash.first ?? NSNotFound
+        }
+        guard groupStart != NSNotFound, items.indices.contains(groupStart),
+              items[groupStart].data[0] == source.rowid else {
+            assertionFailure("the group start does not match the link (0x138df4)")
+            return
+        }
+        if change == .removal || change == .replacement {
+            for index in stash.reversed() {
+                items.remove(at: index)
+            }
+            imageLinksAccessor.variantsDidChange(
+                .removal, atItemIndexes: stash, forImageLinkAtIndex: groupStart)
+            filteredVariantsAccessor.variantsDidChange(
+                .removal, atItemIndexes: stash, forKey: ownerFilteredVariantsKey,
+                forImageLinkAtIndex: groupStart, includeItemIndexInFilter: nil)
+            unfilteredVariantsAccessor.variantsDidChange(
+                .removal, atItemIndexes: stash, forKey: ownerUnfilteredVariantsKey,
+                forImageLinkAtIndex: groupStart, includeItemIndexInFilter: nil)
+        }
+        if change == .insertion || change == .replacement {
+            let collection = source.itemCollection
+            let image = source.itemImage
+            let collapsed = collection?.itemIsImageCollapsed(image ?? source) ?? false
+            let variants = image?.itemVariants ?? []
+            var newItems: [CollectionContentItem] = []
+            for variantIndex in valuesAtIndexes {
+                guard variants.indices.contains(variantIndex),
+                      let variant = variants[variantIndex] as? CollectionContentItemBuilding else {
+                    continue
+                }
+                let item = CollectionContentItem()
+                item.data[0] = source.rowid
+                item.data[1] = variant.itemImage?.rowid ?? image?.rowid ?? 0
+                item.data[2] = variant.rowid
+                item.data[3] = UInt64(bitPattern: Int64(variant.itemIndex))
+                if collapsed && variantIndex != 0 {
+                    item.marks |= 0x80
+                }
+                newItems.append(item)
+            }
+            let moOwner = owner as? MOCollection
+            // The include blocks (0x1395b0/0x1395c4 trampolines over
+            // the shared eval block 0x1394e8): the measured block
+            // reads the NEW-ITEMS array at the ABSOLUTE item index
+            // (in-bounds only for the contiguous store-start
+            // insertion) - the port renders the semantic law: the
+            // k-th changing member evaluates the k-th built item.
+            // The unfiltered call (flag 0) never checks the marks;
+            // the filtered call (flag 1) rejects the 0x80-marked
+            // items before the predicate evaluation (the metadata
+            // engine is unported, the demands record and the
+            // benign default answers true).
+            let unfilterEval: (Int, inout ObjCBool) -> Bool = { [weak self] itemIndex, _ in
+                guard let self else { return false }
+                let ordinal = Self.countOfIndexes(stash, below: itemIndex)
+                guard newItems.indices.contains(ordinal) else { return false }
+                if moOwner?.unfilter() != nil {
+                    self.unfilterEvaluationCalls += 1
+                }
+                return true
+            }
+            let filterEval: (Int, inout ObjCBool) -> Bool = { [weak self] itemIndex, _ in
+                guard let self else { return false }
+                let ordinal = Self.countOfIndexes(stash, below: itemIndex)
+                guard newItems.indices.contains(ordinal) else { return false }
+                if newItems[ordinal].marks & 0x80 != 0 {
+                    return false
+                }
+                if moOwner?.filter() != nil {
+                    self.filterEvaluationCalls += 1
+                }
+                return true
+            }
+            unfilteredVariantsAccessor.variantsWillChange(
+                .insertion, atItemIndexes: stash, forKey: ownerUnfilteredVariantsKey,
+                forImageLinkAtIndex: groupStart, includeItemIndexInFilter: unfilterEval)
+            filteredVariantsAccessor.variantsWillChange(
+                .insertion, atItemIndexes: stash, forKey: ownerFilteredVariantsKey,
+                forImageLinkAtIndex: groupStart, includeItemIndexInFilter: filterEval)
+            // insertObjects:atIndexes: - the stash holds the final
+            // positions.
+            let positions = stash.sorted()
+            var merged: [CollectionContentItem] = []
+            var p = 0
+            for old in items {
+                while p < positions.count, positions[p] == merged.count {
+                    merged.append(newItems[p])
+                    p += 1
+                }
+                merged.append(old)
+            }
+            while p < positions.count {
+                merged.append(newItems[p])
+                p += 1
+            }
+            items = merged
+            imageLinksAccessor.variantsDidChange(
+                .insertion, atItemIndexes: stash, forImageLinkAtIndex: groupStart)
+            filteredVariantsAccessor.variantsDidChange(
+                .insertion, atItemIndexes: stash, forKey: ownerFilteredVariantsKey,
+                forImageLinkAtIndex: groupStart, includeItemIndexInFilter: nil)
+            unfilteredVariantsAccessor.variantsDidChange(
+                .insertion, atItemIndexes: stash, forKey: ownerUnfilteredVariantsKey,
+                forImageLinkAtIndex: groupStart, includeItemIndexInFilter: nil)
+        }
+        changingVariantItemIndexes = nil
     }
 
     // MARK: - The enumerate/mapping family (milestone 42: 0x1378f4..0x13838c)
