@@ -1130,23 +1130,136 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
     func testResetToAutomaticSortingIfNeededHonorsTheGates() {
         let folder = catalog.addFolderAtPath("/Volumes/A/x", transient: false)
 
-        folder.isSortingManually = true
-        folder.supportsManualSorting = true
-        folder.sortOrder = "manual"
+        // A leaf folder supports manual sorting (measured override
+        // 0x11e0ec), so its manual order survives the reset.
+        folder.sortOrder = SortIDs.manualSortID
+        XCTAssertTrue(folder.isSortingManually)
+        XCTAssertTrue(folder.supportsManualSorting)
         folder.resetToAutomaticSortingIfNeeded()
-        XCTAssertEqual(folder.sortOrder, "manual",
+        XCTAssertEqual(folder.sortOrder, SortIDs.manualSortID,
                        "a manual-sort-capable collection keeps its order")
 
-        folder.supportsManualSorting = false
-        folder.isSortingManually = false
-        folder.resetToAutomaticSortingIfNeeded()
-        XCTAssertEqual(folder.sortOrder, "manual",
-                       "an automatically-sorted collection has nothing to do")
-
-        folder.isSortingManually = true
+        // A folder that includes child contents and has a child does
+        // not support manual sorting: the manual order falls back.
+        folder.includesChildContents = true
+        let child = catalog.addFolderAtPath("/Volumes/A/x/y", transient: false)
+        folder.children.append(child)
+        XCTAssertFalse(folder.supportsManualSorting)
         folder.resetToAutomaticSortingIfNeeded()
         XCTAssertEqual(folder.sortOrder, SortIDs.defaultSortID,
                        "a manually-sorted collection without support falls back")
+
+        folder.resetToAutomaticSortingIfNeeded()
+        XCTAssertEqual(folder.sortOrder, SortIDs.defaultSortID,
+                       "an automatically-sorted collection has nothing to do")
+    }
+
+    // MARK: - Manual-sort state (supportsManualSorting 0x11e0ec,
+    // isSortingManually 0x1244b8) and the index cache
+    // (manualSortIndexes 0x124380, hasManualSorting 0x124478,
+    // prepareForChangingManualSortIndexes 0x124558,
+    // resetManualSorting 0x1246f0, resort 0x125780)
+
+    func testSupportsManualSortingFollowsTheMeasuredOverride() {
+        let folder = catalog.addFolderAtPath("/ms/a", transient: false)
+        XCTAssertTrue(folder.supportsManualSorting,
+                      "a leaf folder supports manual sorting")
+        folder.includesChildContents = true
+        XCTAssertTrue(folder.supportsManualSorting,
+                      "with child contents included and no children, support remains")
+        folder.children.append(catalog.addFolderAtPath("/ms/a/b", transient: false))
+        XCTAssertFalse(folder.supportsManualSorting,
+                       "including child contents drops support while children exist")
+        folder.children.removeAll()
+        XCTAssertTrue(folder.supportsManualSorting,
+                      "with no children, support returns")
+    }
+
+    func testIsSortingManuallyTracksTheSortOrder() {
+        let folder = catalog.addFolderAtPath("/ms/b", transient: false)
+        XCTAssertFalse(folder.isSortingManually,
+                       "no sort order means no manual sorting")
+        folder.sortOrder = "filename"
+        XCTAssertFalse(folder.isSortingManually,
+                       "an automatic sorter id is not the manual sorter")
+        folder.sortOrder = SortIDs.manualSortID
+        XCTAssertTrue(folder.isSortingManually,
+                       "the manual sorter's id marks manual sorting")
+    }
+
+    func testPrepareForChangingManualSortIndexesSnapshotsAndClears() {
+        let folder = catalog.addFolderAtPath("/ms/c", transient: false)
+        folder.manualSortIndexes["u1"] = 4
+        folder.prepareForChangingManualSortIndexes()
+        XCTAssertTrue(folder.manualSortIndexes.isEmpty,
+                      "the prepare clears the live dictionary")
+        XCTAssertEqual(folder.manualSortIndexesBeforeLastChange, ["u1": 4],
+                       "the snapshot keeps what the undo block would restore")
+        XCTAssertEqual(folder.prepareForChangingManualSortIndexesCalls, 1)
+    }
+
+    func testResetManualSortingRebuildsOneBasedIndexes() {
+        let folder = catalog.addFolderAtPath("/ms/d", transient: false)
+        folder.manualSortIndexes["stale"] = 99
+        let first = makeImage("/ms/d/one.jpg")
+        let second = makeImage("/ms/d/two.jpg")
+        folder.directlyContainedImages = [first, second]
+
+        XCTAssertTrue(folder.hasManualSorting)
+        folder.manualSortIndexes.removeAll()
+        XCTAssertFalse(folder.hasManualSorting,
+                       "an empty index cache carries no manual sorting")
+        folder.manualSortIndexes["stale"] = 99
+
+        folder.resetManualSorting()
+        XCTAssertEqual(folder.manualSortIndexes,
+                       [first.imageUUID: 1, second.imageUUID: 2],
+                       "the rebuild is 1-based over the contained order")
+        XCTAssertEqual(folder.manualSortIndexesBeforeLastChange, ["stale": 99],
+                       "the undo snapshot holds the pre-reset dictionary")
+        XCTAssertEqual(folder.prepareForChangingManualSortIndexesCalls, 1)
+        XCTAssertEqual(
+            folder.updateImageInCollectionPropertiesWithManualSortIndexesCalls, 1,
+            "the rebuild pushes to the image-in-collection properties")
+    }
+
+    func testResortResortsImmediatelyThenDebounces() {
+        let folder = catalog.addFolderAtPath("/ms/e", transient: false)
+
+        folder.resort()
+        XCTAssertEqual(folder.contentResortCalls, 1,
+                       "the first resort runs immediately")
+        XCTAssertNotNil(folder.lastResortTime,
+                        "the immediate path stamps the resort time")
+
+        folder.resort()
+        XCTAssertEqual(folder.contentResortCalls, 1,
+                       "a resort right after the last one is throttled")
+        let timer = folder.pendingResortTimer
+        XCTAssertNotNil(timer, "the throttled resort schedules the 0.5s timer")
+
+        // The measured timer block (0x1259a8) clears the pending timer
+        // then re-resorts.
+        let expectation = XCTestExpectation(description: "debounced resort fired")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            expectation.fulfill()
+        }
+        wait(for: [expectation], timeout: 3.0)
+        XCTAssertNil(folder.pendingResortTimer,
+                     "the fired block clears the pending timer")
+        XCTAssertEqual(folder.contentResortCalls, 2,
+                       "the debounced resort ran through the timer")
+
+        // An already-pending resort defers to the timer. The fired
+        // resort re-stamped lastResortTime moments ago; stamp a fresh
+        // one so the throttle branch is unambiguous.
+        folder.lastResortTime = Date()
+        folder.resort()
+        folder.resort()
+        XCTAssertEqual(folder.contentResortCalls, 2,
+                       "a pending resort suppresses further calls until it fires")
+        folder.pendingResortTimer?.invalidate()
+        folder.pendingResortTimer = nil
     }
 
     func testRecursivelyReinitializeContentRunsTheMeasuredTail() {
@@ -1154,7 +1267,9 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
         let child = catalog.addFolderAtPath("/a/b", transient: true)
         child.parent = parent
         parent.children.append(child)
-        child.isSortingManually = true
+        child.sortOrder = SortIDs.manualSortID
+        child.includesChildContents = true
+        child.children.append(catalog.addFolderAtPath("/a/b/c", transient: true))
 
         parent.recursivelyReinitializeContent()
         XCTAssertEqual(parent.invalidateMetadataStatisticsCalls, 1)

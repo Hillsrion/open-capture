@@ -15,6 +15,18 @@ public enum SortIDs {
             forKey: "BrowserDefaultCollectionSortAscending")
         return ascending ? "ascending" : "descending"
     }
+    /// The manual sorter's sort-order id. The original identifies it
+    /// by type: -[MOCollection isSortingManually] (0x1244b8) holds
+    /// [@"-" isEqualToString:[[SortIDs sorterForSortID:[self
+    /// sortOrder]] sortingType]], and -[MOCollection setSortOrder:]
+    /// (0x124078) recognizes the manual order through
+    /// [[SortIDs sorterForType:@"-"] ascendingSortID] - the "-"-typed
+    /// sorter's id. The sorter registry (built in +[SortIDs
+    /// initialize] 0x2473b4 with the filename/date/rating sorters;
+    /// the manual sorter registers from outside AppCoreShared) is
+    /// unported, so like defaultSortID the port keeps a stand-in id
+    /// standing for that sorter's ascendingSortID.
+    public static let manualSortID = "manualSort"
 }
 
 /// The location record the corrupted-folder fix assigns. The original
@@ -89,11 +101,58 @@ public class MOCatalogFolderCollection: MOFolderCollection {
     /// surfaces the port does not model, so the record stands in for the
     /// observation.
     public private(set) var reinitializeContentCalls = 0
-    /// Measured supportsManualSorting / isSortingManually (the gates of
-    /// resetToAutomaticSortingIfNeeded 0x11f290): the folder family
-    /// leaves manual sorting unsupported and automatic by default.
-    public var supportsManualSorting = false
-    public var isSortingManually = false
+    /// Measured -[MOCatalogFolderCollection includesChildContents]
+    /// (0x11d230): [[self documentContent]
+    /// foldersIncludeSubfolderContents]; the MOCollection base returns
+    /// NO (0x12a8b8). The document-content object is unported, so the
+    /// port keeps the flag as a stored property.
+    public var includesChildContents = false
+    /// Measured -[MOCatalogFolderCollection supportsManualSorting]
+    /// (0x11e0ec): a collection that includes child contents supports
+    /// manual sorting only while it has NO children
+    /// ([[self children] count] == 0); every other collection supports
+    /// it (the MOCollection base returns YES, 0x124550).
+    public var supportsManualSorting: Bool {
+        includesChildContents ? children.isEmpty : true
+    }
+    /// Measured -[MOCollection isSortingManually] (0x1244b8):
+    /// [@"-" isEqualToString:[[SortIDs sorterForSortID:[self
+    /// sortOrder]] sortingType]] - the collection sorts manually when
+    /// its sort-order id belongs to the "-"-typed (manual) sorter.
+    public var isSortingManually: Bool {
+        sortOrder == SortIDs.manualSortID
+    }
+    /// Measured -[MOCollection manualSortIndexes] (0x124380): the lazy
+    /// ivar dictionary (offset 0x66c078) mapping each image's rowID to
+    /// its manual sort index, asserted on the main thread ("Should be
+    /// on main thread", POAssertionHandler, MOCollection.m:1403) and
+    /// empty while the row is inserted, otherwise fetched
+    /// ([[self class] fetchManualSortIndexesForCollection:self]). The
+    /// port keeps the dictionary directly, keyed by image uuid (the
+    /// rowID substitution); the lazy store fetch is unported
+    /// machinery, so the dictionary starts empty.
+    public var manualSortIndexes: [String: Int] = [:]
+    /// The dictionary snapshot the measured undo block captures
+    /// (prepareForChangingManualSortIndexes 0x124558; the block
+    /// restores it into the ivar, 0x124678).
+    public private(set) var manualSortIndexesBeforeLastChange: [String: Int] = [:]
+    /// The recorded prepare/property-update demands of the manual-sort
+    /// family: the undo manager (0x124558) and the property rows
+    /// (0x11eaa4) are unported machinery - the calls stand in for the
+    /// observable side effects.
+    public internal(set) var prepareForChangingManualSortIndexesCalls = 0
+    public internal(set) var updateImageInCollectionPropertiesWithManualSortIndexesCalls = 0
+    /// The measured resort demand on the content object
+    /// ([[self content] resort, 0x125940) - the content row is
+    /// unported, so the resort lands as a recorded call.
+    public internal(set) var contentResortCalls = 0
+    /// Measured -[MOCollection lastResortTime] (0x12bd7c) /
+    /// setLastResortTime: (0x12bd90): the stamp resort writes.
+    public var lastResortTime: Date?
+    /// Measured -[MOCollection pendingResortTimer] (0x12bda0) /
+    /// setPendingResortTimer: (0x12bdc0): the debounce timer resort
+    /// schedules (0x125780).
+    public var pendingResortTimer: Timer?
     /// The recorded invalidateMetadataStatistics demand (the measured
     /// [[self metadataStatistics] invalidateStatistics], 0x27b230).
     public internal(set) var invalidateMetadataStatisticsCalls = 0
@@ -444,6 +503,98 @@ public class MOCatalogFolderCollection: MOFolderCollection {
         if supportsManualSorting { return }
         if !isSortingManually { return }
         sortOrder = SortIDs.defaultSortID
+    }
+
+    /// Measured -[MOCollection hasManualSorting] (0x124478):
+    /// [[self manualSortIndexes] count] != 0.
+    public var hasManualSorting: Bool {
+        !manualSortIndexes.isEmpty
+    }
+
+    /// Measured -[MOCollection prepareForChangingManualSortIndexes]
+    /// (0x124558): snapshots the current manualSortIndexes dictionary
+    /// and clears it to a fresh empty one, so the change can be
+    /// undone. The snapshot travels into an undo block
+    /// (performBlock:onObjectWithUndoKey: with [self undoKey] on
+    /// [self undoManager]); the undo block (0x124678) restores the
+    /// captured dictionary into the ivar, then resorts the content
+    /// and runs updateImageInCollectionPropertiesWithManualSortIndexes
+    /// on the collection. The undo manager is unported machinery - the
+    /// port records the prepare and keeps the snapshot in
+    /// manualSortIndexesBeforeLastChange.
+    public func prepareForChangingManualSortIndexes() {
+        manualSortIndexesBeforeLastChange = manualSortIndexes
+        manualSortIndexes = [:]
+        prepareForChangingManualSortIndexesCalls += 1
+    }
+
+    /// Measured -[MOCollection resetManualSorting] (0x1246f0):
+    /// prepareForChangingManualSortIndexes, then rebuild the indexes
+    /// 1-based over the current link order - enumerating
+    /// [[self imageLinks] rowIDsOfPickedImages] in order, the loop
+    /// writes ivar[rowID] = i+1 - then
+    /// updateImageInCollectionPropertiesWithManualSortIndexes. The
+    /// port substitutes directlyContainedImages' order for the link
+    /// order and the image uuid for the rowID.
+    public func resetManualSorting() {
+        prepareForChangingManualSortIndexes()
+        for (offset, image) in directlyContainedImages.enumerated() {
+            manualSortIndexes[image.imageUUID] = offset + 1
+        }
+        updateImageInCollectionPropertiesWithManualSortIndexes()
+    }
+
+    /// Measured -[MOCollection
+    /// updateImageInCollectionPropertiesWithManualSortIndexes]
+    /// (0x11eaa4): clears every image-in-collection property row's
+    /// cached sort index ([[self imagePropertiesCache] allValues],
+    /// each setManualSortIndexAsNSNumber:nil), then enumerates the
+    /// manualSortIndexes dictionary: for each rowID/sort-index pair
+    /// the block fetches the image ([[self managedObjectContext]
+    /// objectForClass:MOImage withRowID:[key unsignedLongLongValue]],
+    /// protocolCast: MOImageProtocol), gets-or-creates the
+    /// per-image property row (getOrCreatePropertiesForImage:) and
+    /// sets its sort index from the dictionary value. The
+    /// property-row and object-context machinery is unported - the
+    /// port records the call; manualSortIndexes is the port's full
+    /// model of this state.
+    public func updateImageInCollectionPropertiesWithManualSortIndexes() {
+        updateImageInCollectionPropertiesWithManualSortIndexesCalls += 1
+    }
+
+    /// Measured -[MOCollection resort] (0x125780): a collection
+    /// without an owning document (or with a closed one -
+    /// documentWasClosed, unported here) does nothing; with a resort
+    /// already pending the timer does the work. Otherwise the last
+    /// resort time gates the call: when less than 0.5s passed
+    /// ([now laterDate:[lastResortTime dateByAddingTimeInterval:0.5]]
+    /// differs from now), resort schedules an NSTimer 0.5s out
+    /// (scheduledTimerWithTimeInterval:0.5 repeats:NO block:, stored
+    /// through setPendingResortTimer:) - the block (0x1259a8) clears
+    /// the pending timer and re-resorts with a weak self. The
+    /// immediate path resorts the content ([[self content] resort,
+    /// 0x125940; the content row is unported, recorded as
+    /// contentResortCalls) and stamps [NSDate now] through
+    /// setLastResortTime:.
+    public func resort() {
+        guard document != nil else { return }
+        let now = Date()
+        if pendingResortTimer != nil { return }
+        if let last = lastResortTime {
+            let threshold = max(now, last.addingTimeInterval(0.5))
+            if threshold != now {
+                pendingResortTimer = Timer.scheduledTimer(
+                    withTimeInterval: 0.5, repeats: false
+                ) { [weak self] _ in
+                    guard let self = self else { return }
+                    self.pendingResortTimer = nil
+                    self.resort()
+                }
+                return
+            }
+        }
+        contentResortCalls += 1
+        lastResortTime = now
     }
 
     /// Measured MOCollection(Protected) invalidateMetadataStatistics
