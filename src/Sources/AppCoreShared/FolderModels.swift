@@ -489,17 +489,51 @@ public class MOSmartCollection: MOCollection {
     public var selectedVariantRowIDs: [Int64]?
     public var compareVariantsRowIDs: [Int64]?
 
+    /// The detached content (ivar _content, offset slot 0x66c330):
+    /// the object the project's
+    /// detachCollectionContentForSmartCollection: hands the collection
+    /// on detachFromProject. The collection is detached exactly
+    /// while it holds one. The content machinery itself is unported,
+    /// so the port fills the slot with a placeholder object - the
+    /// detach state machine is what the measured law preserves.
+    public internal(set) var content: NSObject?
+
     /// Measured MOSmartCollection isDetachedFromProject (0x162c1c):
-    /// the gate that skips the snapshot and unset work when the smart
-    /// collection has been detached (detachFromProject 0x162b74).
-    /// The port stores the flag.
-    public var isDetachedFromProject = false
+    /// the _content slot is non-nil - a detached collection is one
+    /// that HOLDS its detached content.
+    public var isDetachedFromProject: Bool { content != nil }
 
     /// The record of the paired row-ID snapshot demand and of
     /// [[self project] unsetSmartCollectionAsContentOwnerProxy:self]
     /// (0x471060) - the machinery behind both is unported.
     public internal(set) var snapshotVariantRowIDsCalls = 0
     public internal(set) var unsetSmartCollectionAsContentOwnerProxyCalls = 0
+
+    /// The records of the detach demands (0x162b74): the project's
+    /// detachCollectionContentForSmartCollection: (0x447980) and
+    /// checkPrimaryAndCompareVariants (0x443060) - both ride the
+    /// unported content machinery.
+    public internal(set) var detachCollectionContentCalls = 0
+    public internal(set) var checkPrimaryAndCompareVariantsCalls = 0
+
+    /// Measured MOSmartCollection detachFromProject (0x162b74): a
+    /// NO-OP when the _content slot already holds an object (an
+    /// already-detached collection stays put); otherwise the project
+    /// hands the collection a detached content
+    /// ([[self project] detachCollectionContentForSmartCollection:
+    /// self], 0x447980) which lands in the slot,
+    /// checkPrimaryAndCompareVariants runs, and both fetched
+    /// row-ID caches clear so the next read refetches against the
+    /// detached content. The port fills the slot with a placeholder
+    /// and records the demands.
+    public func detachFromProject() {
+        guard content == nil else { return }
+        detachCollectionContentCalls += 1
+        content = NSObject()
+        checkPrimaryAndCompareVariantsCalls += 1
+        fetchedSelectedVariantRowIDs = nil
+        fetchedCompareVariantRowIDs = nil
+    }
 
     /// Measured MOSmartCollection willNoLongerBeSelectedCollection
     /// (0x162d34): the super call first (the MOCollection 0x11f36c

@@ -81,13 +81,24 @@ final class TempAndSmartCollectionTests: XCTestCase {
 
     func testDetachedSmartCollectionSkipsTheSnapshotAndUnsetWork() {
         let smart = MOSmartCollection(uuid: UUID().uuidString, context: nil)
-        smart.isDetachedFromProject = true
         smart.fetchedSelectedVariantRowIDs = [11]
-        smart.willNoLongerBeSelectedCollection()
+        smart.detachFromProject()
+        XCTAssertTrue(smart.isDetachedFromProject,
+                      "the detach fills the _content slot (0x162b74; nm-decoded ivar)")
+        XCTAssertNotNil(smart.content)
+        XCTAssertEqual(smart.detachCollectionContentCalls, 1)
+        XCTAssertEqual(smart.checkPrimaryAndCompareVariantsCalls, 1)
         XCTAssertNil(smart.fetchedSelectedVariantRowIDs,
-                     "the fetched caches still clear")
+                     "the detach clears the fetched caches")
+        smart.willNoLongerBeSelectedCollection()
         XCTAssertEqual(smart.snapshotVariantRowIDsCalls, 0,
                        "a detached collection skips the snapshot work (the 0x162d94 tbnz)")
         XCTAssertEqual(smart.unsetSmartCollectionAsContentOwnerProxyCalls, 0)
+        // A second detach is a no-op - the _content slot holds an
+        // object (the 0x162b90 cbz).
+        smart.detachFromProject()
+        XCTAssertEqual(smart.detachCollectionContentCalls, 1,
+                       "an already-detached collection stays put")
+        XCTAssertEqual(smart.checkPrimaryAndCompareVariantsCalls, 1)
     }
 }
