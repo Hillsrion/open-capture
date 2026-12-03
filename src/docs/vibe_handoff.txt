@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 228612c4 (Port the measured MOCollection makePersistable cascade (milestone 7): 0x12b8f8 with the [super makePersistable] base call first and the wasTransient cascade into the image links (allImageLinks) and image-in-collection properties; ported on MOCatalogFolderCollection with the directly contained images as the membership analog; suites 1744/0/75 both configs)
+Checkpoint: 4f491663 (Port the measured removeVariants link-surgery notification surfaces (milestone 8): the 978-line MOCollection removeVariants 0x12775c measured in full - the link collection prologue (linkForVariant/linkedVariantRowIDs rowid removal), the isVariantBased branch, [self parent] childWillRemoveImageLinks: before the surgery, the both-arrays-empty skip, the undo registration (arrayWithUndoKeysForArray/prepareWithInvocationTarget/undoKey/performBlock:onObjectWithUndoKey:), the image deletion path, and the tail (invalidateImagePropertiesCache, refilter, [project childDidRemoveVariantLinks:] when variant-based, the compareVariants restore, per-image updateCloudSyncFlags); ported with the UUID membership model + the recorded notification surfaces; suites 1746/0/75 both configs)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
