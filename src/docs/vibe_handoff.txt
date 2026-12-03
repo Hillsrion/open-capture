@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 5e8ae779 milestone 31 - ProjectCollectionBase, the project-collection translation base (class 0x671ea0/ro 0x633fe8, 73 methods 0x212ff0..0x215ed8) ported as a real Swift class: the reset walk recorded, the eight scalar families (SXTH truncation, isNullCol no-op guards, the attribute-key KVO brackets, AsNSNumber nil-when-null), the string columns with pointer-equality no-ops, the cached to-many fetches (allCollections/enabledRecipes - FetchArray filters "zproject = %lli"/"zenabledInProject = %lli"), the three to-one relations with rowid-equality no-ops + maintenance records + _rowid fast paths; ProjectCollectionBaseTests 8; suites 1824/0/75 both configs
+Checkpoint: 9adff738 milestone 32 - MOProjectCollection awake/built-in family (38 of 94 methods 0x15aba8..0x1618bc): awakeFromFetch, the seven built-in getters with the mirror/attempted-flag/super law, the built-in + creation setters (pilot/studio demands), the child gates, the content surface (lazy initContent + the pending-reset flow), the contentOwnerProxyForKey four-key gate, the stored-state tail; MOCollection.servedByCapturePilot added; MOProjectCollectionTests 11; suites 1835/0/75 both configs
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
