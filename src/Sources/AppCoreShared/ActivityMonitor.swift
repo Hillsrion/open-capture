@@ -14,6 +14,7 @@ public protocol ActivityMonitorDriver: AnyObject {
 public protocol ActivityMonitorDelegate: AnyObject {
     func didAddActivity(_ activity: Activity)
     func didRemoveActivity(_ activity: Activity)
+    func refreshActivity(_ activity: Activity)
     func threadsDidFinish()
 }
 
@@ -38,6 +39,11 @@ public final class ActivityMonitor {
     public static let activityStartedNotification =
         Notification.Name("ActivityStartedNotificationName")
 
+    /// Posted with the activity as the object when its cleanup runs
+    /// (name measured at 0x5de400).
+    public static let activityEndedNotification =
+        Notification.Name("ActivityEndedNotificationName")
+
     public private(set) var activities: [Activity] = []
     public private(set) var pendingActivities: [Activity] = []
     public var shuttingDown = false
@@ -45,7 +51,7 @@ public final class ActivityMonitor {
 
     private var runningThreads: [Thread] = []
     private let threadsLock = NSLock()
-    private var appNapActivity: Any?
+    private var appNapActivity: NSObject?
 
     // MARK: - Registration (0x9b88c / 0x9c464)
 
@@ -178,7 +184,9 @@ public final class ActivityMonitor {
     }
 
     /// Measured 0x9bac4: removes the activity from the visible list (or the
-    /// pending list) and announces the removal to the delegate.
+    /// pending list), announces the removal, ends the app nap hold, stops
+    /// the running flag, posts the ended notification, refreshes through
+    /// the delegate and clears the activity's owner.
     public func cleanupForMainThread(_ activity: Activity) {
         if let index = activities.firstIndex(where: { $0 === activity }) {
             activities.remove(at: index)
@@ -188,6 +196,12 @@ public final class ActivityMonitor {
             return
         }
         delegate?.didRemoveActivity(activity)
+        endAppNapActivity()
+        activity.isRunning = false
+        NotificationCenter.default.post(
+            name: Self.activityEndedNotification, object: activity)
+        delegate?.refreshActivity(activity)
+        activity.owner = nil
     }
 
     // MARK: - User cancellation and shutdown (0x9c590 / 0x9bd28 / 0x9bcc4)
@@ -229,7 +243,31 @@ public final class ActivityMonitor {
         guard appNapActivity == nil else { return }
         appNapActivity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled],
-            reason: "ActivityMonitor background activity")
+            reason: "ActivityMonitor background activity") as? NSObject
+    }
+
+    /// Measured 0x9cde4: releases the held process activity once no activity
+    /// remains in either list.
+    public func endAppNapActivity() {
+        guard appNapActivity != nil, allActivities.isEmpty else { return }
+        if let token = appNapActivity {
+            ProcessInfo.processInfo.endActivity(token)
+        }
+        appNapActivity = nil
+    }
+
+    /// Measured 0x9cb10: zeroes both out-parameters then sums total and
+    /// numProcessed over the visible activities of the given type.
+    public func getTotalAndNumProcessed(
+        forActivityType type: Int
+    ) -> (total: Int, numProcessed: Int) {
+        var total = 0
+        var numProcessed = 0
+        for activity in activities where activity.type == type {
+            total += activity.total
+            numProcessed += activity.numProcessed
+        }
+        return (total, numProcessed)
     }
 
     // MARK: - Helpers

@@ -38,6 +38,7 @@ final class ActivityMonitorTests: XCTestCase {
     private final class TestDelegate: ActivityMonitorDelegate {
         var added: [Activity] = []
         var removed: [Activity] = []
+        var refreshed: [Activity] = []
         var threadsFinishedCount = 0
         var onRemoved: (() -> Void)?
 
@@ -46,6 +47,7 @@ final class ActivityMonitorTests: XCTestCase {
             removed.append(activity)
             onRemoved?()
         }
+        func refreshActivity(_ activity: Activity) { refreshed.append(activity) }
         func threadsDidFinish() { threadsFinishedCount += 1 }
     }
 
@@ -282,10 +284,24 @@ final class ActivityMonitorTests: XCTestCase {
         monitor.addActivity(visible, forObject: driver)
         monitor.makeActivityVisible(visible)
         monitor.addActivity(pending, forObject: driver)
+        visible.isRunning = true
+
+        var ended: Activity?
+        let observer = NotificationCenter.default.addObserver(
+            forName: ActivityMonitor.activityEndedNotification, object: nil, queue: nil
+        ) { note in
+            ended = note.object as? Activity
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
 
         monitor.cleanupForMainThread(visible)
         XCTAssertTrue(monitor.activities.isEmpty)
         XCTAssertEqual(delegate.removed.count, 1)
+        XCTAssertEqual(delegate.refreshed.count, 1)
+        XCTAssertTrue(delegate.refreshed.first === visible)
+        XCTAssertTrue(ended === visible, "the ended notification carries the activity")
+        XCTAssertFalse(visible.isRunning, "the cleanup stops the running flag")
+        XCTAssertNil(visible.owner, "the cleanup clears the owner")
 
         monitor.cleanupForMainThread(pending)
         XCTAssertTrue(monitor.pendingActivities.isEmpty)
@@ -294,5 +310,42 @@ final class ActivityMonitorTests: XCTestCase {
         // Cleaning an unknown activity does nothing.
         monitor.cleanupForMainThread(makeActivity())
         XCTAssertEqual(delegate.removed.count, 2)
+    }
+
+    func testAppNapHoldEndsWhenTheLastActivityIsGone() {
+        let driver = TestDriver()
+        let activity = makeActivity()
+        monitor.addActivity(activity, forObject: driver)
+
+        monitor.beginAppNapActivity()
+        // The hold is kept while any activity remains.
+        monitor.endAppNapActivity()
+
+        monitor.cleanupForMainThread(activity)
+        monitor.endAppNapActivity()
+    }
+
+    func testGetTotalSumsOverVisibleActivitiesOfTheType() {
+        let driver = TestDriver()
+        let matching = makeActivity()
+        matching.total = 5
+        matching.numProcessed = 2
+        let other = Activity(type: Activity.metadataReloadType)
+        other.total = 7
+        monitor.addActivity(matching, forObject: driver)
+        monitor.makeActivityVisible(matching)
+        monitor.addActivity(other, forObject: driver)
+        monitor.makeActivityVisible(other)
+        let pendingMatching = makeActivity(total: 3)
+        monitor.addActivity(pendingMatching, forObject: driver)
+
+        let result = monitor.getTotalAndNumProcessed(
+            forActivityType: Activity.metadataAutoLoadType)
+        XCTAssertEqual(result.total, 5, "pending activities are not counted")
+        XCTAssertEqual(result.numProcessed, 2)
+
+        let none = monitor.getTotalAndNumProcessed(forActivityType: 99)
+        XCTAssertEqual(none.total, 0)
+        XCTAssertEqual(none.numProcessed, 0)
     }
 }
