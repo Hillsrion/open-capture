@@ -1,5 +1,28 @@
 import Foundation
 
+/// The location record the corrupted-folder fix assigns. The original
+/// builds it through the MOPathLocation class factory
+/// (pathLocationForFolderPath:withDocument:asTransient:, receiver
+/// classref 0x669f08); the port keeps the shape the family reads - the
+/// folder path and the transient flag.
+public final class MOPathLocation {
+    public let folderPath: String
+    public let isTransient: Bool
+
+    public init(folderPath: String, isTransient: Bool) {
+        self.folderPath = folderPath
+        self.isTransient = isTransient
+    }
+
+    /// Measured pathLocationForFolderPath:withDocument:asTransient:
+    /// (0x45a060): _checkCollectionPathLocations' fix calls it with NO.
+    public static func pathLocationForFolderPath(
+        _ folderPath: String, withDocument document: MOCatalog?, asTransient: Bool
+    ) -> MOPathLocation {
+        MOPathLocation(folderPath: folderPath, isTransient: asTransient)
+    }
+}
+
 /// The measured MOCatalogFolderCollection (AppCoreShared 0x11cdd0..0x11e19c):
 /// the catalog's folder collection - the link between a library folder and
 /// the in-memory directory graph. The measured surface ported here: the
@@ -28,6 +51,16 @@ public final class MOCatalogFolderCollection: MOFolderCollection {
     /// (folderCollectionsForPath: 0x16dc24); the port keeps the catalog's
     /// own registry and reaches it through this back-reference.
     public weak var catalog: MOCatalog?
+    /// The owning document. The original's folder collections reach the
+    /// PODocument through their managed-object context ([self document],
+    /// 0x448560); the port's catalog - a SessionBase - is the owning
+    /// document surface they can reach.
+    public var document: MOCatalog? { catalog }
+    /// The folder's stored location record. Measured folderLocation
+    /// (0x44b600)/setFolderLocation: (0x464480): the path-location check
+    /// reads it per child and the corrupted-folder fix assigns one
+    /// through the MOPathLocation factory.
+    public var folderLocation: MOPathLocation?
     /// The directly contained images - the object form of the member image
     /// UUIDs. The original resolves them through its image links
     /// (directlyContainedImagesIncludingTrashed 0x11dc28 walks
@@ -149,6 +182,72 @@ public final class MOCatalogFolderCollection: MOFolderCollection {
             (child as? MOCatalogFolderCollection)?.recursivelyReinitializeContent()
         }
         didChangeValue(forKey: "resultingVariants")
+    }
+
+    /// Measured MOCatalogFolderCollection loadChildren (0x11d358): the
+    /// lazy population. Guards on childrenLoaded (ivar 0x90) and the
+    /// directory node (ivar 0x98); sets loadingChildren around the work;
+    /// a non-transient collection first runs
+    /// _checkCollectionPathLocations and closes the document for
+    /// re-verification when it fails; each child node becomes a folder
+    /// through the catalog's addFolderAtPath:transient:YES (the
+    /// documentContent cast to MOCatalogProtocol), keeps its node,
+    /// re-parents onto this collection, and joins the children once;
+    /// the children end sorted by collectionIndex
+    /// (setSorting:withPrefix: with the empty prefix).
+    public func loadChildren() {
+        guard !childrenLoaded else { return }
+        guard let directoryNode = collectionDirectoryNode else { return }
+        loadingChildren = true
+        if !isTransient, !checkCollectionPathLocations() {
+            document?.closeAndMarkForVerification()
+        }
+        for node in directoryNode.children {
+            guard let path = node.path, let catalog = catalog else { continue }
+            let folder = catalog.addFolderAtPath(path, transient: true)
+            folder.collectionDirectoryNode = node
+            if folder.parent !== self {
+                let oldParent = folder.parent
+                folder.parent = nil
+                oldParent?.children.removeAll { $0 === folder }
+                folder.parent = self
+            }
+            if !children.contains(where: { $0 === folder }) {
+                children.append(folder)
+            }
+        }
+        children.sort { $0.collectionIndex < $1.collectionIndex }
+        loadingChildren = false
+        childrenLoaded = true
+    }
+
+    /// Measured MOCatalogFolderCollection _checkCollectionPathLocations
+    /// (0x11cf38): walks the loaded children; a child with a
+    /// folderLocation, or without images, is fine. The first child that
+    /// has images but no location decides the outcome: if any of its
+    /// images has a location the check fails (loadChildren then closes
+    /// the document); if none of them does, the check rebuilds the
+    /// child's location at
+    /// "<absolutePath>/__CorruptedFolder_ToBeRelocated__" (the measured
+    /// "%@/%@" format 0x5e6fe0 with the constant 0x5e7000) through
+    /// MOPathLocation pathLocationForFolderPath:withDocument:
+    /// asTransient:NO and reports success. The port's
+    /// directlyContainedImages/ImageBase.path stand in for the
+    /// original's images/imageLocation accessors.
+    public func checkCollectionPathLocations() -> Bool {
+        for baseChild in children {
+            guard let child = baseChild as? MOCatalogFolderCollection else { continue }
+            if child.folderLocation != nil { continue }
+            if child.directlyContainedImages.isEmpty { continue }
+            if child.directlyContainedImages.contains(where: { !$0.path.isEmpty }) {
+                return false
+            }
+            let corrupted = (child.absolutePath ?? "") + "/__CorruptedFolder_ToBeRelocated__"
+            child.folderLocation = MOPathLocation.pathLocationForFolderPath(
+                corrupted, withDocument: document, asTransient: false)
+            return true
+        }
+        return true
     }
 }
 
@@ -979,14 +1078,12 @@ public class MOCatalog: SessionBase {
         }
     }
 
-    /// The measured children lazy-load hook (MOCatalogFolderCollection
-    /// loadChildren 0x11d358 drives the on-demand folder population); the
-    /// port marks the flags - the disk-scan population belongs to the
-    /// FS-observation surface.
+    /// The measured children lazy-load hook: the original's children
+    /// getter (0x11d674) calls loadChildren (0x11d358) when the
+    /// collection is not loaded and has a directory node; the port's
+    /// catalog-side entry points reach the same instance method.
     private func loadChildren(of collection: MOCatalogFolderCollection) {
-        collection.loadingChildren = true
-        collection.childrenLoaded = true
-        collection.loadingChildren = false
+        collection.loadChildren()
     }
 }
 

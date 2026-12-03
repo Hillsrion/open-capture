@@ -820,4 +820,117 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
         XCTAssertEqual(folder.folderPath, "/Users/baz")
         XCTAssertEqual(folder.absolutePath, "/Users/baz")
     }
+
+    // MARK: - MOCatalogFolderCollection loadChildren (0x11d358) and
+    // _checkCollectionPathLocations (0x11cf38)
+
+    func testLoadChildrenGuardsOnTheFlagsAndTheNode() {
+        let folder = catalog.addFolderAtPath("/Volumes/A", transient: false)
+        folder.childrenLoaded = true
+        folder.loadChildren()
+        XCTAssertTrue(folder.children.isEmpty, "a loaded collection does no work")
+
+        let other = catalog.addFolderAtPath("/Volumes/B", transient: false)
+        other.loadChildren()
+        XCTAssertTrue(other.children.isEmpty, "a collection without a node does no work")
+        XCTAssertFalse(other.childrenLoaded,
+                       "the flags stay untouched when the node is absent")
+    }
+
+    func testLoadChildrenPopulatesAndSortsFromTheDirectoryNode() {
+        let volume = catalog.addFolderAtPath("/Volumes/A", transient: false)
+        let tree = PODirectoryTree()
+        let aNode = tree.getOrMakeDirectoryNode(
+            forDirectoryPath: "/Volumes/A", caseSensitive: true)!
+        _ = tree.getOrMakeDirectoryNode(
+            forDirectoryPath: "/Volumes/A/y", caseSensitive: true)
+        _ = tree.getOrMakeDirectoryNode(
+            forDirectoryPath: "/Volumes/A/x", caseSensitive: true)
+        volume.collectionDirectoryNode = aNode
+
+        // Pre-existing folders with reversed sort keys: loadChildren finds
+        // them through the registry, re-parents them onto the volume and
+        // ends with the children sorted by collectionIndex.
+        let y = catalog.addFolderAtPath("/Volumes/A/y", transient: true)
+        y.collectionIndex = 2
+        let x = catalog.addFolderAtPath("/Volumes/A/x", transient: true)
+        x.collectionIndex = 5
+
+        volume.loadChildren()
+        XCTAssertTrue(volume.childrenLoaded)
+        XCTAssertFalse(volume.loadingChildren)
+        XCTAssertEqual(volume.children.map(\.uuid), [y.uuid, x.uuid],
+                       "the measured setSorting orders by collectionIndex")
+        XCTAssertTrue(y.parent === volume && x.parent === volume)
+        XCTAssertFalse(catalog.rootCollection.children.contains { $0 === y },
+                       "the re-parent removed the folder from its old parent")
+        XCTAssertEqual(x.collectionDirectoryNode?.path, "/Volumes/A/x")
+        XCTAssertEqual(y.collectionDirectoryNode?.path, "/Volumes/A/y")
+    }
+
+    func testLoadChildrenClosesTheDocumentWhenAChildCheckFails() {
+        let volume = catalog.addFolderAtPath("/Volumes/A", transient: false)
+        let tree = PODirectoryTree()
+        volume.collectionDirectoryNode = tree.getOrMakeDirectoryNode(
+            forDirectoryPath: "/Volumes/A", caseSensitive: true)
+
+        // A pre-existing child with images that have locations while the
+        // child itself has none: the measured check fails and the
+        // document is closed and marked for verification - the load
+        // still finishes (the close is not an early return).
+        let child = catalog.addFolderAtPath("/Volumes/A/x", transient: false)
+        child.parent = volume
+        volume.children.append(child)
+        child.directlyContainedImages.append(makeImage("/Volumes/A/x/a.raw"))
+
+        XCTAssertEqual(catalog.closeAndMarkForVerificationCalls, 0)
+        volume.loadChildren()
+        XCTAssertEqual(catalog.closeAndMarkForVerificationCalls, 1,
+                       "the failed check closed the document for re-verification")
+        XCTAssertTrue(volume.childrenLoaded, "the load finishes after the close")
+    }
+
+    func testCheckCollectionPathLocationsFailsWhenAnImageHasALocation() {
+        let volume = catalog.addFolderAtPath("/Volumes/A", transient: false)
+        let child = catalog.addFolderAtPath("/Volumes/A/x", transient: false)
+        child.parent = volume
+        volume.children.append(child)
+        child.directlyContainedImages.append(makeImage("/Volumes/A/x/a.raw"))
+
+        XCTAssertFalse(volume.checkCollectionPathLocations(),
+                       "an image with a location against a location-less folder fails")
+        XCTAssertNil(child.folderLocation, "the failing path assigns no location")
+    }
+
+    func testCheckCollectionPathLocationsFixesACorruptedFolder() {
+        let volume = catalog.addFolderAtPath("/Volumes/A", transient: false)
+        let child = catalog.addFolderAtPath("/Volumes/A/x", transient: false)
+        child.parent = volume
+        volume.children.append(child)
+        child.directlyContainedImages.append(makeImage(""))
+
+        XCTAssertTrue(volume.checkCollectionPathLocations(),
+                      "a child whose images have no locations is repaired, not fatal")
+        XCTAssertEqual(child.folderLocation?.folderPath,
+                       "/Volumes/A/x/__CorruptedFolder_ToBeRelocated__")
+        XCTAssertFalse(child.folderLocation?.isTransient ?? true,
+                       "the fix calls the factory with asTransient NO")
+        XCTAssertTrue(volume.checkCollectionPathLocations(),
+                      "a child with a location is fine on the next pass")
+    }
+
+    func testCheckCollectionPathLocationsPassesWhenChildrenAreFine() {
+        let volume = catalog.addFolderAtPath("/Volumes/A", transient: false)
+        let located = catalog.addFolderAtPath("/Volumes/A/x", transient: false)
+        located.folderLocation = MOPathLocation(
+            folderPath: "/Volumes/A/x", isTransient: false)
+        located.parent = volume
+        volume.children.append(located)
+        let empty = catalog.addFolderAtPath("/Volumes/A/empty", transient: false)
+        empty.parent = volume
+        volume.children.append(empty)
+
+        XCTAssertTrue(volume.checkCollectionPathLocations(),
+                      "located children and image-less children are fine")
+    }
 }

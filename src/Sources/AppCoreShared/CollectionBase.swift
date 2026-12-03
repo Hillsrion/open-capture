@@ -24,6 +24,10 @@ public class CollectionBase: BaseObject {
     
     // Type mapping: 0 = Folder, 1 = Album, 2 = Smart Album, 3 = Project, 4 = Group
     public var collectionType: Int = 1 
+    /// The sort key the measured setSorting:withPrefix: orders loaded
+    /// children by (MOCatalogFolderCollection loadChildren 0x11d358:
+    /// "collectionIndex", CFString 0x5da400, empty prefix 0x5d23a0).
+    public var collectionIndex = 0
     
     // MARK: - Relationships
     public weak var parent: CollectionBase?

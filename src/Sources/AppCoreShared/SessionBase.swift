@@ -18,6 +18,17 @@ public class SessionBase: BaseObject {
     /// The document's undo manager (PODocument.undoManager in the original).
     /// The deletion controllers register their inverse closures here.
     public let undoManager = CODocumentUndoManager()
+
+    /// Measured closeAndMarkForVerification: MOCatalogFolderCollection
+    /// loadChildren (0x11d358) calls it on the document when
+    /// _checkCollectionPathLocations (0x11cf38) finds a child folder
+    /// whose images have locations while the folder itself does not.
+    /// The port records the demand; the re-verification lifecycle it
+    /// drives belongs to the session-open surface.
+    public private(set) var closeAndMarkForVerificationCalls = 0
+    public func closeAndMarkForVerification() {
+        closeAndMarkForVerificationCalls += 1
+    }
     
     // MARK: - Folders & Paths
     public var rootFolder: String? {
