@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: ae406d22 (Port the measured MODocumentContent recipe family (milestone 19): enabledRecipeNames 0x140304 (the valueForKeyPath:@"enabledRecipes.name" KVC traversal over the EnabledOutputRecipe rows); setSelectedRecipeName: 0x140258 (the new name mirrors into the "selectedRecipeName" defaults AFTER the store, only when non-nil); enableRecipeWithName: 0x140310 (containsObject: no-op guard, the EnabledOutputRecipe row insert 0x5dbcc0 + name 0x5d1f40 + the to-many add + the "enabledRecipeNames" defaults mirror); disableRecipeWithName: 0x140450 (the snapshot walk removing EVERY matching row + deleteObject: + the mirror, no KVO brackets); suites 1785/0/75 both configs)
+Checkpoint: a5068663 (Port the measured setSelectedCollection: law (milestone 20): the 0x140684 no-op on the identical collection, the KVO bracket on @"selectedCollection", the willNoLongerBeSelectedCollection/didBecomeSelectedCollection pair around the super store (the old collection 0x11f36c/0x141b8c bodies documented, recorded as calls), the notification/undo-registration disables and the "Collection Choice" (0x5e7c40) undo action name documented as unported machinery; suites 1786/0/75 both configs)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
