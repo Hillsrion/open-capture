@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 055f6c72 (Port the measured MOCatalog folder-hierarchy family)
+Checkpoint: 2b59270f (Port the measured MOCatalog volumes/initialize family (milestone 2): volumes ivar 0x66cb44 + volumesFromPaths/setupVolumes/sortMountedVolumes + initializeFoldersHierarchy tails + setupFolders' four observers + the corrected volume enumeration in loadCatalogFolderHierarchyForPath:; suites 1718/0/75 both configs)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
