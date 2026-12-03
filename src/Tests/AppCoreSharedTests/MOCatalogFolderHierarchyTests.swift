@@ -452,8 +452,262 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
         center.post(name: .poImageRelocated, object: nil)
         XCTAssertEqual(
             catalog.receivedNotifications,
-            ["imageImported:", "importSucceeded:", "imageCaptured:", "imageRelocated:"],
-            "the four measured observers deliver to their selectors")
+            ["imageImported:", "importSucceeded:", "imageCaptured:",
+             "imageImported:", "imageRelocated:"],
+            "the four measured observers deliver to their selectors; the captured "
+                + "event delegates through imageImported: (0x1f04b8)")
+    }
+
+    // MARK: - removeVariants: (0x12775c) and recursivelyReinitializeContent (0x11f14c)
+
+    func testRemoveVariantsSubtractsMembership() {
+        let folder = catalog.addFolderAtPath("/old", transient: false)
+        let first = makeImage("/old/a.raw")
+        let second = makeImage("/old/b.raw")
+        folder.memberImageUUIDs.formUnion([first.imageUUID, second.imageUUID])
+        folder.memberVariantUUIDs.formUnion(
+            (first.variants + second.variants).map { $0.variantUUID })
+        folder.directlyContainedImages = [first, second]
+
+        folder.removeVariants(first.variants)
+        XCTAssertFalse(
+            folder.memberVariantUUIDs.contains(first.variants[0].variantUUID))
+        XCTAssertFalse(folder.memberImageUUIDs.contains(first.imageUUID),
+                       "an image whose variants are all gone leaves with them")
+        XCTAssertFalse(folder.directlyContainedImages.contains { $0 === first })
+        XCTAssertTrue(folder.memberImageUUIDs.contains(second.imageUUID),
+                      "the untouched image keeps its membership")
+    }
+
+    func testRecursivelyReinitializeContentWalksTheChildren() {
+        let parent = catalog.addFolderAtPath("/a", transient: true)
+        let child = catalog.addFolderAtPath("/a/b", transient: true)
+        child.parent = parent
+        parent.children.append(child)
+
+        parent.recursivelyReinitializeContent()
+        XCTAssertEqual(parent.reinitializeContentCalls, 1)
+        XCTAssertEqual(child.reinitializeContentCalls, 1,
+                       "the walk recurses into the children")
+    }
+
+    func testSetFoldersIncludeSubfolderContentsReinitializesEveryVolume() {
+        catalog.setupVolumes(["/Volumes/Alpha/x"])
+        let volume = catalog.volumes.first { $0.absolutePath == "/Volumes/Alpha" }!
+        XCTAssertEqual(volume.reinitializeContentCalls, 0)
+
+        catalog.setFoldersIncludeSubfolderContents(true)
+        XCTAssertTrue(catalog.foldersIncludeSubfolderContents)
+        XCTAssertEqual(volume.reinitializeContentCalls, 1)
+    }
+
+    // MARK: - findFolderCollectionForPath: (0x1411fc, MODocumentContent)
+
+    func testFindFolderCollectionForPathRequiresLifeAndAMatch() {
+        let folder = catalog.addFolderAtPath("/Volumes/A", transient: false)
+        XCTAssertEqual(
+            catalog.findFolderCollectionForPath("/Volumes/A") === folder, true)
+
+        folder.isDeleted = true
+        XCTAssertNil(catalog.findFolderCollectionForPath("/Volumes/A"),
+                     "a deleted collection is not found")
+        folder.isDeleted = false
+
+        XCTAssertNil(catalog.findFolderCollectionForPath("/nope"))
+        XCTAssertNil(catalog.findFolderCollectionForPath("/"),
+                     "the root collection is not a findable folder collection")
+    }
+
+    // MARK: - updateFoldersHierarchy:transientOnly: (0x1eed14)
+
+    func testUpdateFoldersHierarchyPromotesALeafVolumeWithImages() {
+        let volume = catalog.addFolderAtPath("/Volumes/A", transient: true)
+        volume.parent = nil
+        catalog.volumes = [volume]
+        let image = makeImage("/Volumes/A")
+        catalog.imagesForPath["/Volumes/A"] = [image]
+
+        catalog.updateFoldersHierarchy(["/Volumes/A"])
+        XCTAssertTrue(volume.parent === catalog.rootCollection,
+                      "the leaf volume with imported images is re-parented onto the root")
+        XCTAssertFalse(volume.isTransient, "the promotion makes the volume persistable")
+        XCTAssertTrue(catalog.rootCollection.children.contains { $0 === volume })
+        XCTAssertTrue(volume.memberImageUUIDs.contains(image.imageUUID))
+        XCTAssertNotNil(volume.collectionDirectoryNode)
+        XCTAssertEqual(volume.collectionDirectoryNode?.path, "/Volumes/A")
+    }
+
+    func testUpdateFoldersHierarchyGrainsTreesIntoVolumes() {
+        catalog.setupVolumes(["/Volumes/A/x"])
+        let volume = catalog.volumes.first { $0.absolutePath == "/Volumes/A" }!
+
+        catalog.updateFoldersHierarchy(["/Volumes/A/x"])
+        let x = catalog.folderCollections.first { $0.folderPath == "/Volumes/A/x" }
+        XCTAssertNotNil(x, "the tree's child becomes a folder collection")
+        XCTAssertTrue(x!.parent === volume)
+        XCTAssertFalse(x!.isTransient,
+                       "outside a transient-only graft the leaf persists")
+        XCTAssertTrue(x!.addedByUser)
+        XCTAssertTrue(volume.children.contains { $0 === x! })
+        XCTAssertEqual(x!.collectionDirectoryNode?.path, "/Volumes/A/x")
+    }
+
+    // MARK: - updateFoldersForDocument:withNewImages: (0x1ef948)
+
+    func testUpdateFoldersForDocumentBuildsAndClearsTheImportChannel() {
+        let document = SessionBase(documentUUID: UUID().uuidString, type: 0, context: context)
+        document.rootFolder = "/Session"
+        let inside = makeImage("/Session/a.raw")
+        let outside = makeImage("/Volumes/A/b.raw")
+
+        catalog.updateFoldersForDocument(document, withNewImages: [inside, outside])
+
+        XCTAssertTrue(catalog.imagesForPath.isEmpty,
+                      "the import cache is a one-shot channel - cleared at the end")
+        let volume = catalog.volumes.first { $0.absolutePath == "/Volumes/A" }
+        XCTAssertNotNil(volume, "the outside path drives the volume build")
+        let leaf = catalog.folderCollections.first { $0.folderPath == "/Volumes/A/b.raw" }
+        XCTAssertNotNil(leaf, "the outside image's folder collection is grafted")
+        XCTAssertTrue(leaf!.memberImageUUIDs.contains(outside.imageUUID),
+                      "the imported image's variants join its folder")
+        XCTAssertNil(
+            catalog.folderCollections.first { $0.folderPath?.hasPathPrefix("/Session") == true },
+            "images inside the document root do not feed the folder build")
+    }
+
+    // MARK: - rebuildFoldersFromRelocatedImagesFrom:to: (0x1efbd4)
+
+    func testRebuildFoldersRemovesTheMovedVariantsOnlyAcrossFolders() {
+        let folder = catalog.addFolderAtPath("/old", transient: false)
+        folder.parent = catalog.rootCollection
+        catalog.rootCollection.children.append(folder)
+        let image = makeImage("/new/x.raw")
+        folder.memberImageUUIDs.insert(image.imageUUID)
+        folder.memberVariantUUIDs.formUnion(image.variants.map { $0.variantUUID })
+        folder.directlyContainedImages = [image]
+
+        // a same-directory pair is skipped
+        catalog.rebuildFoldersFromRelocatedImages(from: ["/old/a.raw"], to: ["/old/b.raw"])
+        XCTAssertTrue(folder.memberVariantUUIDs.contains(image.variants[0].variantUUID))
+
+        // a crossing pair removes the image that now lives at the NEW path
+        catalog.rebuildFoldersFromRelocatedImages(from: ["/old/x.raw"], to: ["/new/x.raw"])
+        XCTAssertFalse(folder.memberVariantUUIDs.contains(image.variants[0].variantUUID))
+        XCTAssertFalse(folder.memberImageUUIDs.contains(image.imageUUID))
+
+        // mismatched arrays are a no-op
+        catalog.rebuildFoldersFromRelocatedImages(from: [], to: ["/new/x.raw"])
+    }
+
+    // MARK: - the measured notification handlers
+
+    private func makeNotification(
+        _ name: Notification.Name, object: Any? = nil,
+        userInfo: [AnyHashable: Any]? = nil
+    ) -> Notification {
+        Notification(name: name, object: object, userInfo: userInfo)
+    }
+
+    func testImageImportedRunsTheBracketedUpdate() {
+        let document = SessionBase(documentUUID: UUID().uuidString, type: 0, context: context)
+        document.rootFolder = "/Session"
+        let image = makeImage("/Volumes/A/b.raw")
+
+        catalog.imageImported(makeNotification(
+            .poImporterAddedImage,
+            userInfo: ["document": document, "importedImages": [image]]))
+
+        XCTAssertFalse(catalog.shouldSkipFolderUpdates, "the bracket closes")
+        let leaf = catalog.folderCollections.first { $0.folderPath == "/Volumes/A/b.raw" }
+        XCTAssertNotNil(leaf, "the measured update ran for the imported image")
+        XCTAssertTrue(leaf!.memberImageUUIDs.contains(image.imageUUID))
+
+        // a document of another context does not run the update
+        let other = SessionBase(documentUUID: UUID().uuidString, type: 0, context: ObjectContext())
+        let stray = makeImage("/Volumes/B/c.raw")
+        catalog.imageImported(makeNotification(
+            .poImporterAddedImage,
+            userInfo: ["document": other, "importedImages": [stray]]))
+        XCTAssertNil(
+            catalog.folderCollections.first { $0.folderPath == "/Volumes/B/c.raw" })
+    }
+
+    func testNotifyFoldersBatchChangePostsWhenTheContextMatches() {
+        let document = SessionBase(documentUUID: UUID().uuidString, type: 0, context: context)
+        let other = SessionBase(documentUUID: UUID().uuidString, type: 0, context: ObjectContext())
+        let expectation = expectation(description: "FoldersBatchChangeDidEnd")
+
+        let observer = NotificationCenter.default.addObserver(
+            forName: .foldersBatchChangeDidEnd, object: nil, queue: nil) { note in
+            XCTAssertNil(note.object, "the measured post carries NO object")
+            expectation.fulfill()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        catalog.importSucceeded(makeNotification(
+            .poImporterSucceeded, userInfo: ["document": other]))
+        catalog.importSucceeded(makeNotification(
+            .poImporterSucceeded, userInfo: ["document": document]))
+
+        wait(for: [expectation], timeout: 2.0)
+    }
+
+    func testImageRelocatedRemovesRebuildsAndPosts() {
+        let document = SessionBase(documentUUID: UUID().uuidString, type: 0, context: context)
+        let folder = catalog.addFolderAtPath("/old", transient: false)
+        folder.parent = catalog.rootCollection
+        catalog.rootCollection.children.append(folder)
+        let image = makeImage("/new/x.raw")
+        folder.memberImageUUIDs.insert(image.imageUUID)
+        folder.memberVariantUUIDs.formUnion(image.variants.map { $0.variantUUID })
+        folder.directlyContainedImages = [image]
+
+        let expectation = expectation(description: "FoldersBatchChangeDidEnd")
+        let observer = NotificationCenter.default.addObserver(
+            forName: .foldersBatchChangeDidEnd, object: nil, queue: nil) { _ in
+            expectation.fulfill()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        catalog.imageRelocated(makeNotification(
+            .poImageRelocated, object: document,
+            userInfo: ["images": [image], "origPaths": ["/old/x.raw"],
+                       "newPaths": ["/new/x.raw"]]))
+
+        XCTAssertFalse(folder.memberImageUUIDs.contains(image.imageUUID),
+                       "the relocated image leaves the old folder collection")
+        XCTAssertFalse(catalog.shouldSkipFolderUpdates)
+        wait(for: [expectation], timeout: 2.0)
+
+        // mismatched arrays are a no-op
+        let before = catalog.receivedNotifications.count
+        catalog.imageRelocated(makeNotification(
+            .poImageRelocated, object: document,
+            userInfo: ["images": [image], "origPaths": [], "newPaths": []]))
+        XCTAssertEqual(catalog.receivedNotifications.count, before + 1,
+                       "the arrival is still recorded for the malformed event")
+    }
+
+    func testImageCapturedFeedsTheImportAndTheBatchNotification() {
+        let document = SessionBase(documentUUID: UUID().uuidString, type: 0, context: context)
+        document.rootFolder = "/Session"
+        let image = makeImage("/Volumes/A/b.raw")
+
+        let expectation = expectation(description: "FoldersBatchChangeDidEnd")
+        let observer = NotificationCenter.default.addObserver(
+            forName: .foldersBatchChangeDidEnd, object: nil, queue: nil) { _ in
+            expectation.fulfill()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        catalog.imageCaptured(makeNotification(
+            .imagesCapturedIntoFolder,
+            userInfo: ["document": document, "importedImages": [image]]))
+        wait(for: [expectation], timeout: 2.0)
+
+        XCTAssertNotNil(
+            catalog.folderCollections.first { $0.folderPath == "/Volumes/A/b.raw" },
+            "imageCaptured runs the imageImported update first")
     }
 
     // MARK: - createChildrenOfFolder (0x1ed450)

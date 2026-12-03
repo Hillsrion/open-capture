@@ -28,6 +28,17 @@ public final class MOCatalogFolderCollection: MOFolderCollection {
     /// (folderCollectionsForPath: 0x16dc24); the port keeps the catalog's
     /// own registry and reaches it through this back-reference.
     public weak var catalog: MOCatalog?
+    /// The directly contained images - the object form of the member image
+    /// UUIDs. The original resolves them through its image links
+    /// (directlyContainedImagesIncludingTrashed 0x11dc28 walks
+    /// directlyContainedImageLinks); the port has no link machinery, so
+    /// the add/remove membership paths keep the objects here.
+    public internal(set) var directlyContainedImages: [ImageBase] = []
+    /// The port-side call record for the measured
+    /// recursivelyReinitializeContent (0x11f14c) - its cache clears hit
+    /// surfaces the port does not model, so the record stands in for the
+    /// observation.
+    public private(set) var reinitializeContentCalls = 0
 
     /// Measured MOCatalogFolderCollection visibleParent (0x11ce48): with the
     /// ShowsFoldersHierarchy preference on, the immediate parent; otherwise
@@ -101,6 +112,44 @@ public final class MOCatalogFolderCollection: MOFolderCollection {
         }
         return result
     }
+
+    /// Measured MOCollection removeVariants: (0x12775c) as this family
+    /// calls it: the inverse of the membership adds - the variants'
+    /// UUIDs leave the member set and an image whose variants are all
+    /// gone leaves with them. The original's full Core Data link
+    /// surgery is a separate support surface; the port implements the
+    /// inverse on its UUID membership model.
+    public func removeVariants(_ variants: [VariantBase]) {
+        let variantUUIDs = Set(variants.map { $0.variantUUID })
+        memberVariantUUIDs.subtract(variantUUIDs)
+        for variant in variants {
+            guard let image = variant.image else { continue }
+            let remaining = image.variants.contains {
+                memberVariantUUIDs.contains($0.variantUUID)
+            }
+            if !remaining {
+                memberImageUUIDs.remove(image.imageUUID)
+                directlyContainedImages.removeAll { $0 === image }
+            }
+        }
+    }
+
+    /// Measured MOCollection recursivelyReinitializeContent (0x11f14c):
+    /// a willChange/didChange pair on "resultingVariants" (CFString
+    /// 0x5e7220) around the recursive walk of the children. The original
+    /// additionally drops a cached contents array (ivar 0x66c80),
+    /// zeroes the cached variant count, invalidates the metadata
+    /// statistics and resets to automatic sorting - cache surfaces the
+    /// port does not model; the call record stands in for the
+    /// observation.
+    public func recursivelyReinitializeContent() {
+        reinitializeContentCalls += 1
+        willChangeValue(forKey: "resultingVariants")
+        for child in children {
+            (child as? MOCatalogFolderCollection)?.recursivelyReinitializeContent()
+        }
+        didChangeValue(forKey: "resultingVariants")
+    }
 }
 
 /// The measured MOCatalog folder-hierarchy family (AppCoreShared
@@ -157,6 +206,10 @@ public class MOCatalog: SessionBase {
         collection.memberImageUUIDs.formUnion(images.map { $0.imageUUID })
         collection.memberVariantUUIDs.formUnion(
             images.flatMap { $0.variants.map { $0.variantUUID } })
+        for image in images
+        where !collection.directlyContainedImages.contains(where: { $0 === image }) {
+            collection.directlyContainedImages.append(image)
+        }
     }
 
     /// Measured notifyParentOf: (0x1ed404): the catalog forwards to the
@@ -695,29 +748,235 @@ public class MOCatalog: SessionBase {
             name: .poImageRelocated, object: nil)
     }
 
-    /// The four notification handlers setupFolders registers. The
-    /// REGISTRATIONS are measured (selectors imageImported:
-    /// selref 0x65aea0, importSucceeded: 0x6555a0, imageCaptured:
-    /// 0x6555a8, imageRelocated: 0x6555b0; names POImporterAddedImage-
-    /// NotifName 0x5f5360, POImporterSucceededNotifName 0x5f5380,
-    /// ImagesCapturedIntoFolderNotifName 0x5f53a0,
-    /// POImageRelocatedNotifName 0x5f53c0); the handler BODIES are not
-    /// yet measured - the port records the arrival until those surfaces
-    /// are ported.
+    /// The four notification handlers setupFolders registers
+    /// (selectors imageImported: selref 0x65aea0, importSucceeded:
+    /// 0x6555a0, imageCaptured: 0x6555a8, imageRelocated: 0x6555b0;
+    /// names POImporterAddedImageNotifName 0x5f5360, POImporter-
+    /// SucceededNotifName 0x5f5380, ImagesCapturedIntoFolderNotifName
+    /// 0x5f53a0, POImageRelocatedNotifName 0x5f53c0). The port keeps
+    /// the arrival log alongside the measured bodies.
+    ///
+    /// Measured imageImported: (0x1f0298): the notification's document
+    /// (userInfo key "document", CFString 0x5f5440) must share the
+    /// catalog's context; the update then runs with
+    /// shouldSkipFolderUpdates bracketed YES..NO and the DOCUMENT's
+    /// undo manager's registration disabled; the new images come from
+    /// the userInfo's "importedImages" (CFString 0x5f5460).
     @objc public func imageImported(_ note: Notification?) {
         receivedNotifications.append("imageImported:")
+        guard let note = note,
+              let document = note.userInfo?["document"] as? SessionBase,
+              document.managedObjectContext == managedObjectContext else { return }
+        shouldSkipFolderUpdates = true
+        document.undoManager.disableUndoRegistration()
+        let images = note.userInfo?["importedImages"] as? [ImageBase] ?? []
+        updateFoldersForDocument(document, withNewImages: images)
+        document.undoManager.enableUndoRegistration()
+        shouldSkipFolderUpdates = false
     }
 
+    /// Measured importSucceeded: (0x1f04b4): a tail-call of
+    /// notifyFoldersBatchChange:.
     @objc public func importSucceeded(_ note: Notification?) {
         receivedNotifications.append("importSucceeded:")
+        notifyFoldersBatchChange(note)
     }
 
+    /// Measured imageCaptured: (0x1f04b8): imageImported: then the batch
+    /// change notification.
     @objc public func imageCaptured(_ note: Notification?) {
         receivedNotifications.append("imageCaptured:")
+        imageImported(note)
+        notifyFoldersBatchChange(note)
     }
 
+    /// Measured notifyFoldersBatchChange: (0x1f03ec): the notification's
+    /// document (userInfo key "document") must share the catalog's
+    /// context; "FoldersBatchChangeDidEnd" (CFString 0x5f5420) is then
+    /// posted with NO object.
+    @objc public func notifyFoldersBatchChange(_ note: Notification?) {
+        guard let document = note?.userInfo?["document"] as? SessionBase,
+              document.managedObjectContext == managedObjectContext else { return }
+        NotificationCenter.default.post(name: .foldersBatchChangeDidEnd, object: nil)
+    }
+
+    /// Measured imageRelocated: (0x1eff20): the notification OBJECT (not
+    /// userInfo) is the document; the userInfo arrays "images" (CFString
+    /// 0x5e92c0), "origPaths" (0x5f53e0) and "newPaths" (0x5f5400) must
+    /// be present and equally sized; every relocated image's variants
+    /// leave the folder collection of the OLD directory; the update
+    /// engine and the folder rebuild follow; the skip flag brackets
+    /// YES..NO and the batch change notification ends the handling.
     @objc public func imageRelocated(_ note: Notification?) {
         receivedNotifications.append("imageRelocated:")
+        guard let note = note,
+              let document = note.object as? SessionBase,
+              document.managedObjectContext == managedObjectContext else { return }
+        guard let images = note.userInfo?["images"] as? [ImageBase],
+              let origPaths = note.userInfo?["origPaths"] as? [String],
+              let newPaths = note.userInfo?["newPaths"] as? [String],
+              !images.isEmpty,
+              images.count == origPaths.count,
+              images.count == newPaths.count else { return }
+        shouldSkipFolderUpdates = true
+        for index in images.indices {
+            let directory = (origPaths[index] as NSString).deletingLastPathComponent
+            if let folder = findFolderCollectionForPath(directory) {
+                folder.removeVariants(images[index].variants)
+            }
+        }
+        updateFoldersForDocument(document, withNewImages: images)
+        rebuildFoldersFromRelocatedImages(from: origPaths, to: newPaths)
+        shouldSkipFolderUpdates = false
+        NotificationCenter.default.post(name: .foldersBatchChangeDidEnd, object: nil)
+    }
+
+    /// Measured MODocumentContent findFolderCollectionForPath: (0x1411fc,
+    /// inherited by MOCatalog): the context's folderCollectionsForPath:
+    /// fetch walked for the first collection that is NOT a
+    /// MOTempFolderCollection, IS an MOFolderCollection and isAlive.
+    /// The port substitutes the registry (the original's fetch never
+    /// returns the root MOProjectCollection - the port's root IS a
+    /// folder collection and is skipped; the port has no temp
+    /// collections).
+    public func findFolderCollectionForPath(_ path: String) -> MOCatalogFolderCollection? {
+        for collection in folderCollections {
+            guard collection !== rootCollection else { continue }
+            if collection.folderPath == path && collection.objectIsAlive() {
+                return collection
+            }
+        }
+        return nil
+    }
+
+    /// Measured updateFoldersForDocument:withNewImages: (0x1ef948): the
+    /// import cache (ivar 0x66cb48) is cleared and rebuilt keyed by
+    /// every new image's location (the port's ImageBase.path stands in
+    /// for the original's imageLocation/fullPath chain); every image
+    /// path OUTSIDE the document's rootFolder also joins the update
+    /// path set; the update engine runs on it; the cache is cleared
+    /// again - a one-shot communication channel.
+    public func updateFoldersForDocument(
+        _ document: SessionBase?, withNewImages images: [ImageBase]
+    ) {
+        var paths = Set<String>()
+        imagesForPath = [:]
+        for image in images {
+            let path = image.path
+            if path.isEmpty { continue }
+            if let rootFolder = document?.rootFolder, path.hasPathPrefix(rootFolder) {
+                // inside the document root
+            } else {
+                paths.insert(path)
+            }
+            imagesForPath[path, default: []].append(image)
+        }
+        updateFoldersHierarchy(paths)
+        imagesForPath = [:]
+    }
+
+    /// Measured updateFoldersHierarchy: (0x1eed0c): the one-arg call is
+    /// transientOnly NO.
+    public func updateFoldersHierarchy(_ paths: Set<String>) {
+        updateFoldersHierarchy(paths, transientOnly: false)
+    }
+
+    /// Measured updateFoldersHierarchy:transientOnly: (0x1eed14): the
+    /// folder-update engine. An empty path set is a no-op. The root's
+    /// non-transient folder collections are snapshotted; setupVolumes:
+    /// rebuilds the volumes; _createDirectoryTrees: builds the trees;
+    /// every volume (walked REVERSED) whose absolute path matches a
+    /// tree's path case-insensitively takes that tree: an unlinked
+    /// volume gets a fresh PODirectoryNode
+    /// (+directoryNodeWithPath:parent:directoryInfo:, classref
+    /// 0x675050), a volume whose tree is a LEAF and whose own path has
+    /// imported images is re-parented onto the root, made persistable
+    /// and fed its images, and every tree child is inserted into the
+    /// volume; when the root's folder collections changed, a
+    /// willChange/didChange pair on "foldersCollections" (CFString
+    /// 0x5e9320) brackets the end.
+    public func updateFoldersHierarchy(_ paths: Set<String>, transientOnly: Bool) {
+        if paths.isEmpty { return }
+        let snapshot = nonTransientFolderCollectionsOfRoot()
+        setupVolumes(paths)
+        let trees = createDirectoryTrees(paths)
+        for volume in volumes.reversed() {
+            var matchedTree: PODirectoryNode? = nil
+            for tree in trees {
+                guard let treePath = tree.path else { continue }
+                if treePath.lowercased() == (volume.absolutePath ?? "").lowercased() {
+                    matchedTree = tree
+                    break
+                }
+            }
+            guard let tree = matchedTree else { continue }
+            if volume.collectionDirectoryNode == nil {
+                volume.collectionDirectoryNode = PODirectoryNode.directoryNode(
+                    path: volume.absolutePath, parent: nil, directoryInfo: nil)
+            }
+            if tree.children.isEmpty {
+                // the matching tree is a leaf: a volume with imported
+                // images at its own path is promoted onto the root
+                if let volumePath = volume.absolutePath,
+                   imagesForPath[volumePath] != nil {
+                    volume.parent = rootCollection
+                    if !rootCollection.children.contains(where: { $0 === volume }) {
+                        rootCollection.children.append(volume)
+                    }
+                    volume.makePersistable()
+                    addImagesToFolder(volume)
+                }
+            }
+            for child in tree.children {
+                _ = insertNode(child, into: volume, transientOnly: transientOnly)
+            }
+        }
+        let after = nonTransientFolderCollectionsOfRoot()
+        if snapshot != after {
+            rootCollection.willChangeValue(forKey: "foldersCollections")
+            rootCollection.didChangeValue(forKey: "foldersCollections")
+        }
+    }
+
+    /// Measured rebuildFoldersFromRelocatedImagesFrom:to: (0x1efbd4):
+    /// mismatched array sizes are a no-op; paired old/new paths only
+    /// cross folder boundaries; for each such pair the root's folder
+    /// collections are walked for the one of the OLD directory and its
+    /// directly contained images whose path equals the NEW path - their
+    /// variants leave that collection.
+    public func rebuildFoldersFromRelocatedImages(
+        from fromPaths: [String], to toPaths: [String]
+    ) {
+        guard fromPaths.count == toPaths.count, !fromPaths.isEmpty else { return }
+        for index in fromPaths.indices {
+            let fromDir = (fromPaths[index] as NSString).deletingLastPathComponent
+            let toDir = (toPaths[index] as NSString).deletingLastPathComponent
+            if fromDir.isEqualToPathComponent(toDir) { continue }
+            for folder in nonTransientFolderCollectionsOfRoot() {
+                guard folder.folderPath?.isEqualToPathComponent(fromDir) == true
+                else { continue }
+                for image in folder.directlyContainedImages {
+                    if image.path.isEqualToPathComponent(toPaths[index]) {
+                        folder.removeVariants(image.variants)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The folders-include-subfolder-contents flag - the original's
+    /// Core Data attribute through MODocumentContent's setter.
+    public var foldersIncludeSubfolderContents = false
+
+    /// Measured setFoldersIncludeSubfolderContents: (0x1ef834): the
+    /// superclass setter (objc_msgSendSuper2 into MODocumentContent -
+    /// the port's stored property) then every volume's
+    /// recursivelyReinitializeContent.
+    public func setFoldersIncludeSubfolderContents(_ include: Bool) {
+        foldersIncludeSubfolderContents = include
+        for volume in volumes {
+            volume.recursivelyReinitializeContent()
+        }
     }
 
     /// The measured children lazy-load hook (MOCatalogFolderCollection
@@ -742,4 +1001,6 @@ public extension Notification.Name {
     static let imagesCapturedIntoFolder = Notification.Name("ImagesCapturedIntoFolderNotifName")
     /// POImageRelocatedNotifName (0x5f53c0).
     static let poImageRelocated = Notification.Name("POImageRelocatedNotifName")
+    /// FoldersBatchChangeDidEnd (0x5f5420).
+    static let foldersBatchChangeDidEnd = Notification.Name("FoldersBatchChangeDidEnd")
 }
