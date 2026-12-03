@@ -450,6 +450,20 @@ public class MOTempFolderCollection: MOFolderCollection {
         super.didBecomeSelectedCollection()
     }
 
+    /// The record of the reset demand: the flattened
+    /// TempFolderCollectionBase reset (0x253064) walks its
+    /// translated setters under the main-thread bracket, calling
+    /// each with nil - the KVC translation tables are unported, so
+    /// the port records the walk.
+    public internal(set) var resetCalls = 0
+
+    /// Measured TempFolderCollectionBase reset (0x253064): every
+    /// translated setter answers nil. Recorded - the tables are
+    /// unported.
+    public func reset() {
+        resetCalls += 1
+    }
+
     /// Measured MOTempFolderCollection description (0x16876c):
     /// [NSString stringWithFormat:@"%@: %@", [super description],
     /// [self valueForKeyPath:@"folderPath"]] (format 0x5e9640, key
@@ -772,6 +786,21 @@ public class MOSmartCollection: MOCollection {
     /// answers nil.
     public var variantCount: NSObject? { nil }
 
+    /// The record of the reset demand: the flattened
+    /// SmartCollectionBase reset (0x24467c) walks
+    /// [self.translatedSetters allValues] under the main-thread
+    /// invariant bracket and calls each translated setter with nil -
+    /// the KVC translation tables are unported, so the port
+    /// records the walk.
+    public internal(set) var resetCalls = 0
+
+    /// Measured SmartCollectionBase reset (0x24467c): every
+    /// translated setter answers nil. Recorded - the tables are
+    /// unported.
+    public func reset() {
+        resetCalls += 1
+    }
+
     /// Measured MOSmartCollection isSmartAlbum (0x163f34): a
     /// constant YES getter. The port cannot override the base's
     /// mutable stored flag with a read-only property (Swift forbids
@@ -847,8 +876,29 @@ public class MOSmartCollection: MOCollection {
         let identical = criteria != nil && criteria == smartCriteria
         guard !identical else { return }
         loadSearchCriteriaCalls += 1
+        // The flattened SmartCollectionBase setter (0x244944)
+        // brackets the row store with the "smartCriteria" KVO pair
+        // (CFString 0x5f9000) on its own pointer-equality no-op
+        // guard; the port keeps the subclass's value-equality guard
+        // and adds the bracket around the store.
+        willChangeValue(forKey: "smartCriteria")
         smartCriteria = criteria
+        didChangeValue(forKey: "smartCriteria")
         _smartCriteriaChanged()
+    }
+
+    /// Measured SmartCollectionBase setName: (0x244a38) - the
+    /// flattened base's row pass-through: a NO-OP when the new name
+    /// equals the current one (the original compares the row
+    /// objects' pointers; the port's value equality is the stored-
+    /// property rendering); otherwise the "name" KVO bracket
+    /// (CFString 0x5d1f40) around the store - the port's stored
+    /// name property is the row stand-in.
+    public func setName(_ newName: String?) {
+        guard name != newName else { return }
+        willChangeValue(forKey: "name")
+        name = newName
+        didChangeValue(forKey: "name")
     }
 
     /// Measured MOSmartCollection _smartCriteriaChanged

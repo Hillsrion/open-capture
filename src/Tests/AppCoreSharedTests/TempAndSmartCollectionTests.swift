@@ -393,6 +393,60 @@ final class TempAndSmartCollectionTests: XCTestCase {
         XCTAssertEqual(smart.compareVariantsCalls, 1)
     }
 
+    // MARK: - The flattened bases' laws
+    // (SmartCollectionBase 0x244614..0x244a38, TempFolderCollectionBase
+    // 0x252ffc..0x253298)
+
+    // Foundation KVO registration for the "name" key on this Swift
+    // rendering traps (the @Published storage is invisible to the
+    // ObjC runtime); the bracket is verified by recording the
+    // willChangeValue/didChangeValue pairs directly.
+    private final class BracketRecorder: MOSmartCollection {
+        var willKeys: [String] = []
+        var didKeys: [String] = []
+        override func willChangeValue(forKey key: String) {
+            willKeys.append(key)
+            super.willChangeValue(forKey: key)
+        }
+        override func didChangeValue(forKey key: String) {
+            didKeys.append(key)
+            super.didChangeValue(forKey: key)
+        }
+    }
+
+    func testSettersBracketTheirStoresWithKVO() {
+        let smart = BracketRecorder()
+        smart.setSmartCriteria("<criteria/>")
+        XCTAssertEqual(smart.willKeys, ["smartCriteria"],
+                       "the flattened base's willChangeValue opens the store bracket (0x244944)")
+        XCTAssertEqual(smart.didKeys, ["smartCriteria"],
+                       "didChangeValue closes it (CFString 0x5f9000)")
+        smart.setName("My Smart Album")
+        XCTAssertEqual(smart.willKeys, ["smartCriteria", "name"],
+                       "setName: brackets the name store (0x244a38)")
+        XCTAssertEqual(smart.didKeys, ["smartCriteria", "name"],
+                       "the \"name\" KVO pair fires in order (CFString 0x5d1f40)")
+        XCTAssertEqual(smart.name, "My Smart Album")
+        // The measured no-op guards: nothing fires for identical
+        // values.
+        smart.setSmartCriteria("<criteria/>")
+        smart.setName("My Smart Album")
+        XCTAssertEqual(smart.willKeys.count, 2,
+                       "identical stores are no-ops")
+        XCTAssertEqual(smart.didKeys.count, 2)
+    }
+
+    func testResetRecordsTheTranslatedSettersWalk() {
+        let smart = MOSmartCollection()
+        smart.reset()
+        XCTAssertEqual(smart.resetCalls, 1,
+                       "the SmartCollectionBase reset walk is recorded (0x24467c)")
+        let temp = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        temp.reset()
+        XCTAssertEqual(temp.resetCalls, 1,
+                       "the TempFolderCollectionBase reset walk is recorded (0x253064)")
+    }
+
     // MARK: - MOSmartCollection's willNoLongerBeSelectedCollection (0x162d34)
 
     func testSmartCollectionDeselectionClearsFetchedCachesAndRecordsDemands() {
