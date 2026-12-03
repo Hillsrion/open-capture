@@ -164,6 +164,48 @@ final class NativePathLocationTests: XCTestCase {
         XCTAssertEqual(try DatabaseReader(database: memory).fetchPathLocationRows().first?["ZISRELATIVE"] as? Int, 0)
     }
 
+    /// The measured remount law: MOPathLocation caches volumeLowercaseCached, so a
+    /// share that remounts under different casing still matches its stored location.
+    func testRemountedVolumeMatchesStoredNameCaseInsensitively() throws {
+        let mounts = root.appendingPathComponent("Volumes", isDirectory: true)
+        try FileManager.default.createDirectory(at: mounts.appendingPathComponent("Field Studio"),
+                                                withIntermediateDirectories: true)
+        XCTAssertEqual(PathLocationResolver.remountedVolume(named: "field studio", in: mounts), "Field Studio")
+        XCTAssertEqual(PathLocationResolver.remountedVolume(named: "FIELD STUDIO", in: mounts), "Field Studio")
+        XCTAssertNil(PathLocationResolver.remountedVolume(named: "missing", in: mounts))
+    }
+
+    /// ZSELECTEDVARIANTS (entity 37 in the measured registry) is a plain link table
+    /// (ZSELECTEDINCOLLECTIONS -> ZCOLLECTION, ZSELECTEDVARIANTS -> ZVARIANT); image
+    /// deletion must prune the selections that reference its variants.
+    func testDeleteImageGraphPrunesSelectedVariantLinks() throws {
+        try execute("""
+            CREATE TABLE ZSELECTEDVARIANTS (Z_ENT INTEGER, Z_PK INTEGER PRIMARY KEY,
+                                           ZSELECTEDINCOLLECTIONS INTEGER, ZSELECTEDVARIANTS INTEGER);
+            """)
+        let writer = DatabaseWriter(database: database)
+        let imageID = try writer.registerImportedImage(uuid: "image", path: "Capture/frame.nef",
+                                                       fileName: "frame.nef", copyIntoCatalog: false)
+        _ = try writer.createVariant(uuid: "variant", imagePK: imageID)
+        let variantID = try XCTUnwrap(
+            try DatabaseReader(database: database).fetchVariantRows().first?["Z_PK"] as? Int
+        )
+        try execute("INSERT INTO ZSELECTEDVARIANTS VALUES (37, 1, 3, \(variantID));")
+        try execute("INSERT INTO ZSELECTEDVARIANTS VALUES (37, 2, 3, 999);")
+
+        try writer.deleteImageGraph(uuid: "image")
+
+        var statement: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(database, "SELECT ZSELECTEDVARIANTS FROM ZSELECTEDVARIANTS ORDER BY Z_PK;",
+                                          -1, &statement, nil), SQLITE_OK)
+        defer { sqlite3_finalize(statement) }
+        var remaining: [Int] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            remaining.append(Int(sqlite3_column_int64(statement, 0)))
+        }
+        XCTAssertEqual(remaining, [999])
+    }
+
     private func execute(_ query: String) throws {
         guard sqlite3_exec(database, query, nil, nil, nil) == SQLITE_OK else {
             throw NSError(domain: "NativePathLocationTests", code: 1, userInfo: [

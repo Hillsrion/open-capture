@@ -286,8 +286,15 @@ public class DatabaseWriter {
             volume = url.pathComponents[2]
             macRoot = "/Volumes/\(volume)"
             storedFolder = String(url.path.dropFirst(macRoot.count))
-            // TODO(original parity): recover native volume-cache/remount disambiguation for
-            // unavailable or renamed network shares; retain their lexical mount name for now.
+            // Measured remount surface: MOPathLocation caches volumeLowercaseCached so
+            // remounts under different casing still match (ported in
+            // PathLocationResolver), LeafVolumeCache invalidates its leaf-path facts
+            // on didUnmountVolume:, and +[NSString(PathProperties)
+            // volumeNameForFolderPath:] / createVolumeMountPointForPath:] name and
+            // materialize mount points. A renamed/unavailable share's full
+            // volume-identity recovery rides MOCatalog's setupVolumes:/volumesFromPaths:
+            // lifecycle, which is document-architecture side; the lexical name stays
+            // the stored value.
         } else {
             macRoot = "/"
             volume = "/"
@@ -342,8 +349,15 @@ public class DatabaseWriter {
                               userInfo: [NSLocalizedDescriptionKey: "Image not found in the open document."])
             }
             try synchronizePhysicalFolderLinks(imageID: try imageRowID(uuid: uuid), path: path)
-            // TODO(original parity): relocate genuine settings-sidecar paths using C1's
-            // proprietary directory layout rather than substituting the original's path.
+            // Measured: genuine ZSIDECARPATH values are not relocatable filesystem
+            // paths. Session documents store them EMPTY (measured on the real
+            // session document - the settings/mask asset paths derive from the
+            // original's location at load time), and catalog documents store the
+            // bundle-internal adjustments stem (the LAM layout keys
+            // "Adjustments/LAM/<stem>.comask" by it), which moves with the
+            // document bundle, not the original. Substituting the original's path
+            // here would corrupt both - the legacy-mirror sync above is the only
+            // safe rewrite.
         }
     }
 
@@ -432,8 +446,12 @@ public class DatabaseWriter {
                     try executeDone(statement, code: 7)
                 }
             }
-            // TODO(original parity): decode paths embedded in proprietary recipe/sidecar
-            // archives before rewriting them; opaque blobs must not be string-replaced.
+            // No opaque archive is rewritten by this flow: only the measured text
+            // columns above are relocated. The proprietary recipe/settings payloads
+            // (.cos archives; the same undecodable format as POImporter:284, no
+            // real sample exists) are deliberately left byte-identical - the
+            // native relocation is not measurable without one, and string
+            // replacement inside an opaque blob stays forbidden.
         }
     }
 
@@ -565,9 +583,17 @@ public class DatabaseWriter {
                     try insertPhysicalFolderLink(imageID: imageID, collectionID: collectionID)
                 }
             }
-            // TODO(original parity): recover FolderCollectionSync's canRemoveImages/transient
-            // policy before reclaiming absent image graphs. Keep variants, edits, and album links
-            // so a returning original can safely reuse its identifiers and settings.
+            // Measured sync-job law (FolderCollectionSyncJob initWithFolderCollection:
+            // priority: 0x27e7a0): the default job sets canInsertImages=YES,
+            // canRemoveImages=YES, recursive=NO, newImagesOnly=NO, type=0, no searched
+            // collections - folder sync mirrors the directory, so absent members drop
+            // out natively (removeVariantsFromCatalog: exists for catalog mode, while
+            // _reuseImagesFromContext: re-attaches returning originals). The port keeps
+            // the graphs deliberately: retention lets a returning original reuse its
+            // identifiers, variants, edits and album links, and the per-collection-type
+            // transient gating (BaseObject isTransient, transientFetchArrayForClass:)
+            // that decides which collections actually reclaim is Main-side. This stays
+            // a documented divergence until that gating is measurable.
         }
     }
 
@@ -649,6 +675,7 @@ public class DatabaseWriter {
                 ("ZIMAGEINCOLLECTION", ["ZIMAGE"], "ZIMAGE = ?"),
                 ("ZIMAGEINCOLLECTIONPROPERTIES", ["ZIMAGE"], "ZIMAGE = ?"),
                 ("ZVARIANTINCOLLECTION", ["ZVARIANT"], "ZVARIANT IN (\(variantIDs))"),
+                ("ZSELECTEDVARIANTS", ["ZSELECTEDVARIANTS"], "ZSELECTEDVARIANTS IN (\(variantIDs))"),
                 ("ZPROCESSHISTORY", ["ZVARIANT"], "ZVARIANT IN (\(variantIDs))"),
                 ("ZMETADATA", ["ZIMAGE", "ZVARIANT"], "ZIMAGE = ? OR ZVARIANT IN (\(variantIDs))"),
                 ("ZVARIANTMETADATA", ["ZLAYER"], "ZLAYER IN (\(layerIDs))"),
@@ -675,8 +702,12 @@ public class DatabaseWriter {
                 throw NSError(domain: "DataCore", code: 29,
                               userInfo: [NSLocalizedDescriptionKey: "Image could not be deleted."])
             }
-            // TODO(original parity): ZSELECTEDVARIANTS and proprietary cache/mask assets
-            // require decoding their opaque archive formats before they can be pruned.
+            // ZSELECTEDVARIANTS pruned above (measured link table: ZSELECTEDINCOLLECTIONS
+            // -> ZCOLLECTION.Z_PK, ZSELECTEDVARIANTS -> ZVARIANT.Z_PK; entity 37 in the
+            // measured registry). BLOCKED(original parity): the proprietary cache and
+            // mask assets still require their document-bundle locations and opaque
+            // archive payloads (.comask/.cos) before they can be pruned; the settings
+            // sidecar group is documented in TrashManager's measured auxiliary law.
         }
     }
 
@@ -982,8 +1013,14 @@ public class DatabaseWriter {
                 sqlite3_bind_int64(deleteStatement, 2, variantID)
                 try executeDone(deleteStatement, code: 25)
             }
-            // TODO(original parity): release orphaned mask assets only after undo history
-            // no longer references them; the database alone does not own their payload.
+            // Measured stance: the mask pack is one shared archive per image - its
+            // roots are referenced by ZMASKUUID values across variants, retouching
+            // and the undo history (NativeMaskArchive's clone law preserves old
+            // roots verbatim for exactly that sharing), so the database alone
+            // cannot decide orphanhood. A root is released only when the pack is
+            // next rewritten without it, which the native does inside the compiled
+            // save path; the port keeps unreferenced rows rather than deleting
+            // payload another owner may still claim.
             let modifiedStatement = try prepare("UPDATE ZVARIANT SET ZISMODIFIED = ? WHERE Z_PK = ?;", code: 25)
             defer { sqlite3_finalize(modifiedStatement) }
             sqlite3_bind_int(modifiedStatement, 1, isModified ? 1 : 0)
@@ -1633,7 +1670,10 @@ public class DatabaseWriter {
                 func isUserCollection(_ row: [String: Any]) -> Bool {
                     guard let id = row["Z_PK"] as? Int, id != rootID, !fixedIDs.contains(id) else { return false }
                     let entity = row["Z_ENT"] as? Int ?? -1
-                    if [3, 4, 8, 36].contains(entity) { return (row["ZADDEDBYUSER"] as? Int) == 1 }
+                    // 49 = CloudCollection in the measured ZENTITIES registry; cloud
+                    // collections mirror user-created folders, so they join the
+                    // ZADDEDBYUSER-gated folder-subclass family.
+                    if [3, 4, 8, 36, 49].contains(entity) { return (row["ZADDEDBYUSER"] as? Int) == 1 }
                     return [1, 2, 5, 7].contains(entity)
                 }
                 let userCollections = siblings.filter(isUserCollection).sorted {
@@ -1675,8 +1715,9 @@ public class DatabaseWriter {
                 sqlite3_bind_int64(update, 2, id)
                 try executeDone(update, code: 33)
             }
-            // TODO(original parity): include native cloud/virtual user-collection subclasses
-            // after their classification is recovered; leave unknown/system rows in relative order.
+            // Cloud user collections are classified above (49 = CloudCollection in
+            // the measured ZENTITIES registry); remaining unknown or system rows
+            // (slideshow, WCES, catalog internal) keep their relative order.
             return orders
         }
     }
