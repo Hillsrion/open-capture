@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 2b59270f (Port the measured MOCatalog volumes/initialize family (milestone 2): volumes ivar 0x66cb44 + volumesFromPaths/setupVolumes/sortMountedVolumes + initializeFoldersHierarchy tails + setupFolders' four observers + the corrected volume enumeration in loadCatalogFolderHierarchyForPath:; suites 1718/0/75 both configs)
+Checkpoint: c2fa7f55 (Port the measured MOCatalog folder-update engine and its notification family (milestone 3): updateFoldersHierarchy:transientOnly: 0x1eed14 with setupVolumes/_createDirectoryTrees/leaf-volume promotion/insertNode/KVO pair, updateFoldersForDocument:withNewImages: 0x1ef948 one-shot imagesForPath channel ivar 0x66cb48, imageImported: 0x1f0298, notifyFoldersBatchChange: 0x1f03ec + importSucceeded: 0x1f04b4, imageCaptured: 0x1f04b8, imageRelocated: 0x1eff20 + rebuildFoldersFromRelocatedImagesFrom:to: 0x1efbd4, findFolderCollectionForPath: 0x1411fc, setFoldersIncludeSubfolderContents: 0x1ef834, recursivelyReinitializeContent 0x11f14c; suites 1730/0/75 both configs)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
