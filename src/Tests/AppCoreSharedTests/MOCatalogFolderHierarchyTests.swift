@@ -1075,4 +1075,36 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
         XCTAssertFalse(image.isTransient,
                        "a collection that was transient cascades into its images")
     }
+
+    // MARK: - removeVariants: measured notification surfaces (0x12775c)
+
+    func testRemoveVariantsNotifiesTheMeasuredSurfaces() {
+        let volume = catalog.addFolderAtPath("/Volumes/A", transient: false)
+        let folder = catalog.addFolderAtPath("/Volumes/A/x", transient: false)
+        folder.parent = volume
+        let image = makeImage("/Volumes/A/x/a.raw")
+        folder.memberImageUUIDs.insert(image.imageUUID)
+        folder.memberVariantUUIDs.insert(image.variants[0].variantUUID)
+        folder.directlyContainedImages = [image]
+
+        folder.removeVariants(image.variants)
+        XCTAssertEqual(
+            volume.childWillRemoveImageLinksCalls, 1,
+            "the parent receives childWillRemoveImageLinks: before the surgery")
+        XCTAssertEqual(folder.childDidRemoveVariantLinksCalls, 1)
+        XCTAssertEqual(folder.refilterCalls, 1)
+        XCTAssertEqual(folder.updateCloudSyncFlagsCalls, 1)
+        XCTAssertEqual(folder.invalidateImagePropertiesCacheCalls, 1,
+                       "an image losing its last variant drives the cache invalidation")
+    }
+
+    func testRemoveVariantsSkipsTheEmptyRemoval() {
+        let folder = catalog.addFolderAtPath("/Volumes/A/x", transient: false)
+        folder.removeVariants([])
+        XCTAssertEqual(folder.childWillRemoveImageLinksCalls +
+            folder.childDidRemoveVariantLinksCalls, 0)
+        XCTAssertEqual(folder.refilterCalls, 0)
+        XCTAssertEqual(folder.updateCloudSyncFlagsCalls, 0)
+        XCTAssertEqual(folder.invalidateImagePropertiesCacheCalls, 0)
+    }
 }

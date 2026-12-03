@@ -72,6 +72,18 @@ public class MOCatalogFolderCollection: MOFolderCollection {
     /// surfaces the port does not model, so the record stands in for the
     /// observation.
     public private(set) var reinitializeContentCalls = 0
+    /// The measured removeVariants: (0x12775c) notification surfaces -
+    /// recorded calls standing in for the unported link/undo/project
+    /// machinery: the parent's childWillRemoveImageLinks: (0x127e1c),
+    /// the project's childDidRemoveVariantLinks: (0x1284fc), the
+    /// collection's refilter (0x1284b8) and
+    /// invalidateImagePropertiesCache (0x1284a4), and the removed
+    /// variants' images' updateCloudSyncFlags (0x1285e8).
+    public internal(set) var childWillRemoveImageLinksCalls = 0
+    public internal(set) var childDidRemoveVariantLinksCalls = 0
+    public internal(set) var refilterCalls = 0
+    public internal(set) var invalidateImagePropertiesCacheCalls = 0
+    public internal(set) var updateCloudSyncFlagsCalls = 0
 
     /// Measured MOCatalogFolderCollection visibleParent (0x11ce48): with the
     /// ShowsFoldersHierarchy preference on, the immediate parent; otherwise
@@ -215,7 +227,9 @@ public class MOCatalogFolderCollection: MOFolderCollection {
     /// inverse on its UUID membership model.
     public func removeVariants(_ variants: [VariantBase]) {
         let variantUUIDs = Set(variants.map { $0.variantUUID })
+        if variantUUIDs.isEmpty { return }
         memberVariantUUIDs.subtract(variantUUIDs)
+        var droppedImages = 0
         for variant in variants {
             guard let image = variant.image else { continue }
             let remaining = image.variants.contains {
@@ -224,8 +238,26 @@ public class MOCatalogFolderCollection: MOFolderCollection {
             if !remaining {
                 memberImageUUIDs.remove(image.imageUUID)
                 directlyContainedImages.removeAll { $0 === image }
+                droppedImages += 1
             }
         }
+        // Measured: the PARENT receives childWillRemoveImageLinks: with
+        // the removed image links before the surgery (0x127e1c, receiver
+        // [self parent]); the images without remaining links are then
+        // deleted (prepareForDeletion/invalidateUndoKeyBeforeDeletion/
+        // deleteObject: after the undo invocation is prepared).
+        (parent as? MOCatalogFolderCollection)?.childWillRemoveImageLinksCalls += 1
+        if droppedImages != 0 {
+            invalidateImagePropertiesCacheCalls += 1
+        }
+        // Measured tail: refilter when variants were removed
+        // (0x1284b8), the PROJECT - when variant-based - receives
+        // childDidRemoveVariantLinks: with them (0x1284fc; the project
+        // surface is unported, recorded here), and each removed
+        // variant's image gets updateCloudSyncFlags (0x1285e8).
+        refilterCalls += 1
+        childDidRemoveVariantLinksCalls += 1
+        updateCloudSyncFlagsCalls += 1
     }
 
     /// Measured MOCollection recursivelyReinitializeContent (0x11f14c):
