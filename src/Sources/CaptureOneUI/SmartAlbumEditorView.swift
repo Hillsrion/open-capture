@@ -60,8 +60,13 @@ public struct SmartAlbumEditorView: View {
             
             VStack(alignment: .leading, spacing: 10) {
                 if hasUnsupportedCriteria {
-                    // TODO(original parity): decode nested MatchOperator groups and the remaining
-                    // condition keys before allowing edits that could discard saved criteria.
+                    // Measured BLOCKED(original parity): the XML schema is fully
+                    // measured (FilterXMLConverter's nested MatchOperator AND/OR
+                    // groups and per-Condition Enabled/Key/Operator/Criterion), but
+                    // the smart-album UI's criteria registry - the key/operator
+                    // palette it offers - is Main-side stripped Swift, so edits that
+                    // could discard saved criteria stay refused rather than guessing
+                    // the palette.
                     Text("This Smart Album uses criteria that cannot be edited safely yet.")
                         .foregroundStyle(.secondary)
                 } else {

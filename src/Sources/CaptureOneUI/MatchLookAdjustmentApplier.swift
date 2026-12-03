@@ -45,10 +45,17 @@ public enum MatchLookAdjustmentApplier {
                 )
             }
             if options.contains(.whiteBalance) {
-                // TODO(original parity): MatchLookExpWb converts temperature/tint
-                // through camera-specific RGB gains supplied by CRawImageRep. Until
-                // that proprietary calibration path is restored, preserve the model
-                // delta directly in the reconstructed Kelvin/tint representation.
+                // Measured BLOCKED(original parity): the native normalization family is
+                // WhiteBalanceExtractor (initWithImagePath:proxyPath:, extractWhiteBalance:
+                // outputKelvin:outputTint:error:, whiteBalanceWithKelvin:tint:
+                // sourceLCCProfile:destinationLCCProfile:, class helpers getKelvin:tint:
+                // forWhitebalance:rawImage: / getWhitebalanceForKelvin:tint:rawImage:) over
+                // the Whitebalance RGB-gains object (customWhiteBalanceWithRed:green:blue:),
+                // consumed by LayerToNormalizedAdjustmentsMapper/LayerToNormalizedLayerMapper.
+                // The camera-specific gains math lives inside ImageCore's compiled
+                // per-camera RAW decoders (CCanonRawImageRep, CLeicaRAWImageRep...),
+                // so the port preserves the model delta in the reconstructed
+                // Kelvin/tint representation until that engine is measurable.
                 let kelvin = clamped(
                     current(model, "ZKELVIN", default: 5_000)
                         + delta(reference.temperature, target.temperature, impact),
@@ -308,10 +315,13 @@ public enum MatchLookAdjustmentApplier {
             }
         }
 
-        // TODO(original parity): ImageCore iterates provider deltas with a 0.9 step
-        // reduced by 0.7 and performs a final correction pass. Direct interpolation
-        // is deterministic here, but the private convergence/clipping behavior still
-        // needs porting for pixel-identical results at extreme values.
+        // Measured BLOCKED(original parity): the iteration driver is the Main-side
+        // MatchLookJobManager (stripped Swift, with MatchLookJobResultsHandler); the
+        // IC side of the loop is compiled inside ImageCore's process-settings fill
+        // (MatchLookIC2MC adjustmentsFromSettingsContainer:processSettings:flags:
+        // processSettingsMatchLookLayerIndex:variantLookLayerIndex:... 0x1e5650 bridges
+        // it). Direct interpolation stays deterministic here; the private
+        // convergence/clipping pass is not statically portable.
     }
 
     private static func applyPair(

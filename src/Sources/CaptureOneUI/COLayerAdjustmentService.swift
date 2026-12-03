@@ -22,12 +22,8 @@ public class COLayerAdjustmentService {
     }
     
     /// Applies a COStyle to a specific layer.
-    public func applyStyle(_ style: COStyle, to layer: LayerBase) {
-        // TODO(original parity): This compatibility API does not carry the owning variant, so it
-        // cannot create an Undo transaction. New call sites should use the overload below.
-        applyStyleProperties(style, to: layer)
-    }
-
+    /// The owning variant is required: style application registers on the
+    /// document's undo manager, so no variant-less overload exists.
     public func applyStyle(_ style: COStyle, to layer: LayerBase, in variant: VariantBase) {
         COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Apply Style to Layer") {
             applyStyleProperties(style, to: layer)

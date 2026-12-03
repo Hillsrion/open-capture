@@ -28,9 +28,14 @@ public class COMatchLookController: ObservableObject {
     @Published public var matchBlackAndWhite = true
     @Published public var lastError: String?
 
-    // TODO(original parity): restore the 16.7 controls for applying Match Look on
-    // a new layer, consistent-color batch normalization, and automatic white
-    // balance once their private layer/job-manager contracts are reconstructed.
+    // Measured BLOCKED(original parity): the layer-based application contract exists -
+    // MatchLookIC2MC carries processSettingsMatchLookLayerIndex/variantLookLayerIndex
+    // (adjustmentsFromSettingsContainer:... 0x1e5650, settingsContainerFromSettingsContainer:
+    // ... 0x1e584c, bridging through translateMatchLookOutputToMc:) - but the batch
+    // normalization and automatic-white-balance jobs run through the Main-side
+    // MatchLookJobManager (stripped Swift) and its AppCoreShared
+    // MatchLookJobManagerProtocol implementation; those contracts are not
+    // statically recoverable, so the controls stay absent rather than approximated.
 
     private let gradingEngine = COColorGradingEngine.shared
     

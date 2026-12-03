@@ -340,11 +340,13 @@ public struct COViewerView: View {
             }
             
             if let annotations = adjustmentController.currentVariant?.annotations {
-                // TODO(original parity): annotations still need source/output mapping
-                // equivalent to RepairArrowView under geometry.
+                // Annotations share the repair arrows' source/output geometry
+                // contract: strokes are stored in source space and mapped
+                // through the image's crop/rotation/keystone mapping.
                 let tool = commands.selectedCursorToolID
                 if tool == "Annotate" || tool == "EraseAnnotation" || tool == "Select" {
-                    AnnotationsOverlayView(annotations: annotations)
+                    AnnotationsOverlayView(annotations: annotations,
+                                            mapping: image.flatMap { geometryMapping(for: $0) })
                         .allowsHitTesting(tool == "Annotate" || tool == "EraseAnnotation")
                 }
             }

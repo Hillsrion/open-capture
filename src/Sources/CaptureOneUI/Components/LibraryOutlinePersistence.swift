@@ -55,8 +55,13 @@ public final class LibraryOutlinePersistence {
             return Self.directoryID(rootPath: updatedRoot?.path ?? root, path: updatedPath?.path ?? path)
         }
         defaults.set(ids, forKey: defaultsKey)
-        // TODO(original parity): decode persistence IDs of mounted-drive/cached-root subclasses
-        // before rewriting those other shapes; retain unknown or localized group IDs unchanged.
+        // Measured NOT statically recoverable: the outline's expanded-row
+        // persistence lives in Main-side stripped Swift (AppCoreShared carries no
+        // outline-state surface; only volume-mount facts like
+        // mountedVisibleLocalVolumePaths exist there), so the persistence-ID
+        // shapes of mounted-drive and cached-root nodes cannot be decoded from
+        // this binary. The port rewrites only its measured directory-ID shape and
+        // retains unknown or localized group IDs unchanged rather than guessing.
     }
 
     public func contains(_ id: String) -> Bool {
