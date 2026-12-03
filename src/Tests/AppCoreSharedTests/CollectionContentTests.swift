@@ -116,6 +116,7 @@ final class CollectionContentTests: XCTestCase {
         let variantA = FixtureContentVariant(rowid: 301, index: 0)
         let variantB = FixtureContentVariant(rowid: 302, index: 1)
         image.itemVariants = [variantA, variantB]
+        image.itemPick = variantA
         link.itemImage = image
         let holder: FixtureContentOwnerCollection? = collapsed
             ? FixtureContentOwnerCollection(uuid: UUID().uuidString, context: nil) : nil
@@ -473,6 +474,151 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertEqual(content.compareVariantDemandCalls, 3,
                        "the metadata comparison demand records per search (0x444140)")
     }
+
+    // MARK: - The remove family (milestone 40)
+
+    /// The measured two-link fixture: linkA (rowid 101, image 201,
+    /// variants 300/310) and linkB (rowid 102, image 202, variant
+    /// 320) - the items [300, 310, 320] with the link starts {0, 2}.
+    private func makeTwoLinkContent(
+        owner: CollectionBase? = nil,
+        selected: Set<Int64> = [],
+        compare: Set<Int64> = []
+    ) -> (content: CollectionContent, linkA: FixtureContentLink, linkB: FixtureContentLink,
+          imageA: FixtureContentImage, imageB: FixtureContentImage) {
+        let linkA = FixtureContentLink(rowid: 101)
+        let imageA = FixtureContentImage(rowid: 201)
+        let variantA1 = FixtureContentVariant(rowid: 300, index: 0)
+        let variantA2 = FixtureContentVariant(rowid: 310, index: 1)
+        imageA.itemVariants = [variantA1, variantA2]
+        imageA.itemPick = variantA1
+        linkA.itemImage = imageA
+        let linkB = FixtureContentLink(rowid: 102)
+        let imageB = FixtureContentImage(rowid: 202)
+        let variantB1 = FixtureContentVariant(rowid: 320, index: 0)
+        imageB.itemVariants = [variantB1]
+        imageB.itemPick = variantB1
+        linkB.itemImage = imageB
+        let content = CollectionContent(
+            links: [linkA, linkB], selectedVariantsRowIDs: selected,
+            compareVariantsRowIDs: compare, owner: owner)
+        return (content, linkA, linkB, imageA, imageB)
+    }
+
+    func testRemoveImageLinkIsTheTrampoline() {
+        let built = makeBuiltContent()
+        built.content.removeImageLink(nil)
+        XCTAssertEqual(built.content.removeImageLinksCalls, 0,
+                       "a nil link is the no-op (0x13627c)")
+        XCTAssertEqual(built.content.items.count, 2)
+        let mutationsBefore = built.content.mutations
+        built.content.removeImageLink(built.link)
+        XCTAssertEqual(built.content.removeImageLinksCalls, 1,
+                       "the single-element array wraps and removeImageLinks: runs")
+        XCTAssertTrue(built.content.items.isEmpty,
+                       "the wrapped link removes its whole group")
+        XCTAssertEqual(built.content.mutations, mutationsBefore + 1,
+                       "the removal bumps the mutation counter")
+    }
+
+    func testRemoveImageLinksRemovesTheLastLinkGroup() {
+        let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner)
+        XCTAssertEqual(built.content.imageLinksAccessor?.indexes, IndexSet([0, 2]))
+        let mutationsBefore = built.content.mutations
+        built.content.removeImageLinks([built.linkB])
+        XCTAssertEqual(built.content.items.map { $0.data[2] }, [300, 310],
+                       "the last group's items drop (removeObjectsAtIndexes:)")
+        XCTAssertEqual(built.content.imageLinksAccessor?.indexes, IndexSet(integer: 0),
+                       "the link start drops from the accessor (the sp+0x28 set)")
+        XCTAssertEqual(built.content.imageLinksAccessor?.map, [0],
+                       "the sparse accessor map materializes (count 1 against 2 items, 0x13bbb4)")
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<2))
+        XCTAssertNil(built.content.unfilteredVariantsAccessor?.map,
+                     "the full-range identity keeps the unfiltered map nil")
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<2))
+        XCTAssertEqual(built.content.mutations, mutationsBefore + 1,
+                       "the removal bumps the mutation counter")
+        XCTAssertEqual(owner.atWillKeys,
+                       ["imageLinks", "unfilteredVariants", "resultingVariants"],
+                       "the removal brackets fire over the owner keys (change 3)")
+        XCTAssertEqual(owner.atDidKeys,
+                       ["resultingVariants", "unfilteredVariants", "imageLinks"],
+                       "the did-brackets mirror in the reverse order")
+        XCTAssertTrue(owner.valueWillKeys.isEmpty,
+                      "an unchanged selection never issues the selected-variant notifications")
+    }
+
+    func testRemoveImageLinksShiftsTheSurvivorsAndTheSelection() {
+        let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner, selected: [310])
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.selectedIndexes,
+                       IndexSet(integer: 1))
+        built.content.removeImageLinks([built.linkA])
+        XCTAssertEqual(built.content.items.map { $0.data[2] }, [320],
+                       "the surviving group remains")
+        XCTAssertEqual(built.content.imageLinksAccessor?.indexes, IndexSet(integer: 0),
+                       "the survivor's link start shifts down by the removed width (the 0x136f78 block)")
+        XCTAssertNil(built.content.imageLinksAccessor?.map,
+                     "the equal counts free the map back to the identity")
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.indexes, IndexSet(integer: 0))
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.selectedIndexes, IndexSet(),
+                       "the selected variant left with its group - the recalculation drops it (0x43c140)")
+        XCTAssertEqual(owner.valueWillKeys, ["selectedVariants"],
+                       "the selection count drop issues selectedVariantsWillChange (0x460960)")
+        XCTAssertEqual(owner.valueDidKeys, ["selectedVariants"],
+                       "the replacement issues selectedVariantsDidChange (0x460940)")
+    }
+
+    func testTheCompareVariantsPruneOnRemoval() {
+        let built = makeTwoLinkContent(compare: [300])
+        let variantA1 = built.imageA.itemVariants[0] as? FixtureContentVariant
+        variantA1?.itemImage = built.imageA
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.compareVariantsList.count, 1)
+        let callsBefore = built.content.filteredVariantsAccessor?.setCompareVariantsCalls ?? 0
+        built.content.removeImageLinks([built.linkA])
+        XCTAssertTrue(built.content.filteredVariantsAccessor?.compareVariantsList.isEmpty ?? false,
+                      "the removed image's variant leaves the compare list (the NSSet minus)")
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.setCompareVariantsCalls,
+                       callsBefore + 1,
+                       "the pruned list hands back to setCompareVariants: (0x136ea8)")
+    }
+
+    func testRemoveAllImageLinksWipesTheSurfaces() {
+        let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner, selected: [310], compare: [300])
+        let variantA1 = built.imageA.itemVariants[0] as? FixtureContentVariant
+        variantA1?.itemImage = built.imageA
+        let mutationsBefore = built.content.mutations
+        built.content.removeAllImageLinks()
+        XCTAssertTrue(built.content.items.isEmpty,
+                      "removeAllObjects empties the item store")
+        XCTAssertEqual(built.content.mutations, mutationsBefore + 1)
+        XCTAssertTrue(built.content.imageLinksAccessor?.indexes.isEmpty ?? false)
+        XCTAssertTrue(built.content.unfilteredVariantsAccessor?.indexes.isEmpty ?? false)
+        XCTAssertTrue(built.content.filteredVariantsAccessor?.indexes.isEmpty ?? false)
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.selectedIndexes, IndexSet(),
+                       "the internal selection wipes with the filtered accessor")
+        XCTAssertTrue(built.content.filteredVariantsAccessor?.compareVariantsList.isEmpty ?? false,
+                      "the compare list resets to the empty array literal (0x5b6ec8)")
+        XCTAssertEqual(owner.atWillKeys,
+                       ["imageLinks", "unfilteredVariants", "resultingVariants"],
+                       "the three full-range removal brackets fire")
+        XCTAssertEqual(owner.atDidKeys,
+                       ["resultingVariants", "unfilteredVariants", "imageLinks"])
+        XCTAssertEqual(owner.valueWillKeys, ["selectedVariants"],
+                       "the non-empty selection issues the change bracket before the wipe")
+        XCTAssertEqual(owner.valueDidKeys, ["selectedVariants"])
+        // The empty-content early return (0x13709c).
+        let emptyOwner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
+        let empty = CollectionContent(links: [], selectedVariantsRowIDs: [],
+                                      compareVariantsRowIDs: [], owner: emptyOwner)
+        empty.removeAllImageLinks()
+        XCTAssertTrue(emptyOwner.atWillKeys.isEmpty,
+                      "empty items return before any bracket fires")
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol
@@ -491,6 +637,8 @@ private final class FixtureContentLink: BaseObject, CollectionContentItemBuildin
 private final class FixtureContentImage: BaseObject, CollectionContentItemBuilding {
     var rowid: UInt64
     var itemVariants: [CollectionContentItemBuilding] = []
+    /// The measured pick (0x45a840) the remove family rides.
+    var itemPick: CollectionContentItemBuilding?
     init(rowid: UInt64) {
         self.rowid = rowid
         super.init(managedObjectContext: nil)
@@ -501,6 +649,8 @@ private final class FixtureContentImage: BaseObject, CollectionContentItemBuildi
 private final class FixtureContentVariant: BaseObject, CollectionContentItemBuilding {
     var rowid: UInt64
     var itemIndex: Int
+    /// The owning image the compare prune rides ([variant image]).
+    var itemImage: CollectionContentItemBuilding?
     init(rowid: UInt64, index: Int) {
         self.rowid = rowid
         self.itemIndex = index

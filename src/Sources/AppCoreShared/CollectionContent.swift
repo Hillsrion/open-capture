@@ -89,6 +89,10 @@ public protocol CollectionContentItemBuilding: AnyObject {
     /// Measured index (0x44f240) - the variant's index.
     var itemIndex: Int { get }
 
+    /// Measured pick (0x45a840) - the image's picked variant (the
+    /// remove family locates the link through it).
+    var itemPick: CollectionContentItemBuilding? { get }
+
     /// Measured isImageCollapsed: (0x452780).
     func itemIsImageCollapsed(_ image: CollectionContentItemBuilding) -> Bool
 }
@@ -98,6 +102,9 @@ public extension CollectionContentItemBuilding {
     var itemCollection: CollectionContentItemBuilding? { nil }
     var itemVariants: [CollectionContentItemBuilding] { [] }
     var itemIndex: Int { 0 }
+    /// Measured pick (0x45a840) - the image's picked variant; the
+    /// remove family locates the link through it.
+    var itemPick: CollectionContentItemBuilding? { nil }
     func itemIsImageCollapsed(_ image: CollectionContentItemBuilding) -> Bool { false }
 }
 
@@ -1117,6 +1124,280 @@ public class CollectionContent: NSObject {
             }
         }
         return found
+    }
+
+    // MARK: - The remove family (milestone 40: 0x13627c/0x1363dc/0x137068)
+
+    /// The remove-family demand records.
+    public internal(set) var removeImageLinksCalls = 0
+    public internal(set) var removeAllImageLinksCalls = 0
+
+    /// Measured removeImageLink: (0x13627c): a nil link is the
+    /// no-op; otherwise the single-element array wraps and
+    /// removeImageLinks: runs.
+    public func removeImageLink(_ link: BaseObject?) {
+        guard let link else { return }
+        removeImageLinks([link])
+    }
+
+    /// Measured removeImageLinks: (0x1363dc): the main-thread assert
+    /// (m:840) - an EMPTY batch still walks the tail (no early
+    /// exit; the brackets fire over the empty sets). The per-link
+    /// walk (0x13645c..0x1369b0): a deleted link trips the m:851
+    /// assert; the located variant is [image pick] (0x45a840) by
+    /// rowid (the m:853 assert when NSNotFound); the imageLinks
+    /// accessor must contain the found index (m:854, containsIndex:)
+    /// and its RANK rides indexOfIndex: (the m:859 assert); the
+    /// link-start set (sp+0x28) collects the found index, the link
+    /// KVO space (sp+0x30) its rank; the removed item range is
+    /// {index, min(next, items.count) - index} with next the
+    /// accessor's indexGreaterThanIndex: (or items.count); the
+    /// unfiltered (+0x58) and filtered (+0x60) KVO spaces each add
+    /// the countOfIndexesInRange: over the removed item range,
+    /// offset by the count below the range start; the removed
+    /// image rowids collect in the NSMutableSet (0x6697c0). The
+    /// tail (0x1369b8): the removal brackets (change 3) over the
+    /// three owner keys (imageLinks ALWAYS; the others only when
+    /// non-empty); the filtered bracket recalculates the selection
+    /// through CalculateVariantsIndexesAfterRemovalOf:
+    /// currentVariants: (0x43c140 - the survivors shift down by
+    /// the removed positions below them) with the
+    /// selectedVariantsWillChange when the count drops;
+    /// removeObjectsAtIndexes: over the items, the mutation bump;
+    /// the imageLinks accessor drops the link starts, the INVERSE
+    /// shifts (enumerateRangesWithOptions:2 over the removed item
+    /// ranges - the block 0x136f78 shifts by -count) and updateMap;
+    /// the filtered and unfiltered accessors drop the removed ITEM
+    /// positions with the same inverse shifts and updateMap; the
+    /// selection replacement (removeAllIndexes + addIndexes:) with
+    /// the selectedVariantsDidChange; the compare-variants prune
+    /// (the removed images' variants leave the compare list through
+    /// the NSSet minus - object identity), then the did-brackets
+    /// (filtered, unfiltered, imageLinks).
+    public func removeImageLinks(_ links: [BaseObject]) {
+        removeImageLinksCalls += 1
+        var removedLinkStartIndexes = IndexSet()
+        var removedItemIndexes = IndexSet()
+        var kvoLinkIndexes = IndexSet()
+        var kvoUnfilteredIndexes = IndexSet()
+        var kvoFilteredIndexes = IndexSet()
+        var removedImageRowIDs = Set<UInt64>()
+
+        for link in links {
+            if link.isDeleted {
+                assertionFailure(
+                    "removing a deleted image link (MOCollectionContent.m:851, 0x5e79a0)")
+            }
+            let source = link as? CollectionContentItemBuilding
+            let image = source?.itemImage
+            let pickRowID = image?.itemPick?.rowid ?? 0
+            let variantIndex = indexOfVariantWithRowId(pickRowID)
+            if variantIndex == NSNotFound {
+                assertionFailure(
+                    "the picked variant is not in the content (MOCollectionContent.m:853, 0x5e79c0)")
+                continue
+            }
+            if !imageLinksAccessor.indexes.contains(variantIndex) {
+                assertionFailure(
+                    "the imageLinks accessor is missing the link start (MOCollectionContent.m:854, 0x5e79e0)")
+                continue
+            }
+            guard let linkPosition = Self.rank(of: variantIndex, in: imageLinksAccessor.indexes) else {
+                assertionFailure(
+                    "the link index has no rank (MOCollectionContent.m:859, 0x5e7a00)")
+                continue
+            }
+            removedLinkStartIndexes.insert(variantIndex)
+            kvoLinkIndexes.insert(linkPosition)
+            let next = imageLinksAccessor.indexes.integerGreaterThan(variantIndex) ?? items.count
+            let span = min(next, items.count) - variantIndex
+            if span > 0 {
+                removedItemIndexes.insert(integersIn: variantIndex..<(variantIndex + span))
+            }
+            let removedRange = variantIndex..<(variantIndex + max(span, 0))
+            let unfilteredCount = Self.countOfIndexes(
+                unfilteredVariantsAccessor.indexes, in: removedRange)
+            if unfilteredCount > 0 {
+                let below = Self.countOfIndexes(
+                    unfilteredVariantsAccessor.indexes, below: variantIndex)
+                kvoUnfilteredIndexes.insert(integersIn: below..<(below + unfilteredCount))
+            }
+            let filteredCount = Self.countOfIndexes(
+                filteredVariantsAccessor.indexes, in: removedRange)
+            if filteredCount > 0 {
+                let below = Self.countOfIndexes(
+                    filteredVariantsAccessor.indexes, below: variantIndex)
+                kvoFilteredIndexes.insert(integersIn: below..<(below + filteredCount))
+            }
+            if let image {
+                removedImageRowIDs.insert(image.rowid)
+            }
+        }
+
+        // The will-brackets (change 3 = removal).
+        ownerWillChange(.removal, valuesAt: kvoLinkIndexes, forKey: ownerImageLinksKey)
+        if !kvoUnfilteredIndexes.isEmpty {
+            ownerWillChange(.removal, valuesAt: kvoUnfilteredIndexes,
+                            forKey: ownerUnfilteredVariantsKey)
+        }
+        var selectionChanged = false
+        var newSelectedIndexes = IndexSet()
+        if !kvoFilteredIndexes.isEmpty {
+            ownerWillChange(.removal, valuesAt: kvoFilteredIndexes,
+                            forKey: ownerFilteredVariantsKey)
+            newSelectedIndexes = Self.calculateIndexesAfterRemoval(
+                of: kvoFilteredIndexes,
+                current: filteredVariantsAccessor.selectedIndexes)
+            if newSelectedIndexes.count < filteredVariantsAccessor.selectedIndexes.count {
+                selectedVariantsWillChange()
+                selectionChanged = true
+            }
+        }
+
+        // removeObjectsAtIndexes: - the members drop in descending
+        // order.
+        for index in removedItemIndexes.reversed() {
+            items.remove(at: index)
+        }
+        mutations += 1
+
+        // The imageLinks pass: the link starts drop, then the
+        // inverse shifts over the removed item ranges.
+        imageLinksAccessor.indexes.subtract(removedLinkStartIndexes)
+        for range in removedItemIndexes.rangeView.reversed() {
+            imageLinksAccessor.shiftIndexes(startingAt: range.upperBound, by: -range.count)
+        }
+        imageLinksAccessor.updateMap()
+        // The filtered pass.
+        filteredVariantsAccessor.indexes.subtract(removedItemIndexes)
+        for range in removedItemIndexes.rangeView.reversed() {
+            filteredVariantsAccessor.shiftIndexes(startingAt: range.upperBound, by: -range.count)
+        }
+        filteredVariantsAccessor.updateMap()
+        // The unfiltered pass.
+        unfilteredVariantsAccessor.indexes.subtract(removedItemIndexes)
+        for range in removedItemIndexes.rangeView.reversed() {
+            unfilteredVariantsAccessor.shiftIndexes(startingAt: range.upperBound, by: -range.count)
+        }
+        unfilteredVariantsAccessor.updateMap()
+
+        // The selection replacement (removeAllIndexes + addIndexes:).
+        if !kvoFilteredIndexes.isEmpty {
+            filteredVariantsAccessor.selectedIndexes = newSelectedIndexes
+            if selectionChanged {
+                selectedVariantsDidChange()
+            }
+            ownerDidChange(.removal, valuesAt: kvoFilteredIndexes,
+                           forKey: ownerFilteredVariantsKey)
+        }
+        if !kvoUnfilteredIndexes.isEmpty {
+            ownerDidChange(.removal, valuesAt: kvoUnfilteredIndexes,
+                           forKey: ownerUnfilteredVariantsKey)
+        }
+
+        // The compare-variants prune: the removed images' variants
+        // leave the compare list (the NSSet minus is object
+        // identity).
+        let removedCompareVariants = filteredVariantsAccessor.compareVariantsList.filter {
+            guard let imageRowID = ($0 as? CollectionContentItemBuilding)?.itemImage?.rowid else {
+                return false
+            }
+            return removedImageRowIDs.contains(imageRowID)
+        }
+        let removedCompareIDs = Set(removedCompareVariants.map(ObjectIdentifier.init))
+        filteredVariantsAccessor.setCompareVariants(
+            filteredVariantsAccessor.compareVariantsList.filter {
+                !removedCompareIDs.contains(ObjectIdentifier($0))
+            })
+        ownerDidChange(.removal, valuesAt: kvoLinkIndexes, forKey: ownerImageLinksKey)
+    }
+
+    /// Measured removeAllImageLinks (0x137068): the main-thread
+    /// assert (m:959); EMPTY items return early (0x13709c). The
+    /// three full-range sets (the accessor counts); the removal
+    /// brackets over the three owner keys (imageLinks ALWAYS, the
+    /// others only when non-empty); the non-empty selection issues
+    /// selectedVariantsWillChange; removeAllObjects over the items
+    /// with the mutation bump; each accessor wipes its index set
+    /// (the filtered accessor also wipes the internal selection)
+    /// with updateMap; the selectedVariantsDidChange when the
+    /// selection was non-empty; the compare-variants list resets
+    /// (setCompareVariants:@[]); the did-brackets (filtered,
+    /// unfiltered, imageLinks).
+    public func removeAllImageLinks() {
+        removeAllImageLinksCalls += 1
+        guard !items.isEmpty else { return }
+        let fullLinkIndexes = IndexSet(integersIn: 0..<imageLinksAccessor.count())
+        let fullUnfilteredIndexes = IndexSet(integersIn: 0..<unfilteredVariantsAccessor.count())
+        let fullFilteredIndexes = IndexSet(integersIn: 0..<filteredVariantsAccessor.count())
+        ownerWillChange(.removal, valuesAt: fullLinkIndexes, forKey: ownerImageLinksKey)
+        if !fullUnfilteredIndexes.isEmpty {
+            ownerWillChange(.removal, valuesAt: fullUnfilteredIndexes,
+                            forKey: ownerUnfilteredVariantsKey)
+        }
+        if !fullFilteredIndexes.isEmpty {
+            ownerWillChange(.removal, valuesAt: fullFilteredIndexes,
+                            forKey: ownerFilteredVariantsKey)
+        }
+        let hadSelection = !filteredVariantsAccessor.selectedIndexes.isEmpty
+        if hadSelection {
+            selectedVariantsWillChange()
+        }
+        items.removeAll()
+        mutations += 1
+        imageLinksAccessor.indexes.removeAll()
+        imageLinksAccessor.updateMap()
+        filteredVariantsAccessor.indexes.removeAll()
+        filteredVariantsAccessor.selectedIndexes.removeAll()
+        filteredVariantsAccessor.updateMap()
+        unfilteredVariantsAccessor.indexes.removeAll()
+        unfilteredVariantsAccessor.updateMap()
+        if hadSelection {
+            selectedVariantsDidChange()
+        }
+        filteredVariantsAccessor.setCompareVariants([])
+        if !fullFilteredIndexes.isEmpty {
+            ownerDidChange(.removal, valuesAt: fullFilteredIndexes,
+                           forKey: ownerFilteredVariantsKey)
+        }
+        if !fullUnfilteredIndexes.isEmpty {
+            ownerDidChange(.removal, valuesAt: fullUnfilteredIndexes,
+                           forKey: ownerUnfilteredVariantsKey)
+        }
+        ownerDidChange(.removal, valuesAt: fullLinkIndexes, forKey: ownerImageLinksKey)
+    }
+
+    /// The NSIndexSet indexOfIndex: the remove walk rides (the rank
+    /// of a member; nil when absent).
+    private static func rank(of index: Int, in set: IndexSet) -> Int? {
+        set.contains(index) ? countOfIndexes(set, below: index) : nil
+    }
+
+    /// The NSIndexSet countOfIndexesInRange: the remove walk rides
+    /// (0x4452a0) - rendered over the range view.
+    private static func countOfIndexes(_ set: IndexSet, in range: Range<Int>) -> Int {
+        var count = 0
+        for r in set.rangeView {
+            let lower = max(r.lowerBound, range.lowerBound)
+            let upper = min(r.upperBound, range.upperBound)
+            if upper > lower {
+                count += upper - lower
+            }
+        }
+        return count
+    }
+
+    /// The C helper CalculateVariantsIndexesAfterRemovalOf:
+    /// currentVariants: (0x43c140) the selection recalculation
+    /// rides: each surviving index shifts down by the removed
+    /// positions below it.
+    private static func calculateIndexesAfterRemoval(
+        of removed: IndexSet, current: IndexSet) -> IndexSet {
+        var result = IndexSet()
+        for member in current where !removed.contains(member) {
+            result.insert(member - countOfIndexes(removed, below: member))
+        }
+        return result
     }
 
     /// Measured variantCountForFilter: (0x472640 target): the count
