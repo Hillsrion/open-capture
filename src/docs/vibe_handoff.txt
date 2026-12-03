@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 59ff7cd9 (Port the measured syncWithFSPath/FSContentsDidChange bodies (milestone 12): the fcntl(F_GETPATH) rename-follow law 0x142924 with the calloc buffer + the system-trash gate + setFolderPath:andClearImages:NO; the EMPTY catalog override 0x11d8d8; FSContentsDidChange 0x142b2c with the type-6 immediate sync + the 1.0s cancel-and-reschedule debounce; the real-kernel rename test; suites 1756/0/75 both configs)
+Checkpoint: 177f8407 (Port the measured FSFolderDidChange: reaction (milestone 13): 0x142d54 - the POFolderDidChangeNotifFoldersListKey (0x5e7d40) list gates FSContentsDidChange on the collection's own absolutePath; folderPath 0x142de8 / absolutePath 0x142e2c both derive through [folderLocation fullPath] confirming the derived-attribute law; suites 1757/0/75 both configs)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
