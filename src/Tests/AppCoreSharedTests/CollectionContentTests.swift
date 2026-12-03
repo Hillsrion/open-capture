@@ -856,6 +856,129 @@ final class CollectionContentTests: XCTestCase {
                        [320],
                        "map[1] = 2 routes to the last link's group")
     }
+
+    // MARK: - The delegation family (milestone 43)
+
+    func testTheDelegationIndexOfRowID() {
+        let built = makeTwoLinkContent()
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.indexOfRowID(310), 1,
+                       "the variants accessor delegates with its own type and index set (0x13be64)")
+        XCTAssertEqual(built.content.imageLinksAccessor?.indexOfRowID(102), 2,
+                       "the links accessor delegates with the type 0")
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.indexOfRowID(101), NSNotFound,
+                       "a rowid of another type never hits")
+        // The sparse-set intersection law.
+        built.content.filteredVariantsAccessor?.indexes = IndexSet([0, 2])
+        built.content.filteredVariantsAccessor?.updateMap()
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.indexOfRowID(310), NSNotFound,
+                       "a found item index outside the accessor's set intersects to NSNotFound")
+    }
+
+    func testTheDelegationRowIDWalks() {
+        let built = makeTwoLinkContent()
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.rowIDsAsIndexSet(),
+                       IndexSet([300, 310, 320]),
+                       "the rowids join an index set as members (0x13beb4)")
+        XCTAssertEqual(built.content.imageLinksAccessor?.rowIDsAsIndexSet(),
+                       IndexSet([101, 102]))
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.rowIDs(at: IndexSet([1, 2])),
+                       [310, 320],
+                       "the at-indexes walk rides the accessor's own map (0x13c0b8)")
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.rowIDs(),
+                       [300, 310, 320])
+        // The sparse-map translation.
+        built.content.filteredVariantsAccessor?.indexes = IndexSet([0, 2])
+        built.content.filteredVariantsAccessor?.updateMap()
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.rowIDsAtIndexesAsIndexSet(
+            IndexSet([0, 1])), IndexSet([300, 320]),
+                       "the accessor's own map translates the at-indexes (0x13bf4c)")
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.rowID(at: 1), 320,
+                       "map[1] = 2 routes the rowid lookup (0x13c068)")
+    }
+
+    func testTheDelegationEnumerateQuirkAndObjects() {
+        let built = makeTwoLinkContent()
+        var collected: [UInt64] = []
+        built.content.unfilteredVariantsAccessor?.enumerateRowIDs(
+            atIndexes: IndexSet(integer: 0), withOptions: []) { rowid, _ in
+            collected.append(rowid)
+        }
+        XCTAssertEqual(collected, [300, 310, 320],
+                       "the measured quirk: the at-indexes parameter is IGNORED - the accessor's own set rides (0x13c2d0)")
+        collected = []
+        built.content.unfilteredVariantsAccessor?.enumerateRowIDs(withOptions: .reverse) { rowid, _ in
+            collected.append(rowid)
+        }
+        XCTAssertEqual(collected, [320, 310, 300],
+                       "the options walk rides the nil map (0x13c330)")
+        let variants = built.content.unfilteredVariantsAccessor?.allObjects()
+        XCTAssertEqual(variants?.compactMap { ($0 as? FixtureContentVariant)?.rowid },
+                       [300, 310, 320],
+                       "allObjects resolves over the accessor's set with the map nil (0x13c390)")
+        let links = built.content.imageLinksAccessor?.allObjects()
+        XCTAssertEqual(links?.compactMap { ($0 as? FixtureContentLink)?.rowid },
+                       [101, 102])
+        let atTwo = built.content.unfilteredVariantsAccessor?.objects(at: IndexSet([2]))
+        XCTAssertEqual(atTwo?.compactMap { ($0 as? FixtureContentVariant)?.rowid }, [320],
+                       "objectsAtIndexes: rides the accessor's own map (0x13c754)")
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.object(at: 1)
+            .flatMap { ($0 as? FixtureContentVariant)?.rowid }, 310,
+                       "objectAtIndex: rides the accessor's own map (0x13c6fc)")
+    }
+
+    func testTheDelegationIndexOfObjectAndKVC() {
+        let built = makeTwoLinkContent()
+        let variantA2 = built.imageA.itemVariants[1] as? FixtureContentVariant
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.indexOfObject(variantA2), 1,
+                       "the object's rowid answers the index (0x13c444)")
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.indexOfObject(nil), NSNotFound,
+                       "a nil object falls to the nil-rowid path")
+        XCTAssertEqual(
+            built.content.unfilteredVariantsAccessor?._valueForKey(
+                "rating", ofObjectAtIndex: 1) as? Int,
+            0,
+            "the KVC get rides the object at the index (0x13c5bc)")
+        let metadata = built.content.unfilteredVariantsAccessor?._valueForKeyPath(
+            "basic_rating", ofObjectAtIndex: 0)
+        XCTAssertNil(metadata,
+                     "the basic_rating key path routes to the unported metadata engine (0x456c40)")
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.metadataValueDemandCalls, 1,
+                       "the metadata demand records")
+        built.content.unfilteredVariantsAccessor?._setValue(
+            7, forKeyPath: "rating", ofObjectAtIndex: 0)
+        XCTAssertEqual(
+            (built.content.unfilteredVariantsAccessor?._valueForKey(
+                "rating", ofObjectAtIndex: 0) as? Int),
+            7,
+            "the KVC set lands on the object at the index (0x13c540)")
+        XCTAssertTrue(
+            built.content.unfilteredVariantsAccessor?.description.contains("3") ?? false,
+            "the description carries the count (0x13c7bc)")
+    }
+
+    func testTheDelegationFastEnumeration() {
+        let built = makeTwoLinkContent()
+        let accessor = built.content.unfilteredVariantsAccessor
+        let state = UnsafeMutablePointer<NSFastEnumerationState>.allocate(capacity: 1)
+        state.initialize(to: NSFastEnumerationState(
+            state: 0, itemsPtr: nil, mutationsPtr: nil, extra: (0, 0, 0, 0, 0)))
+        let buffer = UnsafeMutablePointer<AnyObject?>.allocate(capacity: 4)
+        buffer.initialize(repeating: nil, count: 4)
+        defer {
+            state.deinitialize(count: 1); state.deallocate()
+            buffer.deinitialize(count: 4); buffer.deallocate()
+        }
+        let first = accessor?.countByEnumerating(
+            state, objects: AutoreleasingUnsafeMutablePointer(buffer), count: 4)
+        XCTAssertEqual(first, 3,
+                       "the accessor-level fast enumeration fills the whole set (0x13c3dc)")
+        let collected = (0..<3).compactMap { buffer[$0] as? FixtureContentVariant }.map { $0.rowid }
+        XCTAssertEqual(collected, [300, 310, 320])
+        let second = accessor?.countByEnumerating(
+            state, objects: AutoreleasingUnsafeMutablePointer(buffer), count: 4)
+        XCTAssertEqual(second, 0,
+                       "the exhausted state answers 0")
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol
@@ -888,6 +1011,9 @@ private final class FixtureContentVariant: BaseObject, CollectionContentItemBuil
     var itemIndex: Int
     /// The owning image the compare prune rides ([variant image]).
     var itemImage: CollectionContentItemBuilding?
+    /// The KVC surface the delegation tests ride (the @objc
+    /// exposure makes it key-value coding compliant).
+    @objc public var rating: Int = 0
     init(rowid: UInt64, index: Int) {
         self.rowid = rowid
         self.itemIndex = index

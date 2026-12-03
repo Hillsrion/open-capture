@@ -291,6 +291,175 @@ public class CollectionContentBase: NSObject {
         }
         return shifted
     }
+
+    // MARK: - The delegation family (milestone 43: 0x13be64..0x13c810)
+
+    /// The delegation demand records.
+    public internal(set) var metadataValueDemandCalls = 0
+
+    /// Measured indexOfRowID: (0x13be64): the passthrough with the
+    /// accessor's OWN type and index set.
+    public func indexOfRowID(_ rowID: UInt64?) -> Int {
+        content.indexOfRowId(rowID, type: type, indexes: indexes)
+    }
+
+    /// Measured rowIDsAsIndexSet (0x13beb4): the fresh mutable index
+    /// set; the content-level
+    /// enumerateRowIDsWithOptions:usingBlock: (0x13c330 - the
+    /// type/indexes over nil map) fills it with addIndex: per rowid
+    /// (the ROWIDS are the index-set members).
+    public func rowIDsAsIndexSet() -> IndexSet {
+        var result = IndexSet()
+        content.enumerateRowIDs(forType: type, indexes: indexes, map: nil) { rowid, _ in
+            result.insert(Int(rowid))
+        }
+        return result
+    }
+
+    /// Measured rowIDsAtIndexesAsIndexSet: (0x13bf4c): the fresh
+    /// set; per at-indexes member the content's
+    /// rowIDAtIndex:type:map: (the accessor's OWN map) answers the
+    /// rowid that joins the set.
+    public func rowIDsAtIndexesAsIndexSet(_ atIndexes: IndexSet) -> IndexSet {
+        var result = IndexSet()
+        for index in atIndexes {
+            result.insert(Int(content.rowID(at: index, type: type, map: map) ?? 0))
+        }
+        return result
+    }
+
+    /// Measured rowIDAtIndex: (0x13c068): the content's
+    /// rowIDAtIndex:type:map: with the accessor's OWN type and map
+    /// (the ldp x3,x4,[+0x18] pair).
+    public func rowID(at index: Int) -> UInt64? {
+        content.rowID(at: index, type: type, map: map)
+    }
+
+    /// Measured rowIDsAtIndexes: (0x13c0b8): the array of the
+    /// per-member rowIDAtIndex:type:map: values.
+    public func rowIDs(at atIndexes: IndexSet) -> [UInt64] {
+        var result: [UInt64] = []
+        for index in atIndexes {
+            result.append(content.rowID(at: index, type: type, map: map) ?? 0)
+        }
+        return result
+    }
+
+    /// Measured rowIDs (0x13c1fc): the array over the full
+    /// enumerateRowIDsWithOptions: walk (the nil map).
+    public func rowIDs() -> [UInt64] {
+        var result: [UInt64] = []
+        content.enumerateRowIDs(forType: type, indexes: indexes, map: nil) { rowid, _ in
+            result.append(rowid)
+        }
+        return result
+    }
+
+    /// Measured enumerateRowIDsAtIndexes:withOptions:usingBlock:
+    /// (0x13c2d0): the at-indexes PARAMETER IS NEVER SAVED - the
+    /// measured body loads the accessor's OWN index set instead
+    /// (the ldp x3,x2,[+0x10] overwrites the incoming x2) and rides
+    /// the accessor's own map.
+    public func enumerateRowIDs(
+        atIndexes: IndexSet, withOptions options: NSEnumerationOptions,
+        usingBlock block: (UInt64, inout ObjCBool) -> Void
+    ) {
+        content.enumerateRowIDs(
+            forType: type, indexes: indexes, map: map,
+            withOptions: options, usingBlock: block)
+    }
+
+    /// Measured enumerateRowIDsWithOptions:usingBlock: (0x13c330):
+    /// the content's enumerateRowIDsForType: over the accessor's
+    /// index set with the map NIL (the measured x4 = 0).
+    public func enumerateRowIDs(
+        withOptions options: NSEnumerationOptions,
+        usingBlock block: (UInt64, inout ObjCBool) -> Void
+    ) {
+        content.enumerateRowIDs(
+            forType: type, indexes: indexes, map: nil,
+            withOptions: options, usingBlock: block)
+    }
+
+    /// Measured allObjects (0x13c390): the content's
+    /// objectsAtIndexes:type:map: over the accessor's index set
+    /// with the map NIL.
+    public func allObjects() -> [BaseObject] {
+        content.objects(at: indexes, type: type, map: nil)
+    }
+
+    /// Measured countByEnumeratingWithState:objects:count:
+    /// (0x13c3dc): the content's fast enumeration with the
+    /// accessor's index set and type.
+    public func countByEnumerating(
+        _ state: UnsafeMutablePointer<NSFastEnumerationState>,
+        objects buffer: AutoreleasingUnsafeMutablePointer<AnyObject?>,
+        count capacity: Int
+    ) -> Int {
+        content.countByEnumerating(
+            state, objects: buffer, count: capacity, indexes: indexes, type: type)
+    }
+
+    /// Measured indexOfObject: (0x13c444): a nil object falls to
+    /// the rowid path (the nil rowid answers NSNotFound); a
+    /// non-nil object must pass the class check (the 0x669b30
+    /// classref, the m:1863 assert) then [self indexOfRowID:[object
+    /// rowid]] - the rowid surface rides the item-building protocol
+    /// (the MO-level getter 0x45f680).
+    public func indexOfObject(_ object: BaseObject?) -> Int {
+        if let object, !(object is CollectionContentItemBuilding) {
+            assertionFailure(
+                "the object class is not the expected base (MOCollectionContent.m:1863, 0x5d3460)")
+        }
+        return indexOfRowID((object as? CollectionContentItemBuilding)?.rowid)
+    }
+
+    /// Measured _setValue:forKeyPath:ofObjectAtIndex: (0x13c540):
+    /// the object at the index takes the KVC set.
+    public func _setValue(
+        _ value: Any?, forKeyPath keyPath: String, ofObjectAtIndex index: Int
+    ) {
+        object(at: index)?.setValue(value, forKeyPath: keyPath)
+    }
+
+    /// Measured _valueForKey:ofObjectAtIndex: (0x13c5bc): the KVC
+    /// get on the object at the index.
+    public func _valueForKey(_ key: String, ofObjectAtIndex index: Int) -> Any? {
+        object(at: index)?.value(forKey: key)
+    }
+
+    /// Measured _valueForKeyPath:ofObjectAtIndex: (0x13c630): the
+    /// "basic_rating" key path routes to the owner context's
+    /// metadataValueForVariantWithRowID:forKey: (0x456c40 - the
+    /// metadata engine is unported, the demand records and nil
+    /// answers); any other key path rides the plain KVC.
+    public func _valueForKeyPath(_ keyPath: String, ofObjectAtIndex index: Int) -> Any? {
+        let isMetadata = keyPath == "basic_rating"
+        let target = object(at: index)
+        if isMetadata {
+            metadataValueDemandCalls += 1
+            return nil
+        }
+        return target?.value(forKeyPath: keyPath)
+    }
+
+    /// Measured objectAtIndex: (0x13c6fc): the content's
+    /// objectAtIndex:type:map: with the accessor's OWN map.
+    public func object(at index: Int) -> BaseObject? {
+        content.object(at: index, type: type, map: map)
+    }
+
+    /// Measured objectsAtIndexes: (0x13c754): the content's
+    /// objectsAtIndexes:type:map: with the accessor's OWN map.
+    public func objects(at atIndexes: IndexSet) -> [BaseObject] {
+        content.objects(at: atIndexes, type: type, map: map)
+    }
+
+    /// Measured description (0x13c7bc): the count over the format
+    /// string at 0x5eb00.
+    override public var description: String {
+        "<\(type): \(count()) entries>"
+    }
 }
 
 /// Measured __Collection_Content_ImageLinks__ (superclass
