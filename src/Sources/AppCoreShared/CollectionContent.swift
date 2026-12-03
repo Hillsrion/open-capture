@@ -97,6 +97,20 @@ public class CollectionContentVariantsWithSelection: CollectionContentVariants {
             return (variants[idx] as? CollectionBase)?.databaseRowID
         }
     }
+
+    /// Measured setSelectedVariantsWithRowIDs: (0x13f878): the rowID
+    /// set maps to the variant indexes - the selection rebuilds from
+    /// the rowIDs.
+    public func setSelectedVariantsWithRowIDs(_ rowIDs: [Int64]) {
+        var indexes = IndexSet()
+        for (idx, variant) in variants.enumerated() {
+            if let rowID = (variant as? CollectionBase)?.databaseRowID,
+               rowIDs.contains(rowID) {
+                indexes.insert(idx)
+            }
+        }
+        selectedIndexes = indexes
+    }
 }
 
 /// Measured CollectionContent (class 0x671ae0, superclass NSObject):
@@ -201,6 +215,9 @@ public class CollectionContent: NSObject {
         enumeratedLinkCount = links.count
         self.selectedVariantsRowIDs = selectedVariantsRowIDs
         self.compareVariantsRowIDs = compareVariantsRowIDs
+        // The measured init restores the notifications at the end
+        // (setOwnerChangeNotificationsEnabled: again at 0x133a4c).
+        ownerChangeNotificationsEnabled = true
     }
 
     /// Measured initWithImageLinks:forCollection: (0x133ad4): the
@@ -267,5 +284,145 @@ public class CollectionContent: NSObject {
     public func imagesForVariantFilter(_ filter: Any?) -> [BaseObject] {
         imagesForVariantFilterCalls += 1
         return unfilteredVariantsAccessor?.images ?? []
+    }
+
+    // MARK: - The sort/refilter family (milestone 38: 0x13a360..0x13b7c8)
+
+    /// Measured sortUsingImageLinkIndexes:andVariantIndexes:
+    /// (0x13a360): the owner's sortOrder picks the branch - the "-"
+    /// manual id sorts [self items] with
+    /// newManualSortComparatorForManualSortIndexes:[[owner]
+    /// manualSortIndexes] (0x457c80, sortUsingComparator: 0x46db00);
+    /// any other id builds [SortIDs sortDescriptorsForSortID:
+    /// withPrefix:nil] (0x46d980) plus the
+    /// imageLinkToVariantForImageLinkIndexes:variantIndexes:andItems:
+    /// mapping (0x44dfe0) and lets the owner's context sort the items
+    /// (sortItemsInSet:withOptions:usingSortDescriptors:
+    /// imageLinkToVariant: 0x46da80). The item store is the recorded
+    /// stand-in - the branch demands record.
+    public internal(set) var manualSortDemandCalls = 0
+    public internal(set) var typedSortDemandCalls = 0
+    public func sortUsingImageLinkIndexes(
+        _ imageLinkIndexes: Any?, andVariantIndexes variantIndexes: Any?
+    ) {
+        if owner?.sortOrder == "-" {
+            manualSortDemandCalls += 1
+        } else {
+            typedSortDemandCalls += 1
+        }
+    }
+
+    /// Measured resort (0x13a598): the three surfaces' count checks
+    /// (all empty -> the tail skips the work), the
+    /// [NSDate timeIntervalSinceReferenceDate] clock probe, the three
+    /// full-range index sets (indexSetWithIndexesInRange: 0x44f580),
+    /// the ownerWillChange:valuesAtIndexes:forKey: triple over the
+    /// owner keys, the mutation marking (addMarks:toIndexes:inItems:
+    /// usingMap: 0x43e540) and the sort demand, then the ownerDidChange
+    /// triple.
+    public internal(set) var resortCalls = 0
+    public func resort() {
+        resortCalls += 1
+        let linkCount = imageLinksAccessor?.links.count ?? 0
+        let unfilteredCount = unfilteredVariantsAccessor?.variants.count ?? 0
+        let filteredCount = filteredVariantsAccessor?.variants.count ?? 0
+        if linkCount == 0 && unfilteredCount == 0 && filteredCount == 0 {
+            return
+        }
+        ownerWillChange(.replacement, valuesAt: IndexSet(integersIn: 0..<linkCount),
+                        forKey: ownerImageLinksKey)
+        ownerWillChange(.replacement, valuesAt: IndexSet(integersIn: 0..<unfilteredCount),
+                        forKey: ownerUnfilteredVariantsKey)
+        ownerWillChange(.replacement, valuesAt: IndexSet(integersIn: 0..<filteredCount),
+                        forKey: ownerFilteredVariantsKey)
+        sortUsingImageLinkIndexes(nil, andVariantIndexes: nil)
+        ownerDidChange(.replacement, valuesAt: IndexSet(integersIn: 0..<linkCount),
+                       forKey: ownerImageLinksKey)
+        ownerDidChange(.replacement, valuesAt: IndexSet(integersIn: 0..<unfilteredCount),
+                       forKey: ownerUnfilteredVariantsKey)
+        ownerDidChange(.replacement, valuesAt: IndexSet(integersIn: 0..<filteredCount),
+                       forKey: ownerFilteredVariantsKey)
+    }
+
+    /// Measured refilter (0x13acf4): the owner demands - [owner
+    /// filter] (0x44aa20), [owner unfilter] (0x470c60), [owner
+    /// filterEffective] (0x44aac0), [owner managedObjectContext] -
+    /// then the context's
+    /// evaluatePredicate:andItemPredicate:toMetadataOfVariantsInItems:
+    /// (0x449620) over [self items]; the evaluation machinery is
+    /// unported - the demands record.
+    public internal(set) var refilterCalls = 0
+    public func refilter() {
+        refilterCalls += 1
+        if let owner = owner as? MOCollection {
+            _ = owner.filter()
+            _ = owner.unfilter()
+            _ = owner.filterEffective
+        }
+    }
+
+    /// Measured ownerWillChangeValueForKey: (0x1397fc) /
+    /// ownerDidChangeValueForKey: (0x139858): the
+    /// ownerChangeNotificationsEnabled gate, then the owner's own
+    /// notification.
+    public func ownerWillChangeValue(forKey key: String) {
+        if ownerChangeNotificationsEnabled {
+            owner?.willChangeValue(forKey: key)
+        }
+    }
+
+    public func ownerDidChangeValue(forKey key: String) {
+        if ownerChangeNotificationsEnabled {
+            owner?.didChangeValue(forKey: key)
+        }
+    }
+
+    /// Measured ownerWillChange:valuesAtIndexes:forKey: (0x1398b4) /
+    /// ownerDidChange:valuesAtIndexes:forKey: (0x13993c): the same
+    /// gate over the at-indexes notifications.
+    public func ownerWillChange(
+        _ change: NSKeyValueChange, valuesAt indexes: IndexSet, forKey key: String
+    ) {
+        if ownerChangeNotificationsEnabled {
+            owner?.willChange(change, valuesAt: indexes, forKey: key)
+        }
+    }
+
+    public func ownerDidChange(
+        _ change: NSKeyValueChange, valuesAt indexes: IndexSet, forKey key: String
+    ) {
+        if ownerChangeNotificationsEnabled {
+            owner?.didChange(change, valuesAt: indexes, forKey: key)
+        }
+    }
+
+    /// Measured selectedVariantsWillChange (0x1399c4) /
+    /// selectedVariantsDidChange (0x139a00): the
+    /// ownerSelectedVariantsKey notification.
+    public func selectedVariantsWillChange() {
+        ownerWillChangeValue(forKey: ownerSelectedVariantsKey)
+    }
+
+    public func selectedVariantsDidChange() {
+        ownerDidChangeValue(forKey: ownerSelectedVariantsKey)
+    }
+
+    /// Measured compareVariantsWillChange (0x139b3c) /
+    /// compareVariantsDidChange (0x139b78): the
+    /// ownerCompareVariantsKey notification.
+    public func compareVariantsWillChange() {
+        ownerWillChangeValue(forKey: ownerCompareVariantsKey)
+    }
+
+    public func compareVariantsDidChange() {
+        ownerDidChangeValue(forKey: ownerCompareVariantsKey)
+    }
+
+    /// Measured setSelectedVariantsWithRowIDs: (the m32 pending-reset
+    /// flow's demand, 0x469fa0): the message lands on the with-selection
+    /// accessor (IMP 0x13f878) - the port routes through the filtered
+    /// accessor.
+    public func setSelectedVariantsWithRowIDs(_ rowIDs: [Int64]) {
+        filteredVariantsAccessor?.setSelectedVariantsWithRowIDs(rowIDs)
     }
 }

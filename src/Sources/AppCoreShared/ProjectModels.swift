@@ -951,6 +951,12 @@ public class MOProjectCollection: ProjectCollectionBase {
                 contentResortCalls += 1
                 contentRefilterCalls += 1
                 contentSetSelectedVariantsCalls += 1
+                // The real content methods run when the content is a
+                // CollectionContent (the m38 resort/refilter family).
+                if let content = stored as? CollectionContent {
+                    content.resort()
+                    content.refilter()
+                }
             }
             return stored
         }

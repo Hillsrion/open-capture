@@ -81,6 +81,13 @@ public class MOCollection: CollectionBase {
         return un
     }
 
+    /// Measured MOCollection filterEffective (0x12a374): the search
+    /// manager's effective filter ([[self searchManager]
+    /// filterEffective] over the lazily-built _searchManager ivar +
+    /// newSearchManager 0x457ca0) - the manager machinery is
+    /// unported; the port answers nil.
+    public var filterEffective: NSPredicate? { nil }
+
     // MARK: - The content surface and the variant delegation family
 
     /// The _content ivar (offset 120, ivar slot 0x66c080) stand-in.
