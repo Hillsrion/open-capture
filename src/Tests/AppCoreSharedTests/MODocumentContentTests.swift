@@ -1,0 +1,177 @@
+import XCTest
+@testable import AppCoreShared
+
+/// The measured MODocumentContent capture/import counter family
+/// (0x140a18..0x1419bc): the raw-minus-one storage law, the lazy
+/// defaults, the measured 0-vs-1 default difference between the int
+/// and NSNumber surfaces, the preference delegation, and the
+/// manual/reset laws that preserve the next capture number.
+final class MODocumentContentTests: XCTestCase {
+
+    override func setUpWithError() throws {
+        UserDefaults.standard.removeObject(forKey: "useImportCounterAsCaptureCounter")
+    }
+
+    override func tearDown() {
+        UserDefaults.standard.removeObject(forKey: "useImportCounterAsCaptureCounter")
+    }
+
+    // MARK: - The raw-minus-one storage law
+
+    func testCaptureCounterRoundTripsOneBased() {
+        let content = MODocumentContent(managedObjectContext: nil)
+        XCTAssertFalse(content.captureCounterHasBeenSet,
+                       "the raw attribute starts unset")
+        content.setCaptureCounter(5)
+        XCTAssertTrue(content.captureCounterHasBeenSet)
+        XCTAssertEqual(content.captureCounter, 5,
+                       "the displayed counter is the raw attribute + 1")
+        XCTAssertEqual(content.captureCounterAsNSNumber, NSNumber(value: 5))
+
+        content.setCaptureCounterAsNSNumber(nil)
+        XCTAssertFalse(content.captureCounterHasBeenSet,
+                       "a nil NSNumber clears the raw attribute")
+    }
+
+    func testSetCaptureCounterAsNSNumberStoresOneLess() {
+        let content = MODocumentContent(managedObjectContext: nil)
+        content.setCaptureCounterAsNSNumber(NSNumber(value: 8))
+        XCTAssertEqual(content.captureCounter, 8)
+        XCTAssertEqual(content.captureCounterAsNSNumber, NSNumber(value: 8))
+    }
+
+    func testTheMeasuredDefaultDifferenceBetweenTheTwoSurfaces() {
+        // The int surface lazily initializes through
+        // setCaptureCounter:(0): the displayed counter starts at 0.
+        let intSurface = MODocumentContent(managedObjectContext: nil)
+        XCTAssertEqual(intSurface.captureCounter, 0,
+                       "the int lazy path leaves the counter at 0")
+
+        // The NSNumber surface lazily initializes through
+        // setCaptureCounterAsNSNumber:(@1): the displayed counter
+        // starts at 1. The two measured defaults differ.
+        let numberSurface = MODocumentContent(managedObjectContext: nil)
+        XCTAssertEqual(numberSurface.captureCounterAsNSNumber, NSNumber(value: 1),
+                       "the NSNumber lazy path starts the counter at 1")
+        XCTAssertEqual(numberSurface.captureCounter, 1)
+    }
+
+    func testIncrementDefaultsToOneAndStoresAsIs() {
+        let content = MODocumentContent(managedObjectContext: nil)
+        XCTAssertFalse(content.captureCounterIncrementHasBeenSet)
+        XCTAssertEqual(content.captureCounterIncrement, 1,
+                       "the increment lazily initializes to 1")
+        content.setCaptureCounterIncrement(3)
+        XCTAssertEqual(content.captureCounterIncrement, 3,
+                       "the increment stores without the counter offset")
+        XCTAssertEqual(content.captureCounterIncrementAsNSNumber, NSNumber(value: 3))
+        content.setCaptureCounterIncrementAsNSNumber(nil)
+        XCTAssertFalse(content.captureCounterIncrementHasBeenSet)
+    }
+
+    // MARK: - The import counter family
+
+    func testImportCounterMirrorsTheCaptureStorageLaw() {
+        let content = MODocumentContent(managedObjectContext: nil)
+        XCTAssertEqual(content.importCounter, 0)
+        XCTAssertEqual(MODocumentContent(managedObjectContext: nil).importCounterAsNSNumber,
+                       NSNumber(value: 1),
+                       "the import NSNumber lazy path also starts at 1")
+        content.setImportCounter(7)
+        XCTAssertEqual(content.importCounter, 7)
+        XCTAssertEqual(content.importCounterAsNSNumber, NSNumber(value: 7))
+        content.setImportCounterAsNSNumber(nil)
+        XCTAssertFalse(content.importCounterHasBeenSet)
+    }
+
+    // MARK: - The manual/reset laws
+
+    func testResetCounterPositionsTheNextCaptureAtOne() {
+        let content = MODocumentContent(managedObjectContext: nil)
+        content.resetCounter()
+        // setCaptureCounterManually:(1) with increment 1: the
+        // displayed counter lands at 0, so the NEXT capture (counter
+        // + increment) is numbered 1.
+        XCTAssertEqual(content.captureCounter, 0)
+        XCTAssertEqual(content.captureCounterIncrement, 1)
+
+        // With a bigger increment the same reset law holds: the next
+        // capture is still 1.
+        let stepped = MODocumentContent(managedObjectContext: nil)
+        stepped.setCaptureCounterIncrement(2)
+        stepped.resetCounter()
+        XCTAssertEqual(stepped.captureCounter, -1,
+                       "1 minus the increment: the next capture is 1")
+    }
+
+    func testSetCaptureCounterManuallyPositionsTheNextCapture() {
+        let content = MODocumentContent(managedObjectContext: nil)
+        content.setCaptureCounterManually(3)
+        XCTAssertEqual(content.captureCounter, 2,
+                       "the requested number minus the increment of 1")
+    }
+
+    func testSetCaptureCounterIncrementManuallyPreservesTheNextCapture() {
+        let content = MODocumentContent(managedObjectContext: nil)
+        content.setCaptureCounterManually(3)
+        XCTAssertEqual(content.captureCounter, 2)
+
+        // Changing the increment to 5 adjusts the displayed counter
+        // so the next capture stays at 3 (2 - 5 + 1).
+        content.setCaptureCounterIncrementManually(NSNumber(value: 5))
+        XCTAssertEqual(content.captureCounterIncrement, 5)
+        XCTAssertEqual(content.captureCounter, -2,
+                       "the counter absorbs the increment change")
+    }
+
+    func testResetImportCounterAndItsIncrementLaw() {
+        let content = MODocumentContent(managedObjectContext: nil)
+        content.resetImportCounter()
+        // The import increment defaults to 0 (the dynamic CD scalar),
+        // so resetting to 1 leaves the displayed import counter at 1.
+        XCTAssertEqual(content.importCounterIncrement, 0)
+        XCTAssertEqual(content.importCounter, 1)
+
+        let adjusted = MODocumentContent(managedObjectContext: nil)
+        adjusted.setImportCounterIncrementManually(NSNumber(value: 4))
+        XCTAssertEqual(adjusted.importCounterIncrement, 4)
+        XCTAssertEqual(adjusted.importCounter, -4,
+                       "0 - 4 + 0: the next import stays at 0")
+    }
+
+    func testSetImportIncrementStoresTheInt16Truncation() {
+        let content = MODocumentContent(managedObjectContext: nil)
+        // sxth: the STORED increment truncates to int16 while the
+        // counter adjustment uses the full value.
+        content.setImportCounterIncrementManually(NSNumber(value: 0x10004))
+        XCTAssertEqual(content.importCounterIncrement, 4,
+                       "0x10004 truncated to int16 is 4")
+        XCTAssertEqual(content.importCounter, -0x10004,
+                       "the adjustment used the untruncated 0x10004")
+    }
+
+    // MARK: - The preference delegation
+
+    func testUseImportCounterDelegatesTheCaptureSurface() {
+        let content = MODocumentContent(managedObjectContext: nil)
+        content.setImportCounter(6)
+
+        content.setUseImportCounterAsCaptureCounter(true)
+        XCTAssertEqual(content.useImportCounterAsCaptureCounter, true)
+        XCTAssertEqual(content.captureCounter, 6,
+                       "the capture counter reads the import counter")
+
+        content.setCaptureCounter(9)
+        XCTAssertEqual(content.importCounter, 9,
+                       "the capture write landed on the import counter")
+        XCTAssertTrue(content.captureCounterHasBeenSet)
+
+        content.setCaptureCounterIncrement(2)
+        XCTAssertEqual(content.importCounterIncrement, 2)
+        XCTAssertEqual(content.captureCounterIncrement, 2)
+
+        content.setUseImportCounterAsCaptureCounter(false)
+        XCTAssertFalse(content.captureCounterHasBeenSet,
+                       "the capture-side raw attribute was never touched")
+    }
+}

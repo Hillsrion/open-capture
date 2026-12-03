@@ -759,6 +759,14 @@ public class MOCatalog: SessionBase {
     /// loadCatalogFolderHierarchyForPath: (0x1ee0dc) matches it by an
     /// absolutePath of "/".
     public private(set) var rootCollection: MOCatalogFolderCollection
+    /// The measured -[BaseObject documentContent] (0x23acc) walks
+    /// [[self managedObjectContext] documentContent] - the context
+    /// holds the document's content row (-[ObjectContext
+    /// documentContent] 0x1768e8). The port's catalog IS the
+    /// document, so its content row lives here directly (the measured
+    /// MODocumentContent surface on it: the capture/import counter
+    /// family 0x140a18..0x1419bc).
+    public let documentContent = MODocumentContent(managedObjectContext: nil)
     /// Every folder collection of the catalog (the original's collections
     /// relationship, enumerated REVERSED by the load family).
     public private(set) var folderCollections: [MOCatalogFolderCollection] = []
