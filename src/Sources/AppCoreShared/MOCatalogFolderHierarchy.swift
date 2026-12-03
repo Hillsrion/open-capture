@@ -107,6 +107,14 @@ public class MOCatalogFolderCollection: MOFolderCollection {
     /// NO (0x12a8b8). The document-content object is unported, so the
     /// port keeps the flag as a stored property.
     public var includesChildContents = false
+    /// The session-folder-collection kind substitution: the original
+    /// distinguishes MOSessionFolderCollection (classref 0x669960) and
+    /// MOTempFolderCollection (0x669958) entity subclasses in the
+    /// MODocumentContent find-family (0x141444/0x1416a8/0x141814); the
+    /// port has neither entity, so this flag stands in for the
+    /// session-folder kind (the temp kind is the port's transient
+    /// flag).
+    public var isSessionFolderCollection = false
     /// Measured -[MOCatalogFolderCollection supportsManualSorting]
     /// (0x11e0ec): a collection that includes child contents supports
     /// manual sorting only while it has NO children
@@ -847,6 +855,19 @@ public class MOCatalog: SessionBase {
             }
             return existing
         }
+        return insertFolderCollection(atPath: path, transient: transient)
+    }
+
+    /// The creation tail the measured MODocumentContent findOrMake
+    /// family (0x14138c/0x1415f0/0x141814) shares with
+    /// addFolderAtPath:: the original's findOrMake inserts
+    /// UNCONDITIONALLY (insertNewObjectForEntityNamed:) - a plain
+    /// folder collection can coexist with a session folder collection
+    /// at the same path, which the addFolderAtPath: dedupe would
+    /// collapse.
+    private func insertFolderCollection(
+        atPath path: String, transient: Bool
+    ) -> MOCatalogFolderCollection {
         let collection = MOCatalogFolderCollection(
             uuid: UUID().uuidString, context: managedObjectContext)
         collection.catalog = self
@@ -1452,6 +1473,94 @@ public class MOCatalog: SessionBase {
             }
         }
         return nil
+    }
+
+    /// Measured -[MODocumentContent findFolderCollectionExcludingSessionFoldersForPath:]
+    /// (0x141444): the context's folderCollectionsForPath: fetch walked
+    /// for the first collection that is NOT a MOTempFolderCollection
+    /// (classref 0x669958), NOT a MOSessionFolderCollection
+    /// (classref 0x669960), IS an MOFolderCollection (classref
+    /// 0x669948) and isAlive. The port keeps the registry
+    /// substitution of findFolderCollectionForPath: and drops the
+    /// session folders through the kind flag.
+    public func findFolderCollectionExcludingSessionFolders(
+        forPath path: String
+    ) -> MOCatalogFolderCollection? {
+        for collection in folderCollections {
+            guard collection !== rootCollection else { continue }
+            if collection.isSessionFolderCollection { continue }
+            if collection.folderPath == path && collection.objectIsAlive() {
+                return collection
+            }
+        }
+        return nil
+    }
+
+    /// Measured -[MODocumentContent findSessionFolderCollectionForPath:]
+    /// (0x1416a8): the context's folderCollectionsForPath: fetch
+    /// walked for the first collection that IS a
+    /// MOSessionFolderCollection (classref 0x669960) and isAlive.
+    public func findSessionFolderCollection(
+        forPath path: String
+    ) -> MOCatalogFolderCollection? {
+        for collection in folderCollections {
+            guard collection !== rootCollection else { continue }
+            if collection.isSessionFolderCollection
+                && collection.folderPath == path
+                && collection.objectIsAlive() {
+                return collection
+            }
+        }
+        return nil
+    }
+
+    /// Measured -[MODocumentContent findOrMakeFolderCollectionForPath:]
+    /// (0x14138c): findFolderCollectionForPath:, and when nothing is
+    /// found a fresh MOFolderCollection row is inserted
+    /// (insertNewObjectForEntityNamed:[[MOFolderCollection class]
+    /// entityName], classref 0x669948) and given the path through
+    /// setFolderPath:. The port substitutes addFolderAtPath: - the
+    /// port's creation route that seeds the registry.
+    public func findOrMakeFolderCollection(
+        forPath path: String
+    ) -> MOCatalogFolderCollection {
+        if let found = findFolderCollectionForPath(path) {
+            return found
+        }
+        return insertFolderCollection(atPath: path, transient: false)
+    }
+
+    /// Measured -[MODocumentContent
+    /// findOrMakeFolderCollectionExcludingSessionFoldersForPath:]
+    /// (0x1415f0): findFolderCollectionExcludingSessionFoldersForPath:,
+    /// and when nothing is found the same MOFolderCollection
+    /// insertion + setFolderPath: as the plain findOrMake.
+    public func findOrMakeFolderCollectionExcludingSessionFolders(
+        forPath path: String
+    ) -> MOCatalogFolderCollection {
+        if let found = findFolderCollectionExcludingSessionFolders(forPath: path) {
+            return found
+        }
+        return insertFolderCollection(atPath: path, transient: false)
+    }
+
+    /// Measured -[MODocumentContent
+    /// findOrMakeSessionFolderCollectionForPath:] (0x141814):
+    /// findSessionFolderCollectionForPath:, and when nothing is found
+    /// a MOSessionFolderCollection row is inserted
+    /// (insertNewObjectForEntityNamed:[[MOSessionFolderCollection
+    /// class] entityName], classref 0x669960) and given the path
+    /// through setFolderPath:. The port creates through
+    /// addFolderAtPath: and marks the kind flag.
+    public func findOrMakeSessionFolderCollection(
+        forPath path: String
+    ) -> MOCatalogFolderCollection {
+        if let found = findSessionFolderCollection(forPath: path) {
+            return found
+        }
+        let collection = insertFolderCollection(atPath: path, transient: false)
+        collection.isSessionFolderCollection = true
+        return collection
     }
 
     /// Measured updateFoldersForDocument:withNewImages: (0x1ef948): the

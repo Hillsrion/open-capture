@@ -1323,6 +1323,49 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
                        "the failed move restores the pre-move dictionary")
     }
 
+    // MARK: - The MODocumentContent find-family (findOrMake 0x14138c,
+    // excluding-session 0x141444/0x1415f0, session 0x1416a8/0x141814)
+
+    func testFindOrMakeFolderCollectionFindsOrCreate() {
+        let existing = catalog.addFolderAtPath("/find/a", transient: false)
+        XCTAssertTrue(catalog.findOrMakeFolderCollection(forPath: "/find/a") === existing,
+                      "an existing collection is returned as-is")
+        let made = catalog.findOrMakeFolderCollection(forPath: "/find/b")
+        XCTAssertEqual(made.folderPath, "/find/b",
+                        "a miss creates a collection with the path")
+        XCTAssertTrue(catalog.folderCollections.contains { $0 === made },
+                      "the created collection joins the registry")
+        XCTAssertTrue(catalog.findOrMakeFolderCollection(forPath: "/find/b") === made)
+    }
+
+    func testFindFolderCollectionExcludingSessionFolders() {
+        let sessionFolder = catalog.addFolderAtPath("/find/c", transient: false)
+        sessionFolder.isSessionFolderCollection = true
+        let plain = catalog.addFolderAtPath("/find/d", transient: false)
+
+        XCTAssertNil(catalog.findFolderCollectionExcludingSessionFolders(forPath: "/find/c"),
+                     "the session folder is excluded")
+        XCTAssertTrue(catalog.findFolderCollectionExcludingSessionFolders(forPath: "/find/d") === plain)
+        XCTAssertNil(catalog.findSessionFolderCollection(forPath: "/find/d"),
+                     "the plain folder is not a session folder")
+        XCTAssertTrue(catalog.findSessionFolderCollection(forPath: "/find/c") === sessionFolder)
+    }
+
+    func testFindOrMakeSessionFolderCollectionMarksTheKind() {
+        let made = catalog.findOrMakeSessionFolderCollection(forPath: "/find/e")
+        XCTAssertTrue(made.isSessionFolderCollection,
+                      "the created collection carries the session-folder kind")
+        XCTAssertTrue(catalog.findSessionFolderCollection(forPath: "/find/e") === made,
+                      "the session finder sees it")
+        XCTAssertNil(catalog.findFolderCollectionExcludingSessionFolders(forPath: "/find/e"),
+                     "the excluding finder does not")
+
+        let plain = catalog.findOrMakeFolderCollectionExcludingSessionFolders(forPath: "/find/e")
+        XCTAssertTrue(plain !== made,
+                      "a session folder at the path does not satisfy the excluding findOrMake")
+        XCTAssertFalse(plain.isSessionFolderCollection)
+    }
+
     func testSortAndMoveImageLinksSortsThenPositions() {
         let folder = catalog.addFolderAtPath("/ro/c", transient: false)
         folder.sortOrder = SortIDs.manualSortID
