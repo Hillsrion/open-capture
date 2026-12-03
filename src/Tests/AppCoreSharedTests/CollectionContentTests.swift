@@ -754,6 +754,108 @@ final class CollectionContentTests: XCTestCase {
                        IndexSet(integersIn: 0..<3),
                        "the filtered surface is untouched")
     }
+
+    // MARK: - The enumerate/mapping family (milestone 42)
+
+    func testEnumerateRowIDsTranslatesAndStops() {
+        let built = makeTwoLinkContent()
+        var collected: [UInt64] = []
+        built.content.enumerateRowIDs(
+            forType: 2, indexes: IndexSet(integersIn: 0..<3), map: nil) { rowid, _ in
+            collected.append(rowid)
+        }
+        XCTAssertEqual(collected, [300, 310, 320],
+                       "the data[type] slot answers per member (0x137998)")
+        collected = []
+        built.content.enumerateRowIDs(
+            forType: 2, indexes: IndexSet([0, 1]), map: [0, 1]) { rowid, _ in
+            collected.append(rowid)
+        }
+        XCTAssertEqual(collected, [300, 310],
+                       "the map translates each member (map[index])")
+        collected = []
+        built.content.enumerateRowIDs(
+            forType: 0, indexes: IndexSet(integersIn: 0..<3), map: nil) { rowid, stop in
+            collected.append(rowid)
+            stop = ObjCBool(true)
+        }
+        XCTAssertEqual(collected, [101],
+                       "the stop flag ends the enumeration")
+        collected = []
+        built.content.enumerateRowIDs(
+            forType: 2, indexes: IndexSet(integersIn: 0..<3), map: nil,
+            withOptions: .reverse) { rowid, _ in
+            collected.append(rowid)
+        }
+        XCTAssertEqual(collected, [320, 310, 300],
+                       "the reverse option walks the members backwards")
+    }
+
+    func testTheImagesSurfacesDedupAndResolve() {
+        let built = makeTwoLinkContent()
+        let images = built.content.imagesForVariants(atIndexes: IndexSet(integersIn: 0..<2))
+        XCTAssertEqual(images.count, 1,
+                       "the consecutive variants of one image collapse to one image (the lastObject == rowid skip, 0x137b9c)")
+        XCTAssertEqual((images.first as? FixtureContentImage)?.rowid, 201)
+        let both = built.content.imagesForVariants(atIndexes: IndexSet(integersIn: 0..<3))
+        XCTAssertEqual(both.compactMap { ($0 as? FixtureContentImage)?.rowid }, [201, 202],
+                       "the two links resolve to their images through the registry (objectsForClass:withRowIDs:)")
+        let twin = built.content.images(atIndexes: IndexSet(integersIn: 0..<3))
+        XCTAssertEqual(twin.count, 2,
+                       "imagesAtIndexes:map: is the identical twin (0x137c18)")
+        XCTAssertEqual(built.content.imagesForVariantsCalls, 2)
+        XCTAssertEqual(built.content.imagesAtIndexesCalls, 1)
+    }
+
+    func testImageLinksForVariantsResolvesTheTypeZeroSurface() {
+        let built = makeTwoLinkContent()
+        let links = built.content.imageLinksForVariants(atIndexes: IndexSet(integersIn: 0..<3))
+        XCTAssertEqual(links.compactMap { ($0 as? FixtureContentLink)?.rowid }, [101, 102],
+                       "the type-0 rowids resolve to the imageInCollection objects (0x137e10)")
+        XCTAssertEqual(built.content.imageLinksForVariantsCalls, 1)
+    }
+
+    func testVariantsForImageLinkWalksBothWays() {
+        let built = makeTwoLinkContent()
+        let full = IndexSet(integersIn: 0..<3)
+        // From the link start: the ascending walk collects the group.
+        let fromStart = built.content.variantsForImageLink(at: 0, indexes: full)
+        XCTAssertEqual(fromStart.compactMap { ($0 as? FixtureContentVariant)?.rowid },
+                       [300, 310],
+                       "the ascending walk collects the group's variants (0x138274)")
+        // From the SECOND item: the descending walk collects backwards
+        // then the reverse fixes the order.
+        let fromMiddle = built.content.variantsForImageLink(at: 1, indexes: full)
+        XCTAssertEqual(fromMiddle.compactMap { ($0 as? FixtureContentVariant)?.rowid },
+                       [300, 310],
+                       "the descending walk plus the in-place reverse restores the order (0x138230)")
+        // The link-rowid boundary stops the walk at the next group.
+        let fromLast = built.content.variantsForImageLink(at: 2, indexes: full)
+        XCTAssertEqual(fromLast.compactMap { ($0 as? FixtureContentVariant)?.rowid },
+                       [320],
+                       "the boundary stops the walks at the next link's rowid")
+        XCTAssertEqual(built.content.variantsForImageLinkCalls, 3)
+    }
+
+    func testVariantsForImageLinkStoresTheLinkObjectAndTranslates() {
+        let built = makeTwoLinkContent()
+        var link: BaseObject?
+        let pointer = UnsafeMutablePointer<AnyObject?>.allocate(capacity: 1)
+        pointer.initialize(to: nil)
+        defer { pointer.deinitialize(count: 1); pointer.deallocate() }
+        built.content.variantsForImageLink(
+            at: 0, indexes: IndexSet(integersIn: 0..<3),
+            imageInCollection: AutoreleasingUnsafeMutablePointer(pointer))
+        link = pointer.pointee as? BaseObject
+        XCTAssertEqual((link as? FixtureContentLink)?.rowid, 101,
+                       "the out-param stores the resolved imageInCollection (0x1380e4)")
+        // The map translation routes the index.
+        let translated = built.content.variantsForImageLink(
+            at: 1, indexes: IndexSet(integersIn: 0..<3), map: [0, 2])
+        XCTAssertEqual(translated.compactMap { ($0 as? FixtureContentVariant)?.rowid },
+                       [320],
+                       "map[1] = 2 routes to the last link's group")
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol

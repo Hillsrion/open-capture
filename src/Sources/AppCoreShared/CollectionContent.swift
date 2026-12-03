@@ -1645,6 +1645,129 @@ public class CollectionContent: NSObject {
             includeItemIndexInFilter: { _ in false })
     }
 
+    // MARK: - The enumerate/mapping family (milestone 42: 0x1378f4..0x13838c)
+
+    /// The enumerate/mapping demand records.
+    public internal(set) var enumerateRowIDsCalls = 0
+    public internal(set) var imagesForVariantsCalls = 0
+    public internal(set) var imagesAtIndexesCalls = 0
+    public internal(set) var imageLinksForVariantsCalls = 0
+    public internal(set) var variantsForImageLinkCalls = 0
+
+    /// Measured enumerateRowIDsForType:indexes:map:withOptions:
+    /// usingBlock: (0x1378f4): the index-set enumeration
+    /// (enumerateIndexesWithOptions:) with the wrapper block
+    /// (0x137998): the map translates each member (map[index], the
+    /// raw C-array load), the item's data[type] slot answers the
+    /// rowid, the caller's block receives (rowid, stop).
+    public func enumerateRowIDs(
+        forType type: Int, indexes: IndexSet, map: [Int]?,
+        withOptions options: NSEnumerationOptions = [],
+        usingBlock block: (UInt64, inout ObjCBool) -> Void
+    ) {
+        enumerateRowIDsCalls += 1
+        let members: [Int] = options.contains(.reverse) ? indexes.reversed() : Array(indexes)
+        for index in members {
+            let itemIndex = map?[index] ?? index
+            guard items.indices.contains(itemIndex) else { continue }
+            var stop = ObjCBool(false)
+            block(items[itemIndex].data[type], &stop)
+            if stop.boolValue { break }
+        }
+    }
+
+    /// Measured imagesForVariantsAtIndexes:map: (0x137a20): the
+    /// type-1 rowid enumeration with the DEDUP block (0x137b9c - the
+    /// array's lastObject == rowid skip, so the consecutive
+    /// variants of one image collapse to one image), then the owner
+    /// context's objectsForClass:withRowIDs: over the class table's
+    /// entry 1 (MOImage) resolves the images - the registries
+    /// substitute the context cache.
+    public func imagesForVariants(atIndexes indexes: IndexSet, map: [Int]? = nil) -> [BaseObject] {
+        imagesForVariantsCalls += 1
+        var rowids: [UInt64] = []
+        enumerateRowIDs(forType: 1, indexes: indexes, map: map) { rowid, _ in
+            if rowids.last != rowid {
+                rowids.append(rowid)
+            }
+        }
+        return rowids.compactMap { imageObjectsByRowID[$0] }
+    }
+
+    /// Measured imagesAtIndexes:map: (0x137c18): the identical twin
+    /// of imagesForVariantsAtIndexes:map: (the same type-1
+    /// enumeration, the same dedup block, the same class-table
+    /// resolution).
+    public func images(atIndexes indexes: IndexSet, map: [Int]? = nil) -> [BaseObject] {
+        imagesAtIndexesCalls += 1
+        var rowids: [UInt64] = []
+        enumerateRowIDs(forType: 1, indexes: indexes, map: map) { rowid, _ in
+            if rowids.last != rowid {
+                rowids.append(rowid)
+            }
+        }
+        return rowids.compactMap { imageObjectsByRowID[$0] }
+    }
+
+    /// Measured imageLinksForVariantsAtIndexes:map: (0x137e10): the
+    /// type-0 twin (the imageInCollection rowids, the same dedup
+    /// block, the class table's entry 0 - MOImageInCollection).
+    public func imageLinksForVariants(atIndexes indexes: IndexSet, map: [Int]? = nil) -> [BaseObject] {
+        imageLinksForVariantsCalls += 1
+        var rowids: [UInt64] = []
+        enumerateRowIDs(forType: 0, indexes: indexes, map: map) { rowid, _ in
+            if rowids.last != rowid {
+                rowids.append(rowid)
+            }
+        }
+        return rowids.compactMap { imageLinkObjectsByRowID[$0] }
+    }
+
+    /// Measured variantsForImageLinkAtIndex:indexes:map:
+    /// imageInCollection: (0x138008): the map translates the index;
+    /// the item's data[0] resolves the link object through the
+    /// owner context (objectForClass:MOImageInCollection
+    /// withRowID: - the registry substitutes; the out-param stores
+    /// it when non-nil); the variants collect from data[2] of the
+    /// item at the index, then the DESCENDING walk over the
+    /// indexes-set members below (indexLessThanIndex:, stopping at
+    /// the link-rowid boundary) collects them BACKWARDS, the
+    /// in-place reverse (exchangeObjectAtIndex:withObjectAtIndex:)
+    /// fixes the order, the ASCENDING walk above the index
+    /// (indexGreaterThanIndex:, the same boundary) collects them
+    /// forwards; the owner context's objectsForClass:MOVariant
+    /// withRowIDs: resolves the return.
+    public func variantsForImageLink(
+        at index: Int, indexes: IndexSet, map: [Int]? = nil,
+        imageInCollection: AutoreleasingUnsafeMutablePointer<BaseObject?>? = nil
+    ) -> [BaseObject] {
+        variantsForImageLinkCalls += 1
+        let itemIndex = map?[index] ?? index
+        guard items.indices.contains(itemIndex) else { return [] }
+        let item = items[itemIndex]
+        let linkObject = imageLinkObjectsByRowID[item.data[0]]
+        if let imageInCollection {
+            imageInCollection.pointee = linkObject
+        }
+        var rowids: [UInt64] = [item.data[2]]
+        var below = indexes.integerLessThan(itemIndex)
+        while let lt = below {
+            let previous = items[lt]
+            if previous.data[0] != item.data[0] { break }
+            rowids.append(previous.data[2])
+            below = indexes.integerLessThan(lt)
+        }
+        rowids.reverse()
+        var above = indexes.integerGreaterThan(itemIndex)
+        while let gt = above {
+            let next = items[gt]
+            if next.data[0] != item.data[0] { break }
+            rowids.append(next.data[2])
+            above = indexes.integerGreaterThan(gt)
+        }
+        return rowids.compactMap { variantObjectsByRowID[$0] }
+    }
+
     /// The NSIndexSet indexOfIndex: the remove walk rides (the rank
     /// of a member; nil when absent).
     private static func rank(of index: Int, in set: IndexSet) -> Int? {
