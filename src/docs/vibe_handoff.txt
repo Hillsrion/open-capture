@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 59fe77c3 (Port the measured FSDidChange:flags: handler pair (milestone 6): MOCatalogFolderCollection 0x11de6c super-forward + the dispatch_async(main queue) weak block posting POCatalogFolderHasBeenUpdated with the absolutePath under POCatalogFolderHasBeenUpdatedFolderNameKey; MOFolderCollection 0x142cac with the no-context drop, the 0x20 bit canceling pending syncWithFSContents performs and performing syncWithFSPath, the 0xA mask performing FSContentsDidChange, both on the main thread; imports resolved: initWeak/copyWeak/destroyWeak/dispatch_async/__dispatch_main_q/__NSConcreteStackBlock; syncWithFSPath + fsContentsDidChange land as recorded-call surfaces; suites 1743/0/75 both configs)
+Checkpoint: 228612c4 (Port the measured MOCollection makePersistable cascade (milestone 7): 0x12b8f8 with the [super makePersistable] base call first and the wasTransient cascade into the image links (allImageLinks) and image-in-collection properties; ported on MOCatalogFolderCollection with the directly contained images as the membership analog; suites 1744/0/75 both configs)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
