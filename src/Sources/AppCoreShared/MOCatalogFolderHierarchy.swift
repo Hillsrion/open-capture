@@ -362,6 +362,24 @@ public class MOCatalogFolderCollection: MOFolderCollection {
         }
     }
 
+    /// Measured MOCatalogFolderCollection unfilter (0x11daf8):
+    /// [NSPredicate predicateWithFormat:@"isTrashed == 0 OR isTrashed
+    /// == NULL"] (CFString 0x5e7060).
+    public override func unfilter() -> NSPredicate? {
+        NSPredicate(format: "isTrashed == 0 OR isTrashed == NULL")
+    }
+
+    /// Measured MOCatalogFolderCollection filter (0x11db0c): the super
+    /// filter ([super filter], selref 0x65a160 - the MOCollection
+    /// 0x12a260 law) AND-combines with the unfilter predicate
+    /// (NSCompoundPredicate andPredicateWithSubpredicates: over the
+    /// two-element array); a nil super filter leaves the unfilter
+    /// alone.
+    public override func filter() -> NSPredicate? {
+        guard let superFilter = super.filter() else { return unfilter() }
+        return NSCompoundPredicate(andPredicateWithSubpredicates: [superFilter, unfilter()!])
+    }
+
     /// Measured MOCatalogFolderCollection syncWithFSPath (0x11d8d8):
     /// EMPTY - the catalog folder collection does not follow the
     /// watched descriptor's re-point; the base FSDidChange:flags:

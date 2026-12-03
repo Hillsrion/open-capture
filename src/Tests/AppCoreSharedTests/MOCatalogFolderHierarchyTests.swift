@@ -1319,4 +1319,62 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
         XCTAssertEqual(folder.fsContentsDidChangeCalls, 1,
                        "the collection's own path in the list drives the reaction")
     }
+
+    // MARK: - filter (0x11db0c / 0x12a260) and unfilter (0x11daf8 /
+    // 0x12a0fc)
+
+    func testUnfilterIsTheTrashedGate() throws {
+        let folder = catalog.addFolderAtPath("/Volumes/A/x", transient: false)
+        let predicate = try XCTUnwrap(folder.unfilter(),
+                                      "the catalog unfilter always provides the gate")
+        XCTAssertTrue(predicate.evaluate(with: ["isTrashed": 0]),
+                      "an untrashed entry passes")
+        XCTAssertTrue(predicate.evaluate(with: [:]),
+                      "a missing isTrashed key passes (the NULL arm)")
+        XCTAssertFalse(predicate.evaluate(with: ["isTrashed": 1]),
+                        "a trashed entry is filtered out")
+    }
+
+    func testFilterCombinesTheSuperFilterWithTheUnfilter() throws {
+        let folder = catalog.addFolderAtPath("/Volumes/A/x", transient: false)
+
+        // Without a search contribution the super filter is nil, so
+        // the catalog filter falls back to the unfilter gate alone.
+        let plain = try XCTUnwrap(folder.filter())
+        XCTAssertFalse(plain.evaluate(with: ["isTrashed": 1]))
+
+        // A search predicate AND-combines with the unfilter gate.
+        folder.searchPredicate = NSPredicate(format: "rating >= 3")
+        let combined = try XCTUnwrap(folder.filter())
+        XCTAssertTrue(
+            combined.evaluate(with: ["isTrashed": 0, "rating": 5]),
+            "both arms pass")
+        XCTAssertFalse(
+            combined.evaluate(with: ["isTrashed": 0, "rating": 1]),
+            "the search arm rejects")
+        XCTAssertFalse(
+            combined.evaluate(with: ["isTrashed": 1, "rating": 5]),
+            "the trashed arm rejects")
+    }
+
+    func testBaseUnfilterIsNilForNonVariantCollections() throws {
+        let plain = MOCollection(uuid: UUID().uuidString, context: context)
+        XCTAssertNil(plain.unfilter(),
+                     "a non-variant-based collection has no unfilter")
+        XCTAssertNil(plain.filter(),
+                      "without a search contribution the base filter is nil")
+
+        plain.searchPredicate = NSPredicate(format: "rating >= 3")
+        let searched = try XCTUnwrap(plain.filter(),
+                                     "the search contribution stands alone")
+        XCTAssertTrue(searched.evaluate(with: ["rating": 4]))
+
+        plain.isVariantBased = true
+        let projectScoped = try XCTUnwrap(plain.unfilter())
+        XCTAssertTrue(
+            projectScoped.evaluate(with: ["isInsideCatalog": 1, "isTrashed": 0]))
+        XCTAssertFalse(
+            projectScoped.evaluate(with: ["isInsideCatalog": 0, "isTrashed": 0]),
+            "the project scope rejects outside entries")
+    }
 }

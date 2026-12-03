@@ -26,6 +26,39 @@ public class MOCollection: CollectionBase {
         didBecomeSelectedCollectionCalls += 1
     }
 
+    /// The measured search surface the base filter combines
+    /// ([[self searchManager] predicate], MOCollection filter
+    /// 0x12a260); the port keeps the contributing predicate as a
+    /// stored surface (the search manager is unported).
+    public var searchPredicate: NSPredicate?
+
+    /// Measured MOCollection unfilter (0x12a0fc): nil for
+    /// non-variant-based collections; variant-based collections build
+    /// a project-scoped predicate (the kindOf-project branch over
+    /// classref 0x669950) - the port substitutes the equivalent
+    /// formatted predicate from the binary's own string table
+    /// ("(isInsideCatalog == 1 && (isTrashed == 0 OR isTrashed ==
+    /// NULL))", 0x5e7080).
+    public func unfilter() -> NSPredicate? {
+        guard isVariantBased else { return nil }
+        return NSPredicate(
+            format: "(isInsideCatalog == 1 && (isTrashed == 0 OR isTrashed == NULL))")
+    }
+
+    /// Measured MOCollection filter (0x12a260): the unfilter predicate
+    /// AND-combines with the search manager's predicate; a nil
+    /// contribution drops out of the compound.
+    public func filter() -> NSPredicate? {
+        let un = unfilter()
+        if let search = searchPredicate {
+            if let un = un {
+                return NSCompoundPredicate(andPredicateWithSubpredicates: [un, search])
+            }
+            return search
+        }
+        return un
+    }
+
     /// Measured MOCollection awakeFromInsert (0x11e8e4): tail-jumps to
     /// awakeFromInsertWithDocumentUUID:rootCollectionUUID: with nil/nil.
     public func awakeFromInsert() {
