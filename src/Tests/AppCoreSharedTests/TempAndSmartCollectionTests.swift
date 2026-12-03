@@ -66,10 +66,13 @@ final class TempAndSmartCollectionTests: XCTestCase {
 
     private final class RecordingSearchManager: NSObject {
         var removedKeyPaths: [String] = []
+        var removedContexts: [UnsafeMutableRawPointer?] = []
         override func removeObserver(
-            _ observer: NSObject, forKeyPath keyPath: String
+            _ observer: NSObject, forKeyPath keyPath: String,
+            context: UnsafeMutableRawPointer?
         ) {
             removedKeyPaths.append(keyPath)
+            removedContexts.append(context)
         }
     }
 
@@ -147,6 +150,93 @@ final class TempAndSmartCollectionTests: XCTestCase {
         smart = nil
         XCTAssertEqual(manager.removedKeyPaths, ["predicate"],
                        "dealloc removes the observation (0x1627c0)")
+        XCTAssertEqual(
+            manager.removedContexts,
+            [MOSmartCollection.smartManagerObservationContext],
+            "the removal carries the measured 0x67fc88 context")
+    }
+
+    // MARK: - MOSmartCollection's criteria/filter family
+    // (0x162e68..0x163504)
+
+    func testSetSmartCriteriaNoOpsOnIdenticalAndNotifiesWhenSelected() throws {
+        let catalog = MOCatalog(documentUUID: UUID().uuidString, context: nil)
+        let smart = MOSmartCollection()
+        smart.owningDocument = catalog
+        smart.setSmartCriteria("<criteria/>")
+        XCTAssertEqual(smart.loadSearchCriteriaCalls, 1)
+        XCTAssertEqual(smart.smartCriteria, "<criteria/>")
+        // Unselected: the change notification does nothing (the
+        // 0x163184 isSelectedCollection gate).
+        XCTAssertEqual(smart.refilterCalls, 0)
+        XCTAssertEqual(smart.invalidateMetadataStatisticsCalls, 0)
+        // Identical criteria: the measured no-op (isEqualToString:).
+        smart.setSmartCriteria("<criteria/>")
+        XCTAssertEqual(smart.loadSearchCriteriaCalls, 1,
+                       "identical XML is a no-op")
+        // Selected: the change notification refilters.
+        catalog.setSelectedCollection(smart)
+        smart.setSmartCriteria("<criteria2/>")
+        XCTAssertEqual(smart.loadSearchCriteriaCalls, 2)
+        XCTAssertEqual(smart.refilterCalls, 1,
+                       "a selected collection refilters on a criteria change")
+        XCTAssertEqual(smart.invalidateMetadataStatisticsCalls, 1)
+    }
+
+    func testSmartUnfilterAndFilterCompounds() throws {
+        let smart = MOSmartCollection()
+        smart.criteriaPredicate = NSPredicate(format: "rating >= 3")
+        let compound = try XCTUnwrap(smart.unfilter() as? NSCompoundPredicate)
+        XCTAssertEqual(compound.compoundPredicateType, .and)
+        XCTAssertEqual(compound.subpredicates.count, 2,
+                       "initFilter AND the criteria predicate (0x1631ac)")
+        // The base filter's unfilter call dispatches virtually to the
+        // SMART compound, so with no search predicate the base returns
+        // the compound alone and the smart filter ANDs it with itself -
+        // the measured doubling quirk (0x12a260's msgSend$unfilter on
+        // self, then 0x1632e0's AND with [self unfilter] again).
+        let filtered = try XCTUnwrap(smart.filter() as? NSCompoundPredicate)
+        XCTAssertEqual(filtered.compoundPredicateType, .and)
+        XCTAssertEqual(filtered.subpredicates.count, 2)
+        XCTAssertEqual(filtered.subpredicates.first as? NSCompoundPredicate, compound)
+        XCTAssertEqual(filtered.subpredicates.last as? NSCompoundPredicate, compound,
+                       "the smart unfilter rides into the compound twice")
+        // With a search predicate the base compound ANDs it, and the
+        // smart filter ANDs that with the smart unfilter (0x1632e0).
+        smart.searchPredicate = NSPredicate(format: "name CONTAINS 'x'")
+        let both = try XCTUnwrap(smart.filter() as? NSCompoundPredicate)
+        XCTAssertEqual(both.compoundPredicateType, .and)
+        XCTAssertEqual(both.subpredicates.count, 2)
+        let baseCompound = try XCTUnwrap(both.subpredicates.first as? NSCompoundPredicate)
+        XCTAssertEqual(baseCompound.subpredicates.count, 2,
+                       "the super compound holds the smart unfilter and the search predicate")
+        XCTAssertEqual(both.subpredicates.last as? NSCompoundPredicate, compound)
+    }
+
+    func testManagerDelegationSurfacesRecordTheirDemands() {
+        let smart = MOSmartCollection()
+        XCTAssertNil(smart.filterGroups())
+        XCTAssertEqual(smart.filterGroupsReadCalls, 1)
+        smart.setFilterGroups([])
+        XCTAssertEqual(smart.setFilterGroupsCalls, 1)
+        XCTAssertNil(smart.filterGroupOperator())
+        XCTAssertEqual(smart.filterGroupOperatorReadCalls, 1)
+        smart.setFilterGroupOperator(NSNumber(value: 2))
+        XCTAssertEqual(smart.setFilterGroupOperatorCalls, 1)
+    }
+
+    func testObservationArrivalWithTheMeasuredContextNotifies() {
+        let catalog = MOCatalog(documentUUID: UUID().uuidString, context: nil)
+        let smart = MOSmartCollection()
+        smart.owningDocument = catalog
+        catalog.setSelectedCollection(smart)
+        smart.observeValue(
+            forKeyPath: "predicate", of: NSObject(), change: nil,
+            context: MOSmartCollection.smartManagerObservationContext)
+        XCTAssertEqual(smart.searchCriteriaFilterGroupsAsXMLStringCalls, 1,
+                       "the KVO round-trip serializes the groups back (0x163058)")
+        XCTAssertEqual(smart.refilterCalls, 1,
+                       "the round-trip ends in the change notification")
     }
 
     // MARK: - MOSmartCollection's willNoLongerBeSelectedCollection (0x162d34)

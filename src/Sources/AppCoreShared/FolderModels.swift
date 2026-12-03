@@ -676,6 +676,174 @@ public class MOSmartCollection: MOCollection {
         fetchedCompareVariantRowIDs = nil
     }
 
+    // MARK: - The criteria/filter family (0x162e68..0x163504)
+
+    /// The smart criteria (the CD attribute behind the flattened
+    /// SmartCollectionBase getter 0x244900/setter 0x244944): the
+    /// XML string form of the search criteria filter groups.
+    public var smartCriteria: String?
+
+    /// The search manager's predicate - the contribution
+    /// [[smartSearchManager predicate] adds to the smart unfilter
+    /// compound. The SearchManager factory
+    /// ([SearchManager newSearchManagerWithOptions:1], classref
+    /// 0x66a3c0) and the criteria parsing
+    /// (loadSearchCriteriaFilterGroupsFromXMLString:) are unported;
+    /// the port keeps the predicate as the injectable stand-in for
+    /// the parsed criteria.
+    public var criteriaPredicate: NSPredicate?
+
+    /// The observation context of the smart search manager's
+    /// "predicate" key path - the binary's 0x67fc88 constant. The
+    /// port keeps the measured VALUE as its token (never
+    /// dereferenced); both the registration (the lazy manager
+    /// getter 0x163504) and the removal (dealloc 0x1627c0) use it.
+    static let smartManagerObservationContext =
+        UnsafeMutableRawPointer(bitPattern: 0x67fc88)!
+
+    /// The record of the criteria-parse demand: both
+    /// setSmartCriteria: (0x1630b4) and the KVO round-trip
+    /// (0x162ffc) push XML into the search manager through
+    /// loadSearchCriteriaFilterGroupsFromXMLString: (0x455560).
+    public internal(set) var loadSearchCriteriaCalls = 0
+
+    /// The records of the _smartCriteriaChanged demands (0x163170):
+    /// the selected-collection gate sends refilter (0x1284b8) and
+    /// invalidateMetadataStatistics - both ride the unported
+    /// MOCollection-level content machinery, so the port records
+    /// them.
+    public internal(set) var refilterCalls = 0
+    public internal(set) var invalidateMetadataStatisticsCalls = 0
+
+    /// The records of the search-manager delegation demands: the
+    /// lazy manager getter (0x163504: [SearchManager
+    /// newSearchManagerWithOptions:1], the criteria load, the
+    /// "predicate" registration), filterGroups (0x1633fc:
+    /// searchCriteriaFilterGroups), setFilterGroups: (0x163440:
+    /// setSearchCriteriaFilterGroups:), filterGroupOperator
+    /// (0x163490: filterOperator) and setFilterGroupOperator:
+    /// (0x1634cc: setFilterOperator:). The SearchManager class is
+    /// unported; the smartSearchManager slot stays the injection
+    /// point for the observation surface.
+    public internal(set) var filterGroupsReadCalls = 0
+    public internal(set) var setFilterGroupsCalls = 0
+    public internal(set) var filterGroupOperatorReadCalls = 0
+    public internal(set) var setFilterGroupOperatorCalls = 0
+    public internal(set) var searchCriteriaFilterGroupsAsXMLStringCalls = 0
+
+    /// Measured MOSmartCollection setSmartCriteria: (0x1630b4): a
+    /// NO-OP when the new XML equals the current smartCriteria
+    /// (isEqualToString:); otherwise the search manager parses the
+    /// XML, the super store (SmartCollectionBase 0x244944) keeps
+    /// it, and _smartCriteriaChanged runs.
+    public func setSmartCriteria(_ criteria: String?) {
+        let identical = criteria != nil && criteria == smartCriteria
+        guard !identical else { return }
+        loadSearchCriteriaCalls += 1
+        smartCriteria = criteria
+        _smartCriteriaChanged()
+    }
+
+    /// Measured MOSmartCollection _smartCriteriaChanged
+    /// (0x163170): only a selected collection reacts - refilter +
+    /// invalidateMetadataStatistics; an unselected one does
+    /// nothing.
+    public func _smartCriteriaChanged() {
+        guard isSelectedCollection else { return }
+        refilterCalls += 1
+        invalidateMetadataStatisticsCalls += 1
+    }
+
+    /// Measured MOSmartCollection unfilter (0x1631ac): the AND
+    /// compound starting from _initFilter, plus the super unfilter
+    /// when the collection is variant-based (the isVariantBased
+    /// call dispatches to the 0x16282c project delegation), plus
+    /// the search manager's predicate when non-nil. The port
+    /// renders the compound nil-safely (the original's
+    /// arrayWithObject: assumes _initFilter is always set).
+    public override func unfilter() -> NSPredicate? {
+        var subpredicates: [NSPredicate] = []
+        if let initFilter {
+            subpredicates.append(initFilter)
+        }
+        if projectIsVariantBased, let base = super.unfilter() {
+            subpredicates.append(base)
+        }
+        if let criteriaPredicate {
+            subpredicates.append(criteriaPredicate)
+        }
+        return subpredicates.isEmpty
+            ? nil
+            : NSCompoundPredicate(andPredicateWithSubpredicates: subpredicates)
+    }
+
+    /// Measured MOSmartCollection filter (0x1632e0): the super
+    /// filter (the MOCollection 0x12a260 law - the base unfilter
+    /// AND the search predicate); when that compound is nil the
+    /// smart unfilter alone returns, otherwise the AND of the
+    /// super compound and the smart unfilter.
+    public override func filter() -> NSPredicate? {
+        guard let base = super.filter() else { return unfilter() }
+        guard let smart = unfilter() else { return base }
+        return NSCompoundPredicate(andPredicateWithSubpredicates: [base, smart])
+    }
+
+    /// Measured MOSmartCollection filterGroups (0x1633fc):
+    /// [[self smartSearchManager] searchCriteriaFilterGroups] -
+    /// the manager machinery is unported; the port records the
+    /// read and reports empty.
+    public func filterGroups() -> [Any]? {
+        filterGroupsReadCalls += 1
+        return nil
+    }
+
+    /// Measured MOSmartCollection setFilterGroups: (0x163440):
+    /// forwards to [[self smartSearchManager]
+    /// setSearchCriteriaFilterGroups:] - recorded.
+    public func setFilterGroups(_ groups: [Any]?) {
+        setFilterGroupsCalls += 1
+    }
+
+    /// Measured MOSmartCollection filterGroupOperator (0x163490):
+    /// [[self smartSearchManager] filterOperator] - the manager
+    /// machinery is unported; the port records the read and
+    /// reports the empty operator.
+    public func filterGroupOperator() -> NSNumber? {
+        filterGroupOperatorReadCalls += 1
+        return nil
+    }
+
+    /// Measured MOSmartCollection setFilterGroupOperator:
+    /// (0x1634cc): forwards to [[self smartSearchManager]
+    /// setFilterOperator:] - recorded.
+    public func setFilterGroupOperator(_ operatorValue: NSNumber) {
+        setFilterGroupOperatorCalls += 1
+    }
+
+    /// Measured MOSmartCollection
+    /// observeValueForKeyPath:ofObject:change:context: (0x162ffc):
+    /// with the smart-manager context (0x67fc88) the manager's
+    /// filter groups serialize back to XML
+    /// (searchCriteriaFilterGroupsAsXMLString), the super
+    /// setSmartCriteria: (0x6620c0) stores the XML, and
+    /// _smartCriteriaChanged runs; any other context goes to the
+    /// super handler. The serialization is unported, so the
+    /// round-trip stands as the recorded demand plus the change
+    /// notification.
+    public override func observeValue(
+        forKeyPath keyPath: String?,
+        of object: Any?,
+        change: [NSKeyValueChangeKey: Any]?,
+        context: UnsafeMutableRawPointer?
+    ) {
+        if context == Self.smartManagerObservationContext {
+            searchCriteriaFilterGroupsAsXMLStringCalls += 1
+            _smartCriteriaChanged()
+        } else {
+            super.observeValue(forKeyPath: keyPath, of: object, change: change, context: context)
+        }
+    }
+
     /// Measured MOSmartCollection willNoLongerBeSelectedCollection
     /// (0x162d34): the super call first (the MOCollection 0x11f36c
     /// cancel-watch law - SmartCollectionBase has no override), the
@@ -699,7 +867,9 @@ public class MOSmartCollection: MOCollection {
     /// then super dealloc. The port's deinit is the ARC analog; the
     /// context-free removal is the documented substitution.
     deinit {
-        smartSearchManager?.removeObserver(self, forKeyPath: "predicate")
+        smartSearchManager?.removeObserver(
+            self, forKeyPath: "predicate",
+            context: Self.smartManagerObservationContext)
     }
 }
 
