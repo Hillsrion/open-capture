@@ -89,10 +89,6 @@ public class MOCatalogFolderCollection: MOFolderCollection {
     /// surfaces the port does not model, so the record stands in for the
     /// observation.
     public private(set) var reinitializeContentCalls = 0
-    /// The collection's sort-order id - the surface the measured
-    /// resetToAutomaticSortingIfNeeded (0x11f290) restores through
-    /// setSortOrder:.
-    public var sortOrder: String?
     /// Measured supportsManualSorting / isSortingManually (the gates of
     /// resetToAutomaticSortingIfNeeded 0x11f290): the folder family
     /// leaves manual sorting unsupported and automatic by default.

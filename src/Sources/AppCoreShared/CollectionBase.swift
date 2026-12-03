@@ -28,6 +28,15 @@ public class CollectionBase: BaseObject {
     /// children by (MOCatalogFolderCollection loadChildren 0x11d358:
     /// "collectionIndex", CFString 0x5da400, empty prefix 0x5d23a0).
     public var collectionIndex = 0
+    /// The collection's sort-order id - the surface the measured
+    /// awakeFromInsert (0x11e8f0, through the super setSortOrder:) and
+    /// resetToAutomaticSortingIfNeeded (0x11f290) write.
+    public var sortOrder: String?
+    /// The creation/modification stamps the measured awakeFromInsert
+    /// assigns (setDateCreated:/setDateModified: with [NSDate date],
+    /// 0x11e968).
+    public var dateCreated: Date?
+    public var dateModified: Date?
     
     // MARK: - Relationships
     public weak var parent: CollectionBase?

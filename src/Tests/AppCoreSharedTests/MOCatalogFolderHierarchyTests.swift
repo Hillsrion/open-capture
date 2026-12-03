@@ -1176,4 +1176,55 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
         defaults.set(false, forKey: "BrowserDefaultCollectionSortAscending")
         XCTAssertEqual(SortIDs.defaultSortID, "descending")
     }
+
+    // MARK: - the awake family (0x11e8e4 / 0x11e8f0 / 0x11e9c0) and
+    // isSelectedCollection (0x11f2f4)
+
+    func testAwakeFromInsertStampsAndSorts() {
+        let folder = catalog.addFolderAtPath("/Volumes/A/x", transient: false)
+        folder.owningDocument = catalog
+
+        folder.awakeFromInsert()
+        XCTAssertEqual(folder.sortOrder, SortIDs.defaultSortID,
+                       "the default sort id lands through setSortOrder:")
+        XCTAssertNotNil(folder.dateCreated)
+        XCTAssertNotNil(folder.dateModified)
+        XCTAssertEqual(folder.didBecomeSelectedCollectionCalls, 0,
+                       "an unselected collection does not become it")
+    }
+
+    func testAwakeFromInsertOnASelectedCollectionBecomesIt() {
+        let folder = catalog.addFolderAtPath("/Volumes/A/x", transient: false)
+        folder.owningDocument = catalog
+        catalog.selectedCollection = folder
+
+        folder.awakeFromInsert()
+        XCTAssertTrue(folder.isSelectedCollection)
+        XCTAssertEqual(folder.didBecomeSelectedCollectionCalls, 1)
+    }
+
+    func testAwakeFromFetchSortsPlainCollectionsOnly() {
+        // A plain collection: the fetched children end sorted by
+        // collectionIndex (the measured setSorting law).
+        let plain = MOCollection(uuid: UUID().uuidString, context: context)
+        plain.owningDocument = catalog
+        let a = MOCatalogFolderCollection(uuid: UUID().uuidString, context: context)
+        a.collectionIndex = 5
+        let b = MOCatalogFolderCollection(uuid: UUID().uuidString, context: context)
+        b.collectionIndex = 2
+        plain.children = [a, b]
+        plain.awakeFromFetch()
+        XCTAssertEqual(plain.children.map(\.collectionIndex), [2, 5])
+
+        // A folder collection: the measured kindOf gate skips the sort.
+        let folderCollection = catalog.addFolderAtPath("/v", transient: true)
+        let c = MOCatalogFolderCollection(uuid: UUID().uuidString, context: context)
+        c.collectionIndex = 5
+        let d = MOCatalogFolderCollection(uuid: UUID().uuidString, context: context)
+        d.collectionIndex = 2
+        folderCollection.children = [c, d]
+        folderCollection.awakeFromFetch()
+        XCTAssertEqual(folderCollection.children.map(\.collectionIndex), [5, 2],
+                       "the folder collection sorts its children in loadChildren")
+    }
 }

@@ -9,6 +9,59 @@ public class MOCollection: CollectionBase {
     public func deleteFromManagedObjectContext(keepImageSettings: Bool) {
         managedObjectContext?.addToDeleted(self)
     }
+
+    /// Measured MOCollection isSelectedCollection (0x11f2f4):
+    /// [[[self document] documentContent] selectedCollection] == self.
+    /// The port reaches the document-content surface through the
+    /// owning document (the catalog for the folder family).
+    public var isSelectedCollection: Bool {
+        (owningDocument as? SessionBase)?.selectedCollection === self
+    }
+
+    /// The recorded didBecomeSelectedCollection demand (the measured
+    /// awake tails call it when the collection IS selected).
+    public internal(set) var didBecomeSelectedCollectionCalls = 0
+    public func didBecomeSelectedCollection() {
+        didBecomeSelectedCollectionCalls += 1
+    }
+
+    /// Measured MOCollection awakeFromInsert (0x11e8e4): tail-jumps to
+    /// awakeFromInsertWithDocumentUUID:rootCollectionUUID: with nil/nil.
+    public func awakeFromInsert() {
+        awakeFromInsertWithDocumentUUID(nil, rootCollectionUUID: nil)
+    }
+
+    /// Measured MOCollection awakeFromInsertWithDocumentUUID:
+    /// rootCollectionUUID: (0x11e8f0): the default sort id lands
+    /// through the super setSortOrder: (selref 0x662110); the creation
+    /// and modification dates take [NSDate date]; a selected collection
+    /// becomes it.
+    public func awakeFromInsertWithDocumentUUID(
+        _ documentUUID: String?, rootCollectionUUID: String?
+    ) {
+        sortOrder = SortIDs.defaultSortID
+        let now = Date()
+        dateCreated = now
+        dateModified = now
+        if isSelectedCollection {
+            didBecomeSelectedCollection()
+        }
+    }
+
+    /// Measured MOCollection awakeFromFetch (0x11e9c0): unless the
+    /// collection is a MOCatalogFolderCollection (classref 0x669ba0 -
+    /// which sorts its children in loadChildren), the fetched children
+    /// end sorted by collectionIndex (setSorting:withPrefix: with the
+    /// empty prefix - the same law as loadChildren 0x11d358); a
+    /// selected collection becomes it.
+    public func awakeFromFetch() {
+        if !(self is MOCatalogFolderCollection) {
+            children.sort { $0.collectionIndex < $1.collectionIndex }
+        }
+        if isSelectedCollection {
+            didBecomeSelectedCollection()
+        }
+    }
 }
 
 public class MOFolderCollection: MOCollection {

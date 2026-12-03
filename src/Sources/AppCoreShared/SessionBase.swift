@@ -72,6 +72,10 @@ public class SessionBase: BaseObject {
     @Published public var arrangedUserFavouriteCollections: [CollectionBase] = []
     @Published public var recentImportsCollection: CollectionBase?
     @Published public var arrangedUserCachedFolderCollections: [String] = []
+    /// The measured documentContent's selectedCollection (MOCollection
+    /// isSelectedCollection 0x11f2f4 compares against it; the catalog -
+    /// a SessionBase - is the document-content surface in the port).
+    public var selectedCollection: CollectionBase?
     
     // MARK: - Initialization
     public init(documentUUID: String, type: Int16, context: ObjectContext?) {
