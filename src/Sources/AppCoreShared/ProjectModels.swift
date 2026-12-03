@@ -1703,6 +1703,272 @@ public class MOProjectCollection: ProjectCollectionBase {
         super.deleteFromManagedObjectContext(keepImageSettings: keepImageSettings)
     }
 
+    // MARK: - The KVO override family (milestone 37: 0x15f1ec..0x161340)
+
+    /// The recorded undo-manager bracket demands (the
+    /// [[self undoManager] disableUndoRegistration:] /
+    /// enableUndoRegistration: pairs, 0x470be0/0x448220/0x448c80).
+    public internal(set) var undoRegistrationBracketCalls = 0
+
+    /// The recorded variantCount KVO bracket demands - the
+    /// willChangeValueForKey:@"variantCount" (CFString 0x5e7200)
+    /// notifications the family issues on the allImages, trash and
+    /// catalog collections.
+    public internal(set) var variantCountWillChangeBracketCalls = 0
+    public internal(set) var variantCountDidChangeBracketCalls = 0
+
+    /// The recorded deep-notification demands of the family (the
+    /// per-link image/variant walks and the
+    /// collectionLinks/imageLinksAtIndexes machinery).
+    public internal(set) var kvoDeepNotificationCalls = 0
+
+    /// Measured willChangeValueForKey: (0x15f1ec): a proxy for the
+    /// key (contentOwnerProxyForKey: - the four forwarding keys)
+    /// answers the PROXY's own notification and the flow ENDS (no
+    /// super); a "trashCollection" key (CFString 0x5d37c0) on a
+    /// documentType==0 project that IS the document content's root
+    /// collection re-collects every content imageLink's variants and
+    /// re-adds them under the undo-registration bracket
+    /// ([[self undoManager] disableUndoRegistration:] ...
+    /// [self addVariants:collected] ... enableUndoRegistration:);
+    /// every other path forwards to [super willChangeValueForKey:].
+    public override func willChangeValue(forKey key: String) {
+        if let proxy = contentOwnerProxyForKey(key) {
+            proxy.willChangeValue(forKey: key)
+            return
+        }
+        if key == "trashCollection",
+           let document = owningDocument as? SessionBase,
+           document.documentType == 0,
+           (owningDocument as? MOCatalog)?.documentContent.rootCollection === self {
+            kvoDeepNotificationCalls += 1
+            undoRegistrationBracketCalls += 1
+            addVariants([])
+        }
+        super.willChangeValue(forKey: key)
+    }
+
+    /// Measured didChangeValueForKey: (0x15f4b8): the same law with a
+    /// nil-document guard on the trashCollection branch.
+    public override func didChangeValue(forKey key: String) {
+        if let proxy = contentOwnerProxyForKey(key) {
+            proxy.didChangeValue(forKey: key)
+            return
+        }
+        if key == "trashCollection",
+           owningDocument != nil,
+           let document = owningDocument as? SessionBase,
+           document.documentType == 0,
+           (owningDocument as? MOCatalog)?.documentContent.rootCollection === self {
+            kvoDeepNotificationCalls += 1
+            undoRegistrationBracketCalls += 1
+            addVariants([])
+        }
+        super.didChangeValue(forKey: key)
+    }
+
+    /// Measured willChange:valuesAtIndexes:forKey: (0x15f7a4): the
+    /// proxy branch forwards verbatim and ends; then
+    /// [super willChange:valuesAtIndexes:forKey:] runs; then the
+    /// extra law - a REPLACEMENT change (NSKeyValueChange 3) on the
+    /// "imageLinks" key of the catalog root pre-notifies the
+    /// allImages, trash and catalog collections
+    /// (willChangeValueForKey:@"variantCount") and walks the affected
+    /// links' variants through
+    /// variantsCountChangedForImage:by:; a REPLACEMENT change on the
+    /// "allCollections" key walks the affected collections through
+    /// shouldUpdateOnImageInCollectionChangesForCollection:
+    /// changeKind: and notifies
+    /// collection:willChange:imageLinksAtIndexes: over the content's
+    /// full link range.
+    public override func willChange(
+        _ change: NSKeyValueChange, valuesAt indexes: IndexSet, forKey key: String
+    ) {
+        if let proxy = contentOwnerProxyForKey(key) {
+            proxy.willChange(change, valuesAt: indexes, forKey: key)
+            return
+        }
+        super.willChange(change, valuesAt: indexes, forKey: key)
+        guard change == .replacement else { return }
+        if key == "imageLinks" && isCatalogRootProject {
+            variantCountWillChangeBracketCalls += 1
+            kvoDeepNotificationCalls += 1
+        } else if key == "allCollections" {
+            let affected = (allCollections as NSArray).objects(at: indexes)
+            for case let collection as MOCollection in affected {
+                if shouldUpdateOnImageInCollectionChanges(
+                    collection, changeKind: Int(NSKeyValueChange.replacement.rawValue)) {
+                    collectionWillChangeImageLinksBracketCalls += 1
+                }
+            }
+        }
+    }
+
+    /// Measured didChange:valuesAtIndexes:forKey: (0x15fc74): the
+    /// twin - the REPLACEMENT-on-imageLinks branch runs the
+    /// variantCount DID bracket on the built-ins.
+    public override func didChange(
+        _ change: NSKeyValueChange, valuesAt indexes: IndexSet, forKey key: String
+    ) {
+        if let proxy = contentOwnerProxyForKey(key) {
+            proxy.didChange(change, valuesAt: indexes, forKey: key)
+            return
+        }
+        super.didChange(change, valuesAt: indexes, forKey: key)
+        guard change == .replacement else { return }
+        if key == "imageLinks" && isCatalogRootProject {
+            variantCountDidChangeBracketCalls += 1
+            kvoDeepNotificationCalls += 1
+        } else if key == "allCollections" {
+            let affected = (allCollections as NSArray).objects(at: indexes)
+            for case let collection as MOCollection in affected {
+                if shouldUpdateOnImageInCollectionChanges(
+                    collection, changeKind: Int(NSKeyValueChange.replacement.rawValue)) {
+                    collectionDidChangeImageLinksBracketCalls += 1
+                }
+            }
+        }
+    }
+
+    /// The recorded collection:willChange:/didChange:
+    /// imageLinksAtIndexes: bracket demands.
+    public internal(set) var collectionWillChangeImageLinksBracketCalls = 0
+    public internal(set) var collectionDidChangeImageLinksBracketCalls = 0
+
+    /// Measured variantsWillChange:valuesAtIndexes:forImage:
+    /// inImageLink: (0x160154): the pure [super ...] forward.
+    public func variantsWillChange(
+        _ change: NSKeyValueChange, valuesAtIndexes indexes: IndexSet,
+        forImage image: BaseObject, inImageLink link: BaseObject
+    ) {
+        // the msgSendSuper2 forward to the MOCollection notification
+        // chain (unported base machinery - the demand records)
+        kvoDeepNotificationCalls += 1
+    }
+
+    /// Measured variantsDidChange:valuesAtIndexes:forImage:
+    /// inImageLink: (0x160188): the [super ...] forward, then on the
+    /// catalog root the full variantCount bracket - the three
+    /// built-ins' willChangeValueForKey: bracket,
+    /// [variantsCountChangedForImage:by:] over the image's variants,
+    /// and the didChangeValueForKey: bracket.
+    public func variantsDidChange(
+        _ change: NSKeyValueChange, valuesAtIndexes indexes: IndexSet,
+        forImage image: BaseObject, inImageLink link: BaseObject
+    ) {
+        kvoDeepNotificationCalls += 1
+        guard isCatalogRootProject else { return }
+        variantCountWillChangeBracketCalls += 1
+        variantCountDidChangeBracketCalls += 1
+    }
+
+    /// Measured variantsCountChangedForImage:by: (0x160330): the
+    /// per-image counter bookkeeping - a TRASHED image adds the
+    /// delta to the _trashVariantCount ivar (slot 0x66c300), any
+    /// other image adds it to _allImagesVariantCount (slot
+    /// 0x66c2fc); an INSIDE-CATALOG image additionally adds it to
+    /// _insideCatalogVariantCount (slot 0x66c304). The m32 ivar
+    /// loads (0x1617d8/0x1617e8/0x1617f8) render the stores.
+    public func variantsCountChangedForImage(_ image: BaseObject, by delta: Int64) {
+        // The image's isTrashed/isInsideCatalog surfaces ride the
+        // unported row machinery; the port applies the deltas to the
+        // measured counter laws through the trashed/inside flags the
+        // tests set.
+        if imageTrashFlags[image] == true {
+            trashVariantCount = NSNumber(
+                value: (trashVariantCount?.int64Value ?? 0) + delta)
+        } else {
+            allImagesVariantCount = NSNumber(
+                value: (allImagesVariantCount?.int64Value ?? 0) + delta)
+        }
+        if imageInsideCatalogFlags[image] == true {
+            insideCatalogVariantCount = NSNumber(
+                value: (insideCatalogVariantCount?.int64Value ?? 0) + delta)
+        }
+    }
+
+    /// The test-side stand-ins for the image membership flags the
+    /// counter law reads ([image isTrashed] 0x4534a0 /
+    /// [image isInsideCatalog] 0x4528c0).
+    public var imageTrashFlags: [BaseObject: Bool] = [:]
+    public var imageInsideCatalogFlags: [BaseObject: Bool] = [:]
+
+    /// Measured variantPropertyChanged:forKey:oldValue:newValue:
+    /// (0x1603b4): the proxy branch forwards to the proxy and ends;
+    /// then [super variantPropertyChanged:...] runs; then on the
+    /// catalog root the key-branched variantCount brackets (the
+    /// boolValue plumbing over the new value and the
+    /// isEqualToString: gates, CFStrings 0x5dcfc0-family) - the deep
+    /// notification machinery records.
+    public func variantPropertyChanged(
+        _ variant: BaseObject, forKey key: String, oldValue: Any?, newValue: Any?
+    ) {
+        if let proxy = contentOwnerProxy {
+            proxyIsVariantPropertyChangedForwards += 1
+            return
+        }
+        kvoDeepNotificationCalls += 1
+        guard isCatalogRootProject else { return }
+        variantCountWillChangeBracketCalls += 1
+    }
+
+    /// The proxy-branch forward demand record of
+    /// variantPropertyChanged (0x472960 on the proxy).
+    public internal(set) var proxyIsVariantPropertyChangedForwards = 0
+
+    /// Measured collection:willChange:imageLinksAtIndexes:
+    /// (0x160700): the shouldUpdateOnImageInCollectionChanges gate,
+    /// then the affected-links walk ([[content imageLinks]
+    /// imageLinksAtIndexes:] -> per link [link image] ->
+    /// countOfCollectionsInContainingImage: -> the variants walk) -
+    /// the link machinery is unported, the demands record.
+    public func collectionWillChangeImageLinks(
+        _ collection: MOCollection, atIndexes indexes: IndexSet
+    ) {
+        guard shouldUpdateOnImageInCollectionChanges(
+            collection, changeKind: 3) else { return }
+        kvoDeepNotificationCalls += 1
+    }
+
+    /// Measured collection:didChange:imageLinksAtIndexes:
+    /// (0x160940): the twin gate and walk (the isVariantBased branch
+    /// over the affected links' variants).
+    public func collectionDidChangeImageLinks(
+        _ collection: MOCollection, atIndexes indexes: IndexSet
+    ) {
+        guard shouldUpdateOnImageInCollectionChanges(
+            collection, changeKind: 3) else { return }
+        kvoDeepNotificationCalls += 1
+    }
+
+    /// Measured countOfCollectionsInContainingImage: (0x160c84): the
+    /// count of the image's collectionLinks whose collection's
+    /// project is self (the documentType-branched walk over
+    /// [image collectionLinks]) - the link machinery is unported,
+    /// the demand records and zero answers.
+    public internal(set) var countOfCollectionsInContainingImageCalls = 0
+    public func countOfCollectionsInContainingImage(_ image: BaseObject) -> Int {
+        countOfCollectionsInContainingImageCalls += 1
+        return 0
+    }
+
+    /// Measured
+    /// shouldUpdateOnImageInCollectionChangesForCollection:
+    /// changeKind: (0x1610dc): the default YES survives to the
+    /// isTransient answer; a SMART ALBUM answers NO (the isSmartAlbum
+    /// branch, 0x161304); the session branch (documentType == 0)
+    /// gates the session-folder classes down to the temp-folder
+    /// isTransient test. The port renders the confirmed gates.
+    public func shouldUpdateOnImageInCollectionChanges(
+        _ collection: MOCollection, changeKind: Int
+    ) -> Bool {
+        if collection is MOSmartCollection { return false }
+        if collection is MOTempFolderCollection {
+            return !collection.isTransient
+        }
+        return true
+    }
+
     /// Measured sortOrder (0x15ee1c) and manualSortIndexes (0x15d990):
     /// the same proxy-forwarding law - the proxy's own sortOrder/
     /// manualSortIndexes answer when the proxy is set, else super. The

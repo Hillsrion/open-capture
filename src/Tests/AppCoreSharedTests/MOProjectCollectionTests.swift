@@ -637,6 +637,111 @@ final class MOProjectCollectionTests: XCTestCase {
         XCTAssertEqual(project.childDidRemoveVariantLinksCalls, 1,
                        "the link/variant machinery demand records (0x15e938)")
     }
+
+    // MARK: - The KVO override family (milestone 37)
+
+    func testTheValueForKeyPairForwardsThroughTheProxyOrTheSuper() {
+        let project = BracketRecorderProject(uuid: UUID().uuidString, context: nil)
+        project.willChangeValue(forKey: "userCollections")
+        XCTAssertEqual(project.willKeys, ["userCollections"],
+                       "an unforwarded key rides the super notification (0x15f1ec)")
+        // A proxy for the key: the branch forwards the notification
+        // TO THE PROXY and ends.
+        let smart = BracketRecorderSmart()
+        project.setContentOwnerProxy(smart)
+        project.willChangeValue(forKey: "unfreeze")
+        XCTAssertEqual(smart.keys, ["unfreeze"],
+                      "the four-key proxy branch forwards to the proxy (contentOwnerProxyForKey:)")
+        project.didChangeValue(forKey: "unfreeze")
+        XCTAssertEqual(smart.didKeys, ["unfreeze"],
+                      "the did twin forwards the same way (0x15f4b8)")
+        XCTAssertEqual(project.kvoDeepNotificationCalls, 0,
+                       "the proxy branch never rides the deep trash branch")
+        project.setContentOwnerProxy(nil)
+        project.didKeys.removeAll()
+        project.didChangeValue(forKey: "userCollections")
+        XCTAssertEqual(project.didKeys, ["userCollections"])
+    }
+
+    func testTheAtIndexesPairGatesOnReplacementAndTheKey() {
+        let project = makeProject()
+        project.willChange(.insertion, valuesAt: IndexSet(integer: 0), forKey: "imageLinks")
+        XCTAssertEqual(project.variantCountWillChangeBracketCalls, 0,
+                       "only a REPLACEMENT change rides the extra law (0x15f7a4)")
+        project.willChange(.replacement, valuesAt: IndexSet(integer: 0), forKey: "imageLinks")
+        XCTAssertEqual(project.variantCountWillChangeBracketCalls, 0,
+                       "a non-root project skips the variantCount bracket")
+        let kept = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        let transient = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        transient.addStates(0x40)
+        project.mAllCollections = [kept, transient]
+        project.willChange(.replacement, valuesAt: IndexSet(integer: 1), forKey: "allCollections")
+        XCTAssertEqual(project.collectionWillChangeImageLinksBracketCalls, 0,
+                       "a transient collection fails the shouldUpdate gate")
+        project.willChange(.replacement, valuesAt: IndexSet(integer: 0), forKey: "allCollections")
+        XCTAssertEqual(project.collectionWillChangeImageLinksBracketCalls, 1,
+                       "a plain folder passes the gate and rides the collection bracket")
+        project.didChange(.replacement, valuesAt: IndexSet(integer: 0), forKey: "allCollections")
+        XCTAssertEqual(project.collectionDidChangeImageLinksBracketCalls, 1,
+                       "the did twin gates the same way (0x15fc74)")
+    }
+
+    func testVariantsCountChangedAppliesTheCounterLaws() {
+        let project = makeProject()
+        let image = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        project.imageTrashFlags[image] = true
+        project.variantsCountChangedForImage(image, by: 2)
+        XCTAssertEqual(project.trashVariantCount, NSNumber(value: 2),
+                       "a trashed image adds the delta to the trash counter (slot 0x66c300)")
+        XCTAssertNil(project.allImagesVariantCount,
+                     "the trashed branch leaves the allImages counter untouched")
+        project.imageTrashFlags[image] = false
+        project.imageInsideCatalogFlags[image] = true
+        project.variantsCountChangedForImage(image, by: 3)
+        XCTAssertEqual(project.allImagesVariantCount, NSNumber(value: 3),
+                       "a non-trashed image adds the delta to the allImages counter (slot 0x66c2fc)")
+        XCTAssertEqual(project.insideCatalogVariantCount, NSNumber(value: 3),
+                       "an inside-catalog image additionally adds to the catalog counter (slot 0x66c304)")
+    }
+
+    func testShouldUpdateGatesAndTheCollectionPair() {
+        let project = makeProject()
+        let smart = MOSmartCollection()
+        let kept = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        let transient = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        transient.addStates(0x40)
+        XCTAssertFalse(project.shouldUpdateOnImageInCollectionChanges(smart, changeKind: 3),
+                       "a smart album answers NO (the isSmartAlbum branch, 0x161304)")
+        XCTAssertTrue(project.shouldUpdateOnImageInCollectionChanges(kept, changeKind: 3))
+        XCTAssertFalse(project.shouldUpdateOnImageInCollectionChanges(transient, changeKind: 3),
+                      "a transient collection answers NO (the isTransient answer)")
+        project.collectionWillChangeImageLinks(smart, atIndexes: IndexSet(integer: 0))
+        XCTAssertEqual(project.kvoDeepNotificationCalls, 0,
+                       "the gate denies the smart album walk (0x160700)")
+        project.collectionWillChangeImageLinks(kept, atIndexes: IndexSet(integer: 0))
+        XCTAssertEqual(project.kvoDeepNotificationCalls, 1,
+                       "the gate passes and the affected-links walk records")
+        project.collectionDidChangeImageLinks(kept, atIndexes: IndexSet(integer: 0))
+        XCTAssertEqual(project.kvoDeepNotificationCalls, 2,
+                       "the did twin records the same way (0x160940)")
+        let image = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        XCTAssertEqual(project.countOfCollectionsInContainingImage(image), 0,
+                       "the unported collectionLinks walk answers zero (0x160c84)")
+        XCTAssertEqual(project.countOfCollectionsInContainingImageCalls, 1)
+        project.variantsWillChange(.insertion, valuesAtIndexes: IndexSet(integer: 0),
+                                   forImage: image, inImageLink: image)
+        XCTAssertEqual(project.kvoDeepNotificationCalls, 3,
+                       "the variantsWillChange forward records (0x160154)")
+        project.variantsDidChange(.insertion, valuesAtIndexes: IndexSet(integer: 0),
+                                  forImage: image, inImageLink: image)
+        XCTAssertEqual(project.kvoDeepNotificationCalls, 4,
+                       "the variantsDidChange super forward records (0x160188)")
+        XCTAssertEqual(project.variantCountWillChangeBracketCalls, 0,
+                       "a non-root project skips the variantCount bracket")
+        project.variantPropertyChanged(image, forKey: "rating", oldValue: nil, newValue: nil)
+        XCTAssertEqual(project.kvoDeepNotificationCalls, 5,
+                       "the variantPropertyChanged walk records (0x1603b4)")
+    }
 }
 
 /// The KVO bracket recorder for the insertion family (the m30 gotcha:
@@ -651,5 +756,18 @@ private final class BracketRecorderProject: MOProjectCollection {
     override func didChangeValue(forKey key: String) {
         didKeys.append(key)
         super.didChangeValue(forKey: key)
+    }
+}
+
+/// The proxy-side notification recorder (the same recording-only
+/// pattern as BracketRecorderProject).
+private final class BracketRecorderSmart: MOSmartCollection {
+    var keys: [String] = []
+    var didKeys: [String] = []
+    override func willChangeValue(forKey key: String) {
+        keys.append(key)
+    }
+    override func didChangeValue(forKey key: String) {
+        didKeys.append(key)
     }
 }
