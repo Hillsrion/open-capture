@@ -40,6 +40,9 @@ final class ActivityMonitorTests: XCTestCase {
         var removed: [Activity] = []
         var refreshed: [Activity] = []
         var threadsFinishedCount = 0
+        var quitAllowed = true
+        var quitAsked: [(document: AnyObject?, force: Bool, ignoreSave: Bool)] = []
+        var onThreadsDidFinish: (() -> Void)?
         var onRemoved: (() -> Void)?
 
         func didAddActivity(_ activity: Activity) { added.append(activity) }
@@ -48,7 +51,14 @@ final class ActivityMonitorTests: XCTestCase {
             onRemoved?()
         }
         func refreshActivity(_ activity: Activity) { refreshed.append(activity) }
-        func threadsDidFinish() { threadsFinishedCount += 1 }
+        func threadsDidFinish() {
+            threadsFinishedCount += 1
+            onThreadsDidFinish?()
+        }
+        func isOkToQuit(document: AnyObject?, force: Bool, ignoreSave: Bool) -> Bool {
+            quitAsked.append((document, force, ignoreSave))
+            return quitAllowed
+        }
     }
 
     private func makeActivity(total: Int = 0) -> Activity {
@@ -68,6 +78,116 @@ final class ActivityMonitorTests: XCTestCase {
             DispatchQueue.main.async { done.fulfill() }
         }
         wait(for: [done], timeout: 10.0)
+    }
+
+    // MARK: - Activity status law (0x9b254 / 0x9b3e0)
+
+    func testStatusTransitionToCancelledNotifiesOwnerThenDelegate() {
+        final class CancellationSpy: ActivityCancellationObserver {
+            var cancelled: [Activity] = []
+            func cancelActivityByUser(_ activity: Activity) { cancelled.append(activity) }
+        }
+        let activity = makeActivity()
+        let ownerSpy = CancellationSpy()
+        let delegateSpy = CancellationSpy()
+        activity.owner = ownerSpy
+        activity.delegate = delegateSpy
+
+        // Same-value writes never notify.
+        activity.status = 0
+        XCTAssertTrue(ownerSpy.cancelled.isEmpty)
+        XCTAssertTrue(delegateSpy.cancelled.isEmpty)
+
+        activity.status = 1
+        XCTAssertEqual(ownerSpy.cancelled.count, 1, "the owner is notified")
+        XCTAssertEqual(delegateSpy.cancelled.count, 1, "then the delegate")
+        XCTAssertTrue(ownerSpy.cancelled.first === activity)
+        XCTAssertTrue(delegateSpy.cancelled.first === activity)
+
+        // A repeat cancelled write is ignored.
+        activity.status = 1
+        XCTAssertEqual(ownerSpy.cancelled.count, 1)
+        XCTAssertEqual(delegateSpy.cancelled.count, 1)
+
+        // A non-observer owner is skipped without harm.
+        let plain = makeActivity()
+        plain.owner = NSObject()
+        plain.status = 1
+        XCTAssertEqual(plain.status, 1)
+    }
+
+    func testCancelReportsToTheListener() {
+        final class ListenerSpy: ActivityListener {
+            var updated: [Activity] = []
+            func didUpdateActivity(_ activity: Activity) { updated.append(activity) }
+        }
+        let activity = makeActivity()
+        let listener = ListenerSpy()
+        activity.listener = listener
+
+        activity.cancel()
+        XCTAssertEqual(activity.status, 1)
+        XCTAssertEqual(listener.updated.count, 1)
+        XCTAssertTrue(listener.updated.first === activity)
+    }
+
+    // MARK: - Done consult (0x9b424 / 0x656e28)
+
+    func testIsDoneConsultsTheOwnerThenTheDelegate() {
+        final class CanStopSpy: ActivityCanStopObserver {
+            var allowed = true
+            var asked = 0
+            func activityCanStop(_ activity: Activity) -> Bool {
+                asked += 1
+                return allowed
+            }
+        }
+        let activity = makeActivity(total: 5)
+        activity.numProcessed = 5
+        XCTAssertTrue(activity.isDone, "without observers a finished progress is done")
+
+        let ownerSpy = CanStopSpy()
+        activity.owner = ownerSpy
+        ownerSpy.allowed = false
+        XCTAssertFalse(activity.isDone, "the owner can keep a finished activity alive")
+        XCTAssertEqual(ownerSpy.asked, 1)
+        ownerSpy.allowed = true
+        XCTAssertTrue(activity.isDone)
+
+        let delegateSpy = CanStopSpy()
+        activity.delegate = delegateSpy
+        ownerSpy.allowed = false
+        XCTAssertFalse(activity.isDone, "a responding owner shadows the delegate")
+        XCTAssertEqual(delegateSpy.asked, 0)
+
+        let fresh = makeActivity(total: 5)
+        fresh.numProcessed = 1
+        fresh.owner = ownerSpy
+        XCTAssertFalse(fresh.isDone, "remaining items mean not done regardless of the veto")
+    }
+
+    // MARK: - Time estimate and tuple accessor (0x9b1d0 / 0x9b0b8)
+
+    func testEstimatedTimeRemainingIsNaNWithoutProgressAndScalesDown() {
+        let activity = makeActivity(total: 4)
+        XCTAssertTrue(activity.estimatedTimeRemaining.isNaN, "zero percent reports NaN")
+
+        activity.numProcessed = 1
+        let quarter = activity.estimatedTimeRemaining
+        XCTAssertFalse(quarter.isNaN)
+        XCTAssertTrue(quarter > 0, "elapsed * (100 - p) / p with p = 25")
+
+        activity.numProcessed = 3
+        let threeQuarters = activity.estimatedTimeRemaining
+        XCTAssertTrue(threeQuarters < quarter, "more progress leaves less time")
+    }
+
+    func testTotalAndNumProcessedTuple() {
+        let activity = makeActivity(total: 7)
+        activity.numProcessed = 2
+        let tuple = activity.totalAndNumProcessed
+        XCTAssertEqual(tuple.total, 7)
+        XCTAssertEqual(tuple.numProcessed, 2)
     }
 
     // MARK: - Registration (0x9b88c / 0x9c464 / 0x9c2f8)
@@ -122,6 +242,29 @@ final class ActivityMonitorTests: XCTestCase {
 
         XCTAssertTrue(monitor.allActivities.first === pending)
         XCTAssertTrue(monitor.allActivities.last === visible)
+    }
+
+    // MARK: - Object registration (0x9c84c / 0x9c934 / 0x9ca44)
+
+    func testRegisterObjectsUnionsPerTypeAndUnregisterRemoves() {
+        let first = NSObject()
+        let second = NSObject()
+        XCTAssertFalse(monitor.object(first, isRegisteredType: 5))
+        XCTAssertFalse(monitor.object(first, isRegisteredType: 6))
+
+        monitor.registerObjects([first, second], registrationType: 5)
+        XCTAssertTrue(monitor.object(first, isRegisteredType: 5))
+        XCTAssertTrue(monitor.object(second, isRegisteredType: 5))
+        XCTAssertFalse(monitor.object(first, isRegisteredType: 6), "the type keys the registry")
+
+        let third = NSObject()
+        monitor.registerObjects([third], registrationType: 5)
+        XCTAssertTrue(monitor.object(first, isRegisteredType: 5), "registration unions")
+        XCTAssertTrue(monitor.object(third, isRegisteredType: 5))
+
+        monitor.unregisterObject(second, registrationType: 5)
+        XCTAssertFalse(monitor.object(second, isRegisteredType: 5))
+        XCTAssertTrue(monitor.object(first, isRegisteredType: 5))
     }
 
     // MARK: - Start guards (0x9c0ec)
@@ -271,6 +414,106 @@ final class ActivityMonitorTests: XCTestCase {
 
         XCTAssertTrue(monitor.shuttingDown)
         XCTAssertEqual(delegate.threadsFinishedCount, 1)
+    }
+
+    // MARK: - Document termination (0x9c5d4 / 0x9c640)
+
+    func testTerminateActivitiesReturnsFalseOnADelegateVeto() {
+        let delegate = TestDelegate()
+        monitor.delegate = delegate
+        delegate.quitAllowed = false
+        let document = NSObject()
+        let activity = makeActivity(total: 5)
+        activity.document = document
+        monitor.addActivity(activity, forObject: TestDriver())
+
+        XCTAssertFalse(
+            monitor.terminateActivities(forDocument: document, force: false, ignoreSave: false))
+        XCTAssertEqual(delegate.quitAsked.count, 1, "the delegate is asked before anything else")
+        XCTAssertEqual(activity.status, 0, "a veto cancels nothing")
+        XCTAssertEqual(activity.total, 5)
+        XCTAssertFalse(monitor.shuttingDown, "a veto spawns no shutdown thread")
+    }
+
+    func testTerminateActivitiesCancelsOnlyTheDocumentsActivities() {
+        let delegate = TestDelegate()
+        monitor.delegate = delegate
+        let finished = expectation(description: "shutdown thread announced the finish")
+        delegate.onThreadsDidFinish = { finished.fulfill() }
+        let document = NSObject()
+        let otherDocument = NSObject()
+        let driver = TestDriver()
+        let mine = makeActivity(total: 5)
+        mine.document = document
+        let theirs = makeActivity(total: 5)
+        theirs.document = otherDocument
+        let stranger = makeActivity(total: 5)
+        monitor.addActivity(mine, forObject: driver)
+        monitor.addActivity(theirs, forObject: driver)
+        monitor.addActivity(stranger, forObject: driver)
+
+        XCTAssertTrue(
+            monitor.terminateActivities(forDocument: document, force: false, ignoreSave: true))
+        XCTAssertEqual(delegate.quitAsked.count, 1)
+        XCTAssertTrue(delegate.quitAsked.first?.document === document)
+        XCTAssertEqual(delegate.quitAsked.first?.ignoreSave, true)
+        XCTAssertEqual(mine.status, 1, "the document's activity is cancelled")
+        XCTAssertEqual(mine.total, 0)
+        XCTAssertEqual(theirs.status, 0, "other documents are untouched")
+        XCTAssertEqual(stranger.status, 0, "documentless activities are untouched")
+
+        wait(for: [finished], timeout: 10.0)
+        XCTAssertTrue(monitor.shuttingDown, "the spawned thread marked the shutdown")
+    }
+
+    func testTerminateActivitiesForceStillRefusesType23() {
+        let delegate = TestDelegate()
+        monitor.delegate = delegate
+        let finished = expectation(description: "shutdown threads announced the finish")
+        finished.expectedFulfillmentCount = 2
+        delegate.onThreadsDidFinish = { finished.fulfill() }
+        let document = NSObject()
+        let driver = TestDriver()
+        let guarded = Activity(type: 23)
+        guarded.document = document
+        guarded.total = 5
+        let normal = makeActivity(total: 5)
+        normal.document = document
+        monitor.addActivity(guarded, forObject: driver)
+        monitor.addActivity(normal, forObject: driver)
+
+        XCTAssertTrue(
+            monitor.terminateActivities(forDocument: document, force: true, ignoreSave: false))
+        XCTAssertEqual(delegate.quitAsked.first?.force, true)
+        XCTAssertEqual(guarded.status, 0, "the forced variant still refuses type 23")
+        XCTAssertEqual(guarded.total, 5)
+        XCTAssertEqual(normal.status, 1)
+
+        XCTAssertTrue(
+            monitor.terminateActivities(forDocument: document, force: false, ignoreSave: false))
+        XCTAssertEqual(guarded.status, 1, "the unforced variant cancels type 23 as well")
+        XCTAssertEqual(guarded.total, 0)
+
+        wait(for: [finished], timeout: 10.0)
+    }
+
+    func testTerminateActivitiesWithoutADelegateStillCancels() {
+        let document = NSObject()
+        let activity = makeActivity(total: 5)
+        activity.document = document
+        monitor.addActivity(activity, forObject: TestDriver())
+
+        XCTAssertTrue(
+            monitor.terminateActivities(forDocument: document, force: false, ignoreSave: false))
+        XCTAssertEqual(activity.status, 1)
+        XCTAssertEqual(activity.total, 0)
+
+        // The spawned shutdown thread runs asynchronously.
+        let deadline = Date().addingTimeInterval(5)
+        while !monitor.shuttingDown && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        XCTAssertTrue(monitor.shuttingDown)
     }
 
     // MARK: - Cleanup (0x9b9ec / 0x9bac4)

@@ -16,6 +16,9 @@ public protocol ActivityMonitorDelegate: AnyObject {
     func didRemoveActivity(_ activity: Activity)
     func refreshActivity(_ activity: Activity)
     func threadsDidFinish()
+    /// The measured veto (0x9c640): document termination asks the delegate
+    /// before cancelling anything. The document is passed as-is, nil included.
+    func isOkToQuit(document: AnyObject?, force: Bool, ignoreSave: Bool) -> Bool
 }
 
 /// The original AppCoreShared ActivityMonitor: the singleton that registers
@@ -52,6 +55,11 @@ public final class ActivityMonitor {
     private var runningThreads: [Thread] = []
     private let threadsLock = NSLock()
     private var appNapActivity: NSObject?
+
+    /// Measured 0x9c84c: a dictionary keyed by registration type, each value
+    /// the identity-ordered set of the registered objects (the original keeps
+    /// NSMutableSets; identity is the membership rule).
+    private var registeredObjects: [Int: [AnyObject]] = [:]
 
     // MARK: - Registration (0x9b88c / 0x9c464)
 
@@ -236,6 +244,63 @@ public final class ActivityMonitor {
         }
     }
 
+    // MARK: - Registration (0x9c84c / 0x9c934 / 0x9ca44)
+
+    /// Measured 0x9c84c: membership lookup per registration type.
+    public func object(_ object: AnyObject, isRegisteredType type: Int) -> Bool {
+        registeredObjects[type]?.contains { $0 === object } ?? false
+    }
+
+    /// Measured 0x9c934: union into the type's set, creating it on demand.
+    public func registerObjects(_ objects: [AnyObject], registrationType type: Int) {
+        var set = registeredObjects[type] ?? []
+        for object in objects where !set.contains(where: { $0 === object }) {
+            set.append(object)
+        }
+        registeredObjects[type] = set
+    }
+
+    /// Measured 0x9ca44: removes the object from the type's set.
+    public func unregisterObject(_ object: AnyObject, registrationType type: Int) {
+        registeredObjects[type]?.removeAll { $0 === object }
+    }
+
+    // MARK: - Document termination (0x9c5d4)
+
+    /// Measured 0x9c5d4: asks the delegate first (returning false on a
+    /// veto), then cancels every activity of the document - the forced
+    /// variant still refuses to cancel activities of type 23 - and finally
+    /// drains the pump threads on a detached shutdown thread. Returns
+    /// whether the termination proceeded.
+    @discardableResult
+    public func terminateActivities(
+        forDocument document: AnyObject?, force: Bool, ignoreSave: Bool
+    ) -> Bool {
+        if let delegate {
+            if !delegate.isOkToQuit(document: document, force: force, ignoreSave: ignoreSave) {
+                return false
+            }
+        }
+        let candidates: [Activity]
+        if let document {
+            candidates = allActivities.filter { activity in
+                guard activity.document === document else { return false }
+                if force && activity.type == 23 { return false }
+                return true
+            }
+        } else {
+            candidates = allActivities
+        }
+        for activity in candidates {
+            cancelActivityByUser(activity)
+        }
+        let thread = Thread { [weak self] in
+            self?.shutdownThread()
+        }
+        thread.start()
+        return true
+    }
+
     // MARK: - App nap (0x9ccac)
 
     /// Measured 0x9ccac: holds a process activity while pump threads run.
@@ -282,3 +347,7 @@ public final class ActivityMonitor {
         }
     }
 }
+
+/// Activities report their cancellation to the monitor through the measured
+/// cancelActivityByUser: selector (0x658030); the monitor IS their delegate.
+extension ActivityMonitor: ActivityCancellationObserver {}

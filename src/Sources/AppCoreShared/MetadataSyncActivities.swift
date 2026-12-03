@@ -15,6 +15,25 @@ public enum MetadataSyncPayloadKey {
     public static let cancelReload = "cancelReload"
 }
 
+/// The cancel notification target measured at 0x658030: an activity whose
+/// status becomes cancelled reports itself through cancelActivityByUser: to
+/// its owner and its delegate, whichever responds.
+public protocol ActivityCancellationObserver: AnyObject {
+    func cancelActivityByUser(_ activity: Activity)
+}
+
+/// The done-consult measured at 0x656e28: when an activity's status or
+/// progress says it could be finished, isDone asks the owner (or the
+/// delegate) whether it may actually stop.
+public protocol ActivityCanStopObserver: AnyObject {
+    func activityCanStop(_ activity: Activity) -> Bool
+}
+
+/// The activity's listener surface (cancel 0x9b3e0 calls didUpdateActivity:).
+public protocol ActivityListener: AnyObject {
+    func didUpdateActivity(_ activity: Activity)
+}
+
 /// The original's generic progress object (AppCoreShared `Activity`).
 /// Measured surface: init sets type, a fresh UUID, startDate = now,
 /// isRunning = false and incrementNumProcessedAfterIteration = true
@@ -31,7 +50,25 @@ public class Activity: NSObject {
     /// Status 0 is active; cancel stores 1 (measured, 0x9b3e0/0x1a1a54).
     public let type: Int
     public let uuid: UUID
-    public internal(set) var status: Int = 0
+    private var _status = 0
+    public internal(set) var status: Int {
+        get { _status }
+        set {
+            // Measured setStatus: 0x9b254: an unchanged status is ignored and
+            // a transition to cancelled reports the activity through
+            // cancelActivityByUser: to its owner and delegate.
+            guard newValue != _status else { return }
+            _status = newValue
+            if newValue == 1 {
+                if let owner = owner as? ActivityCancellationObserver {
+                    owner.cancelActivityByUser(self)
+                }
+                if let delegate = delegate as? ActivityCancellationObserver {
+                    delegate.cancelActivityByUser(self)
+                }
+            }
+        }
+    }
     public internal(set) var total: Int = 0
     public internal(set) var numProcessed: Int = 0
     public internal(set) var numProcessedUnsuccessfully: Int = 0
@@ -65,14 +102,23 @@ public class Activity: NSObject {
     /// Measured 0x9b3e0: cancel stores status 1 and reports to the listener.
     public func cancel() {
         status = 1
+        if let listener = listener as? ActivityListener {
+            listener.didUpdateActivity(self)
+        }
     }
 
-    /// Measured 0x9b424: an activity with status != 0 or total <= numProcessed
-    /// is done; the original then consults the owner or delegate (the consult
-    /// selector is not measured, Activity 0x9b424+0x88..0xe0), so this port
-    /// treats the measured branch as authoritative.
+    /// Measured 0x9b424: an activity with status != 0 or
+    /// total <= numProcessed consults its owner (or delegate) through
+    /// activityCanStop: (0x656e28); neither responding means done, and an
+    /// active activity with remaining items is not done.
     public var isDone: Bool {
         if status == 0 && total > numProcessed { return false }
+        if let owner = owner as? ActivityCanStopObserver {
+            return owner.activityCanStop(self)
+        }
+        if let delegate = delegate as? ActivityCanStopObserver {
+            return delegate.activityCanStop(self)
+        }
         return true
     }
 
@@ -82,6 +128,20 @@ public class Activity: NSObject {
         if isProgressComputationOverridden { return progressOverrideValue }
         guard total > 0 else { return 0 }
         return Float(numProcessed) / Float(total) * 100
+    }
+
+    /// Measured 0x9b1d0: NaN before any progress, otherwise the elapsed time
+    /// scaled by the remaining fraction, elapsed * (100 - p) / p.
+    public var estimatedTimeRemaining: Double {
+        let percent = Double(percentComplete)
+        guard percent != 0 else { return .nan }
+        let elapsed = -startDate.timeIntervalSinceNow
+        return elapsed * (100 - percent) / percent
+    }
+
+    /// Measured 0x9b0b8 (getTotal:numProcessed:): both counters at once.
+    public var totalAndNumProcessed: (total: Int, numProcessed: Int) {
+        (total, numProcessed)
     }
 }
 
