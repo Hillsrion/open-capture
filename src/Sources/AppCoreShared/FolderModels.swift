@@ -997,6 +997,123 @@ public class MOSmartCollection: MOCollection {
     /// EMPTY stub like addVariants:.
     public func removeAllImages() {}
 
+    // MARK: - The delete cascade, the row insert and the list
+    // getters (0x163770, 0x163968, 0x163b3c..0x163e9c)
+
+    /// The deleting-and-not-detached flag (ivar
+    /// _isDeletingAndNotDetached, offset slot 0x66c33c, nm-decoded)
+    /// - the attached delete cascade sets it; the content getter's
+    /// "!!!" warning string names it.
+    public internal(set) var isDeletingAndNotDetached = false
+
+    /// The records of the cascade demands (0x163770):
+    /// setServedByCapturePilot: (0x46a0a0), setPrimaryVariant:
+    /// (0x468920), removeAllImageProperties (0x45d840),
+    /// invalidateUndoKeyBeforeDeletion (0x451980) and the project's
+    /// undetachCollectionContentForSmartCollection: (0x470b40) -
+    /// the image-property/undo machinery is unported.
+    public internal(set) var servedByCapturePilotClearedCalls = 0
+    public internal(set) var primaryVariantClearedCalls = 0
+    public internal(set) var removeAllImagePropertiesCalls = 0
+    public internal(set) var invalidateUndoKeyBeforeDeletionCalls = 0
+    public internal(set) var undetachCollectionContentCalls = 0
+    /// The records of the list demands: insertNewImageLink
+    /// (0x163968), variants (0x163b3c), filteredVariants
+    /// (0x163c14), images (0x163cec), filteredImages (0x163dc4)
+    /// and compareVariants (0x163e9c).
+    public internal(set) var insertNewImageLinkCalls = 0
+    public internal(set) var variantsCalls = 0
+    public internal(set) var filteredVariantsCalls = 0
+    public internal(set) var imagesCalls = 0
+    public internal(set) var filteredImagesCalls = 0
+    public internal(set) var compareVariantsCalls = 0
+
+    /// Measured MOSmartCollection
+    /// deleteFromManagedObjectContext:keepImageSettings:
+    /// (0x163770): a DETACHED collection super-deletes (selref
+    /// 0x659388) and the project un-detaches it
+    /// (undetachCollectionContentForSmartCollection:, 0x470b40);
+    /// an ATTACHED one marks itself deleting-and-not-detached,
+    /// clears setServedByCapturePilot: and setPrimaryVariant:,
+    /// nils its parent, recursively deletes every child with the
+    /// same message (0x4472c0), then removeAllImageProperties +
+    /// invalidateUndoKeyBeforeDeletion + the context's
+    /// deleteObject: (the port's addToDeleted). The body is
+    /// bracketed by the main-thread invariant check (the 0x5b6788
+    /// slot sampled at entry and compared at exit).
+    public override func deleteFromManagedObjectContext(
+        keepImageSettings: Bool) {
+        if isDetachedFromProject {
+            super.deleteFromManagedObjectContext(keepImageSettings: keepImageSettings)
+            undetachCollectionContentCalls += 1
+            return
+        }
+        isDeletingAndNotDetached = true
+        servedByCapturePilotClearedCalls += 1
+        primaryVariantClearedCalls += 1
+        parent = nil
+        for child in children {
+            (child as? MOCollection)?
+                .deleteFromManagedObjectContext(keepImageSettings: keepImageSettings)
+        }
+        removeAllImagePropertiesCalls += 1
+        invalidateUndoKeyBeforeDeletionCalls += 1
+        managedObjectContext?.addToDeleted(self)
+    }
+
+    /// Measured MOSmartCollection insertNewImageLink (0x163968):
+    /// [[self managedObjectContext]
+    /// insertNewObjectForEntityNamed:[MOImageInCollection entityName]
+    /// asTransient:YES] (classref 0x6697f0) - a transient
+    /// image-in-collection row insert. The row machinery is
+    /// unported; the port records the demand and reports empty.
+    public func insertNewImageLink() -> BaseObject? {
+        insertNewImageLinkCalls += 1
+        return nil
+    }
+
+    /// Measured MOSmartCollection variants (0x163b3c): the
+    /// selected/detached gate answers the base getter (selref
+    /// 0x664190); otherwise [[[self project] content]
+    /// variantsForFilter:[self unfilter]] (0x472c20). The content
+    /// query is unported; the port records the demand and reports
+    /// empty.
+    public func variants() -> [Any]? {
+        variantsCalls += 1
+        return nil
+    }
+
+    /// Measured MOSmartCollection filteredVariants (0x163c14):
+    /// the variants twin over [self FILTER] (the full compound, not
+    /// the unfilter) - variantsForFilter: with the smart filter.
+    public func filteredVariants() -> [Any]? {
+        filteredVariantsCalls += 1
+        return nil
+    }
+
+    /// Measured MOSmartCollection images (0x163cec): the gate then
+    /// [[[self project] content] imagesForVariantFilter:[self
+    /// unfilter]].
+    public func images() -> [Any]? {
+        imagesCalls += 1
+        return nil
+    }
+
+    /// Measured MOSmartCollection filteredImages (0x163dc4): the
+    /// images twin over [self FILTER].
+    public func filteredImages() -> [Any]? {
+        filteredImagesCalls += 1
+        return nil
+    }
+
+    /// Measured MOSmartCollection compareVariants (0x163e9c): the
+    /// gate then [[self project] compareVariants] - the project's
+    /// own compare surface.
+    public func compareVariants() -> [Any]? {
+        compareVariantsCalls += 1
+        return nil
+    }
+
     /// Measured MOSmartCollection willNoLongerBeSelectedCollection
     /// (0x162d34): the super call first (the MOCollection 0x11f36c
     /// cancel-watch law - SmartCollectionBase has no override), the

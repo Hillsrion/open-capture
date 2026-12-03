@@ -26,6 +26,14 @@ public class ObjectContext: NSObject { public override init() { super.init() }
         }
     }
     
+    /// A read-only query over the deleted set (the port-side
+    /// observation of the measured deleteObject: machinery). The
+    /// set mutates on the model queue, so the query synchronizes
+    /// on it.
+    public func isDeleted(_ object: BaseObject) -> Bool {
+        modelQueue.sync { deletedObjects.contains(object) }
+    }
+
     public func addToDeleted(_ object: BaseObject) {
         performOnModelQueue {
             self.deletedObjects.insert(object)

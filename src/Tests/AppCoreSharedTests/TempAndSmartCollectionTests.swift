@@ -331,6 +331,68 @@ final class TempAndSmartCollectionTests: XCTestCase {
         smart.stowAway()
     }
 
+    // MARK: - MOSmartCollection's delete cascade and list getters
+    // (0x163770, 0x163968, 0x163b3c..0x163e9c)
+
+    func testDetachedDeleteSuperDeletesAndUndetaches() {
+        let context = ObjectContext()
+        let smart = MOSmartCollection(uuid: UUID().uuidString, context: context)
+        smart.detachFromProject()
+        smart.deleteFromManagedObjectContext(keepImageSettings: true)
+        XCTAssertEqual(smart.undetachCollectionContentCalls, 1,
+                       "the project un-detaches the deleted collection (0x1637e8)")
+        XCTAssertFalse(smart.isDeletingAndNotDetached,
+                       "the detached path skips the cascade")
+        XCTAssertTrue(context.isDeleted(smart),
+                      "the super delete reached the context's deleted set")
+    }
+
+    func testAttachedDeleteRunsTheMeasuredCascade() {
+        let context = ObjectContext()
+        let smart = MOSmartCollection(uuid: UUID().uuidString, context: context)
+        let child = MOSmartCollection(uuid: UUID().uuidString, context: context)
+        smart.children.append(child)
+        let grandChild = MOSmartCollection(uuid: UUID().uuidString, context: context)
+        child.children.append(grandChild)
+        smart.deleteFromManagedObjectContext(keepImageSettings: false)
+        XCTAssertTrue(smart.isDeletingAndNotDetached,
+                       "the attached path sets the flag (0x1637fc)")
+        XCTAssertEqual(smart.servedByCapturePilotClearedCalls, 1)
+        XCTAssertEqual(smart.primaryVariantClearedCalls, 1)
+        XCTAssertNil(smart.parent, "setParent:nil (0x163814)")
+        XCTAssertEqual(smart.removeAllImagePropertiesCalls, 1)
+        XCTAssertEqual(smart.invalidateUndoKeyBeforeDeletionCalls, 1)
+        XCTAssertTrue(context.isDeleted(smart),
+                      "the context's deleteObject: lands (0x16391c)")
+        // The cascade recurses through the children.
+        XCTAssertTrue(smart.isDeletingAndNotDetached)
+        XCTAssertTrue(child.isDeletingAndNotDetached,
+                      "each child deletes with the same message (0x1638c0)")
+        XCTAssertTrue(grandChild.isDeletingAndNotDetached,
+                      "the recursion is depth-first over the whole subtree")
+        XCTAssertTrue(context.isDeleted(child))
+        XCTAssertTrue(context.isDeleted(grandChild))
+        XCTAssertEqual(smart.undetachCollectionContentCalls, 0,
+                       "an attached delete does not un-detach")
+    }
+
+    func testRowInsertAndListGettersRecordTheirDemands() {
+        let smart = MOSmartCollection()
+        XCTAssertNil(smart.insertNewImageLink())
+        XCTAssertEqual(smart.insertNewImageLinkCalls, 1,
+                       "the transient MOImageInCollection insert is recorded (0x163968)")
+        XCTAssertNil(smart.variants())
+        XCTAssertNil(smart.filteredVariants())
+        XCTAssertNil(smart.images())
+        XCTAssertNil(smart.filteredImages())
+        XCTAssertNil(smart.compareVariants())
+        XCTAssertEqual(smart.variantsCalls, 1)
+        XCTAssertEqual(smart.filteredVariantsCalls, 1)
+        XCTAssertEqual(smart.imagesCalls, 1)
+        XCTAssertEqual(smart.filteredImagesCalls, 1)
+        XCTAssertEqual(smart.compareVariantsCalls, 1)
+    }
+
     // MARK: - MOSmartCollection's willNoLongerBeSelectedCollection (0x162d34)
 
     func testSmartCollectionDeselectionClearsFetchedCachesAndRecordsDemands() {
