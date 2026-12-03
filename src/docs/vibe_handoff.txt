@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 9a46944f milestone 29 - the MOSmartCollection delete cascade + the final getters, closing ALL 44 measured methods of the class (the detached super-delete + undetach path, the attached _isDeletingAndNotDetached cascade slot 0x66c33c with the real depth-first child recursion + the context deleteObject:, insertNewImageLink 0x163968 the transient MOImageInCollection insert, the variants/filteredVariants/images/filteredImages/compareVariants gate family recorded; ObjectContext.isDeleted added as the synchronized deleted-set query); TempAndSmartCollectionTests 24; suites 1814/0/75 both configs.
+Checkpoint: 11fce662 milestone 30 - the flattened-base laws: SmartCollectionBase/TempFolderCollectionBase measured (reset = the main-thread-bracketed translated-setters-nil walk, recorded; KVC dispatch/pure-super; the row pass-through setters with KVO brackets), setSmartCriteria bracket completing m26, setName, suites 1816/0/75 both configs
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
