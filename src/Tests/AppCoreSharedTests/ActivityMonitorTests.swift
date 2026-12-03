@@ -170,6 +170,11 @@ final class ActivityMonitorTests: XCTestCase {
 
     func testEstimatedTimeRemainingIsNaNWithoutProgressAndScalesDown() {
         let activity = makeActivity(total: 4)
+        // A fixed elapsed base keeps the comparison deterministic: with
+        // real-time reads the first elapsed lands within microseconds of
+        // the start, and the measured elapsed*(100-p)/p window
+        // (elapsed*3 vs elapsed/3) closes under Release scheduler noise.
+        activity.startDate = Date(timeIntervalSinceNow: -60)
         XCTAssertTrue(activity.estimatedTimeRemaining.isNaN, "zero percent reports NaN")
 
         activity.numProcessed = 1

@@ -489,6 +489,147 @@ public class MOSmartCollection: MOCollection {
     public var selectedVariantRowIDs: [Int64]?
     public var compareVariantsRowIDs: [Int64]?
 
+    // MARK: - The creation, awake and fetch family
+    // (0x1625dc..0x162b70)
+
+    /// The init filter (ivar _initFilter, offset slot 0x66c320):
+    /// the predicate the collection was created with, or the
+    /// cloud-sync filter setupCloudSyncAllImagesFilter installs.
+    public var initFilter: NSPredicate?
+
+    /// The document-type gate input of
+    /// setupCloudSyncAllImagesFilter (0x162738): the measured body
+    /// reads [[self documentContent] documentType] (the context's
+    /// document-content row - DocumentContentBase.documentType
+    /// 0x741b4) and installs the cloud-sync filter only when it
+    /// reads 0. The port has no document-content row surface, so
+    /// the type stands as this stored input with the measured
+    /// default 0 (a fresh context's unset row).
+    public var documentType = 0
+
+    /// The smart search manager (ivar _smartSearchManager, offset
+    /// slot 0x66c324) - the observed object whose "predicate" key
+    /// path drives the collection's refetch (the observing
+    /// registration rides the unported search machinery;
+    /// dealloc's removal is the ported half of the pair).
+    public var smartSearchManager: NSObject?
+
+    /// Measured MOSmartCollection init (0x1625dc): the convenience
+    /// creator - [NSPredicate predicateWithFormat:@"isTrashed == 0
+    /// OR isTrashed == NULL"] (format 0x5e7060) then
+    /// initWithPredicate:.
+    public convenience init() {
+        self.init(predicate: NSPredicate(
+            format: "isTrashed == 0 OR isTrashed == NULL"))
+    }
+
+    /// Measured MOSmartCollection initWithPredicate: (0x162634):
+    /// the nil-predicate assert (POAssertionHandler
+    /// handleFailureInMethod:object:file:lineNumber:description:,
+    /// MOSmartCollection.m:80, "Invalid parameter not satisfying:
+    /// %s" with the cstring "predicate") is the non-optional
+    /// parameter type in the port; then super init (selref
+    /// 0x65b490) and _initFilter = predicate.
+    public convenience init(predicate: NSPredicate) {
+        self.init(uuid: UUID().uuidString, context: nil)
+        initFilter = predicate
+    }
+
+    /// Measured MOSmartCollection setupCloudSyncAllImagesFilter
+    /// (0x162738): with [[self documentContent] documentType]
+    /// reading 0, replaces _initFilter with
+    /// [NSPredicate predicateWithFormat:@"(isTrashed == 0 OR
+    /// isTrashed == NULL) AND (isCloudOnly == 0 OR isCloudOnly ==
+    /// NULL)"] (format 0x5e95a0) - the all-images filter for the
+    /// cloud-sync document excludes cloud-only variants; any other
+    /// document type returns without touching the filter.
+    public func setupCloudSyncAllImagesFilter() {
+        guard documentType == 0 else { return }
+        initFilter = NSPredicate(
+            format: "(isTrashed == 0 OR isTrashed == NULL) AND (isCloudOnly == 0 OR isCloudOnly == NULL)")
+    }
+
+    /// Measured MOSmartCollection isImageCollapsingSupported
+    /// (0x162824): NO - a smart collection's rows never collapse.
+    public var isImageCollapsingSupported: Bool { false }
+
+    /// Measured MOSmartCollection isVariantBased (0x16282c):
+    /// [[self project] isVariantBased] - the answer IS the project
+    /// collection's. The port's project stand-in is the owning
+    /// document's root collection (the MOProjectCollection root
+    /// the MODocumentContent awake family creates, typed
+    /// MOCatalogFolderCollection in the port) reached through the
+    /// owning document's documentContent; without an owning
+    /// document or root the port reports NO.
+    public var projectIsVariantBased: Bool {
+        (owningDocument as? MOCatalog)?.documentContent
+            .rootCollection?.isVariantBased ?? false
+    }
+
+    /// The records of the fetch demands (0x162868/0x16295c): the
+    /// SelectedVariantsDatabaseHelper query surface
+    /// (loadSelectedVariantRowIdsForCollection:db:error: /
+    /// loadCompareVariantRowIdsForCollection:db:error: over the
+    /// [[self managedObjectContext] db] handle) is unported, so
+    /// each fetch records its demand and reports the empty result;
+    /// the error leg ([error logAtFile:MOSmartCollection.m
+    /// andLine:117/131 withMessage:nil] + [[self document]
+    /// closeDueToError:error]) rides the same machinery.
+    public internal(set) var fetchSelectedVariantRowIdsCalls = 0
+    public internal(set) var fetchCompareVariantRowIdsCalls = 0
+
+    /// Measured MOSmartCollection fetchSelectedVariants
+    /// (0x162868): [SelectedVariantsDatabaseHelper
+    /// loadSelectedVariantRowIdsForCollection:[self rowid]
+    /// db:[[self managedObjectContext] db] error:&error] with the
+    /// error leg closing the document. The database helper is
+    /// unported; the port records the demand.
+    public func fetchSelectedVariants() -> [Int64]? {
+        fetchSelectedVariantRowIdsCalls += 1
+        return nil
+    }
+
+    /// Measured MOSmartCollection fetchCompareVariants
+    /// (0x16295c): the fetchSelectedVariants twin over
+    /// loadCompareVariantRowIdsForCollection:db:error: (the log
+    /// line 131). Unported; the port records the demand.
+    public func fetchCompareVariants() -> [Int64]? {
+        fetchCompareVariantRowIdsCalls += 1
+        return nil
+    }
+
+    /// Measured MOSmartCollection awakeFromFetch (0x162a50):
+    /// setupCloudSyncAllImagesFilter FIRST, then the two fetched
+    /// caches fill from the fetches, then super awakeFromFetch
+    /// (the MOCollection 0x11e9c0 law).
+    public override func awakeFromFetch() {
+        setupCloudSyncAllImagesFilter()
+        fetchedSelectedVariantRowIDs = fetchSelectedVariants()
+        fetchedCompareVariantRowIDs = fetchCompareVariants()
+        super.awakeFromFetch()
+    }
+
+    /// Measured MOSmartCollection awakeFromInsert (0x162ae4):
+    /// the nil/nil tail.
+    public override func awakeFromInsert() {
+        awakeFromInsertWithDocumentUUID(nil, rootCollectionUUID: nil)
+    }
+
+    /// Measured MOSmartCollection
+    /// awakeFromInsertWithDocumentUUID:rootCollectionUUID:
+    /// (0x162af0): setupCloudSyncAllImagesFilter first, then the
+    /// super call (selref 0x6579c0) with the two uuid arguments -
+    /// the flattened SmartCollectionBase has no override, so the
+    /// chain reaches the MOCollection 0x11e8f0 law (the default
+    /// sort id and the date stamps).
+    public override func awakeFromInsertWithDocumentUUID(
+        _ documentUUID: String?, rootCollectionUUID: String?
+    ) {
+        setupCloudSyncAllImagesFilter()
+        super.awakeFromInsertWithDocumentUUID(
+            documentUUID, rootCollectionUUID: rootCollectionUUID)
+    }
+
     /// The detached content (ivar _content, offset slot 0x66c330):
     /// the object the project's
     /// detachCollectionContentForSmartCollection: hands the collection
@@ -550,6 +691,15 @@ public class MOSmartCollection: MOCollection {
         guard !isDetachedFromProject else { return }
         snapshotVariantRowIDsCalls += 1
         unsetSmartCollectionAsContentOwnerProxyCalls += 1
+    }
+
+    /// Measured MOSmartCollection dealloc (0x1627c0): removes self
+    /// as the observer of the smart search manager's "predicate"
+    /// key path (CFString 0x5dc060, context pointer 0x67fc88),
+    /// then super dealloc. The port's deinit is the ARC analog; the
+    /// context-free removal is the documented substitution.
+    deinit {
+        smartSearchManager?.removeObserver(self, forKeyPath: "predicate")
     }
 }
 

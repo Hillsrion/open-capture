@@ -61,6 +61,94 @@ final class TempAndSmartCollectionTests: XCTestCase {
         wait(for: [synced], timeout: 1.0)
     }
 
+    // MARK: - MOSmartCollection's creation, awake and fetch family
+    // (0x1625dc..0x162b70)
+
+    private final class RecordingSearchManager: NSObject {
+        var removedKeyPaths: [String] = []
+        override func removeObserver(
+            _ observer: NSObject, forKeyPath keyPath: String
+        ) {
+            removedKeyPaths.append(keyPath)
+        }
+    }
+
+    func testInitAndInitWithPredicateStoreTheFilter() {
+        let plain = MOSmartCollection()
+        // NSPredicate renders NULL as nil in predicateFormat, so the
+        // value comparison against a freshly parsed predicate is the
+        // honest check.
+        XCTAssertEqual(
+            plain.initFilter,
+            NSPredicate(format: "isTrashed == 0 OR isTrashed == NULL"),
+            "the default init uses the untrashed predicate (0x5e7060)")
+        let custom = NSPredicate(format: "name == 'My Smart'")
+        let smart = MOSmartCollection(predicate: custom)
+        XCTAssertTrue(smart.initFilter === custom,
+                      "initWithPredicate: stores the predicate (0x162634)")
+    }
+
+    func testSetupCloudSyncAllImagesFilterGatesOnDocumentType() {
+        let original = NSPredicate(format: "name == 'My Smart'")
+        let smart = MOSmartCollection(predicate: original)
+        smart.documentType = 3
+        smart.setupCloudSyncAllImagesFilter()
+        XCTAssertTrue(smart.initFilter === original,
+                      "a non-zero document type leaves the filter alone")
+        smart.documentType = 0
+        smart.setupCloudSyncAllImagesFilter()
+        XCTAssertFalse(smart.initFilter === original)
+        XCTAssertEqual(
+            smart.initFilter,
+            NSPredicate(
+                format: "(isTrashed == 0 OR isTrashed == NULL) AND (isCloudOnly == 0 OR isCloudOnly == NULL)"),
+            "the cloud filter excludes cloud-only variants (0x5e95a0)")
+    }
+
+    func testAwakeInsertAndFetchPathsRecordTheirDemands() {
+        let smart = MOSmartCollection()
+        smart.awakeFromInsert()
+        XCTAssertNotNil(smart.initFilter,
+                        "setupCloudSyncAllImagesFilter ran first (documentType 0)")
+        XCTAssertEqual(smart.sortOrder, SortIDs.defaultSortID,
+                       "the super chain reaches the MOCollection 0x11e8f0 law")
+        XCTAssertNotNil(smart.dateCreated)
+        XCTAssertEqual(smart.dateCreated, smart.dateModified)
+        smart.awakeFromFetch()
+        XCTAssertEqual(smart.fetchSelectedVariantRowIdsCalls, 1)
+        XCTAssertEqual(smart.fetchCompareVariantRowIdsCalls, 1)
+        XCTAssertNil(smart.fetchedSelectedVariantRowIDs,
+                     "the unported fetch reports empty")
+        XCTAssertNil(smart.fetchedCompareVariantRowIDs)
+    }
+
+    func testBooleanSurfacesAndProjectDelegation() {
+        let smart = MOSmartCollection()
+        XCTAssertFalse(smart.isImageCollapsingSupported,
+                       "a smart collection never collapses (0x162824)")
+        XCTAssertFalse(smart.projectIsVariantBased,
+                       "without an owning project the answer is NO")
+        let catalog = MOCatalog(documentUUID: UUID().uuidString, context: nil)
+        catalog.documentContent.awakeFromInsertWithDocumentUUID(
+            "DOC-1", rootCollectionUUID: "ROOT-1")
+        catalog.documentContent.rootCollection?.isVariantBased = true
+        smart.owningDocument = catalog
+        XCTAssertTrue(smart.projectIsVariantBased,
+                      "the answer IS the project collection's (0x16282c)")
+        catalog.documentContent.rootCollection?.isVariantBased = false
+        XCTAssertFalse(smart.projectIsVariantBased,
+                       "the delegation follows the project's answer")
+    }
+
+    func testDeinitRemovesThePredicateObservation() {
+        let manager = RecordingSearchManager()
+        var smart: MOSmartCollection? = MOSmartCollection()
+        smart?.smartSearchManager = manager
+        smart = nil
+        XCTAssertEqual(manager.removedKeyPaths, ["predicate"],
+                       "dealloc removes the observation (0x1627c0)")
+    }
+
     // MARK: - MOSmartCollection's willNoLongerBeSelectedCollection (0x162d34)
 
     func testSmartCollectionDeselectionClearsFetchedCachesAndRecordsDemands() {
