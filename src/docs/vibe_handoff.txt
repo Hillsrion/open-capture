@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 177f8407 (Port the measured FSFolderDidChange: reaction (milestone 13): 0x142d54 - the POFolderDidChangeNotifFoldersListKey (0x5e7d40) list gates FSContentsDidChange on the collection's own absolutePath; folderPath 0x142de8 / absolutePath 0x142e2c both derive through [folderLocation fullPath] confirming the derived-attribute law; suites 1757/0/75 both configs)
+Checkpoint: 17c94222 (Port the measured filter/unfilter predicate family (milestone 14): the catalog unfilter trashed gate 0x11daf8 (isTrashed == 0 OR isTrashed == NULL); the catalog filter 0x11db0c AND-combining [super filter] with unfilter; the base filter 0x12a260 combining unfilter + [searchManager predicate]; the base unfilter 0x12a0fc (nil for non-variant-based, project-scoped for variant-based); searchPredicate substitutes the unported search manager; suites 1760/0/75 both configs)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
