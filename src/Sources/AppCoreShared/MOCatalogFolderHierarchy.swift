@@ -1,5 +1,22 @@
 import Foundation
 
+/// The measured SortIDs constants class (classref 0x66a398): the sort
+/// identifiers the collection family orders by. The measured
+/// defaultSortID (0x248598) branches on the
+/// "BrowserDefaultCollectionSortAscending" user preference, returning
+/// the default sorter's ascending or descending id; the port keeps
+/// the preference branch with the sorter ids as its stand-in values.
+public enum SortIDs {
+    /// Measured +[SortIDs defaultSortID] (0x248598): the
+    /// BrowserDefaultCollectionSortAscending preference chooses the
+    /// default sorter's ascendingSortID or descendingSortID.
+    public static var defaultSortID: String {
+        let ascending = UserDefaults.standard.bool(
+            forKey: "BrowserDefaultCollectionSortAscending")
+        return ascending ? "ascending" : "descending"
+    }
+}
+
 /// The location record the corrupted-folder fix assigns. The original
 /// builds it through the MOPathLocation class factory
 /// (pathLocationForFolderPath:withDocument:asTransient:, receiver
@@ -72,6 +89,18 @@ public class MOCatalogFolderCollection: MOFolderCollection {
     /// surfaces the port does not model, so the record stands in for the
     /// observation.
     public private(set) var reinitializeContentCalls = 0
+    /// The collection's sort-order id - the surface the measured
+    /// resetToAutomaticSortingIfNeeded (0x11f290) restores through
+    /// setSortOrder:.
+    public var sortOrder: String?
+    /// Measured supportsManualSorting / isSortingManually (the gates of
+    /// resetToAutomaticSortingIfNeeded 0x11f290): the folder family
+    /// leaves manual sorting unsupported and automatic by default.
+    public var supportsManualSorting = false
+    public var isSortingManually = false
+    /// The recorded invalidateMetadataStatistics demand (the measured
+    /// [[self metadataStatistics] invalidateStatistics], 0x27b230).
+    public internal(set) var invalidateMetadataStatisticsCalls = 0
     /// The measured removeVariants: (0x12775c) notification surfaces -
     /// recorded calls standing in for the unported link/undo/project
     /// machinery: the parent's childWillRemoveImageLinks: (0x127e1c),
@@ -275,6 +304,8 @@ public class MOCatalogFolderCollection: MOFolderCollection {
             (child as? MOCatalogFolderCollection)?.recursivelyReinitializeContent()
         }
         didChangeValue(forKey: "resultingVariants")
+        invalidateMetadataStatistics()
+        resetToAutomaticSortingIfNeeded()
     }
 
     /// Measured MOCatalogFolderCollection loadChildren (0x11d358): the
@@ -382,6 +413,25 @@ public class MOCatalogFolderCollection: MOFolderCollection {
             return true
         }
         return true
+    }
+
+    /// Measured MOCollection resetToAutomaticSortingIfNeeded
+    /// (0x11f290): a collection that supports manual sorting keeps its
+    /// order; an automatically-sorted one has nothing to do; a
+    /// manually-sorted one without manual-sort support falls back to
+    /// [SortIDs defaultSortID] through setSortOrder:.
+    public func resetToAutomaticSortingIfNeeded() {
+        if supportsManualSorting { return }
+        if !isSortingManually { return }
+        sortOrder = SortIDs.defaultSortID
+    }
+
+    /// Measured MOCollection(Protected) invalidateMetadataStatistics
+    /// (0x27b230): [[self metadataStatistics] invalidateStatistics].
+    /// The port has no metadata-statistics object - the invalidation
+    /// lands as a recorded call.
+    public func invalidateMetadataStatistics() {
+        invalidateMetadataStatisticsCalls += 1
     }
 
     /// Measured MOCatalogFolderCollection

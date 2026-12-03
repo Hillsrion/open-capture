@@ -1123,4 +1123,57 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
         XCTAssertTrue(images.contains { $0 === kept })
         XCTAssertTrue(images.contains { $0 === trashed })
     }
+
+    // MARK: - resetToAutomaticSortingIfNeeded (0x11f290) and
+    // invalidateMetadataStatistics (0x27b230)
+
+    func testResetToAutomaticSortingIfNeededHonorsTheGates() {
+        let folder = catalog.addFolderAtPath("/Volumes/A/x", transient: false)
+
+        folder.isSortingManually = true
+        folder.supportsManualSorting = true
+        folder.sortOrder = "manual"
+        folder.resetToAutomaticSortingIfNeeded()
+        XCTAssertEqual(folder.sortOrder, "manual",
+                       "a manual-sort-capable collection keeps its order")
+
+        folder.supportsManualSorting = false
+        folder.isSortingManually = false
+        folder.resetToAutomaticSortingIfNeeded()
+        XCTAssertEqual(folder.sortOrder, "manual",
+                       "an automatically-sorted collection has nothing to do")
+
+        folder.isSortingManually = true
+        folder.resetToAutomaticSortingIfNeeded()
+        XCTAssertEqual(folder.sortOrder, SortIDs.defaultSortID,
+                       "a manually-sorted collection without support falls back")
+    }
+
+    func testRecursivelyReinitializeContentRunsTheMeasuredTail() {
+        let parent = catalog.addFolderAtPath("/a", transient: true)
+        let child = catalog.addFolderAtPath("/a/b", transient: true)
+        child.parent = parent
+        parent.children.append(child)
+        child.isSortingManually = true
+
+        parent.recursivelyReinitializeContent()
+        XCTAssertEqual(parent.invalidateMetadataStatisticsCalls, 1)
+        XCTAssertEqual(child.invalidateMetadataStatisticsCalls, 1,
+                       "every collection in the walk invalidates its statistics")
+        XCTAssertEqual(child.sortOrder, SortIDs.defaultSortID,
+                       "the measured tail resets the sorting")
+    }
+
+    func testSortIDsDefaultSortIDFollowsThePreference() throws {
+        let defaults = UserDefaults.standard
+        let original = defaults.object(forKey: "BrowserDefaultCollectionSortAscending")
+        defer {
+            defaults.set(original, forKey: "BrowserDefaultCollectionSortAscending")
+        }
+
+        defaults.set(true, forKey: "BrowserDefaultCollectionSortAscending")
+        XCTAssertEqual(SortIDs.defaultSortID, "ascending")
+        defaults.set(false, forKey: "BrowserDefaultCollectionSortAscending")
+        XCTAssertEqual(SortIDs.defaultSortID, "descending")
+    }
 }
