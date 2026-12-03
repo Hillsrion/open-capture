@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 78301e06 (Port the measured MOCollection awake family and selection surface (milestone 11): awakeFromInsert 0x11e8e4 nil/nil tail-jump; awakeFromInsertWithDocumentUUID: 0x11e8f0 with the [SortIDs defaultSortID] super setSortOrder: + the [NSDate date] stamps + the selected-collection become; awakeFromFetch 0x11e9c0 with the MOCatalogFolderCollection kindOf gate over the collectionIndex children sort; isSelectedCollection 0x11f2f4 via the documentContent selectedCollection; BaseObject's awake stubs measured empty; sortOrder/dates moved to CollectionBase; SessionBase.selectedCollection added; suites 1753/0/75 both configs)
+Checkpoint: 59ff7cd9 (Port the measured syncWithFSPath/FSContentsDidChange bodies (milestone 12): the fcntl(F_GETPATH) rename-follow law 0x142924 with the calloc buffer + the system-trash gate + setFolderPath:andClearImages:NO; the EMPTY catalog override 0x11d8d8; FSContentsDidChange 0x142b2c with the type-6 immediate sync + the 1.0s cancel-and-reschedule debounce; the real-kernel rename test; suites 1756/0/75 both configs)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
