@@ -281,9 +281,12 @@ public class POImporter: ObservableObject {
                     }
 
                     if isEIP, importSettings.alwaysUnpackEIP, let extractionDirectory {
-                        // TODO(original parity): decode the proprietary `.cos` payload into the
-                        // imported variant graph once representative Capture One sidecars are
-                        // available. Until then it is preserved byte-for-byte beside the RAW.
+                        // Measured BLOCKED(original parity): the `.cos` payload reader is
+                        // not statically recoverable (AppCoreShared's ImageSettingsParser
+                        // exposes only dateFrom: to the runtime; the decode is compiled
+                        // or Main-side) and no representative Capture One sidecar sample
+                        // exists in the project or the app bundle. Until one is available
+                        // the payload is preserved byte-for-byte beside the RAW.
                         let auxiliaryFiles = try FileManager.default.contentsOfDirectory(
                             at: extractionDirectory,
                             includingPropertiesForKeys: [.isRegularFileKey],
@@ -430,8 +433,11 @@ public class POImporter: ObservableObject {
     }
 
     private func multiShotMetadata(from url: URL) -> [String: Any] {
-        // TODO(original parity): add ImageCore's direct MakerNote reader as a
-        // fallback for RAW codecs that do not expose proprietary tags via ImageIO.
+        // Measured BLOCKED(original parity): ImageCore's direct MakerNote reader is
+        // the compiled CTagDirectory family (CTagDirectory::GetMakerNoteDirectory,
+        // with the MakerNote/MakerNoteSafety/NewMakerNote tag entries), used for RAW
+        // codecs that do not expose proprietary tags through ImageIO; the CGImageSource
+        // path stays the port's fallback until that reader is measurable.
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] else {
             return [:]

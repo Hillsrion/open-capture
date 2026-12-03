@@ -2,9 +2,12 @@ import Foundation
 
 /// Independent Gray8 reconstruction of IC_MaskFeather -> CDrawBuf::Feather.
 /// The original framework is used only by the optional out-of-process test oracle.
-// TODO(original parity): reproduce native 512x512 bounded-rectangle scheduling,
-// constant-tile shortcuts and SIMD/parallel execution without changing rounding.
-// Gray16/Float native mask formats are not covered by this Gray8 drawing API.
+// Measured BLOCKED(original parity): IC_MaskFeather is 0x11d750c with CDrawBuf::Feather's
+// validation surface logged (bad radius, path in progress, unable to feather itself,
+// unsupported pixel type) and a CDrawBuf::FeatherFast variant that accepts only 8-bit
+// masks - confirming this Gray8 API. The 512x512 bounded-rectangle scheduling,
+// constant-tile shortcuts and SIMD/parallel execution live inside the compiled
+// CDrawBuf code; the reconstruction keeps its rounding unchanged.
 public enum NativeDrawingMaskFeather {
     public enum Failure: Error {
         case invalidRaster

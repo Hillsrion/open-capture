@@ -2,7 +2,12 @@ import CoreGraphics
 import Foundation
 
 /// Flattened RGB PSD writer used when ImageIO has no Photoshop destination plug-in.
-/// TODO(original parity): serialize adjustment layers, masks and annotations into PSD layer records.
+/// Measured BLOCKED(original parity): the native layered export is ImageCore's
+/// compiled CWriteLayeredPSDFile over CPsdLibWrapper (with PsdExtract validating
+/// the 8BPS signature, version 1/2 and reserved bytes, plus CFileSystemPsdImageRep
+/// for reading); serializing adjustment layers, masks and annotations into PSD
+/// layer records rides that compiled writer, so the port keeps the flattened form
+/// rather than approximating Adobe's layer record layout.
 public enum PSDWriter {
     public enum Error: LocalizedError {
         case invalidDimensions

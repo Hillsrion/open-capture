@@ -119,9 +119,10 @@ public struct HistogramKernels {
         }
         if let provider = value as? ICImageMetadataProvider,
            let url = provider.maskingImageURL {
-            // TODO(original parity): the original histogram consumes the developed
-            // preview buffer. Callers currently provide the decoded source until the
-            // viewer publishes its final CIImage without forcing a second render.
+            // Measured BLOCKED(original parity): the native histogram rides the
+            // compiled ICP_AddHistogramJob (0x11cde30) over the developed preview
+            // buffer; the port's decoded-source path stays the approximation until
+            // the viewer publishes its final CIImage without forcing a second render.
             return CIImage(contentsOf: url, options: [.applyOrientationProperty: true])
         }
         let mirror = Mirror(reflecting: value)

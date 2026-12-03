@@ -55,8 +55,10 @@ public struct CatalogExportMaskBindings {
         for layer in graph.layers {
             guard let id = layer["Z_PK"] as? Int, id > 0, seen.insert(id).inserted else { throw BindingError.invalidReference }
             guard let sourceID = try uuid(layer["ZMASKUUID"]) else { continue }
-            // TODO(original parity): migrate historical clone layers (ENT43) and prove
-            // nonlocal/internal layer mask handling before treating them as ENT23 masks.
+            // Measured BLOCKED(original parity): ENT43 is CloneLayer in the measured
+            // ZENTITIES registry, but its export binding - and the nonlocal/internal
+            // layer mask handling - needs a real exported catalog with clone layers to
+            // migrate against; they fail closed rather than being treated as ENT23 masks.
             guard (layer["Z_ENT"] as? Int) == 23 else { throw BindingError.unsupportedLayer(id) }
             guard let owner = layer["ZVARIANT"] as? Int, let image = owners[owner] else { throw BindingError.invalidReference }
             result.append(Reference(layerRowID: id, variantRowID: owner, imageRowID: image, sourceID: sourceID))

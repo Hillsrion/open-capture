@@ -795,8 +795,12 @@ internal class WhiteBalanceOperation: ImageOperation {
 internal class GeometryOperation: ImageOperation {
     func execute(input: CIImage, settings: IC_ProcessSettings, parameters: SImageOperationAllParameters) -> CIImage {
         let mapping = ICGeometryMapping(sourceSize: input.extent.size, settings: settings)
-        // TODO(original parity): replace the reconstructed pinhole projection constants
-        // with ImageProcessing's private IC_KeystoneRaw calibration coefficients.
+        // Measured BLOCKED(original parity): the native keystone kernels exist and
+        // are measured - IC_KeystoneGet 0x11d36e0 / IC_KeystoneSet 0x11d3780,
+        // IC_KeystoneParallelize1 0x11d3188 / Parallelize2 0x11d32e8 /
+        // IC_KeystoneStraighten 0x11d344c, plus ICP_GetAutoKeystoneLines 0x11c90e4 -
+        // but the projection coefficients are compiled inside the C kernels, so the
+        // reconstructed pinhole constants stay the port's approximation.
         return mapping.apply(to: input)
     }
 }
@@ -870,9 +874,10 @@ internal final class BlackAndWhiteOperation: ImageOperation {
     func execute(input: CIImage, settings: IC_ProcessSettings, parameters: SImageOperationAllParameters) -> CIImage {
         guard let kernel else { return input }
         let blackAndWhite = settings.blackAndWhite
-        // TODO(original parity): the private engine applies smooth six-hue filters
-        // and split toning in its working color space. This kernel preserves the
-        // recovered channel ordering but still approximates that proprietary falloff.
+        // Measured BLOCKED(original parity): the private engine's split toning is
+        // the compiled CImgOpBlackWhiteV8_splittone / CLKernelBlackWhiteV8_splittone
+        // pair running in its working color space; the falloff is not statically
+        // recoverable. This kernel preserves the recovered channel ordering.
         return kernel.apply(extent: input.extent, arguments: [
             input,
             blackAndWhite.red,
@@ -1273,9 +1278,12 @@ internal class LocalAdjustmentsOperation: ImageOperation {
         guard sharpening.amount != 0 else { return image }
         let radius = max(0.1, min(10, sharpening.radius))
         let intensity = max(-2, min(2, sharpening.amount / 100))
-        // TODO(original parity): reproduce the threshold and halo-control stages from
-        // ICS_ApplySharpening/ICS_ApplyHaloControl; Core Image's unsharp mask covers
-        // the observed amount/radius behavior but exposes neither control directly.
+        // Measured BLOCKED(original parity): no ICS_ApplySharpening/ICS_ApplyHaloControl
+        // symbols exist; the native sharpening is the compiled CImgOpCaptureSharpening /
+        // CLKernelCaptureSharpening pair (GaussFilter_32f / TransferLuma internals) with
+        // the USM settings ranges IB_F_USMAMOUNT_START/_DEFAULT/_END and
+        // IB_F_USMHALOCONTROL_START/_DEFAULT/_END. Core Image's unsharp mask covers the
+        // observed amount/radius behavior but exposes neither compiled control.
         return image.applyingFilter("CIUnsharpMask", parameters: [
             kCIInputRadiusKey: radius,
             kCIInputIntensityKey: intensity

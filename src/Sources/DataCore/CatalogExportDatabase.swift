@@ -59,10 +59,11 @@ public enum CatalogExportDatabase {
             "ZIMAGEINCOLLECTIONPROPERTIES", "ZMETADATA", "ZSIDECAR", "ZKEYWORD", "ZDOCUMENTSETTING",
             "ZPROCESSHISTORY", "ZSELECTEDVARIANTS", "ZCOMPAREVARIANTS", "ZCAPTUREPILOT", "ZENABLEDOUTPUTRECIPE", "ZRETOUCHINGLAYER"])
         for name in names.subtracting(handled) {
-            // TODO(original parity): migrate historical populated relation tables first.
-            // Native migration 802 drops ZVARIANTLAYERLOCALADJUSTMENTLINK and resolves
-            // local ownership into ZVARIANTLAYER.ZVARIANT; do not invent modern ENT42 joins.
-            // Unknown populated tables cannot be silently dropped or copied wholesale outside scope.
+            // Measured BLOCKED(original parity): native migration 802 drops
+            // ZVARIANTLAYERLOCALADJUSTMENTLINK and resolves local ownership into
+            // ZVARIANTLAYER.ZVARIANT, but no exported .cocatalog sample with
+            // populated historical tables exists to migrate against; unknown
+            // populated tables fail closed rather than being dropped or copied.
             guard try input.rows("SELECT 1 AS present FROM \(quote(name)) LIMIT 1;").isEmpty else {
                 throw failure("Catalog export cannot yet transfer the populated native table \(name).")
             }
@@ -369,8 +370,10 @@ public enum CatalogExportDatabase {
             for var row in try input.rows("SELECT * FROM ZSIDECAR ORDER BY Z_PK;") {
                 if let image = row["ZIMAGE"]?.integer {
                     guard imageIDs[Int(image)] != nil else { continue }
-                    // TODO(original parity): remap reconstruction sidecar filesystem paths
-                    // through the asset copier before accepting its legacy ZPATH shape.
+                    // Measured BLOCKED(original parity): legacy filesystem sidecar rows
+                    // (the reconstruction's ZPATH shape - genuine native rows carry
+                    // ZFILEHASH) need a real legacy-document sample to remap through
+                    // the asset copier; they fail closed rather than being transplanted.
                     throw failure("Legacy filesystem sidecar rows require asset-path remapping.")
                 }
                 guard let hash = row["ZFILEHASH"]?.string, hashes.contains(hash) else { continue }

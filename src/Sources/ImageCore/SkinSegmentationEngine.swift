@@ -120,11 +120,14 @@ public final class SkinSegmentationEngine {
         if options.includeSclera { channels.formUnion([10, 11]) }
         if options.includeClothes { channels.insert(12) }
 
-        // TODO(original parity): the private `IC_SegmentationSessionFindMaskForSkinV1`
-        // mapping for output channels 1...13 is not present in the symbol dumps. The
-        // grouping above follows the eight recovered MCSkinOptions and the paired
-        // facial classes; channel 13 remains intentionally unselected until its
-        // proprietary label is recovered from the original runtime.
+        // Measured BLOCKED(original parity): the skin entry exists and is measured
+        // (IC_SegmentationSessionFindMaskForSkinV1 at 0x11e2cf4, over the session
+        // family CreateV1 0x11e173c/Preflight/IsReady/Terminate), but the output
+        // channel semantics for 1...13 live inside the compiled model wrapper, so
+        // the mapping is not statically recoverable. The grouping above follows the
+        // eight recovered MCSkinOptions and the paired facial classes; channel 13
+        // remains intentionally unselected until its proprietary label is recovered
+        // from the original runtime.
         return channels
     }
 
@@ -233,10 +236,12 @@ public final class SkinSegmentationEngine {
             }
         }
 
-        // TODO(original parity): Capture One refines People masks with its private
-        // segmentation matting pipeline. This color/face fallback is deliberately
-        // pixel-derived, but it cannot reproduce semantic body-skin separation when
-        // the bundled FaceMaskingModel is unavailable.
+        // Measured BLOCKED(original parity): the People-matting pipeline is the
+        // compiled segmentation family (session CreateV1 0x11e173c, FindMaskForSkinV1
+        // 0x11e2cf4, MaskRefine 0x11e35d0 with its original/refined bitmap + settings
+        // ABI) over the bundled FaceMaskingModel.mlmodelc. This color/face fallback is
+        // deliberately pixel-derived, but it cannot reproduce semantic body-skin
+        // separation when the bundled model is unavailable.
         return ICMaskResult(samples: samples, width: width, height: height)
     }
 

@@ -377,8 +377,11 @@ public enum LayerNativeMaskEditor {
             NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
         }
         // The Luma session now publishes a prepared asset through publish().
-        // TODO(original parity): native development/color pixels, imported cover
-        // payloads and complete submask tree/selection interaction remain open.
+        // Measured BLOCKED(original parity): native development/color pixels ride the
+        // compiled composite engine (IC_MaskCompositeBuild), the imported cover
+        // payload law is the measured NativeMaskArchive Cover chunks (COVER_NOTES:
+        // version 2, mask index, type, arrow count), and the full submask
+        // tree/selection interaction is Main-side UI state.
         return committed
     }
 

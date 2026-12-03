@@ -40,8 +40,14 @@ public enum CatalogExportAssets {
     /// custom ICC profileFilename resolution, not names guessed from adjacent-prefix filenames.
     /// `profilesVerifiedForImages` certifies that all layer profile references were resolved,
     /// including built-in ICC profiles that require no copy. Unresolved references fail closed.
-    /// TODO(original parity): decode native ZLENSLCC/ZICCPROFILE and SidecarManager profile
-    /// hash/name registration so that callers no longer need this explicit resolver boundary.
+    ///
+    /// PARKED on real fixtures, schema measured: ZICCPROFILE is a plain profile
+    /// file name (the real Sarah document's 184 populated rows are names like
+    /// "CanonEOSR-ProStandard.icm"), and SidecarManager's registration matches the
+    /// real ZSIDECAR table (ZNAME, ZDISPLAYNAME, ZTYPE, ZFILEHASH - matching
+    /// _insertSidecar:displayName:type:hash: at 0x2812d8), but that table is
+    /// EMPTY in the real document and ZLENSLCC has no populated rows, so the LCC
+    /// payload layout and the sidecar hash semantics stay unverified.
     public static func plan(
         graph: CatalogExportGraph,
         originals: [Int: CatalogExportDatabase.OriginalLocation],
@@ -150,8 +156,9 @@ public enum CatalogExportAssets {
                     // managed and referenced images. Package's native default clones ENT23
                     // masks per layer and rebinds SQL; retouch masks retain their UUIDs.
                     // preserveOpaque is explicitly diagnostic, not native cloning.
-                    // TODO(original parity): IC_MaskCompositeBuild recompilation and native
-                    // patterned-raster/visual goldens beyond verified native constant masks.
+                    // Measured BLOCKED(original parity): IC_MaskCompositeBuild is compiled
+                    // (no static blend law), and patterned-raster/visual goldens beyond
+                    // the verified native constant masks need the original-engine oracle.
                     path = "Adjustments/LAM/\(sidecar).comask"
                 case .proxy:
                     path = "Cache/Previews/\(sidecar).cop"

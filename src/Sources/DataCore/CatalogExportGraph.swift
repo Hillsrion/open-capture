@@ -102,8 +102,11 @@ public struct CatalogExportGraph {
                         throw failure("This collection type is not supported for catalog export yet.")
                     }
                     if [5, 39, 40].contains(row["Z_ENT"] as? Int ?? -1) && filtered == nil {
-                        // TODO(original parity): evaluate the full native smart/filter XML.
-                        // Never turn an unsupported smart collection into an empty/all-images export.
+                        // Measured BLOCKED(original parity): the smart/filter XML schema is
+                        // measured (FilterXMLConverter's nested MatchOperator groups), but
+                        // the criteria registry the export evaluator accepts is Main-side
+                        // stripped; an unsupported smart collection fails closed instead
+                        // of becoming an empty/all-images export.
                         throw failure("Resolve this collection's filtered images before exporting.")
                     }
                     collectionIDs.insert(rowID)
@@ -225,10 +228,11 @@ public struct CatalogExportGraph {
         let collections = allCollections.filter { collectionIDs.contains($0["Z_PK"] as? Int ?? -1) }
         let locationIDs = Set((images.compactMap { $0["ZIMAGELOCATION"] as? Int })
             + collections.compactMap { $0["ZFOLDERLOCATION"] as? Int })
-        // TODO(original parity): migrate historical relations, bind resolved profiles and
-        // consistently clone mask/archive UUIDs before exposing native import semantics.
-        // Scoped keywords already regenerate in the writer; modern local ownership has no
-        // junction (migration 802). This reader alone is NOT a publishable catalogue.
+        // Measured BLOCKED(original parity): historical relations, profile binding and
+        // mask/archive UUID cloning need a real exported .cocatalog to migrate against
+        // (none exists in the project or the app bundle). Scoped keywords already
+        // regenerate in the writer; modern local ownership has no junction (migration
+        // 802). This reader alone is NOT a publishable catalogue.
         return CatalogExportGraph(
             collections: collections, images: images, variants: variants, layers: layers,
             retouchingLayers: retouchingLayers,

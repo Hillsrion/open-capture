@@ -7,8 +7,11 @@ import Foundation
 /// 0x126df9c. SetUserBlock 0x1257000 binds type-0 Info / type-1 Name separately.
 /// Real IC_MaskSave64 empty/filled and 128x128 patterned goldens and repeated clones
 /// are reloaded by the optional original-engine oracle, including all pixels and UUIDs.
-/// TODO(original parity): face masks, native composite recompilation and visual
-/// validation. Structural cloning preserves procedural parameters verbatim.
+/// Measured BLOCKED(original parity): face masks ride the compiled SmartAnalysis
+/// matting (GetFaceMaskRGB16's GrabCut pipeline over FaceDetectionFP16/faceMesh/
+/// FaceMaskingModel), and composite recompilation needs IC_MaskCompositeBuild's
+/// compiled blend; both stay unported until the engine is measurable. Structural
+/// cloning preserves procedural parameters verbatim.
 public struct NativeMaskArchive {
     public enum ArchiveError: Error, Equatable {
         case malformedContainer

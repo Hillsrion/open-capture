@@ -133,9 +133,14 @@ public final class SubjectMaskingEngine {
                   height: prepared.contentHeight
               ) else { return nil }
 
-        // TODO(original parity): Capture One's private `IC_SegmentationMaskRefine`
-        // performs edge-aware matting after inference. Vision saliency is only the
-        // deterministic fallback when the bundled model cannot execute.
+        // Measured BLOCKED(original parity): the private edge-aware matting entry
+        // exists and is measured - IC_SegmentationMaskRefine at 0x11e35d0, with
+        // logged validation of image, originalMaskBitmap, refinedMaskBitmap and
+        // settings, plus IC_SegmentationMaskCreateFullResolutionBitmap 0x11e15d4
+        // and the full session family (CreateV1 0x11e173c, FindMaskForSubjectV1
+        // 0x11e315c) - but its matting math is compiled inside the C kernel, so
+        // Vision saliency stays only the deterministic fallback when the bundled
+        // model cannot execute.
         return ICMaskResult(
             samples: normalizeSaliency(samples),
             width: prepared.contentWidth,

@@ -58,10 +58,13 @@ public final class SoftProofingOperation: ICImageOperation, ImageOperation {
             return image
         }
         guard showGamutWarning, let kernel = Self.gamutWarningKernel else { return proofed }
-        // TODO(original parity): C1 forwards the recipe rendering intent, black-point
-        // compensation and user-selected alarm color into its LittleCMS transform.
-        // Those fields are not yet represented in IC_ProcessSettings, so ColorSync's
-        // default intent and the recovered high-visibility magenta are used here.
+        // Measured BLOCKED(original parity): the transform engine is embedded
+        // Little CMS ("plugin needs Little CMS %d..." / emulate_LCMS strings) with
+        // the compiled CImgOpGamutCompression / CLKernelGamutCompression pair; the
+        // recipe's rendering intent, black-point compensation and alarm color are
+        // not represented in the port's IC_ProcessSettings yet, so ColorSync's
+        // default intent and the recovered high-visibility magenta stay the
+        // approximation until those fields are modeled.
         return kernel.apply(
             extent: image.extent,
             arguments: [image, proofed]

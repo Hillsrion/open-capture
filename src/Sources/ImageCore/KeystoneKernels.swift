@@ -68,8 +68,12 @@ public class KeystoneEngine {
             IC_Line(start: topLeft, end: topRight, confidence: confidence),
             IC_Line(start: bottomLeft, end: bottomRight, confidence: confidence)
         ]
-        // TODO(original parity): ImageProcessing combines many Hough/RANSAC line
-        // candidates; Vision's strongest rectangle is the real-data fallback here.
+        // Measured BLOCKED(original parity): the native line extraction is
+        // ICP_GetAutoKeystoneLines 0x11c90e4 (compiled), feeding the measured
+        // IC_KeystoneGet 0x11d36e0 / IC_KeystoneSet 0x11d3780 / Straighten
+        // 0x11d344c family; the Hough/RANSAC candidate combination lives inside
+        // that compiled kernel, so Vision's strongest rectangle stays the
+        // real-data fallback.
         return lines
     }
     

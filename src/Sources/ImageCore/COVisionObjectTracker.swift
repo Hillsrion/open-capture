@@ -38,9 +38,12 @@ public class COVisionObjectTracker {
     
     /// Detects multiple subjects.
     public func detectSubjects(in imagePath: String, completion: @escaping ([COVisionSubject]) -> Void) {
-        // TODO(original parity): expose each foreground instance separately when
-        // the bundled C1 model/session returns instance identities. Its public
-        // reconstructed mask currently represents their combined foreground.
+        // Measured BLOCKED(original parity): per-instance identities come from the
+        // compiled segmentation session - IC_SegmentationSessionFindMaskAtPoint /
+        // FindMaskFromRectangle return region masks over the session family
+        // (CreateV1 0x11e173c), which is how the native separates foreground
+        // instances - but the instance semantics are compiled inside the model
+        // wrapper. The combined foreground stays the port's only faithful surface.
         detectSubject(in: imagePath) { subject in
             if let s = subject {
                 completion([s])
