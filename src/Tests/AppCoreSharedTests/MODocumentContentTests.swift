@@ -229,6 +229,44 @@ final class MODocumentContentTests: XCTestCase {
                        "a missing name changes nothing")
     }
 
+    // MARK: - The awake family (commonAwake 0x13fc44, awakeFromFetch
+    // 0x13fcec, awakeFromInsert 0x13fd34,
+    // awakeFromInsertWithDocumentUUID:rootCollectionUUID: 0x13fd40)
+
+    func testAwakeFromInsertBuildsTheMeasuredRow() {
+        let content = MODocumentContent(managedObjectContext: nil)
+        content.awakeFromInsertWithDocumentUUID(
+            "DOC-1", rootCollectionUUID: "ROOT-1")
+        XCTAssertEqual(content.documentUUID, "DOC-1",
+                       "the given document uuid lands")
+        XCTAssertEqual(content.uuid, "DOC-1",
+                       "the content's uuid IS the document uuid (0x13ff18)")
+        XCTAssertEqual(content.rootCollection?.uuid, "ROOT-1",
+                       "the root carries the given uuid")
+        XCTAssertEqual(content.rootCollection?.name, "root",
+                       "the root collection is named \"root\" (0x5e7bc0)")
+        XCTAssertNotNil(content.dateCreated)
+        XCTAssertEqual(content.dateCreated, content.dateModified,
+                       "both stamps take the same now")
+
+        // The save-notification registration commonAwake made.
+        NotificationCenter.default.post(
+            name: MODocumentContent.objectContextWillSave, object: nil)
+        XCTAssertEqual(content.objectContextWillSaveCalls, 1,
+                       "the will-save arrival records")
+    }
+
+    func testAwakeFromInsertGeneratesMissingIdentities() {
+        let content = MODocumentContent(managedObjectContext: nil)
+        content.awakeFromInsert()
+        XCTAssertNotNil(content.documentUUID,
+                       "a nil document uuid generates a UUIDString")
+        XCTAssertNotEqual(content.documentUUID, "")
+        XCTAssertNotEqual(content.rootCollection?.uuid, content.documentUUID)
+        XCTAssertNil(MODocumentContent(managedObjectContext: nil).uuid,
+                    "an untouched row has no uuid")
+    }
+
     // MARK: - The preference delegation
 
     func testUseImportCounterDelegatesTheCaptureSurface() {

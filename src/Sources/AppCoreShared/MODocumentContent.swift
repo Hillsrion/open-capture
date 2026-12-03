@@ -222,6 +222,105 @@ public final class MODocumentContent: BaseObject {
         rawImportCounterIncrement = value.map { $0.intValue }
     }
 
+    // MARK: - The awake family (0x13fc44..0x13ff18)
+
+    /// The "ObjectContextWillSaveNotification" name (CFString
+    /// 0x5d4940 via the slot at 0x5b9098) commonAwake registers for
+    /// (0x13fc44: [NSNotificationCenter defaultCenter]
+    /// addObserver:self selector:@selector
+    /// (_objectContextWillSaveNotification:) name:... object:<the
+    /// context>).
+    public static let objectContextWillSave =
+        Notification.Name("ObjectContextWillSaveNotification")
+
+    /// The measured document uuid surface: -[MODocumentContent uuid]
+    /// (0x13ff18) is a tail call to documentUUID - the content row's
+    /// uuid IS the document's.
+    public var documentUUID: String?
+    public var uuid: String? { documentUUID }
+
+    /// The measured dateCreated/dateModified stamps
+    /// (awakeFromInsertWithDocumentUUID:rootCollectionUUID: sets both
+    /// through setDateCreated:/setDateModified: with
+    /// [NSDate dateWithTimeIntervalSinceNow:0], 0x13fe60..0x13fe84).
+    public var dateCreated: Date?
+    public var dateModified: Date?
+
+    /// The recorded _objectContextWillSaveNotification: demand
+    /// (0x13ff1c): the save handler checks the row's isAlive and then
+    /// walks the root collection through two stack blocks (the
+    /// save-time pipeline; the port has no save context, so the
+    /// handler records the arrival - consistent with the recorded
+    /// preSaveOnObjectContext:error: pass-through).
+    public internal(set) var objectContextWillSaveCalls = 0
+
+    private var willSaveObserver: NSObjectProtocol?
+
+    /// The measured rootCollection: awakeFromInsertWithDocumentUUID:
+    /// inserts an MOProjectCollection row (classref 0x669da8) through
+    /// the context and stores it via setRootCollection:; the row is
+    /// named @"root" (CFString 0x5e7bc0) and carries the
+    /// rootCollectionUUID when given. The port substitutes an
+    /// MOCatalogFolderCollection (the port's root-collection class;
+    /// the port's uuid field is non-optional, so a nil
+    /// rootCollectionUUID initializes with a fresh uuid where the
+    /// original leaves the row's uuid unset).
+    public private(set) var rootCollection: MOCatalogFolderCollection?
+
+    /// Measured awakeFromInsertWithDocumentUUID:rootCollectionUUID:
+    /// (0x13fd40): the super call (selref 0x6579c0) first, then the
+    /// root collection insert + setRootCollection:, the name @"root",
+    /// the root's uuid when given, both dates stamped with now, the
+    /// documentUUID (the argument, or a generated [[NSUUID UUID]
+    /// UUIDString] when nil), and commonAwake. awakeFromInsert
+    /// (0x13fd34) is the nil/nil tail call.
+    public func awakeFromInsertWithDocumentUUID(
+        _ documentUUID: String?, rootCollectionUUID: String?
+    ) {
+        let root = MOCatalogFolderCollection(
+            uuid: rootCollectionUUID ?? UUID().uuidString,
+            context: managedObjectContext)
+        rootCollection = root
+        root.name = "root"
+        let now = Date()
+        dateCreated = now
+        dateModified = now
+        self.documentUUID = documentUUID ?? UUID().uuidString
+        commonAwake()
+    }
+
+    /// Measured awakeFromInsert (0x13fd34):
+    /// awakeFromInsertWithDocumentUUID:nil rootCollectionUUID:nil.
+    public func awakeFromInsert() {
+        awakeFromInsertWithDocumentUUID(nil, rootCollectionUUID: nil)
+    }
+
+    /// Measured commonAwake (0x13fc44): the center registers self for
+    /// the ObjectContextWillSaveNotification (name via the slot
+    /// 0x5b9098) with the selector _objectContextWillSaveNotification:
+    /// (selref 0x6553f8) and the context as the object. The port has
+    /// no context-issued notification - the observer takes any poster
+    /// (documented substitution) and records the arrival.
+    public func commonAwake() {
+        willSaveObserver = NotificationCenter.default.addObserver(
+            forName: MODocumentContent.objectContextWillSave,
+            object: nil, queue: nil
+        ) { [weak self] _ in
+            self?.objectContextWillSave()
+        }
+    }
+
+    /// The recorded save-notification arrival.
+    public func objectContextWillSave() {
+        objectContextWillSaveCalls += 1
+    }
+
+    deinit {
+        if let willSaveObserver {
+            NotificationCenter.default.removeObserver(willSaveObserver)
+        }
+    }
+
     // MARK: - The recipe family
 
     /// The EnabledOutputRecipe rows' names. The original keeps a
