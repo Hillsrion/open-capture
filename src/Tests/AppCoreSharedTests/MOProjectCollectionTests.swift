@@ -150,7 +150,7 @@ final class MOProjectCollectionTests: XCTestCase {
         project.setSelectedVariantRowIDs([5, 6])
         XCTAssertNil(project.selectedVariantRowIDs,
                      "the own rowIDs answer only with a proxy set")
-        project.setContentOwnerProxy(NSObject())
+        project.setContentOwnerProxy(MOSmartCollection())
         XCTAssertEqual(project.selectedVariantRowIDs, [5, 6],
                        "the proxy gate opens the own stored rowIDs (slot 0x66c2f0)")
         project.setCompareVariantsRowIDs([9])
@@ -225,7 +225,7 @@ final class MOProjectCollectionTests: XCTestCase {
         // The pending-reset flow: pending + nil proxy -> resort +
         // refilter + setSelectedVariants, and the flag clears. A
         // non-nil proxy skips the flow.
-        project.setContentOwnerProxy(NSObject())
+        project.setContentOwnerProxy(MOSmartCollection())
         project.contentResetPending = true
         XCTAssertEqual(project.content, stored)
         XCTAssertTrue(project.contentResetPending,
@@ -245,7 +245,7 @@ final class MOProjectCollectionTests: XCTestCase {
 
     func testContentOwnerProxyForKeyAnswersOnlyTheFourForwardingKeys() {
         let project = makeProject()
-        let proxy = NSObject()
+        let proxy = MOSmartCollection()
         project.setContentOwnerProxy(proxy)
         XCTAssertEqual(project.contentOwnerProxy, proxy,
                        "the plain ivar pair (0x16183c/0x16185c)")
@@ -275,9 +275,124 @@ final class MOProjectCollectionTests: XCTestCase {
                        "the plain ivar load (0x1617d8)")
         project.insideCatalogVariantCount = count
         project.trashVariantCount = count
-        let detached = NSObject()
+        let detached = NSMutableSet()
         project.setDetachedSmartCollections(detached)
         XCTAssertEqual(project.detachedSmartCollections, detached,
                        "the plain ivar pair (0x161898/0x1618a8)")
+    }
+
+    // MARK: - The smart-collection detach pair (0x15cdec/0x15d278)
+
+    func testDetachBuildsTheDetachedSetAndReturnsTheContent() {
+        let project = makeProject()
+        let smart = MOSmartCollection()
+        XCTAssertNil(project.detachedSmartCollections,
+                     "the detached set starts nil")
+        let content = project.detachCollectionContentForSmartCollection(smart)
+        XCTAssertNotNil(content,
+                        "the detached CollectionContent builds and returns (0x4502a0)")
+        XCTAssertEqual(project.detachedContentBuildCalls, 1)
+        XCTAssertNotNil(project.detachedSmartCollections,
+                        "the nil set materializes through the measured path")
+        XCTAssertTrue(project.detachedSmartCollections!.contains(smart),
+                      "the smart joins the detached set (addObject:)")
+        XCTAssertEqual(project.transientImageLinkInsertCalls, 1,
+                       "the transient MOImageInCollection batch insert records")
+        // The proxy-at-the-smart clear rides the identity gate: a
+        // proxied smart's FIRST detach clears the proxy (0x15d148).
+        let second = MOSmartCollection()
+        project.setContentOwnerProxy(second)
+        let content2 = project.detachCollectionContentForSmartCollection(second)
+        XCTAssertNotNil(content2)
+        XCTAssertNil(project.contentOwnerProxy,
+                     "a proxy pointing at the detaching smart clears (0x15d148)")
+        // The undetach: the triple-gated remove.
+        project.undetachCollectionContentForSmartCollection(second)
+        XCTAssertFalse(project.detachedSmartCollections!.contains(second),
+                      "the contained smart leaves the set (0x15d278)")
+    }
+
+    // MARK: - The content owner proxy pair (0x15d408/0x15d578)
+
+    func testProxySetSnapshotsPendingGatesOnDetachedAndUnsetGates() {
+        let project = makeProject()
+        let smart = MOSmartCollection()
+        project.setSmartCollectionAsContentOwnerProxy(smart)
+        XCTAssertEqual(project.selectedIndexesSnapshotCalls, 1,
+                       "the selected-variants rowID snapshot records (0x15d408)")
+        XCTAssertTrue(project.contentResetPending,
+                       "the snapshot sets the pending flag")
+        XCTAssertEqual(project.contentOwnerProxy, smart,
+                       "an attached smart becomes the proxy")
+        // A second set is a no-op for the snapshot (pending already) -
+        // the proxy must be unset first (the Sanity assert gates a
+        // set over a set proxy).
+        project.unsetSmartCollectionAsContentOwnerProxy(smart)
+        let second = MOSmartCollection()
+        project.setSmartCollectionAsContentOwnerProxy(second)
+        XCTAssertEqual(project.selectedIndexesSnapshotCalls, 1,
+                       "the pending gate skips the repeat snapshot")
+        // The pending flag CLEARED by the content read's reset flow
+        // (pending + a nil proxy) - then the next set snapshots again.
+        project.setContent(NSObject())
+        project.unsetSmartCollectionAsContentOwnerProxy(second)
+        _ = project.content
+        XCTAssertFalse(project.contentResetPending,
+                       "the content read ran the pending-reset flow")
+        project.setSmartCollectionAsContentOwnerProxy(second)
+        XCTAssertEqual(project.selectedIndexesSnapshotCalls, 2)
+        // A detached smart does NOT become the proxy.
+        let detached = MOSmartCollection()
+        detached.detachFromProject()
+        XCTAssertTrue(detached.isDetachedFromProject)
+        project.contentOwnerProxy = nil
+        project.setSmartCollectionAsContentOwnerProxy(detached)
+        XCTAssertNil(project.contentOwnerProxy,
+                     "a detached smart never becomes the proxy (the 0x15d54c gate)")
+        // The unset identity gate.
+        project.contentOwnerProxy = smart
+        project.unsetSmartCollectionAsContentOwnerProxy(second)
+        XCTAssertEqual(project.contentOwnerProxy, smart,
+                       "the unset of a non-matching proxy is a no-op (0x15d578)")
+        project.unsetSmartCollectionAsContentOwnerProxy(smart)
+        XCTAssertNil(project.contentOwnerProxy,
+                     "the matching proxy clears")
+    }
+
+    // MARK: - The link inserts and the persisted links
+
+    func testLinkInsertsAndPersistedLinksRecordTheirDemands() {
+        let project = makeProject()
+        project.readPersistedVariantLinks()
+        XCTAssertEqual(project.readPersistedVariantLinksCalls, 1,
+                       "the variantLinksForUserProject: query records (0x15d1b4)")
+        project.insertNewVariantLink()
+        XCTAssertEqual(project.insertNewVariantLinkCalls, 1,
+                       "the MOVariantInCollection transient insert records (0x15d200)")
+        project.insertNewImageLink()
+        XCTAssertEqual(project.insertNewImageLinkCalls, 1,
+                       "the MOImageInCollection transient insert records (0x15c2d0)")
+    }
+
+    // MARK: - The proxy-forwarding filter family (0x15eec0/0x15ef64)
+
+    func testFilterFamilyForwardsToTheProxyElseTheSuperCompound() {
+        let project = makeProject()
+        // No proxy: the MOCollection super laws answer (the m26 family).
+        project.isVariantBased = false
+        XCTAssertNil(project.unfilter(),
+                     "a non-variant-based collection's unfilter is nil (the super law)")
+        XCTAssertNil(project.filter(),
+                     "the nil search predicate leaves the filter nil")
+        // A proxy: the SMART's own m26 laws forward verbatim.
+        let smart = MOSmartCollection()
+        smart.searchPredicate = NSPredicate(format: "isTrashed == 0")
+        project.setSmartCollectionAsContentOwnerProxy(smart)
+        XCTAssertEqual(project.unfilter(), smart.unfilter(),
+                       "the proxy's own unfilter answers (0x15eec0)")
+        XCTAssertEqual(project.filter(), smart.filter(),
+                       "the proxy's own filter answers (0x15ef64)")
+        XCTAssertNotNil(project.filter(),
+                       "the forwarded filter is the smart's own m26 compound")
     }
 }

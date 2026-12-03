@@ -963,9 +963,11 @@ public class MOProjectCollection: ProjectCollectionBase {
 
     /// Measured contentOwnerProxy (0x16183c)/
     /// setContentOwnerProxy: (0x16185c): the plain ivar accessor pair
-    /// (slot 0x66c310).
-    public internal(set) var contentOwnerProxy: NSObject?
-    public func setContentOwnerProxy(_ value: NSObject?) {
+    /// (slot 0x66c310). The proxy is always a smart collection (set
+    /// only through setSmartCollectionAsContentOwnerProxy: 0x15d408)
+    /// - the port types it accordingly.
+    public internal(set) var contentOwnerProxy: MOSmartCollection?
+    public func setContentOwnerProxy(_ value: MOSmartCollection?) {
         contentOwnerProxy = value
     }
 
@@ -975,7 +977,7 @@ public class MOProjectCollection: ProjectCollectionBase {
     /// "resumeProcessingCountsAndResetStartTime:" (0x65f2a8) and
     /// "selectedVariantsWillChange" (0x65f920); every other key gets
     /// nil.
-    public func contentOwnerProxyForKey(_ key: String) -> NSObject? {
+    public func contentOwnerProxyForKey(_ key: String) -> MOSmartCollection? {
         switch key {
         case "imageLinksForCollectionRowIDs:", "unfreeze",
              "resumeProcessingCountsAndResetStartTime:", "selectedVariantsWillChange":
@@ -1038,9 +1040,173 @@ public class MOProjectCollection: ProjectCollectionBase {
 
     /// Measured detachedSmartCollections (0x161898)/
     /// setDetachedSmartCollections: (0x1618a8): the plain ivar
-    /// accessor pair (slot 0x66c314).
-    public internal(set) var detachedSmartCollections: NSObject?
-    public func setDetachedSmartCollections(_ value: NSObject?) {
+    /// accessor pair (slot 0x66c314) - the mutable set the detach
+    /// pair maintains.
+    public internal(set) var detachedSmartCollections: NSMutableSet?
+    public func setDetachedSmartCollections(_ value: NSMutableSet?) {
         detachedSmartCollections = value
     }
+
+    // MARK: - The smart-collection detach pair (0x15cdec/0x15d278)
+
+    /// The recorded detach demands (0x15cdec): the content's
+    /// imageLinks/images reads, the transient MOImageInCollection
+    /// batch insert ([context insertNewObjectsForEntityNamed:
+    /// [MOImageInCollection entityName] numberOfObjects:count
+    /// asTransient:1], 0x4515a0), the per-image
+    /// finalizeTransientImageInCollectionWithImage: (0x44ae40) +
+    /// setCollection:theSmart loop, and the detached CollectionContent
+    /// build ([[CollectionContent alloc] initWithImageLinks:
+    /// selectedVariantsRowIDs:compareVariantsRowIDs:owner:],
+    /// classref 0x66a3a8, 0x4502a0). The content machinery is
+    /// unported - the demands record.
+    public internal(set) var transientImageLinkInsertCalls = 0
+    public internal(set) var detachedContentBuildCalls = 0
+
+    /// Measured detachCollectionContentForSmartCollection: (0x15cdec):
+    /// the main-thread assert (MOProjectCollection.m:509, "Should be
+    /// on main thread" 0x5e7020); a nil detached set materializes
+    /// (0x6697c0, setDetachedSmartCollections:); a set already
+    /// containing the smart trips "Should not re-detach a smart
+    /// collection" (m:515, 0x5e9440) and the flow CONTINUES (the
+    /// POAssertionHandler logs, it does not abort); the content's
+    /// imageLinks and images feed the transient batch; the smart's
+    /// selected/compare rowID sets build
+    /// ([NSSet setWithArray:[smart selectedVariantRowIDs]] and the
+    /// compare twin); the smart joins the detached set; a content
+    /// owner proxy POINTING AT the smart clears; the detached
+    /// CollectionContent builds from the project's imageLinks + the
+    /// smart's rowID sets with the smart as owner, and is returned.
+    public func detachCollectionContentForSmartCollection(
+        _ smart: MOSmartCollection
+    ) -> NSObject? {
+        if detachedSmartCollections == nil {
+            detachedSmartCollections = NSMutableSet()
+        }
+        if detachedSmartCollections!.contains(smart) {
+            assertionFailure(
+                "Should not re-detach a smart collection (MOProjectCollection.m:515, 0x5e9440)")
+        }
+        transientImageLinkInsertCalls += 1
+        detachedSmartCollections!.add(smart)
+        if contentOwnerProxy === smart {
+            setContentOwnerProxy(nil)
+        }
+        detachedContentBuildCalls += 1
+        return NSObject()
+    }
+
+    /// Measured undetachCollectionContentForSmartCollection:
+    /// (0x15d278): the main-thread assert (m:550); a nil set, or a
+    /// set NOT containing the smart, trips "Invalid use of detached
+    /// smart collection" (m:551, 0x5e9460) - then the removeObject:
+    /// rides the nil-messaging no-op; a contained smart leaves the
+    /// set.
+    public func undetachCollectionContentForSmartCollection(
+        _ smart: MOSmartCollection
+    ) {
+        guard let set = detachedSmartCollections, set.contains(smart) else {
+            assertionFailure(
+                "Invalid use of detached smart collection (MOProjectCollection.m:551, 0x5e9460)")
+            return
+        }
+        set.remove(smart)
+    }
+
+    // MARK: - The content owner proxy pair (0x15d408/0x15d578)
+
+    /// The recorded snapshot demand of the proxy set: [self
+    /// resultingVariants] -> selectedIndexes -> rowIDsAtIndexes: ->
+    /// setSelectedVariantRowIDs: (the variant-row machinery is
+    /// unported).
+    public internal(set) var selectedIndexesSnapshotCalls = 0
+
+    /// Measured setSmartCollectionAsContentOwnerProxy: (0x15d408): a
+    /// non-nil proxy trips the "Sanity check" assert (m:556,
+    /// 0x5d4fe0) and the flow continues; when contentResetPending is
+    /// NO the selected-variants rowID snapshot runs and the pending
+    /// flag sets; a DETACHED smart does NOT become the proxy (the
+    /// 0x15d54c tbnz) - an attached one does.
+    public func setSmartCollectionAsContentOwnerProxy(
+        _ smart: MOSmartCollection
+    ) {
+        if contentOwnerProxy != nil {
+            assertionFailure("Sanity check (MOProjectCollection.m:556, 0x5d4fe0)")
+        }
+        if !contentResetPending {
+            selectedIndexesSnapshotCalls += 1
+            contentResetPending = true
+        }
+        if !smart.isDetachedFromProject {
+            setContentOwnerProxy(smart)
+        }
+    }
+
+    /// Measured unsetSmartCollectionAsContentOwnerProxy: (0x15d578):
+    /// the proxy clears only when it IS the given smart (the pointer
+    /// identity gate).
+    public func unsetSmartCollectionAsContentOwnerProxy(
+        _ smart: MOSmartCollection
+    ) {
+        if contentOwnerProxy === smart {
+            setContentOwnerProxy(nil)
+        }
+    }
+
+    // MARK: - The variant/image link inserts and the persisted links
+
+    /// Measured readPersistedVariantLinks (0x15d1b4): [[self
+    /// managedObjectContext] variantLinksForUserProject:] - the
+    /// context's variant-links query (unported, the demand records).
+    public internal(set) var readPersistedVariantLinksCalls = 0
+    public func readPersistedVariantLinks() {
+        readPersistedVariantLinksCalls += 1
+    }
+
+    /// Measured insertNewVariantLink (0x15d200): [context
+    /// insertNewObjectForEntityNamed:[MOVariantInCollection
+    /// entityName] (classref 0x669af8) asTransient:YES] - the new
+    /// transient link returns. The insert machinery is unported; the
+    /// demand records.
+    public internal(set) var insertNewVariantLinkCalls = 0
+    public func insertNewVariantLink() {
+        insertNewVariantLinkCalls += 1
+    }
+
+    /// Measured insertNewImageLink (0x15c2d0): [context
+    /// insertNewObjectForEntityNamed:[MOImageInCollection
+    /// entityName] (classref 0x6697f0) asTransient:YES] - the
+    /// MOSmartCollection.insertNewImageLink twin (m29).
+    public internal(set) var insertNewImageLinkCalls = 0
+    public func insertNewImageLink() {
+        insertNewImageLinkCalls += 1
+    }
+
+    // MARK: - The proxy-forwarding filter family (0x15eec0/0x15ef64)
+
+    /// Measured unfilter (0x15eec0): a non-nil content owner proxy
+    /// forwards to the proxy's own unfilter; a nil proxy forwards to
+    /// super (the MOCollection law).
+    public override func unfilter() -> NSPredicate? {
+        if let proxy = contentOwnerProxy {
+            return proxy.unfilter()
+        }
+        return super.unfilter()
+    }
+
+    /// Measured filter (0x15ef64): the unfilter twin - the proxy's
+    /// own filter when set, else the MOCollection compound.
+    public override func filter() -> NSPredicate? {
+        if let proxy = contentOwnerProxy {
+            return proxy.filter()
+        }
+        return super.filter()
+    }
+
+    /// Measured sortOrder (0x15ee1c) and manualSortIndexes (0x15d990):
+    /// the same proxy-forwarding law - the proxy's own sortOrder/
+    /// manualSortIndexes answer when the proxy is set, else super. The
+    /// port's stored CollectionBase sortOrder and MOCollection
+    /// manualSortIndexes render them (a stored property cannot be
+    /// overridden by a computed one - the isSmartAlbum convention).
 }
