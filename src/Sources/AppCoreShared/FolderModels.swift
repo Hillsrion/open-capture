@@ -399,6 +399,126 @@ public class MOFolderCollection: MOCollection {
     }
 }
 
+// MARK: - The MOTempFolderCollection surface (0x168680..0x168814)
+
+/// The measured MOTempFolderCollection (AppCoreShared class object
+/// 0x672080): the entity subclass behind the catalog's managed temp
+/// folder. The original's class list is exactly four methods -
+/// awakeFromFetch, the willNoLongerBeSelectedCollection override,
+/// the didBecomeSelectedCollection pass-through and description.
+/// The port flattens the original's TempFolderCollectionBase
+/// intermediate class (0x675870: init/dealloc/reset and the KVC
+/// pair, 0x252ffc..0x253298 - the BaseObject-style machinery,
+/// unported) so the subclass sits directly on MOFolderCollection.
+public class MOTempFolderCollection: MOFolderCollection {
+
+    /// The setNeedsInitialSync: state awakeFromFetch sets (0x168694)
+    /// - the folder's filesystem contents must be re-synced after a
+    /// fetch from the store.
+    public var needsInitialSync = false
+
+    /// Measured MOTempFolderCollection awakeFromFetch (0x168680):
+    /// setNeedsInitialSync:YES BEFORE the super call, then super
+    /// awakeFromFetch (selref 0x6579b0 - the MOCollection 0x11e9c0
+    /// law: children sorted by collectionIndex, a selected
+    /// collection becomes it).
+    public override func awakeFromFetch() {
+        needsInitialSync = true
+        super.awakeFromFetch()
+    }
+
+    /// Measured MOTempFolderCollection willNoLongerBeSelectedCollection
+    /// (0x1686c8): the super call first (selref 0x6644a8 - the
+    /// MOCollection 0x11f36c cancel-watch law), then stopObservingFS,
+    /// then [[FolderCollectionSync sharedInstance]
+    /// stopSyncOfFolderCollection:self] (0x46e500) - a deselected temp
+    /// folder stops both its own observation and the coordinator's
+    /// sync of it. The original sends both messages; the port's
+    /// FolderCollectionSync.stopSyncOfFolderCollection forwards to
+    /// stopObservingFS as well, so the stop runs twice - idempotent.
+    public override func willNoLongerBeSelectedCollection() {
+        super.willNoLongerBeSelectedCollection()
+        stopObservingFS()
+        FolderCollectionSync.sharedInstance.stopSyncOfFolderCollection(self)
+    }
+
+    /// Measured MOTempFolderCollection didBecomeSelectedCollection
+    /// (0x168738): a pure super pass-through (the selref 0x6595d0
+    /// call) - the surface exists so the subclass takes part in the
+    /// selection pair.
+    public override func didBecomeSelectedCollection() {
+        super.didBecomeSelectedCollection()
+    }
+
+    /// Measured MOTempFolderCollection description (0x16876c):
+    /// [NSString stringWithFormat:@"%@: %@", [super description],
+    /// [self valueForKeyPath:@"folderPath"]] (format 0x5e9640, key
+    /// path 0x5d3820) - the class default plus the folder's path; a
+    /// nil path prints as (null) like %@ does.
+    public override var description: String {
+        String(format: "%@: %@", super.description, folderPath ?? "(null)")
+    }
+}
+
+// MARK: - The MOSmartCollection selection surface (0x162d34)
+
+/// The measured MOSmartCollection selection surface (AppCoreShared
+/// class object 0x671f40): the smart-collection entity subclass (44
+/// methods in the original; the variant-row and criteria machinery
+/// is unported). The port flattens the original's SmartCollectionBase
+/// intermediate class (0x6750f0: init/dealloc/reset, the KVC pair
+/// and the smartCriteria/name accessors, 0x244614..0x244a38) so the
+/// subclass sits directly on MOCollection, and ports the
+/// willNoLongerBeSelectedCollection override's shape.
+public class MOSmartCollection: MOCollection {
+
+    /// The fetched row-ID caches (ivars
+    /// _fetchedSelectedVariantRowIDs/_fetchedCompareVariantRowIDs,
+    /// offset slots 0x66c328/0x66c32c) - cleared when the collection
+    /// stops being the selected one.
+    public var fetchedSelectedVariantRowIDs: [Int64]?
+    public var fetchedCompareVariantRowIDs: [Int64]?
+
+    /// The snapped row-ID snapshots (ivar slots 0x66c334/0x66c338,
+    /// getters 0x162c34/0x162cb4) - the deselection caches what the
+    /// selected and compare surfaces held so the smart collection
+    /// keeps its result set after losing the active selection. The
+    /// snapshot computation rides the unported variant-row machinery
+    /// (resultingVariants 0x45ef40, rowIDsAtIndexes: 0x45f5a0); the
+    /// port keeps the storage and records the demand.
+    public var selectedVariantRowIDs: [Int64]?
+    public var compareVariantsRowIDs: [Int64]?
+
+    /// Measured MOSmartCollection isDetachedFromProject (0x162c1c):
+    /// the gate that skips the snapshot and unset work when the smart
+    /// collection has been detached (detachFromProject 0x162b74).
+    /// The port stores the flag.
+    public var isDetachedFromProject = false
+
+    /// The record of the paired row-ID snapshot demand and of
+    /// [[self project] unsetSmartCollectionAsContentOwnerProxy:self]
+    /// (0x471060) - the machinery behind both is unported.
+    public internal(set) var snapshotVariantRowIDsCalls = 0
+    public internal(set) var unsetSmartCollectionAsContentOwnerProxyCalls = 0
+
+    /// Measured MOSmartCollection willNoLongerBeSelectedCollection
+    /// (0x162d34): the super call first (the MOCollection 0x11f36c
+    /// cancel-watch law - SmartCollectionBase has no override), the
+    /// two fetched caches nil'd, then unless isDetachedFromProject:
+    /// _selectedVariantRowIDs = [resultingVariants rowIDsAtIndexes:
+    /// [resultingVariants selectedIndexes]], _compareVariantRowIDs
+    /// likewise over compareVariantsIndexes, and the project's
+    /// unsetSmartCollectionAsContentOwnerProxy:.
+    public override func willNoLongerBeSelectedCollection() {
+        super.willNoLongerBeSelectedCollection()
+        fetchedSelectedVariantRowIDs = nil
+        fetchedCompareVariantRowIDs = nil
+        guard !isDetachedFromProject else { return }
+        snapshotVariantRowIDsCalls += 1
+        unsetSmartCollectionAsContentOwnerProxyCalls += 1
+    }
+}
+
 extension Notification.Name {
     public static let COFolderCollectionDidSync = Notification.Name("COFolderCollectionDidSync")
     public static let COFolderCollectionSyncDidFail = Notification.Name("COFolderCollectionSyncDidFail")
