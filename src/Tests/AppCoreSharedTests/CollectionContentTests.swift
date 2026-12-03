@@ -34,20 +34,20 @@ final class CollectionContentTests: XCTestCase {
         let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
         let content = makeContent(owner: owner)
         content.resort()
-        XCTAssertEqual(content.resortCalls, 1)
+        XCTAssertEqual(content.resortCalls, 2,
+                       "the init tail's resort (0x133a38) ran first; the explicit call records again")
         XCTAssertTrue(owner.atWillKeys.isEmpty,
-                      "the all-empty surfaces skip the notification work (0x13a598's count checks)")
+                      "the empty imageLinks accessor count skips the whole body (0x13a5c0)")
         XCTAssertEqual(content.manualSortDemandCalls + content.typedSortDemandCalls, 0,
                        "the skip path never demands the sort")
     }
 
     func testResortNotifiesTheOwnerKeysWhenPopulated() {
         let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
-        let link = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
         let content = makeContent(owner: owner)
-        content.imageLinksAccessor?.links = [link]
-        content.unfilteredVariantsAccessor?.variants = [link]
-        content.filteredVariantsAccessor?.variants = [link]
+        content.imageLinksAccessor?.indexes.insert(0)
+        content.unfilteredVariantsAccessor?.indexes.insert(0)
+        content.filteredVariantsAccessor?.indexes.insert(0)
         content.resort()
         XCTAssertEqual(owner.atWillKeys,
                        ["imageLinks", "unfilteredVariants", "resultingVariants"],
@@ -85,16 +85,278 @@ final class CollectionContentTests: XCTestCase {
         let owner = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
         let content = makeContent(owner: owner)
         content.refilter()
-        XCTAssertEqual(content.refilterCalls, 1,
-                       "the four owner-predicate demands record (0x13acf4)")
+        XCTAssertEqual(content.refilterCalls, 2,
+                       "the init tail's refilter (0x133a40) ran first; the explicit call records again")
         content.resort()
-        XCTAssertEqual(content.resortCalls, 1)
+        XCTAssertEqual(content.resortCalls, 2,
+                       "the init tail's resort plus the explicit call")
     }
 
     func testTheInitRestoresTheNotificationsFlag() {
         let content = makeContent()
         XCTAssertTrue(content.ownerChangeNotificationsEnabled,
                       "the designated init restores the notifications at the end (0x133a4c)")
+    }
+
+    // MARK: - The item build and the count/index family (milestone 39)
+
+    /// The measured fixture shape: a link (rowid 101) whose image
+    /// (rowid 201) carries two variants (rowids 301 and 302, the
+    /// variant indexes 0 and 1) - the walk builds one item per
+    /// variant.
+    private func makeBuiltContent(
+        owner: CollectionBase? = nil,
+        collapsed: Bool = false,
+        selected: Set<Int64> = [],
+        compare: Set<Int64> = []
+    ) -> (content: CollectionContent, link: FixtureContentLink,
+          image: FixtureContentImage, variants: [FixtureContentVariant]) {
+        let link = FixtureContentLink(rowid: 101)
+        let image = FixtureContentImage(rowid: 201)
+        let variantA = FixtureContentVariant(rowid: 301, index: 0)
+        let variantB = FixtureContentVariant(rowid: 302, index: 1)
+        image.itemVariants = [variantA, variantB]
+        link.itemImage = image
+        let holder: FixtureContentOwnerCollection? = collapsed
+            ? FixtureContentOwnerCollection(uuid: UUID().uuidString, context: nil) : nil
+        if let holder {
+            holder.collapsedImages = [201]
+            link.itemCollection = holder
+        }
+        let content = CollectionContent(
+            links: [link], selectedVariantsRowIDs: selected,
+            compareVariantsRowIDs: compare, owner: owner)
+        return (content, link, image, [variantA, variantB])
+    }
+
+    func testTheBuildCreatesOneItemPerVariant() {
+        let built = makeBuiltContent()
+        XCTAssertEqual(built.content.items.count, 2,
+                       "the per-link walk appends one item per variant (0x133668)")
+        XCTAssertEqual(built.content.items[0].data,
+                       [101, 201, 301, 0],
+                       "data = the link rowid, the image rowid, the variant rowid, the variant index")
+        XCTAssertEqual(built.content.items[1].data, [101, 201, 302, 1])
+        XCTAssertEqual(built.content.imageLinkObjectsByRowID[101] as? FixtureContentLink,
+                       built.link)
+        XCTAssertEqual(built.content.imageObjectsByRowID[201] as? FixtureContentImage,
+                       built.image)
+        XCTAssertEqual(built.content.variantObjectsByRowID[302] as? FixtureContentVariant,
+                       built.variants[1])
+    }
+
+    func testTheExpandedImageCarriesNoMarks() {
+        let built = makeBuiltContent()
+        XCTAssertEqual(built.content.items[0].marks, 0)
+        XCTAssertEqual(built.content.items[1].marks, 0,
+                       "an expanded image never takes the 0x80 mark")
+    }
+
+    func testTheCollapsedImageMarksTheLaterItems() {
+        let built = makeBuiltContent(collapsed: true)
+        XCTAssertEqual(built.content.items[0].marks, 0,
+                       "the first item rides the still-set all-matched flag (0x133640)")
+        XCTAssertEqual(built.content.items[1].marks, 0x80,
+                       "the dropped flag (no filter context here) marks the later items 0x80")
+        XCTAssertTrue(built.content.items[1].hasMarks(0x80))
+    }
+
+    func testTheSelectionAndCompareWalks() {
+        let built = makeBuiltContent(
+            selected: [302], compare: [301])
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.selectedIndexes,
+                       IndexSet(integer: 1),
+                       "the selected rowID set rebuilds the item-index selection (0x13372c)")
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.compareVariantsList
+            .compactMap { ($0 as? FixtureContentVariant)?.rowid },
+                       [301],
+                       "the compare rowID set collects the variant objects (0x13378c)")
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.setCompareVariantsCalls, 1,
+                       "the init tail hands the list to setCompareVariants: (0x462be0)")
+    }
+
+    func testTheAccessorIndexesAndTheIdentityMap() {
+        let built = makeBuiltContent()
+        XCTAssertEqual(built.content.imageLinksAccessor?.indexes, IndexSet(integer: 0),
+                       "the imageLinks accessor gains the first item index of the link (0x133570)")
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<2),
+                       "the tail unions the full item range onto the variants accessors")
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<2))
+        XCTAssertNil(built.content.unfilteredVariantsAccessor?.map,
+                     "the full-range index set is the identity - updateMap frees the map (0x13bc10)")
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.mapCapacity, 0)
+    }
+
+    func testUpdateMapMaterializesTheSparseIndexSet() {
+        let built = makeBuiltContent()
+        built.content.unfilteredVariantsAccessor?.indexes = IndexSet(integer: 1)
+        built.content.unfilteredVariantsAccessor?.updateMap()
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.map, [1],
+                       "the map is the index set materialized (getIndexes:, 0x44c180)")
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.mapCapacity, 1)
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.count(), 1,
+                       "the accessor count is its index-set count (0x13be5c)")
+    }
+
+    func testTheMissingVariantErrorPath() {
+        let link = FixtureContentLink(rowid: 101)
+        link.itemImage = FixtureContentImage(rowid: 201)
+        let content = CollectionContent(
+            links: [link], selectedVariantsRowIDs: [], compareVariantsRowIDs: [],
+            owner: nil)
+        XCTAssertEqual(content.missingVariantErrorCount, 1,
+                       "a link whose image has no variants rides the error path (0x1337d8)")
+        XCTAssertTrue(content.items.isEmpty)
+        XCTAssertTrue(content.imageLinksAccessor?.indexes.isEmpty ?? false)
+    }
+
+    func testIndexOfRowIdFamily() {
+        let built = makeBuiltContent()
+        XCTAssertEqual(built.content.indexOfVariantWithRowId(302), 1,
+                       "the type-2 search rides the prototype equality over data[2] (0x1343c4)")
+        XCTAssertEqual(built.content.indexOfRowId(101, type: 0, indexes: nil), 0)
+        XCTAssertEqual(built.content.indexOfRowId(201, type: 1, indexes: nil), 0,
+                       "both items share the image rowid - the first hit answers")
+        XCTAssertEqual(built.content.indexOfRowId(nil, type: 2, indexes: nil), NSNotFound,
+                       "a nil rowid answers NSNotFound (0x134414)")
+        XCTAssertEqual(built.content.indexOfRowId(999, type: 2, indexes: nil), NSNotFound)
+        XCTAssertEqual(
+            built.content.indexOfRowId(302, type: 2, indexes: IndexSet(integer: 0)),
+            NSNotFound,
+            "the index-set restriction intersects the found index (indexOfIndex:, 0x44f340)")
+        XCTAssertEqual(
+            built.content.indexOfRowId(302, type: 2, indexes: IndexSet(integer: 1)), 1)
+        XCTAssertEqual(
+            built.content.indexOfRowId(101, type: 0, indexes: IndexSet(integer: 1)), 1,
+            "the non-2 types ride the block search over data[type] (0x13441c)")
+    }
+
+    func testTheCountAndRowIDSurfaces() {
+        let built = makeBuiltContent()
+        XCTAssertEqual(built.content.count(), 2)
+        XCTAssertEqual(built.content.rowID(at: 1, type: 2, map: nil), 302)
+        XCTAssertEqual(built.content.rowID(at: 0, type: 2, map: [1, 0]), 302,
+                       "the map translates the sequence position (the raw C load, 0x134580)")
+        XCTAssertNil(built.content.rowID(at: 5, type: 2, map: nil))
+        XCTAssertEqual(built.content.rowIDs(at: IndexSet(integersIn: 0..<2), type: 2, map: nil),
+                       [301, 302])
+        XCTAssertTrue(
+            built.content.rowIDs(at: IndexSet(integer: 5), type: 2, map: nil).isEmpty,
+            "the out-of-range entries skip (the bounds check, 0x1346fc)")
+    }
+
+    func testTheObjectResolutionSurfaces() {
+        let built = makeBuiltContent()
+        XCTAssertEqual(built.content.object(at: 0, type: 2, map: nil) as? FixtureContentVariant,
+                       built.variants[0])
+        XCTAssertEqual(built.content.object(at: 1, type: 0, map: nil) as? FixtureContentLink,
+                       built.link,
+                       "the type-0 surface resolves the imageInCollection rowid")
+        XCTAssertEqual(built.content.object(at: 1, type: 1, map: nil) as? FixtureContentImage,
+                       built.image)
+        XCTAssertNil(built.content.object(at: 5, type: 2, map: nil),
+                     "the out-of-bounds check answers nil (0x1347c8)")
+        XCTAssertEqual(built.content.objects(at: IndexSet(integersIn: 0..<2), type: 2, map: nil)
+            .compactMap { ($0 as? FixtureContentVariant)?.rowid },
+                       [301, 302])
+        XCTAssertEqual(built.content.classTableLookups[2], 2,
+                       "the class-table lookups record per resolution (0x68e0e0)")
+    }
+
+    func testTheFastEnumerationStateMachine() {
+        let built = makeBuiltContent()
+        let indexes = IndexSet(integersIn: 0..<5)
+        var state = NSFastEnumerationState(
+            state: 0, itemsPtr: nil, mutationsPtr: nil,
+            extra: (0, 0, 0, 0, 0))
+        let raw = UnsafeMutablePointer<AnyObject?>.allocate(capacity: 2)
+        defer { raw.deallocate() }
+        let buffer = AutoreleasingUnsafeMutablePointer<AnyObject?>(raw)
+        let first = built.content.countByEnumerating(
+            &state, objects: buffer, count: 2, indexes: indexes, type: 2)
+        XCTAssertEqual(first, 2, "the first pass fills the capacity")
+        XCTAssertEqual((buffer[0] as? FixtureContentVariant)?.rowid, 301)
+        XCTAssertEqual((buffer[1] as? FixtureContentVariant)?.rowid, 302)
+        XCTAssertEqual(state.state, 2)
+        XCTAssertEqual(Int(state.extra.0), 2, "the resume point rides extra[0]")
+        let second = built.content.countByEnumerating(
+            &state, objects: buffer, count: 2, indexes: indexes, type: 2)
+        XCTAssertEqual(second, 2, "the out-of-range indexes resolve to nil entries")
+        XCTAssertNil(buffer[0])
+        XCTAssertEqual(state.state, 4)
+        let third = built.content.countByEnumerating(
+            &state, objects: buffer, count: 2, indexes: indexes, type: 2)
+        XCTAssertEqual(third, 1)
+        XCTAssertEqual(state.state, 5, "state.state accumulates the returned totals")
+        let done = built.content.countByEnumerating(
+            &state, objects: buffer, count: 2, indexes: indexes, type: 2)
+        XCTAssertEqual(done, 0, "the enumeration ends when state.state reaches the set count")
+        let empty = built.content.countByEnumerating(
+            &state, objects: buffer, count: 2, indexes: [], type: 2)
+        XCTAssertEqual(empty, 0, "an empty index set answers 0 (0x1349b4)")
+    }
+
+    func testTheItemClassLaws() {
+        let item = CollectionContentItem()
+        item.data = [101, 201, 302, 1]
+        item.marks = 0x80
+        let twin = CollectionContentItem()
+        twin.data = [999, 888, 302, 7]
+        XCTAssertEqual(item, twin,
+                       "isEqual: rides data[2] alone (0x133090)")
+        XCTAssertEqual(item.hash, 302, "hash is the raw data[2] value (0x1330f8)")
+        XCTAssertTrue(item.hasMarks(0x80))
+        XCTAssertFalse(item.hasMarks(0x01))
+        XCTAssertEqual(item.entry(ofType: 0), 101,
+                       "entryOfType: answers the raw slot (0x133074)")
+        XCTAssertTrue(item.description.contains("variant=302"),
+                      "description prints the measured format (0x133100)")
+        XCTAssertNotEqual(item, CollectionContentItem(),
+                          "a different data[2] is not equal")
+    }
+}
+
+/// The link fixture: a BaseObject adopting the item-building protocol
+/// with the measured link surfaces.
+private final class FixtureContentLink: BaseObject, CollectionContentItemBuilding {
+    var rowid: UInt64
+    var itemImage: CollectionContentItemBuilding?
+    var itemCollection: CollectionContentItemBuilding?
+    init(rowid: UInt64) {
+        self.rowid = rowid
+        super.init(managedObjectContext: nil)
+    }
+}
+
+/// The image fixture with the variants surface.
+private final class FixtureContentImage: BaseObject, CollectionContentItemBuilding {
+    var rowid: UInt64
+    var itemVariants: [CollectionContentItemBuilding] = []
+    init(rowid: UInt64) {
+        self.rowid = rowid
+        super.init(managedObjectContext: nil)
+    }
+}
+
+/// The variant fixture with the index surface.
+private final class FixtureContentVariant: BaseObject, CollectionContentItemBuilding {
+    var rowid: UInt64
+    var itemIndex: Int
+    init(rowid: UInt64, index: Int) {
+        self.rowid = rowid
+        self.itemIndex = index
+        super.init(managedObjectContext: nil)
+    }
+}
+
+/// The owner-collection fixture with the collapse surface.
+private final class FixtureContentOwnerCollection: CollectionBase, CollectionContentItemBuilding {
+    var rowid: UInt64 = 0
+    var collapsedImages: Set<UInt64> = []
+    func itemIsImageCollapsed(_ image: CollectionContentItemBuilding) -> Bool {
+        collapsedImages.contains(image.rowid)
     }
 }
 
