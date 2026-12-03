@@ -1104,6 +1104,77 @@ final class CollectionContentTests: XCTestCase {
                        "the filtered bracket never fires - the empty rank stash skips it")
         XCTAssertEqual(owner.atDidKeys, ["unfilteredVariants"])
     }
+
+    // MARK: - The variant property change (milestone 44, step 2)
+
+    func testVariantPropertyChangedWithAnAbsentVariantReturns() {
+        let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner)
+        let stranger = FixtureContentVariant(rowid: 999, index: 0)
+        built.content.variantPropertyChanged(stranger)
+        XCTAssertEqual(built.content.variantPropertyChangedCalls, 1,
+                       "the demand records before the search")
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<3),
+                       "an absent variant changes nothing (the bare return, 0x1395e8)")
+        built.content.variantPropertyChanged(BaseObject(managedObjectContext: nil))
+        XCTAssertEqual(built.content.variantPropertyChangedCalls, 2,
+                       "a non-item-building variant rides the nil-rowid NSNotFound path (0x134414)")
+        XCTAssertTrue(owner.atWillKeys.isEmpty && owner.atDidKeys.isEmpty,
+                      "the bare return never brackets")
+    }
+
+    func testVariantPropertyChangedJoinsTheFilteredSurface() {
+        let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner)
+        built.content.filteredVariantsAccessor?.indexes = IndexSet([0, 1])
+        built.content.filteredVariantsAccessor?.updateMap()
+        let variantB1 = built.imageB.itemVariants[0] as! FixtureContentVariant
+        built.content.variantPropertyChanged(variantB1)
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<3),
+                       "the contained unfiltered member with the benign include is the no-op")
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<3),
+                       "the absent member joins at its below-count rank (the engine ride, 0x139634)")
+        XCTAssertNil(built.content.filteredVariantsAccessor?.map,
+                     "the full-range identity frees the map")
+        XCTAssertEqual(owner.atWillKeys, ["resultingVariants"],
+                       "only the filtered insertion brackets (the unfiltered no-op stays silent)")
+        XCTAssertEqual(owner.atDidKeys, ["resultingVariants"])
+        XCTAssertEqual(built.content.filterEvaluationCalls, 0,
+                       "a non-MOCollection owner never evaluates (the benign default)")
+    }
+
+    func testVariantPropertyChangedSkipsTheFilterEvaluationForTheCollapsedItem() {
+        let owner = RecordingMOCollection(uuid: UUID().uuidString, context: nil)
+        owner.searchPredicate = NSPredicate(value: true)
+        let built = makeTwoLinkContent(owner: owner)
+        built.content.filteredVariantsAccessor?.indexes = IndexSet([0, 1])
+        built.content.filteredVariantsAccessor?.updateMap()
+        let variantB1 = built.imageB.itemVariants[0] as! FixtureContentVariant
+        built.content.variantPropertyChanged(variantB1)
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<3),
+                       "the benign filter match joins the absent member")
+        XCTAssertEqual(built.content.filterEvaluationCalls, 1,
+                       "the owner's filter predicate evaluates (the search predicate surface)")
+        XCTAssertEqual(built.content.unfilterEvaluationCalls, 0,
+                       "a nil unfilter predicate never demands (the benign default)")
+        built.content.filteredVariantsAccessor?.indexes = IndexSet([0, 1])
+        built.content.filteredVariantsAccessor?.updateMap()
+        built.content.items[2].marks |= 0x80
+        built.content.variantPropertyChanged(variantB1)
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.indexes, IndexSet([0, 1]),
+                       "the 0x80-marked item never joins the filtered surface (w23 = 0, 0x139664)")
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.map, [0, 1],
+                       "the untouched sparse map survives the no-op")
+        XCTAssertEqual(built.content.filterEvaluationCalls, 1,
+                       "the collapsed item SKIPS the filter evaluation entirely")
+        XCTAssertEqual(built.content.variantPropertyChangedCalls, 2)
+        XCTAssertEqual(owner.atWillKeys, ["resultingVariants"],
+                       "the collapsed no-op never brackets again (absent + false)")
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol
@@ -1167,6 +1238,24 @@ private final class NotificationRecorderCollection: CollectionBase {
     override func didChangeValue(forKey key: String) {
         valueDidKeys.append(key)
     }
+    override func willChange(
+        _ change: NSKeyValueChange, valuesAt indexes: IndexSet, forKey key: String
+    ) {
+        atWillKeys.append(key)
+    }
+    override func didChange(
+        _ change: NSKeyValueChange, valuesAt indexes: IndexSet, forKey key: String
+    ) {
+        atDidKeys.append(key)
+    }
+}
+
+/// The MOCollection recorder: the notification-recording owner
+/// with the real filter surface (the search predicate reaches the
+/// variantPropertyChanged evaluation demands).
+private final class RecordingMOCollection: MOCollection {
+    var atWillKeys: [String] = []
+    var atDidKeys: [String] = []
     override func willChange(
         _ change: NSKeyValueChange, valuesAt indexes: IndexSet, forKey key: String
     ) {

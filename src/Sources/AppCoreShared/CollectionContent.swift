@@ -2192,6 +2192,46 @@ public class CollectionContent: NSObject {
         changingVariantItemIndexes = nil
     }
 
+    /// Measured variantPropertyChanged: (0x1395d8): the variant's
+    /// item index answers through indexOfVariantWithRowId: (an
+    /// absent variant returns); the item's variant rowid
+    /// re-evaluates against the owner's unfilter predicate (the
+    /// metadata engine is unported - the demand records and the
+    /// benign default answers true); a 0x80-MARKED item skips the
+    /// filter evaluation entirely and never joins the filtered
+    /// surface (the measured w23 = 0); then the variants-changed
+    /// engine rides the unfiltered then the filtered accessor with
+    /// the evaluation results as the include flags.
+    public func variantPropertyChanged(_ variant: BaseObject) {
+        variantPropertyChangedCalls += 1
+        let idx = indexOfVariantWithRowId((variant as? CollectionContentItemBuilding)?.rowid)
+        guard idx != NSNotFound, items.indices.contains(idx) else { return }
+        let collapsed = items[idx].marks & 0x80 != 0
+        let moOwner = owner as? MOCollection
+        if moOwner?.unfilter() != nil {
+            unfilterEvaluationCalls += 1
+        }
+        let unfilterMatch = true
+        let filterMatch: Bool
+        if collapsed {
+            filterMatch = false
+        } else {
+            if moOwner?.filter() != nil {
+                filterEvaluationCalls += 1
+            }
+            filterMatch = true
+        }
+        unfilteredVariantsAccessor.variantChanged(
+            atItemIndex: idx, forKey: ownerUnfilteredVariantsKey,
+            includeItemIndexInFilter: unfilterMatch)
+        filteredVariantsAccessor.variantChanged(
+            atItemIndex: idx, forKey: ownerFilteredVariantsKey,
+            includeItemIndexInFilter: filterMatch)
+    }
+
+    /// The variantPropertyChanged demand record.
+    public internal(set) var variantPropertyChangedCalls = 0
+
     // MARK: - The enumerate/mapping family (milestone 42: 0x1378f4..0x13838c)
 
     /// The enumerate/mapping demand records.
