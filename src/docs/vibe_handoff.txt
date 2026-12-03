@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: a5068663 (Port the measured setSelectedCollection: law (milestone 20): the 0x140684 no-op on the identical collection, the KVO bracket on @"selectedCollection", the willNoLongerBeSelectedCollection/didBecomeSelectedCollection pair around the super store (the old collection 0x11f36c/0x141b8c bodies documented, recorded as calls), the notification/undo-registration disables and the "Collection Choice" (0x5e7c40) undo action name documented as unported machinery; suites 1786/0/75 both configs)
+Checkpoint: fcd15763 milestone 21 - the MODocumentContent awake family (commonAwake 0x13fc44 ObjectContextWillSave registration, awakeFromFetch 0x13fcec, awakeFromInsert 0x13fd34 nil/nil tail, the 0x13fd40 creation law with the MOProjectCollection root named root + NSUUID generation, uuid==documentUUID 0x13ff18, the 0x13ff1c save handler recorded); MODocumentContentTests 16; suites 1788/0/75 both configs.
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
