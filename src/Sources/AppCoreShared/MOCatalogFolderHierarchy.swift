@@ -597,6 +597,138 @@ public class MOCatalogFolderCollection: MOFolderCollection {
         lastResortTime = now
     }
 
+    /// Measured -[MOCollection manuallySortCollection:] (0x124868):
+    /// asserts the collection sorts manually ("Collection must be in
+    /// manual sorting mode", POAssertionHandler, MOCollection.m:1454),
+    /// then requires the input to be exactly the collection's links -
+    /// a count mismatch only LOGS ("Expected input with all the
+    /// images in the collection", [POLogger sharedLogger]) and
+    /// returns; each image must be contained - a missing link only
+    /// logs ("Expected input with images which are contained in the
+    /// collection") and returns. The surviving input builds a new
+    /// dictionary 0-based over the requested order
+    /// (newIndexes[rowIDs[[imageLinks indexOfImageLink:[self
+    /// linkForImage:image]]]] = i), which replaces the dictionary
+    /// after the undo prepare; then the content resort and the
+    /// property rebuild. The port substitutes directlyContainedImages
+    /// for the link array (image uuid for rowID) and the log guards
+    /// as plain returns.
+    public func manuallySortCollection(_ images: [ImageBase]) {
+        precondition(isSortingManually, "Collection must be in manual sorting mode")
+        guard images.count == directlyContainedImages.count else { return }
+        var newIndexes: [String: Int] = [:]
+        for (offset, image) in images.enumerated() {
+            guard let linkIndex = directlyContainedImages.firstIndex(where: { $0 === image })
+            else { return }
+            newIndexes[directlyContainedImages[linkIndex].imageUUID] = offset
+        }
+        prepareForChangingManualSortIndexes()
+        manualSortIndexes = newIndexes
+        contentResortCalls += 1
+        updateImageInCollectionPropertiesWithManualSortIndexes()
+    }
+
+    /// Measured -[MOCollection moveImageLinksAtIndexes:beforeIndex:]
+    /// (0x124bf8): asserts the collection sorts manually
+    /// (MOCollection.m:1482), snapshots the dictionary as the work
+    /// copy, prepares the undo, then reassigns the indexes in three
+    /// passes - the remaining links below the insertion point (the
+    /// remaining index set enumerated over range (0, beforeIndex)),
+    /// the moved indexes, then the remaining links at or above it
+    /// (range (beforeIndex, count - beforeIndex)) - each writing
+    /// ivar[rowIDs[idx]] = the running counter (1-based, incremented
+    /// after use). A block that meets an index beyond the rowID list
+    /// stops its enumeration and clears the guard flag; the method
+    /// then restores the work copy and returns NO. The success path
+    /// resorts the content, rebuilds the properties and returns YES.
+    public func moveImageLinks(at indexes: Set<Int>, beforeIndex: Int) -> Bool {
+        precondition(isSortingManually, "Collection must be in manual sorting mode")
+        let work = manualSortIndexes
+        prepareForChangingManualSortIndexes()
+        let rowIDs = directlyContainedImages.map { $0.imageUUID }
+        let remaining = Set(0..<rowIDs.count).subtracting(indexes)
+        var counter = 1
+        var ok = true
+        func assign(_ index: Int) {
+            if rowIDs.count <= index {
+                ok = false
+                return
+            }
+            manualSortIndexes[rowIDs[index]] = counter
+            counter += 1
+        }
+        for index in remaining.sorted() where index < beforeIndex {
+            assign(index)
+        }
+        guard ok else {
+            manualSortIndexes = work
+            return false
+        }
+        for index in indexes.sorted() {
+            if !ok { break }
+            assign(index)
+        }
+        guard ok else {
+            manualSortIndexes = work
+            return false
+        }
+        for index in remaining.sorted() where index >= beforeIndex {
+            assign(index)
+        }
+        guard ok else {
+            manualSortIndexes = work
+            return false
+        }
+        contentResortCalls += 1
+        updateImageInCollectionPropertiesWithManualSortIndexes()
+        return true
+    }
+
+    /// Measured -[MOCollection
+    /// sortAndMoveImageLinksAtIndexes:usingDescriptors:] (0x1251c4):
+    /// asserts the collection sorts manually (MOCollection.m:1539);
+    /// fewer than 2 moved indexes do nothing. The moved links sort
+    /// through the descriptors (sortedArrayUsingDescriptors:), the
+    /// dictionary is prepared, and the indexes reassign in three
+    /// passes - the remaining links below the first moved index
+    /// (block 0x125658), the sorted moved links (keyed by each
+    /// link's own image rowID, the 0x1253f0 fast enumeration), then
+    /// the remaining links at or above the first moved index (range
+    /// (firstIndex, count - firstIndex), block 0x1256ec) - each
+    /// taking the running counter (1-based; unlike
+    /// moveImageLinksAtIndexes: these blocks hold no range guard).
+    /// Then the content resort and the property rebuild. The
+    /// original sorts the link objects through
+    /// sortedArrayUsingDescriptors:; the port's ImageBase is not
+    /// KVC-visible, so the sort order arrives as a comparator
+    /// standing in for the descriptors.
+    public func sortAndMoveImageLinks(
+        at indexes: Set<Int>, using comparator: (ImageBase, ImageBase) -> Bool
+    ) {
+        precondition(isSortingManually, "Collection must be in manual sorting mode")
+        guard indexes.count >= 2, let firstIndex = indexes.min() else { return }
+        let moved = indexes.sorted().map { directlyContainedImages[$0] }
+        let sortedMoved = moved.sorted(by: comparator)
+        prepareForChangingManualSortIndexes()
+        let rowIDs = directlyContainedImages.map { $0.imageUUID }
+        let remaining = Set(0..<rowIDs.count).subtracting(indexes)
+        var counter = 1
+        for index in remaining.sorted() where index < firstIndex {
+            manualSortIndexes[rowIDs[index]] = counter
+            counter += 1
+        }
+        for image in sortedMoved {
+            manualSortIndexes[image.imageUUID] = counter
+            counter += 1
+        }
+        for index in remaining.sorted() where index >= firstIndex {
+            manualSortIndexes[rowIDs[index]] = counter
+            counter += 1
+        }
+        contentResortCalls += 1
+        updateImageInCollectionPropertiesWithManualSortIndexes()
+    }
+
     /// Measured MOCollection(Protected) invalidateMetadataStatistics
     /// (0x27b230): [[self metadataStatistics] invalidateStatistics].
     /// The port has no metadata-statistics object - the invalidation

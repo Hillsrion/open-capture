@@ -1262,6 +1262,91 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
         folder.pendingResortTimer = nil
     }
 
+    // MARK: - The manual-sort reorder surface (manuallySortCollection:
+    // 0x124868, moveImageLinksAtIndexes:beforeIndex: 0x124bf8,
+    // sortAndMoveImageLinksAtIndexes:usingDescriptors: 0x1251c4)
+
+    func testManuallySortCollectionReordersZeroBased() {
+        let folder = catalog.addFolderAtPath("/ro/a", transient: false)
+        folder.sortOrder = SortIDs.manualSortID
+        let a = makeImage("/ro/a/1.jpg")
+        let b = makeImage("/ro/a/2.jpg")
+        let c = makeImage("/ro/a/3.jpg")
+        folder.directlyContainedImages = [a, b, c]
+
+        // The count guard: a partial input logs and returns.
+        folder.manuallySortCollection([c])
+        XCTAssertTrue(folder.manualSortIndexes.isEmpty)
+
+        // A foreign image with a matching count logs and returns.
+        folder.manuallySortCollection([a, b, makeImage("/ro/other.jpg")])
+        XCTAssertTrue(folder.manualSortIndexes.isEmpty)
+        XCTAssertEqual(folder.prepareForChangingManualSortIndexesCalls, 0,
+                       "the guards return before the undo prepare")
+
+        // The full request reorders 0-based over the asked order.
+        folder.manuallySortCollection([c, a, b])
+        XCTAssertEqual(folder.manualSortIndexes,
+                       [c.imageUUID: 0, a.imageUUID: 1, b.imageUUID: 2],
+                       "the new order is 0-based over the requested sequence")
+        XCTAssertEqual(folder.prepareForChangingManualSortIndexesCalls, 1)
+        XCTAssertEqual(folder.contentResortCalls, 1)
+        XCTAssertEqual(
+            folder.updateImageInCollectionPropertiesWithManualSortIndexesCalls, 1)
+    }
+
+    func testMoveImageLinksReassignsAroundTheInsertionPoint() {
+        let folder = catalog.addFolderAtPath("/ro/b", transient: false)
+        folder.sortOrder = SortIDs.manualSortID
+        let images = (0..<4).map { makeImage("/ro/b/\($0).jpg") }
+        folder.directlyContainedImages = images
+        let uuids = images.map { $0.imageUUID }
+
+        folder.manualSortIndexes["stale"] = 9
+        XCTAssertTrue(folder.moveImageLinks(at: [2], beforeIndex: 0))
+        XCTAssertEqual(folder.manualSortIndexes,
+                       [uuids[2]: 1, uuids[0]: 2, uuids[1]: 3, uuids[3]: 4],
+                       "the moved link takes the first index; the rest follow")
+        XCTAssertEqual(folder.manualSortIndexesBeforeLastChange, ["stale": 9],
+                       "the undo prepare captured the pre-move dictionary")
+
+        XCTAssertTrue(folder.moveImageLinks(at: [1, 3], beforeIndex: 2))
+        XCTAssertEqual(folder.manualSortIndexes,
+                       [uuids[0]: 1, uuids[1]: 2, uuids[3]: 3, uuids[2]: 4],
+                       "the moved links land before the insertion point")
+
+        // An out-of-range index clears the guard: the work copy is
+        // restored and the move reports NO.
+        let before = folder.manualSortIndexes
+        XCTAssertFalse(folder.moveImageLinks(at: [7], beforeIndex: 0))
+        XCTAssertEqual(folder.manualSortIndexes, before,
+                       "the failed move restores the pre-move dictionary")
+    }
+
+    func testSortAndMoveImageLinksSortsThenPositions() {
+        let folder = catalog.addFolderAtPath("/ro/c", transient: false)
+        folder.sortOrder = SortIDs.manualSortID
+        let paths = ["/z.jpg", "/m.jpg", "/a.jpg", "/q.jpg"]
+        let images = paths.map { makeImage($0) }
+        folder.directlyContainedImages = images
+        let uuids = images.map { $0.imageUUID }
+
+        // Fewer than 2 moved indexes do nothing (the measured early
+        // return runs before the undo prepare).
+        folder.sortAndMoveImageLinks(at: [1]) { $0.path < $1.path }
+        XCTAssertTrue(folder.manualSortIndexes.isEmpty)
+        XCTAssertEqual(folder.prepareForChangingManualSortIndexesCalls, 0)
+
+        // Moving the b and d links, sorted by path: b (m) before
+        // d (q); they take the positions from the first moved index.
+        folder.sortAndMoveImageLinks(at: [1, 3]) { $0.path < $1.path }
+        XCTAssertEqual(folder.manualSortIndexes,
+                       [uuids[0]: 1, uuids[1]: 2, uuids[3]: 3, uuids[2]: 4],
+                       "the sorted moved links start at the first moved index")
+        XCTAssertEqual(folder.prepareForChangingManualSortIndexesCalls, 1)
+        XCTAssertEqual(folder.contentResortCalls, 1)
+    }
+
     func testRecursivelyReinitializeContentRunsTheMeasuredTail() {
         let parent = catalog.addFolderAtPath("/a", transient: true)
         let child = catalog.addFolderAtPath("/a/b", transient: true)
