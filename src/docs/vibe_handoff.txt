@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: dd6225f0 (Port the measured Activity status law and the monitor termination surface)
+Checkpoint: a5ab093c (Port the measured PODirectoryTree/Node/Info directory graph)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
