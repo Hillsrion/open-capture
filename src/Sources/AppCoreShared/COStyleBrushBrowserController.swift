@@ -1,6 +1,14 @@
 import Foundation
 import Combine
 
+extension Notification.Name {
+    /// Style-brush flows run in AppCoreShared but the cursor tool is owned by the
+    /// in-app command layer; the notification keeps the module boundary intact
+    /// while routing the request to the same shared command surface.
+    public static let COStyleBrushDidRequestCursorTool =
+        Notification.Name("COStyleBrushDidRequestCursorToolNotification")
+}
+
 /// Controller for managing Style Brushes (Reference: C1-034).
 /// Handles browsing, selection, and the automatic orchestration of layer creation and tool configuration.
 public class COStyleBrushBrowserController: ObservableObject {
@@ -43,9 +51,11 @@ public class COStyleBrushBrowserController: ObservableObject {
             }
         }
         
-        // 4. Set the cursor tool to Draw Mask
-        // TODO(original parity): Route cursor selection through the shared command center once
-        // AppCoreShared can depend on that command surface without creating a module cycle.
+        // 4. Set the cursor tool to Draw Mask through the shared command surface.
+        // The in-app command layer owns cursor selection; the request travels as a
+        // notification so AppCoreShared never depends on the UI module directly.
+        NotificationCenter.default.post(name: .COStyleBrushDidRequestCursorTool,
+                                        object: self, userInfo: ["toolID": "DrawMask"])
     }
     
     private func applyAdjustments(_ adjustments: [String: Any], to layer: LayerBase?) {

@@ -59,9 +59,15 @@ public final class FolderCreationManager {
         guard !fileManager.fileExists(atPath: proposed.path) else { throw CreationError.nameAlreadyTaken(name) }
         let folder = try createUniqueDirectory(at: proposed)
         postFolderChange(folder, session: session)
-        // TODO(original parity): bind newly discovered catalog subdirectories to their native
-        // directory-node collection graph; physical creation itself must not import images or
-        // silently add a Session Favorite. Folder discovery/import owns image registration.
+        // Measured: the native catalog binds discovered subdirectories through a
+        // directory-node graph - PODirectoryTree (_getOrMakeDirectoryNodeForDirectoryPath:
+        // createMissingChildren:caseSensitive: 0x13438) feeds MOCatalog.createChildrenOfFolder:
+        // usingPath: 0x1ed668 and _createDirectoryTrees: 0x1eeb54, with PODirectoryNode's
+        // findNodeForPath:caseSensitive:/emplaceChild: maintaining the hierarchy. The port
+        // has no per-catalog directory tree yet (the same document-ownership architecture
+        // the per-document DataCore marker awaits), so physical creation stays without a
+        // collection-graph binding: it must not import images or silently add a Session
+        // Favorite - folder discovery/import owns image registration.
         return folder
     }
 

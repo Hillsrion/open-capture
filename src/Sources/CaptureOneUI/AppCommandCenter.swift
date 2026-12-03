@@ -144,6 +144,16 @@ public final class AppCommandCenter: ObservableObject {
                 self?.refreshBrowserAfterMove()
             }
         }
+        let styleBrushObserver = NotificationCenter.default.addObserver(
+            forName: .COStyleBrushDidRequestCursorTool,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let toolID = notification.userInfo?["toolID"] as? String else { return }
+            MainActor.assumeIsolated {
+                self?.selectedCursorToolID = toolID
+            }
+        }
         let folderObserver = NotificationCenter.default.addObserver(
             forName: .COFolderCollectionDidSync, object: nil, queue: .main
         ) { [weak self] notification in
@@ -168,7 +178,7 @@ public final class AppCommandCenter: ObservableObject {
             }
         }
         importObservers = [assetObserver, completionObserver, metadataObserver, persistenceObserver,
-                           trashObserver, folderObserver, folderFailureObserver]
+                           trashObserver, styleBrushObserver, folderObserver, folderFailureObserver]
     }
 
     private func appendImportedAsset(_ asset: ImportedAsset) {

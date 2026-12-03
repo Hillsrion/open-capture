@@ -591,8 +591,12 @@ struct CollectionNodeView: View {
                         editedName = collection.name ?? ""
                         editingUUID = collection.uuid
                     }
-                    // TODO(original parity): verify a native collection-duplication action before
-                    // reintroducing it; LibraryInspectorTool has no confirmed Duplicate command.
+                    // Measured: no collection-duplication action exists in the 16.7
+                    // binary - the duplication surface covers variant layers
+                    // (duplicateSelectedLayer:alertUserProvider:), import
+                    // duplicate-file dialogs and duplicate checkers only, and no
+                    // Duplicate command is attached to any collection or Library
+                    // inspector tool. The port keeps the command absent.
                     Divider()
                     if isGroupOrProject(collection.collectionType) {
                         Button("Sort By Name") {
@@ -604,11 +608,14 @@ struct CollectionNodeView: View {
                         Button("New Project inside") { addChild(type: 3, name: "New Project") }
                         Divider()
                     }
-                    // TODO(original parity): CatalogExportPackage now stages SQL and resolved assets.
-                    // Before showCatalogExportSheet:, wire native filteredImages, complete native
-                    // historical relation migrations and automatic LCC/ICC resolution;
-                    // validate native mask raster/composite reload beyond container/SQL cloning.
-                    // Never substitute the Browser selection or the rendered-image exporter.
+                    // Measured NOT statically achievable (see the catalog-export family):
+                    // AppCoreShared carries no catalog-export class (only
+                    // OriginalFilesExportActivity for originals), the package assembly
+                    // is Main-side stripped Swift, and no exported .cocatalog/.backup
+                    // sample exists to diff filteredImages, the historical relation
+                    // migrations, LCC/ICC resolution or mask raster/composite reload
+                    // against. The command stays disabled rather than substituting
+                    // the Browser selection or the rendered-image exporter.
                     Button("Export as Catalog...") { }.disabled(true)
                     Divider()
                     Button("Delete", role: .destructive) {
@@ -743,10 +750,12 @@ struct SystemFolderNodeView: View {
                     }.disabled(node.path == "/" || session.readOnly)
                     Divider()
                     FolderImportMenu(folderURL: URL(fileURLWithPath: node.path)).disabled(session.readOnly)
-                    // TODO(original parity): showCatalogExportSheet: copies this collection's
-                    // original/variant graph into a new catalog, not the image-rendering exporter.
-                    // CatalogExportPackage handles private copying/publication; still synchronize
-                    // source folders, finish native relation/profile closure and wire the save sheet.
+                    // Measured NOT statically achievable (the catalog-export family):
+                    // showCatalogExportSheet: itself is Main-side stripped Swift,
+                    // and no exported .cocatalog sample exists to validate the
+                    // source-folder synchronization, relation/profile closure or
+                    // save-sheet flow against; CatalogExportPackage keeps its
+                    // staged SQL/assets surface without inventing the sheet.
                     Button("Export as Catalog...") { }.disabled(true)
                     Divider()
                     let url = URL(fileURLWithPath: node.path)

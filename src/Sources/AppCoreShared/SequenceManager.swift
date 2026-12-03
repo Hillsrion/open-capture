@@ -46,9 +46,11 @@ public final class SequenceManager {
     /// Prepares the original external-editor roundtrip entry point.
     public func exportToHeliconFocus(variants: [VariantBase]) {
         guard !variants.isEmpty else { return }
-        // TODO(original parity): stage developed TIFFs, launch Helicon Focus through
-        // its installed application URL, monitor its result, then re-import it into
-        // the owning document. The external app contract is not bundled with 16.7.
+        // Measured BLOCKED(original parity): no 16.7 binary slice contains a
+        // Helicon reference (checked AppCoreShared, Main and ModelCore strings),
+        // and no external-editor launch surface exists beyond the "Focus Stacking"
+        // operation name - the staged-TIFFs/launch/monitor/re-import contract is
+        // not statically present, so the port refuses to invent it.
         print("[Sequence] Helicon Focus roundtrip is unavailable for \(variants.count) variants.")
     }
 
