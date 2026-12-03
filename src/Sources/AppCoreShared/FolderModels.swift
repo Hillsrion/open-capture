@@ -19,6 +19,13 @@ public class MOCollection: CollectionBase {
         (owningDocument as? SessionBase)?.selectedCollection === self
     }
 
+    /// Measured setServedByCapturePilot: (0x46a0a0) - the Capture
+    /// Pilot service flag the delete cascade clears and the
+    /// MOProjectCollection creation setters read on the OLD
+    /// collection before handing the new one to the image server
+    /// manager (0x161344-family).
+    public var servedByCapturePilot = false
+
     /// The recorded didBecomeSelectedCollection demand (the measured
     /// awake tails call it when the collection IS selected).
     public internal(set) var didBecomeSelectedCollectionCalls = 0

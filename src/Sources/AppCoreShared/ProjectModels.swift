@@ -610,3 +610,437 @@ public class ProjectCollectionBase: MOCollection {
         setCaptureDestinationLocationRowIDCalls += 1
     }
 }
+
+/// The measured MOProjectCollection (class list entry 0x5fe4c8, class
+/// 0x671ea0, metaclass 0x671ec8, superclass ProjectCollectionBase
+/// 0x674290, class_ro 0x625d08, name 0x4fa138, RO_HAS_CXX_STRUCTORS,
+/// instanceStart 240, instanceSize 320, baseMethods 0x4898a8): the
+/// root collection the document content owns - 94 measured methods
+/// 0x15aba8..0x1618bc. Milestone 32 ports the awake/built-in family:
+/// awakeFromFetch, the seven built-in collection getters/setters with
+/// their attempted-read flags, the creation setters' Capture
+/// Pilot/Studio Live demands, the flag getters, the child gates, the
+/// content surface and the stored-state tail. The collection-content
+/// machinery (initContent, the variant/image queries, the KVO
+/// override family, the smart-collection detach/proxy pair, the
+/// user-collections insertion family) remains for the next milestones.
+public class MOProjectCollection: ProjectCollectionBase {
+
+    // MARK: - The attempted-read flags (slots 0x66c2d4..0x66c2ec)
+
+    /// The once-only fetch guards the built-in getters set before
+    /// their super fetch; awakeFromFetch (0x15aba8) clears all seven
+    /// and each built-in setter clears its own.
+    public internal(set) var attemptedTrashCollectionRead = false
+    public internal(set) var attemptedCaptureCollectionRead = false
+    public internal(set) var attemptedAllImagesCollectionRead = false
+    public internal(set) var attemptedLastCaptureCollectionRead = false
+    public internal(set) var attemptedLastImportCollectionRead = false
+    public internal(set) var attemptedMoveToCollectionRead = false
+    public internal(set) var attemptedProcessCollectionRead = false
+
+    /// The recorded super-fetch demand of the built-in getters: the
+    /// original's super calls resolve through the CD @dynamic
+    /// accessor machinery (unported) - the port records the demand
+    /// and answers nil.
+    public internal(set) var superBuiltinFetchCalls = 0
+
+    // MARK: - awakeFromFetch (0x15aba8)
+
+    /// Measured awakeFromFetch (0x15aba8): [super awakeFromFetch]
+    /// (selref 0x6579b0), a [self content] touch, then the seven
+    /// attempted-read flags cleared (strb wzr over slots
+    /// 0x66c2d4..0x66c2ec).
+    public internal(set) var awakeFromFetchCalls = 0
+    public override func awakeFromFetch() {
+        super.awakeFromFetch()
+        awakeFromFetchCalls += 1
+        _ = content
+        attemptedTrashCollectionRead = false
+        attemptedCaptureCollectionRead = false
+        attemptedAllImagesCollectionRead = false
+        attemptedLastCaptureCollectionRead = false
+        attemptedLastImportCollectionRead = false
+        attemptedMoveToCollectionRead = false
+        attemptedProcessCollectionRead = false
+    }
+
+    // MARK: - The built-in collection mirrors (the base ivar slots)
+
+    /// The _m_allImagesCollection/_m_captureCollection/
+    /// _m_lastCapturesCollection/_m_lastImportsCollection/
+    /// _m_moveToCollection mirror slots of ProjectCollectionBase (ivar
+    /// slots 0x66cce0/0x66cce4/0x66ccec/0x66ccf0/0x66ccd8). The base
+    /// declares the ivars but has no accessors - only the measured
+    /// subclass getters read them.
+    public internal(set) var mAllImagesCollection: MOCollection?
+    public internal(set) var mCaptureCollection: MOCollection?
+    public internal(set) var mLastCapturesCollection: MOCollection?
+    public internal(set) var mLastImportsCollection: MOCollection?
+    public internal(set) var mMoveToCollection: MOCollection?
+
+    // MARK: - The built-in getters (the mirror/flag/super law)
+
+    /// Measured trashCollection (0x15ac50): the base's _m_trashCollection
+    /// mirror answers first; the attempted flag short-circuits to nil;
+    /// otherwise mark attempted and fetch through super (the CD
+    /// @dynamic machinery - recorded, answers nil here).
+    public override var trashCollection: MOCollection? {
+        if mTrashCollection != nil { return mTrashCollection }
+        if attemptedTrashCollectionRead { return nil }
+        attemptedTrashCollectionRead = true
+        superBuiltinFetchCalls += 1
+        return nil
+    }
+
+    /// Measured captureCollection (0x15ad2c): the same law over the
+    /// _m_captureCollection mirror and the capture flag.
+    public var captureCollection: MOCollection? {
+        if mCaptureCollection != nil { return mCaptureCollection }
+        if attemptedCaptureCollectionRead { return nil }
+        attemptedCaptureCollectionRead = true
+        superBuiltinFetchCalls += 1
+        return nil
+    }
+
+    /// Measured allImagesCollection (0x15adc8): the same law over the
+    /// _m_allImagesCollection mirror.
+    public var allImagesCollection: MOCollection? {
+        if mAllImagesCollection != nil { return mAllImagesCollection }
+        if attemptedAllImagesCollectionRead { return nil }
+        attemptedAllImagesCollectionRead = true
+        superBuiltinFetchCalls += 1
+        return nil
+    }
+
+    /// Measured lastCapturesCollection (0x15aea4): the same law over
+    /// the _m_lastCapturesCollection mirror.
+    public var lastCapturesCollection: MOCollection? {
+        if mLastCapturesCollection != nil { return mLastCapturesCollection }
+        if attemptedLastCaptureCollectionRead { return nil }
+        attemptedLastCaptureCollectionRead = true
+        superBuiltinFetchCalls += 1
+        return nil
+    }
+
+    /// Measured lastImportsCollection (0x15af80): the same law over
+    /// the _m_lastImportsCollection mirror.
+    public var lastImportsCollection: MOCollection? {
+        if mLastImportsCollection != nil { return mLastImportsCollection }
+        if attemptedLastImportCollectionRead { return nil }
+        attemptedLastImportCollectionRead = true
+        superBuiltinFetchCalls += 1
+        return nil
+    }
+
+    /// Measured moveToCollection (0x15b05c): the same law over the
+    /// _m_moveToCollection mirror.
+    public var moveToCollection: MOCollection? {
+        if mMoveToCollection != nil { return mMoveToCollection }
+        if attemptedMoveToCollectionRead { return nil }
+        attemptedMoveToCollectionRead = true
+        superBuiltinFetchCalls += 1
+        return nil
+    }
+
+    /// Measured processCollection (0x15b0f8): the same law over the
+    /// base's _m_processCollection mirror.
+    public override var processCollection: MOCollection? {
+        if mProcessCollection != nil { return mProcessCollection }
+        if attemptedProcessCollectionRead { return nil }
+        attemptedProcessCollectionRead = true
+        superBuiltinFetchCalls += 1
+        return nil
+    }
+
+    // MARK: - The built-in setters (flag clear + super store)
+
+    /// Measured setTrashCollection: (0x15acec): clear the attempted
+    /// flag, then [super setTrashCollection:] (selref 0x662448) - the
+    /// base's real maintenance law.
+    public override func setTrashCollection(_ value: MOCollection?) {
+        attemptedTrashCollectionRead = false
+        super.setTrashCollection(value)
+    }
+
+    /// Measured setAllImagesCollection: (0x15ae64): clear the flag +
+    /// the super store (the CD @dynamic machinery - the port records
+    /// the demand and updates the mirror the getter reads).
+    public func setAllImagesCollection(_ value: MOCollection?) {
+        attemptedAllImagesCollectionRead = false
+        superBuiltinStoreCalls += 1
+        mAllImagesCollection = value
+    }
+
+    /// Measured setLastCapturesCollection: (0x15af40): the same law.
+    public func setLastCapturesCollection(_ value: MOCollection?) {
+        attemptedLastCaptureCollectionRead = false
+        superBuiltinStoreCalls += 1
+        mLastCapturesCollection = value
+    }
+
+    /// Measured setLastImportsCollection: (0x15b01c): the same law.
+    public func setLastImportsCollection(_ value: MOCollection?) {
+        attemptedLastImportCollectionRead = false
+        superBuiltinStoreCalls += 1
+        mLastImportsCollection = value
+    }
+
+    /// The recorded super-store demand shared by the built-in
+    /// setters whose super accessor is the unported CD @dynamic
+    /// machinery.
+    public internal(set) var superBuiltinStoreCalls = 0
+
+    /// The Capture Pilot demand of the creation setters (0x161344/
+    /// 0x1614c4/0x161644): when the OLD collection serves the pilot,
+    /// [[self document] imageServerManager] takes the new collection
+    /// (setCollection: 0x462a00). The image server manager is
+    /// unported - the demand records.
+    public internal(set) var imageServerManagerSetCollectionCalls = 0
+
+    /// The Studio Live demand of the creation setters: the studio
+    /// path runs only when [[document] liveForStudioServerManager]
+    /// sharingMode] == 1 (0x46cc00), then setCollections: over the
+    /// array of the new collection. The studio manager is unported -
+    /// the sharing-mode demand records and the unported manager
+    /// renders the not-sharing default.
+    public internal(set) var studioSharingModeChecks = 0
+
+    /// Measured setCaptureCollection: (0x161344): read the old
+    /// collection; if it serves the Capture Pilot the image server
+    /// manager takes the new collection; the studio sharing-mode
+    /// check; then clear the attempted flag and [super
+    /// setCaptureCollection:] (selref 0x660038 - the CD @dynamic
+    /// store, recorded; the mirror updates).
+    public func setCaptureCollection(_ value: MOCollection?) {
+        if let old = captureCollection, old.servedByCapturePilot {
+            imageServerManagerSetCollectionCalls += 1
+        }
+        studioSharingModeChecks += 1
+        attemptedCaptureCollectionRead = false
+        superBuiltinStoreCalls += 1
+        mCaptureCollection = value
+    }
+
+    /// Measured setProcessCollection: (0x1614c4): the setCaptureCollection:
+    /// twin ending in the base's real setProcessCollection: (the
+    /// maintenance law).
+    public override func setProcessCollection(_ value: MOCollection?) {
+        if let old = processCollection, old.servedByCapturePilot {
+            imageServerManagerSetCollectionCalls += 1
+        }
+        studioSharingModeChecks += 1
+        attemptedProcessCollectionRead = false
+        super.setProcessCollection(value)
+    }
+
+    /// Measured setMoveToCollection: (0x161644): the setCaptureCollection:
+    /// twin over the moveTo mirror.
+    public func setMoveToCollection(_ value: MOCollection?) {
+        if let old = moveToCollection, old.servedByCapturePilot {
+            imageServerManagerSetCollectionCalls += 1
+        }
+        studioSharingModeChecks += 1
+        attemptedMoveToCollectionRead = false
+        superBuiltinStoreCalls += 1
+        mMoveToCollection = value
+    }
+
+    /// Measured setCatalogCollection: (0x1617c4): the plain
+    /// _catalogCollection ivar store (slot 0x66c2f8) - a stored
+    /// relation, no attempted flag, no super.
+    public internal(set) var storedCatalogCollection: MOCollection?
+    public func setCatalogCollection(_ value: MOCollection?) {
+        storedCatalogCollection = value
+    }
+
+    // MARK: - The flag getters
+
+    /// Measured isImageCollapsingSupported (0x15b194): the constant NO.
+    public var isImageCollapsingSupported: Bool { false }
+
+    /// The _selectedVariantRowIDs ivar (slot 0x66c2f0) stand-in.
+    public internal(set) var selectedVariantRowIDsStore: [Int64]?
+
+    /// Measured selectedVariantRowIDs (0x15b19c): a non-nil content
+    /// owner proxy answers with the OWN stored rowIDs; a nil proxy
+    /// forwards to super (selref 0x65f918 - the base getter family,
+    /// unported-empty in the port).
+    public var selectedVariantRowIDs: [Int64]? {
+        if contentOwnerProxy != nil { return selectedVariantRowIDsStore }
+        return nil
+    }
+
+    /// The _compareVariantsRowIDs ivar (slot 0x66c2f4) stand-in.
+    public internal(set) var compareVariantsRowIDsStore: [Int64]?
+
+    /// Measured compareVariantsRowIDs (0x15b210): the
+    /// selectedVariantRowIDs twin over the compare slot.
+    public var compareVariantsRowIDs: [Int64]? {
+        if contentOwnerProxy != nil { return compareVariantsRowIDsStore }
+        return nil
+    }
+
+    // MARK: - The child gates
+
+    /// Measured allowsChild: (0x15b284), under the main-thread
+    /// bracket: NO for an MOCatalogFolderCollection child; YES when
+    /// self IS the document content's root collection; NO for an
+    /// MOProjectCollection child; otherwise the child's whole
+    /// subtree must be allowed - each of [child children] recursively
+    /// answers allowsChild: and any NO denies.
+    public func allowsChild(_ child: CollectionBase?) -> Bool {
+        guard let child = child else { return false }
+        if child is MOCatalogFolderCollection { return false }
+        let root: AnyObject? =
+            (owningDocument as? MOCatalog)?.documentContent.rootCollection
+        if root === self { return true }
+        if child is MOProjectCollection { return false }
+        return child.children.allSatisfy { allowsChild($0) }
+    }
+
+    /// Measured allowsChildrenOfClass: (0x15b430): NO for
+    /// MOCatalogFolderCollection; a parentless (root) collection
+    /// allows everything else; NO for MOProjectCollection; otherwise
+    /// defer up the parent chain.
+    public func allowsChildrenOfClass(_ cls: AnyClass) -> Bool {
+        if cls == MOCatalogFolderCollection.self { return false }
+        guard let parent = parent else { return true }
+        if cls == MOProjectCollection.self { return false }
+        return (parent as? MOProjectCollection)?.allowsChildrenOfClass(cls) ?? false
+    }
+
+    // MARK: - The content surface
+
+    /// The _content ivar (slot 0x66c308) stand-in (the
+    /// CollectionContent class is unported).
+    public internal(set) var rawProjectContent: NSObject?
+
+    /// The recorded initContent demand (0x15d5e8 - the content
+    /// creation machinery, the next milestone's target).
+    public internal(set) var initContentCalls = 0
+
+    /// The recorded content-reset flow demands (the pending-resort
+    /// branch of the content getter).
+    public internal(set) var contentResortCalls = 0
+    public internal(set) var contentRefilterCalls = 0
+    public internal(set) var contentSetSelectedVariantsCalls = 0
+
+    /// Measured content (0x15d8b4): a nil _content lazily runs
+    /// [self initContent] (still nil -> the "!!! %@ content failed
+    /// initialization" warning, CFString 0x5e94a0, and nil); then the
+    /// pending-reset flow when contentResetPending is set AND the
+    /// owner proxy is nil: clear the pending flag, [content resort]
+    /// (0x45ee40), [content refilter] (0x45d2c0), and
+    /// [content setSelectedVariantsWithRowIDs:[self
+    /// selectedVariantRowIDs]] over [self resultingVariants]
+    /// (0x469fa0). The port keeps the ivar stand-in and records the
+    /// flow's demands.
+    public var content: NSObject? {
+        if rawProjectContent == nil {
+            initContentCalls += 1
+        }
+        guard let stored = rawProjectContent else { return nil }
+        if contentResetPending, contentOwnerProxy == nil {
+            contentResetPending = false
+            contentResortCalls += 1
+            contentRefilterCalls += 1
+            contentSetSelectedVariantsCalls += 1
+        }
+        return stored
+    }
+
+    /// Measured setContent: (0x161808): the plain _content ivar store
+    /// (slot 0x66c308).
+    public func setContent(_ value: NSObject?) {
+        rawProjectContent = value
+    }
+
+    /// Measured contentResetPending (0x16181c)/
+    /// setContentResetPending: (0x16182c): the plain byte flag store
+    /// (slot 0x66c30c).
+    public var contentResetPending = false
+
+    /// Measured contentOwnerProxy (0x16183c)/
+    /// setContentOwnerProxy: (0x16185c): the plain ivar accessor pair
+    /// (slot 0x66c310).
+    public internal(set) var contentOwnerProxy: NSObject?
+    public func setContentOwnerProxy(_ value: NSObject?) {
+        contentOwnerProxy = value
+    }
+
+    /// Measured contentOwnerProxyForKey: (0x15f008): the proxy answers
+    /// only for the four forwarding keys - "imageLinksForCollectionRowIDs:"
+    /// (CFString 0x65aed8), "unfreeze" (0x6639f8),
+    /// "resumeProcessingCountsAndResetStartTime:" (0x65f2a8) and
+    /// "selectedVariantsWillChange" (0x65f920); every other key gets
+    /// nil.
+    public func contentOwnerProxyForKey(_ key: String) -> NSObject? {
+        switch key {
+        case "imageLinksForCollectionRowIDs:", "unfreeze",
+             "resumeProcessingCountsAndResetStartTime:", "selectedVariantsWillChange":
+            return contentOwnerProxy
+        default:
+            return nil
+        }
+    }
+
+    // MARK: - The document gates
+
+    /// Measured isCatalogRootProject (0x15f14c): the document type is
+    /// 1 (catalog) AND self IS the document content's root
+    /// collection. The port reads the SessionBase documentType surface
+    /// (1 = catalog) and the MOCatalog documentContent.
+    public var isCatalogRootProject: Bool {
+        guard let document = owningDocument as? SessionBase,
+              document.documentType == 1 else { return false }
+        let root: AnyObject? =
+            (owningDocument as? MOCatalog)?.documentContent.rootCollection
+        return root === self
+    }
+
+    /// Measured isVariantBased (0x15b4e4): [[[self document]
+    /// documentContent] rootCollection] != self - the root project
+    /// collection is NOT variant-based; every other project is. The
+    /// stored CollectionBase flag renders it (the creation-set base
+    /// flag convention - a stored property cannot be overridden by a
+    /// computed one).
+    ///
+    /// Measured projectForChildrenCollections (0x1606fc): a bare ret -
+    /// the receiver answers itself.
+    public var projectForChildrenCollections: MOProjectCollection { self }
+
+    // MARK: - The stored-state tail
+
+    /// Measured allImagesVariantCount (0x1617d8): the plain ivar load
+    /// (slot 0x66c2fc) - the content machinery writes it.
+    public internal(set) var allImagesVariantCount: NSNumber?
+
+    /// Measured insideCatalogVariantCount (0x1617e8): the plain ivar
+    /// load (slot 0x66c304).
+    public internal(set) var insideCatalogVariantCount: NSNumber?
+
+    /// Measured trashVariantCount (0x1617f8): the plain ivar load
+    /// (slot 0x66c300).
+    public internal(set) var trashVariantCount: NSNumber?
+
+    /// Measured setSelectedVariantRowIDs: (0x161870): the plain ivar
+    /// store (slot 0x66c2f0).
+    public func setSelectedVariantRowIDs(_ value: [Int64]?) {
+        selectedVariantRowIDsStore = value
+    }
+
+    /// Measured setCompareVariantsRowIDs: (0x161884): the plain ivar
+    /// store (slot 0x66c2f4).
+    public func setCompareVariantsRowIDs(_ value: [Int64]?) {
+        compareVariantsRowIDsStore = value
+    }
+
+    /// Measured detachedSmartCollections (0x161898)/
+    /// setDetachedSmartCollections: (0x1618a8): the plain ivar
+    /// accessor pair (slot 0x66c314).
+    public internal(set) var detachedSmartCollections: NSObject?
+    public func setDetachedSmartCollections(_ value: NSObject?) {
+        detachedSmartCollections = value
+    }
+}
