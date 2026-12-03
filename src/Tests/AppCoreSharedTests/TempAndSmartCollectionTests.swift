@@ -239,6 +239,31 @@ final class TempAndSmartCollectionTests: XCTestCase {
                        "the round-trip ends in the change notification")
     }
 
+    // MARK: - MOSmartCollection's variants cluster
+    // (0x1635a8..0x16376c)
+
+    func testProjectVariantForwardingRecordsTheSuperDemand() {
+        let smart = MOSmartCollection()
+        // Detached: the forwarding records the super demand (the
+        // non-detached path trips the measured "Sanity check" assert
+        // and is crash-by-design - untested).
+        smart.detachFromProject()
+        smart.projectAddVariants([])
+        smart.projectRemoveVariants([])
+        XCTAssertEqual(smart.projectAddVariantsCalls, 1)
+        XCTAssertEqual(smart.projectRemoveVariantsCalls, 1)
+    }
+
+    func testAddVariantsAndRemoveAllImagesAreTheMeasuredStubs() {
+        let smart = MOSmartCollection()
+        smart.addVariants([])
+        smart.removeAllImages()
+        XCTAssertEqual(smart.projectAddVariantsCalls, 0,
+                       "the addVariants: stub is a plain no-op (0x163768)")
+        XCTAssertEqual(smart.projectRemoveVariantsCalls, 0,
+                       "the removeAllImages stub is a plain no-op (0x16376c)")
+    }
+
     // MARK: - MOSmartCollection's willNoLongerBeSelectedCollection (0x162d34)
 
     func testSmartCollectionDeselectionClearsFetchedCachesAndRecordsDemands() {

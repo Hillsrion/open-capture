@@ -844,6 +844,52 @@ public class MOSmartCollection: MOCollection {
         }
     }
 
+    // MARK: - The variants cluster (0x1635a8..0x16376c)
+
+    /// The records of the project-variant forwarding demands: the
+    /// original's super calls (selrefs 0x6571b0/0x65ef98 - addVariants:
+    /// / removeVariants: up the flattened-base chain) reach the
+    /// unported MOCollection variant machinery.
+    public internal(set) var projectAddVariantsCalls = 0
+    public internal(set) var projectRemoveVariantsCalls = 0
+
+    /// Measured MOSmartCollection projectAddVariants: (0x1635a8):
+    /// a smart collection accepts variants only while DETACHED - an
+    /// attached one trips the "Sanity check" POAssertionHandler
+    /// failure (MOSmartCollection.m:294, format 0x5d4fe0); then the
+    /// super addVariants: (selref 0x6571b0) runs. The port renders
+    /// the assert with assertionFailure and records the super
+    /// demand.
+    public func projectAddVariants(_ variants: [Any]) {
+        guard isDetachedFromProject else {
+            assertionFailure("Sanity check (MOSmartCollection.m:294, 0x5d4fe0)")
+            return
+        }
+        projectAddVariantsCalls += 1
+    }
+
+    /// Measured MOSmartCollection projectRemoveVariants:
+    /// (0x163688): the projectAddVariants: twin - the same detached
+    /// "Sanity check" assert (MOSmartCollection.m:299) and the super
+    /// removeVariants: (selref 0x65ef98).
+    public func projectRemoveVariants(_ variants: [Any]) {
+        guard isDetachedFromProject else {
+            assertionFailure("Sanity check (MOSmartCollection.m:299, 0x5d4fe0)")
+            return
+        }
+        projectRemoveVariantsCalls += 1
+    }
+
+    /// Measured MOSmartCollection addVariants: (0x163768): an EMPTY
+    /// stub - the variant-row machinery the projectAddVariants:
+    /// forwarding targets lives up the base chain, and the smart
+    /// collection's own surface is a no-op.
+    public func addVariants(_ variants: [Any]) {}
+
+    /// Measured MOSmartCollection removeAllImages (0x16376c): an
+    /// EMPTY stub like addVariants:.
+    public func removeAllImages() {}
+
     /// Measured MOSmartCollection willNoLongerBeSelectedCollection
     /// (0x162d34): the super call first (the MOCollection 0x11f36c
     /// cancel-watch law - SmartCollectionBase has no override), the
