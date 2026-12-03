@@ -1323,6 +1323,41 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
                        "the failed move restores the pre-move dictionary")
     }
 
+    // MARK: - setSelectedCollection: (0x140684) and the
+    // will/did selection pair
+
+    func testSetSelectedCollectionRunsTheWillDidPair() {
+        let first = catalog.addFolderAtPath("/sel/a", transient: false)
+        let second = catalog.addFolderAtPath("/sel/b", transient: false)
+
+        catalog.setSelectedCollection(first)
+        XCTAssertTrue(catalog.selectedCollection === first)
+        XCTAssertEqual(first.didBecomeSelectedCollectionCalls, 1,
+                       "the new collection becomes selected")
+        XCTAssertEqual(first.willNoLongerBeSelectedCollectionCalls, 0)
+        XCTAssertTrue(first.isSelectedCollection)
+
+        // A no-op: re-selecting the same collection runs nothing.
+        catalog.setSelectedCollection(first)
+        XCTAssertEqual(first.didBecomeSelectedCollectionCalls, 1)
+        XCTAssertEqual(first.willNoLongerBeSelectedCollectionCalls, 0)
+
+        catalog.setSelectedCollection(second)
+        XCTAssertTrue(catalog.selectedCollection === second)
+        XCTAssertEqual(first.willNoLongerBeSelectedCollectionCalls, 1,
+                       "the old collection is told it will no longer be selected")
+        XCTAssertEqual(first.didBecomeSelectedCollectionCalls, 1,
+                       "the old collection does not become selected again")
+        XCTAssertEqual(second.didBecomeSelectedCollectionCalls, 1)
+        XCTAssertFalse(first.isSelectedCollection)
+        XCTAssertTrue(second.isSelectedCollection)
+
+        // Nil-ing the selection still warns the old collection.
+        catalog.setSelectedCollection(nil)
+        XCTAssertNil(catalog.selectedCollection)
+        XCTAssertEqual(second.willNoLongerBeSelectedCollectionCalls, 1)
+    }
+
     // MARK: - The MODocumentContent find-family (findOrMake 0x14138c,
     // excluding-session 0x141444/0x1415f0, session 0x1416a8/0x141814)
 

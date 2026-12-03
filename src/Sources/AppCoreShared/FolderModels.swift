@@ -26,6 +26,21 @@ public class MOCollection: CollectionBase {
         didBecomeSelectedCollectionCalls += 1
     }
 
+    /// The recorded willNoLongerBeSelectedCollection demand (the
+    /// measured setSelectedCollection: 0x140684 sends it to the OLD
+    /// collection before the store). The original's body (MOCollection
+    /// 0x11f36c) cancels the image check queue's operations
+    /// (cancelAllOperations), stops watching each image's filesystem
+    /// (stopWatchingFilesystem/cancelProxyCheck/cancelStateCheck) and
+    /// clears the observing flag; the MOFolderCollection override
+    /// (0x141b8c) walks the folder collections at the absolute path
+    /// and invalidates their metadata statistics. The watching and
+    /// queue machinery is unported - the port records the call.
+    public internal(set) var willNoLongerBeSelectedCollectionCalls = 0
+    public func willNoLongerBeSelectedCollection() {
+        willNoLongerBeSelectedCollectionCalls += 1
+    }
+
     /// The measured search surface the base filter combines
     /// ([[self searchManager] predicate], MOCollection filter
     /// 0x12a260); the port keeps the contributing predicate as a

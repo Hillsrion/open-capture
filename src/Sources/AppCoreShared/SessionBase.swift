@@ -76,6 +76,31 @@ public class SessionBase: BaseObject {
     /// isSelectedCollection 0x11f2f4 compares against it; the catalog -
     /// a SessionBase - is the document-content surface in the port).
     public var selectedCollection: CollectionBase?
+
+    /// Measured -[MODocumentContent setSelectedCollection:]
+    /// (0x140684): asserted on the main thread ("%s should be on the
+    /// main thread." 0x5d3440, MODocumentContent.m:147); a NO-OP when
+    /// the new collection is already the selected one; otherwise a KVO
+    /// bracket on @"selectedCollection" (0x5dbb40) around the
+    /// transition - the context's change notifications and the undo
+    /// registration are disabled first, the OLD collection receives
+    /// willNoLongerBeSelectedCollection, the store lands through the
+    /// super accessor (selref 0x661e40), the NEW collection receives
+    /// didBecomeSelectedCollection, and the notifications/undo
+    /// registration come back before the didChange. The undo manager
+    /// then registers the change under the localized action name
+    /// "Collection Choice" (0x5e7c40). The port keeps the observable
+    /// law - the no-op, the KVO bracket and the will/did pair; the
+    /// undo manager and the notification disables are unported
+    /// machinery.
+    public func setSelectedCollection(_ collection: CollectionBase?) {
+        guard selectedCollection !== collection else { return }
+        willChangeValue(forKey: "selectedCollection")
+        (selectedCollection as? MOFolderCollection)?.willNoLongerBeSelectedCollection()
+        selectedCollection = collection
+        (collection as? MOFolderCollection)?.didBecomeSelectedCollection()
+        didChangeValue(forKey: "selectedCollection")
+    }
     
     // MARK: - Initialization
     public init(documentUUID: String, type: Int16, context: ObjectContext?) {
