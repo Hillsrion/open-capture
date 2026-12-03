@@ -316,6 +316,163 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertNotEqual(item, CollectionContentItem(),
                           "a different data[2] is not equal")
     }
+
+    // MARK: - The add family (milestone 40)
+
+    func testAddImageLinkIsTheSingleElementTrampoline() {
+        let content = makeContent()
+        content.addImageLink(nil)
+        XCTAssertEqual(content.addImageLinksCalls, 0,
+                       "a nil link is the no-op (0x134ac4)")
+        let link = FixtureContentLink(rowid: 101)
+        let image = FixtureContentImage(rowid: 201)
+        let variant = FixtureContentVariant(rowid: 301, index: 0)
+        image.itemVariants = [variant]
+        link.itemImage = image
+        content.addImageLink(link)
+        XCTAssertEqual(content.addImageLinksCalls, 1,
+                       "the single-element wrap forwards to addImageLinks: (0x134b10)")
+    }
+
+    func testAddImageLinksEarlyExitsOnTheEmptyBatch() {
+        let content = makeContent()
+        content.addImageLinks([])
+        XCTAssertEqual(content.addImageLinksCalls, 1)
+        XCTAssertTrue(content.items.isEmpty)
+        XCTAssertEqual(content.mutations, 0,
+                       "the empty batch never touches the mutation counter")
+    }
+
+    func testAddImageLinksBuildsAndRoutesTheNewItems() {
+        let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeBuiltContent(owner: owner)
+        XCTAssertEqual(built.content.mutations, 0)
+        let link = FixtureContentLink(rowid: 102)
+        let image = FixtureContentImage(rowid: 202)
+        let variantA = FixtureContentVariant(rowid: 303, index: 0)
+        let variantB = FixtureContentVariant(rowid: 304, index: 1)
+        image.itemVariants = [variantA, variantB]
+        link.itemImage = image
+        built.content.addImageLinks([link])
+        XCTAssertEqual(built.content.items.count, 4,
+                       "the walk appends one item per variant")
+        XCTAssertEqual(built.content.items[2].data, [102, 202, 303, 0])
+        XCTAssertEqual(built.content.items[3].data, [102, 202, 304, 1])
+        XCTAssertEqual(built.content.items[2].marks & 3, 0,
+                       "the transient routing bits clear after the walk (0x135fa4)")
+        XCTAssertEqual(built.content.mutations, 1,
+                       "the insertion bumps the mutation counter (0x1357d4)")
+        XCTAssertEqual(built.content.variantObjectsByRowID[303] as? FixtureContentVariant,
+                       variantA)
+        XCTAssertEqual(built.content.imageLinksAccessor?.indexes,
+                       IndexSet([0, 2]),
+                       "the imageLinks accessor gains the new group start")
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<4),
+                       "with no unfilter predicate every new item is an unfiltered variant (the alias)")
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<4))
+        XCTAssertNil(built.content.unfilteredVariantsAccessor?.map,
+                     "the full-range identity keeps the map nil")
+        XCTAssertEqual(owner.atWillKeys,
+                       ["imageLinks", "unfilteredVariants", "resultingVariants"],
+                       "the insertion brackets fire over the owner keys (change 2)")
+        XCTAssertEqual(owner.atDidKeys,
+                       ["resultingVariants", "unfilteredVariants", "imageLinks"],
+                       "the did-brackets mirror in the reverse order (0x1359c4..0x1359e8)")
+    }
+
+    func testAddImageLinksInsertsSortedInTheMiddle() {
+        let built = makeBuiltContent(selected: [302])
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.selectedIndexes,
+                       IndexSet(integer: 1))
+        let link = FixtureContentLink(rowid: 102)
+        let image = FixtureContentImage(rowid: 202)
+        let variant = FixtureContentVariant(rowid: 299, index: 0)
+        image.itemVariants = [variant]
+        link.itemImage = image
+        built.content.addImageLinks([link])
+        XCTAssertEqual(built.content.items.map { $0.data[2] }, [299, 301, 302],
+                       "the rowid-ascending search inserts before the higher rowids")
+        XCTAssertEqual(built.content.imageLinksAccessor?.indexes,
+                       IndexSet([0, 1]),
+                       "the existing link start shifts to 1; the new group starts at 0")
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<3))
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.selectedIndexes,
+                       IndexSet(integer: 2),
+                       "the internal selection shifts with the filtered insertion ranges (0x1361dc)")
+    }
+
+    func testAddImageLinksSkipsTheLinklessVariants() {
+        let built = makeBuiltContent()
+        let empty = FixtureContentLink(rowid: 109)
+        empty.itemImage = FixtureContentImage(rowid: 209)
+        let link = FixtureContentLink(rowid: 102)
+        let image = FixtureContentImage(rowid: 202)
+        let variant = FixtureContentVariant(rowid: 303, index: 0)
+        image.itemVariants = [variant]
+        link.itemImage = image
+        built.content.addImageLinks([empty, link])
+        XCTAssertEqual(built.content.items.count, 3,
+                       "a link with no variants contributes no items")
+        XCTAssertEqual(built.content.items[2].data[0], 102)
+    }
+
+    func testTheAddMarksLawOnCollapsedImages() {
+        let built = makeBuiltContent(collapsed: true)
+        let link = FixtureContentLink(rowid: 102)
+        let image = FixtureContentImage(rowid: 202)
+        let variantA = FixtureContentVariant(rowid: 303, index: 0)
+        let variantB = FixtureContentVariant(rowid: 304, index: 1)
+        image.itemVariants = [variantA, variantB]
+        link.itemImage = image
+        let holder = FixtureContentOwnerCollection(uuid: UUID().uuidString, context: nil)
+        holder.collapsedImages = [202]
+        link.itemCollection = holder
+        built.content.addImageLinks([link])
+        XCTAssertEqual(built.content.items[2].marks & 0x80, 0,
+                       "the first item of the collapsed image rides the still-set flag")
+        XCTAssertEqual(built.content.items[3].marks & 0x80, 0x80,
+                       "the later items of the collapsed image take the 0x80 mark")
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<4).subtracting(IndexSet(integer: 3)),
+                       "the 0x80-marked item never routes to the filtered surface (the 0x81 test)")
+    }
+
+    func testBinarySearchingInsertionIndexSnapsToTheLinkStart() {
+        let linkA = FixtureContentLink(rowid: 101)
+        let imageA = FixtureContentImage(rowid: 201)
+        imageA.itemVariants = [FixtureContentVariant(rowid: 300, index: 0),
+                               FixtureContentVariant(rowid: 310, index: 1)]
+        linkA.itemImage = imageA
+        let linkB = FixtureContentLink(rowid: 102)
+        let imageB = FixtureContentImage(rowid: 202)
+        imageB.itemVariants = [FixtureContentVariant(rowid: 320, index: 0)]
+        linkB.itemImage = imageB
+        let content = CollectionContent(
+            links: [linkA, linkB], selectedVariantsRowIDs: [], compareVariantsRowIDs: [],
+            owner: nil)
+        XCTAssertEqual(content.imageLinksAccessor.indexes, IndexSet([0, 2]))
+        XCTAssertEqual(
+            content.binarySearchingInsertionIndex(
+                in: 0, length: 3, forVariantWithRowID: 305, usingSortDescriptors: nil),
+            0,
+            "a mid-group hit snaps DOWN to the enclosing link start (0x44f300)")
+        XCTAssertEqual(
+            content.binarySearchingInsertionIndex(
+                in: 0, length: 3, forVariantWithRowID: 315, usingSortDescriptors: nil),
+            2,
+            "a hit past the group snaps to the next link start")
+        XCTAssertEqual(
+            content.binarySearchingInsertionIndex(
+                in: 0, length: 3, forVariantWithRowID: 330, usingSortDescriptors: nil),
+            3,
+            "a hit at the end does not snap - the append case (the b.ls at 0x139ebc)")
+        XCTAssertEqual(content.binarySearchDemandCalls, 3)
+        XCTAssertEqual(content.compareVariantDemandCalls, 3,
+                       "the metadata comparison demand records per search (0x444140)")
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol
@@ -365,6 +522,7 @@ private final class NotificationRecorderCollection: CollectionBase {
     var valueWillKeys: [String] = []
     var valueDidKeys: [String] = []
     var atWillKeys: [String] = []
+    var atDidKeys: [String] = []
     override func willChangeValue(forKey key: String) {
         valueWillKeys.append(key)
     }
@@ -375,5 +533,10 @@ private final class NotificationRecorderCollection: CollectionBase {
         _ change: NSKeyValueChange, valuesAt indexes: IndexSet, forKey key: String
     ) {
         atWillKeys.append(key)
+    }
+    override func didChange(
+        _ change: NSKeyValueChange, valuesAt indexes: IndexSet, forKey key: String
+    ) {
+        atDidKeys.append(key)
     }
 }

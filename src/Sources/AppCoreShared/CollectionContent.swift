@@ -161,6 +161,19 @@ public class CollectionContentBase: NSObject {
     public func count() -> Int {
         indexes.count
     }
+
+    /// Measured shiftIndexesStartingAtIndex:by: (0x46ce00) over the
+    /// accessor's index set - the insertion/removal shift the
+    /// add/remove family's range blocks ride (0x13613c-family
+    /// blocks).
+    public func shiftIndexes(startingAt index: Int, by delta: Int) {
+        guard delta != 0 else { return }
+        var shifted = IndexSet()
+        for member in indexes {
+            shifted.insert(member >= index ? member + delta : member)
+        }
+        indexes = shifted
+    }
 }
 
 /// Measured __Collection_Content_ImageLinks__ (superclass
@@ -236,6 +249,19 @@ public class CollectionContentVariantsWithSelection: CollectionContentVariants {
     public func setCompareVariants(_ variants: [BaseObject]) {
         setCompareVariantsCalls += 1
         compareVariantsList = variants
+    }
+
+    /// Measured shiftIndexesStartingAtIndex:by: over the internal
+    /// selection (the selectedIndexesInternal shift block
+    /// 0x1361dc): the add family shifts the selection with the
+    /// filtered-space insertion ranges.
+    public func shiftSelectedIndexes(startingAt index: Int, by delta: Int) {
+        guard delta != 0 else { return }
+        var shifted = IndexSet()
+        for member in selectedIndexes {
+            shifted.insert(member >= index ? member + delta : member)
+        }
+        selectedIndexes = shifted
     }
 
     /// The compare-variants surface the MOCollection compareVariants
@@ -444,11 +470,13 @@ public class CollectionContent: NSObject {
     /// 0x452780 on the link's collection) marks 0x80 once the
     /// all-matched flag has dropped - the flag clears when there is
     /// no filter context (the nil unfilter predicate, 0x133678) or
-    /// when the context's evaluation rejects a variant
-    /// (evaluatePredicate:withMetadataOfVariantWithRowID:
-    /// 0x449640; the metadata machinery is unported, the benign
-    /// default matches). The rowid membership walks rebuild the
-    /// selection (the selectedIndexesInternal addIndex: at the
+    /// when the context's evaluation MATCHES the variant (the
+    /// evaluatePredicate:withMetadataOfVariantWithRowID: result
+    /// non-zero, 0x449640 - the marks check runs before the same
+    /// variant's evaluation, so the first item of a collapsed image
+    /// is never marked; the metadata machinery is unported, the
+    /// benign default matches). The rowid membership walks rebuild
+    /// the selection (the selectedIndexesInternal addIndex: at the
     /// running item index, 0x13372c) and collect the compare list
     /// (0x13378c). A link whose image has no variants rides the
     /// missing-variant error path (0x1337d8).
@@ -487,6 +515,9 @@ public class CollectionContent: NSObject {
                 }
                 if unfilterPredicate != nil {
                     unfilterEvaluationCalls += 1
+                    // The benign default matches - the flag drops
+                    // (the 0x1336d4 law).
+                    allMatched = false
                 } else {
                     allMatched = false
                 }
@@ -703,6 +734,389 @@ public class CollectionContent: NSObject {
         state.pointee.extra.0 = UInt(bitPattern: current)
         state.pointee.state += UInt(filled)
         return filled
+    }
+
+    // MARK: - The add family (milestone 40: 0x134aa0/0x134b4c/0x139de4)
+
+    /// The measured mutation counter (the +0x10 ivar the fast
+    /// enumeration's mutationsPtr points at; mutations 0x4578c0 /
+    /// setMutations: 0x467760). The add family bumps it per
+    /// insertion.
+    public var mutations: UInt {
+        get { mutationsStorage[0] }
+        set { mutationsStorage[0] = newValue }
+    }
+
+    /// The add-family demand records (the sort/comparison/cloud
+    /// machinery is unported).
+    public internal(set) var addImageLinksCalls = 0
+    public internal(set) var addManualSortDemandCalls = 0
+    public internal(set) var addTypedSortDemandCalls = 0
+    public internal(set) var filterEvaluationCalls = 0
+    public internal(set) var cloudSyncDemandCalls = 0
+    public internal(set) var compareVariantDemandCalls = 0
+    public internal(set) var binarySearchDemandCalls = 0
+
+    /// Measured addImageLink: (0x134aa0): a nil link is the no-op;
+    /// otherwise the single-element NSArray (arrayWithObjects:count:)
+    /// wraps and addImageLinks: runs.
+    public func addImageLink(_ link: BaseObject?) {
+        guard let link else { return }
+        addImageLinks([link])
+    }
+
+    /// Measured addImageLinks: (0x134b4c): the main-thread assert
+    /// (m:548); the empty batch early-exits (0x135ae8). The two
+    /// owner predicates load ([owner unfilter] 0x470c60, [owner
+    /// filter] 0x44aa20). The per-link walk (0x134da4..0x1352a8): a
+    /// deleted link trips the m:579 assert; each of the image's
+    /// variants builds a CollectionContentItem (the same four data
+    /// slots as the init build) and the duplicate guard rides
+    /// [items containsObject:] (the m:594 assert - the data[2]
+    /// identity); the marks law matches the init (0x80 on the
+    /// collapsed image once the all-matched flag dropped) plus the
+    /// TRANSIENT routing bits: 0x2 when the variant matches the
+    /// unfilter predicate (or there is none), 0x1 when it matches
+    /// the filter predicate (or there is none) - the bits clear
+    /// after the routing walk (marks &= ~3, 0x135fa4); the first
+    /// filter-matching variant's rowid becomes the link's primary
+    /// variant (the fallback is the image's first variant,
+    /// 0x135150) recorded in the per-link dictionary; the cloud
+    /// gate (conformsToProtocol: 0x669470, isCloud/isCloudOnly,
+    /// updateCloudSyncFlags 0x4711a0) records. An empty batch trips
+    /// the m:633 assert. The batch sort (0x135324): the "-" sort
+    /// order rides the manual comparator (sortWithOptions:1,
+    /// 0x46db60); otherwise the SortIDs descriptors plus the
+    /// context's sortItemsInArray:withOptions:usingSortDescriptors:
+    /// imageLinkToVariant: (0x46da40) over the primary-variant
+    /// dictionary - the sort machinery is unported, the demands
+    /// record. The boundary scan (0x135460, only with at least two
+    /// links and two items): the positions where the link rowid
+    /// changes, plus the end sentinel. The per-boundary walk (the
+    /// 0x135b50 block): the group's insertion position comes from
+    /// the manual binary search (indexOfObject:inSortedRange:
+    /// options 0x400) or
+    /// binarySearchingInsertionIndexInRange:forVariantWithRowID:
+    /// over the primary variant, translated to the final coordinate
+    /// by adding the batch-relative group start (the previous
+    /// groups' widths); the same-variant guard skips a group whose
+    /// position already holds the same variant rowid (0x135d40 -
+    /// the running group start does NOT advance); the routing walk
+    /// fills the per-surface index sets (the item positions, the
+    /// unfiltered/filtered item positions and their accessor-space
+    /// positions - with no unfilter predicate the unfiltered sets
+    /// alias the item set, 0x134d0c). The tail: the ownerWillChange
+    /// insertion brackets (change 2) over the three owner keys (the
+    /// unfiltered/filtered brackets only when non-empty),
+    /// insertObjects:atIndexes: over the items, the mutation bump,
+    /// the shiftIndexesStartingAtIndex:by: pass over the three
+    /// accessor index sets and the with-selection's internal
+    /// selection (the blocks 0x13613c/0x13618c/0x1361dc/0x13622c),
+    /// the accessor unions plus updateMap, then the ownerDidChange
+    /// brackets.
+    public func addImageLinks(_ links: [BaseObject]) {
+        addImageLinksCalls += 1
+        guard !links.isEmpty else { return }
+        let moOwner = owner as? MOCollection
+        let unfilterPredicate = moOwner?.unfilter()
+        let filterPredicate = moOwner?.filter()
+
+        var newItems: [CollectionContentItem] = []
+        var primaryVariantByLinkRowID: [UInt64: UInt64] = [:]
+
+        for link in links {
+            if link.isDeleted {
+                assertionFailure(
+                    "adding a deleted image link (MOCollectionContent.m:579, 0x5e7900)")
+            }
+            let source = link as? CollectionContentItemBuilding
+            guard let image = source?.itemImage, !image.itemVariants.isEmpty else {
+                continue
+            }
+            let collapsed = source?.itemCollection?.itemIsImageCollapsed(image) ?? false
+            if let rowid = source?.rowid {
+                imageLinkObjectsByRowID[rowid] = link
+            }
+            if let imageObject = image as? BaseObject {
+                imageObjectsByRowID[image.rowid] = imageObject
+            }
+            var firstFilterMatch: UInt64?
+            var allMatched = true
+            for variant in image.itemVariants {
+                let item = CollectionContentItem()
+                item.data[0] = source?.rowid ?? 0
+                item.data[1] = image.rowid
+                item.data[2] = variant.rowid
+                item.data[3] = UInt64(bitPattern: Int64(variant.itemIndex))
+                if items.contains(item) {
+                    assertionFailure(
+                        "adding a variant that is already in the content (MOCollectionContent.m:594, 0x5e7920)")
+                }
+                if collapsed && !allMatched {
+                    item.marks = 0x80
+                }
+                allMatched = false
+                if unfilterPredicate != nil {
+                    unfilterEvaluationCalls += 1
+                }
+                item.marks |= 0x2
+                if filterPredicate != nil {
+                    filterEvaluationCalls += 1
+                    if firstFilterMatch == nil {
+                        firstFilterMatch = variant.rowid
+                    }
+                }
+                item.marks |= 0x1
+                if let variantObject = variant as? BaseObject {
+                    variantObjectsByRowID[variant.rowid] = variantObject
+                }
+                newItems.append(item)
+            }
+            let primary = firstFilterMatch ?? image.itemVariants.first?.rowid ?? 0
+            cloudSyncDemandCalls += 1
+            primaryVariantByLinkRowID[source?.rowid ?? 0] = primary
+        }
+
+        guard !newItems.isEmpty else {
+            assertionFailure(
+                "adding image links produced no items (MOCollectionContent.m:633, 0x5e7940)")
+            return
+        }
+
+        let manualSort = owner?.sortOrder == "-"
+        if manualSort {
+            addManualSortDemandCalls += 1
+        } else {
+            addTypedSortDemandCalls += 1
+        }
+
+        var boundaries: [Int] = []
+        if links.count >= 2 && newItems.count >= 2 {
+            for i in 1..<newItems.count where newItems[i].data[0] != newItems[i - 1].data[0] {
+                boundaries.append(i)
+            }
+        }
+        boundaries.append(newItems.count)
+
+        var itemInsertionIndexes = IndexSet()
+        var linkGroupStartIndexes = IndexSet()
+        var unfilteredItemIndexes = IndexSet()
+        var filteredItemIndexes = IndexSet()
+        var kvoLinkIndexes = IndexSet()
+        var kvoUnfilteredIndexes = IndexSet()
+        var kvoFilteredIndexes = IndexSet()
+        var groupStart = 0
+        for boundary in boundaries {
+            let width = boundary - groupStart
+            let firstItem = newItems[groupStart]
+            let linkRowid = firstItem.data[0]
+            let prevLast = linkGroupStartIndexes.last ?? 0
+            var insertion: Int
+            if prevLast <= items.count {
+                if manualSort {
+                    insertion = insertionIndex(
+                        in: prevLast..<items.count, forRowID: firstItem.data[2])
+                } else {
+                    let primary = primaryVariantByLinkRowID[linkRowid] ?? 0
+                    insertion = binarySearchingInsertionIndex(
+                        in: prevLast, length: items.count - prevLast,
+                        forVariantWithRowID: primary, usingSortDescriptors: nil)
+                }
+            } else {
+                insertion = (itemInsertionIndexes.last ?? -1) + 1
+            }
+            let position = groupStart + insertion
+            if position < items.count, items[position].data[2] == firstItem.data[2] {
+                // The same-variant guard (0x135d40): the group skips
+                // without advancing the running group start.
+                continue
+            }
+            linkGroupStartIndexes.insert(position)
+            let existingLinksBelow =
+                Self.countOfIndexes(imageLinksAccessor.indexes, below: position)
+            kvoLinkIndexes.insert(kvoLinkIndexes.count + existingLinksBelow)
+            let existingUnfilteredBelow =
+                Self.countOfIndexes(unfilteredVariantsAccessor.indexes, below: position)
+            let existingFilteredBelow =
+                Self.countOfIndexes(filteredVariantsAccessor.indexes, below: position)
+            var itemPosition = position
+            var unfilteredPosition =
+                kvoUnfilteredIndexes.count + existingUnfilteredBelow
+            var filteredPosition =
+                kvoFilteredIndexes.count + existingFilteredBelow
+            for j in groupStart..<boundary {
+                let item = newItems[j]
+                if unfilterPredicate == nil {
+                    // The measured alias (0x134d0c): with no unfilter
+                    // predicate every item is an unfiltered variant -
+                    // the unfiltered sets are the item set.
+                    unfilteredItemIndexes.insert(itemPosition)
+                    kvoUnfilteredIndexes.insert(itemPosition)
+                } else if item.marks & 0x2 != 0 {
+                    kvoUnfilteredIndexes.insert(unfilteredPosition)
+                    unfilteredItemIndexes.insert(itemPosition)
+                    unfilteredPosition += 1
+                }
+                if item.marks & 0x81 == 1 {
+                    kvoFilteredIndexes.insert(filteredPosition)
+                    filteredItemIndexes.insert(itemPosition)
+                    filteredPosition += 1
+                }
+                item.marks &= ~3
+                itemPosition += 1
+            }
+            itemInsertionIndexes.insert(integersIn: position..<(position + width))
+            groupStart = boundary
+        }
+
+        // The will-brackets (change 2 = insertion).
+        ownerWillChange(.insertion, valuesAt: kvoLinkIndexes, forKey: ownerImageLinksKey)
+        if !kvoUnfilteredIndexes.isEmpty {
+            ownerWillChange(.insertion, valuesAt: kvoUnfilteredIndexes,
+                            forKey: ownerUnfilteredVariantsKey)
+        }
+        if !kvoFilteredIndexes.isEmpty {
+            ownerWillChange(.insertion, valuesAt: kvoFilteredIndexes,
+                            forKey: ownerFilteredVariantsKey)
+        }
+
+        // insertObjects:atIndexes: - the item set holds the final
+        // positions (the x28 = groupStart + oldPosition law).
+        let positions = itemInsertionIndexes.sorted()
+        var merged: [CollectionContentItem] = []
+        var p = 0
+        for old in items {
+            while p < positions.count, positions[p] == merged.count {
+                merged.append(newItems[p])
+                p += 1
+            }
+            merged.append(old)
+        }
+        while p < positions.count {
+            merged.append(newItems[p])
+            p += 1
+        }
+        items = merged
+        mutations += 1
+
+        // The shift pass over the item insertion ranges.
+        for range in itemInsertionIndexes.rangeView {
+            imageLinksAccessor.shiftIndexes(startingAt: range.lowerBound, by: range.count)
+        }
+        imageLinksAccessor.indexes.formUnion(linkGroupStartIndexes)
+        imageLinksAccessor.updateMap()
+        for range in itemInsertionIndexes.rangeView {
+            filteredVariantsAccessor.shiftIndexes(startingAt: range.lowerBound, by: range.count)
+        }
+        filteredVariantsAccessor.indexes.formUnion(filteredItemIndexes)
+        filteredVariantsAccessor.updateMap()
+        for range in kvoFilteredIndexes.rangeView {
+            filteredVariantsAccessor.shiftSelectedIndexes(
+                startingAt: range.lowerBound, by: range.count)
+        }
+        for range in itemInsertionIndexes.rangeView {
+            unfilteredVariantsAccessor.shiftIndexes(startingAt: range.lowerBound, by: range.count)
+        }
+        unfilteredVariantsAccessor.indexes.formUnion(unfilteredItemIndexes)
+        unfilteredVariantsAccessor.updateMap()
+
+        // The did-brackets.
+        if !kvoFilteredIndexes.isEmpty {
+            ownerDidChange(.insertion, valuesAt: kvoFilteredIndexes,
+                           forKey: ownerFilteredVariantsKey)
+        }
+        if !kvoUnfilteredIndexes.isEmpty {
+            ownerDidChange(.insertion, valuesAt: kvoUnfilteredIndexes,
+                           forKey: ownerUnfilteredVariantsKey)
+        }
+        ownerDidChange(.insertion, valuesAt: kvoLinkIndexes, forKey: ownerImageLinksKey)
+    }
+
+    /// The NSIndexSet countOfIndexesInRange:{0, position} the
+    /// routing walk rides (0x4451e0) - rendered over the range view.
+    private static func countOfIndexes(_ set: IndexSet, below position: Int) -> Int {
+        var count = 0
+        for range in set.rangeView {
+            if range.lowerBound >= position { break }
+            count += min(range.upperBound, position) - range.lowerBound
+        }
+        return count
+    }
+
+    /// The NSIndexSet indexLessThanOrEqualToIndex: the binary
+    /// search snap rides (0x44f300).
+    private static func indexLessThanOrEqual(_ set: IndexSet, to index: Int) -> Int? {
+        var result: Int?
+        for member in set {
+            if member <= index {
+                result = member
+            } else {
+                break
+            }
+        }
+        return result
+    }
+
+    /// The manual-branch insertion search (the
+    /// indexOfObject:inSortedRange:options:0x400 call at 0x135c44):
+    /// the manual comparator machinery is unported - the port's
+    /// benign default searches by the variant rowid ascending, the
+    /// same law the typed branch's binary search renders.
+    private func insertionIndex(in range: Range<Int>, forRowID rowID: UInt64) -> Int {
+        binarySearchDemandCalls += 1
+        var lo = range.lowerBound
+        var hi = range.upperBound
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if items[mid].data[2] < rowID {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    /// Measured
+    /// binarySearchingInsertionIndexInRange:forVariantWithRowID:
+    /// usingSortDescriptors: (0x139de4): the C++ __BSearch over the
+    /// items in the range with the block comparator (0x139f90) that
+    /// resolves the item's variant rowid (data[2]) through the
+    /// owner's context
+    /// (compareVariantWithRowID:withVariantWithRowID:
+    /// usingSortDescriptors:, 0x444140) - the metadata machinery is
+    /// unported; the port records the demand and searches by the
+    /// variant rowid ascending. The found index then SNAPS DOWN to
+    /// the nearest link-start in the imageLinks accessor's index
+    /// set (indexLessThanOrEqualToIndex:, 0x44f300; a NSNotFound
+    /// snap trips the m:1469 assert).
+    public func binarySearchingInsertionIndex(
+        in location: Int, length: Int, forVariantWithRowID rowID: UInt64,
+        usingSortDescriptors descriptors: [Any]?
+    ) -> Int {
+        binarySearchDemandCalls += 1
+        compareVariantDemandCalls += 1
+        var lo = location
+        var hi = location + length
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if items[mid].data[2] < rowID {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        var found = lo
+        if !imageLinksAccessor.indexes.isEmpty, found < items.count {
+            if let snapped = Self.indexLessThanOrEqual(imageLinksAccessor.indexes, to: found) {
+                found = snapped
+            } else {
+                assertionFailure(
+                    "the insertion index snap found no link start (MOCollectionContent.m:1469, 0x5e7ae0)")
+                found = NSNotFound
+            }
+        }
+        return found
     }
 
     /// Measured variantCountForFilter: (0x472640 target): the count
