@@ -264,6 +264,73 @@ final class TempAndSmartCollectionTests: XCTestCase {
                        "the removeAllImages stub is a plain no-op (0x16376c)")
     }
 
+    // MARK: - MOSmartCollection's content getters and the
+    // selection restore (0x162ecc, 0x1639e0..0x163f34)
+
+    func testRowIDGettersFollowTheSelectedDetachedGate() {
+        let smart = MOSmartCollection()
+        smart.selectedVariantRowIDs = [11]
+        smart.compareVariantsRowIDs = [13]
+        smart.fetchedSelectedVariantRowIDs = [12]
+        XCTAssertEqual(smart.selectedVariantRowIDs, [11],
+                       "the snapped snapshot wins over the fetched cache (0x162c34)")
+        smart.selectedVariantRowIDs = nil
+        XCTAssertEqual(smart.selectedVariantRowIDs, [12],
+                       "the fetched cache is the fallback")
+        // Selected: the base getter answers (the live rowIDs -
+        // unported, empty in the port).
+        let catalog = MOCatalog(documentUUID: UUID().uuidString, context: nil)
+        smart.owningDocument = catalog
+        catalog.setSelectedCollection(smart)
+        XCTAssertNil(smart.selectedVariantRowIDs,
+                     "a selected collection asks the base getter (the 0x162c4c tbnz)")
+        XCTAssertNil(smart.compareVariantsRowIDs)
+    }
+
+    func testContentGetterWarnsAndAnswersNilWhenUnselected() {
+        let smart = MOSmartCollection()
+        XCTAssertNil(smart.content,
+                     "an unselected, un-detached collection logs the !!! warning and answers nil (0x163a50)")
+        smart.detachFromProject()
+        XCTAssertNotNil(smart.content,
+                        "a detached collection serves its own slot (the 0x163a0c cbz path)")
+    }
+
+    func testDidBecomeReEstablishesAnAttachedCollection() {
+        let smart = MOSmartCollection()
+        smart.fetchedSelectedVariantRowIDs = [11]
+        smart.didBecomeSelectedCollection()
+        XCTAssertEqual(smart.didBecomeSelectedCollectionCalls, 1,
+                       "the super pass-through closes (selref 0x6595d0)")
+        XCTAssertEqual(smart.setSmartCollectionAsContentOwnerProxyCalls, 1,
+                       "the project takes the collection as the content-owner proxy (0x162f04)")
+        XCTAssertEqual(smart.contentResortCalls, 1)
+        XCTAssertEqual(smart.refilterCalls, 1)
+        XCTAssertEqual(smart.restoreVariantRowIDsCalls, 1)
+        XCTAssertEqual(smart.checkPrimaryAndCompareVariantsCalls, 1,
+                       "a held fetched cache triggers the check (the 0x162fb8 cbnz)")
+        // A detached collection skips the re-establishment.
+        smart.detachFromProject()
+        smart.didBecomeSelectedCollection()
+        XCTAssertEqual(smart.didBecomeSelectedCollectionCalls, 2)
+        XCTAssertEqual(smart.setSmartCollectionAsContentOwnerProxyCalls, 1,
+                       "a detached collection skips the proxy (the 0x162ee8 tbnz)")
+        XCTAssertEqual(smart.contentResortCalls, 1)
+        XCTAssertEqual(smart.restoreVariantRowIDsCalls, 1)
+    }
+
+    func testCountVariantAndAlbumSurfaces() {
+        let smart = MOSmartCollection()
+        XCTAssertTrue(smart.isSmartAlbum,
+                      "the measured constant-YES getter renders as the creation-set flag (0x163f34)")
+        XCTAssertNil(smart.variantCount,
+                     "the variantCount stub answers nil (0x163a70)")
+        XCTAssertEqual(smart.countOfVariants(), 0,
+                       "the count rides the unported content machinery and reports zero (0x163a78)")
+        XCTAssertEqual(smart.countOfVariantsCalls, 1)
+        smart.stowAway()
+    }
+
     // MARK: - MOSmartCollection's willNoLongerBeSelectedCollection (0x162d34)
 
     func testSmartCollectionDeselectionClearsFetchedCachesAndRecordsDemands() {

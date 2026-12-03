@@ -479,15 +479,36 @@ public class MOSmartCollection: MOCollection {
     public var fetchedSelectedVariantRowIDs: [Int64]?
     public var fetchedCompareVariantRowIDs: [Int64]?
 
-    /// The snapped row-ID snapshots (ivar slots 0x66c334/0x66c338,
-    /// getters 0x162c34/0x162cb4) - the deselection caches what the
-    /// selected and compare surfaces held so the smart collection
-    /// keeps its result set after losing the active selection. The
-    /// snapshot computation rides the unported variant-row machinery
-    /// (resultingVariants 0x45ef40, rowIDsAtIndexes: 0x45f5a0); the
-    /// port keeps the storage and records the demand.
-    public var selectedVariantRowIDs: [Int64]?
-    public var compareVariantsRowIDs: [Int64]?
+    /// The raw snapshot storage (ivar slots 0x66c334/0x66c338) -
+    /// written by the deselection snapshot demand and read through
+    /// the measured getters below.
+    private var rawSelectedVariantRowIDs: [Int64]?
+    private var rawCompareVariantRowIDs: [Int64]?
+
+    /// Measured -[MOSmartCollection selectedVariantRowIDs]
+    /// (0x162c34): a SELECTED or DETACHED collection asks the base
+    /// getter (selref 0x65f918) - the LIVE rowIDs off the content;
+    /// the base answer rides the unported variant-row machinery and
+    /// reports empty in the port. Otherwise the snapped snapshot,
+    /// falling back to the fetched cache.
+    public var selectedVariantRowIDs: [Int64]? {
+        get {
+            if isSelectedCollection || isDetachedFromProject { return nil }
+            return rawSelectedVariantRowIDs ?? fetchedSelectedVariantRowIDs
+        }
+        set { rawSelectedVariantRowIDs = newValue }
+    }
+
+    /// Measured -[MOSmartCollection compareVariantsRowIDs]
+    /// (0x162cb4): the selectedVariantRowIDs twin (super selref
+    /// 0x658748; slots 0x66c338/0x66c32c).
+    public var compareVariantsRowIDs: [Int64]? {
+        get {
+            if isSelectedCollection || isDetachedFromProject { return nil }
+            return rawCompareVariantRowIDs ?? fetchedCompareVariantRowIDs
+        }
+        set { rawCompareVariantRowIDs = newValue }
+    }
 
     // MARK: - The creation, awake and fetch family
     // (0x1625dc..0x162b70)
@@ -533,6 +554,9 @@ public class MOSmartCollection: MOCollection {
     public convenience init(predicate: NSPredicate) {
         self.init(uuid: UUID().uuidString, context: nil)
         initFilter = predicate
+        // The measured isSmartAlbum getter (0x163f34) answers a
+        // constant YES; the port sets the base flag at creation.
+        isSmartAlbum = true
     }
 
     /// Measured MOSmartCollection setupCloudSyncAllImagesFilter
@@ -630,19 +654,36 @@ public class MOSmartCollection: MOCollection {
             documentUUID, rootCollectionUUID: rootCollectionUUID)
     }
 
-    /// The detached content (ivar _content, offset slot 0x66c330):
-    /// the object the project's
-    /// detachCollectionContentForSmartCollection: hands the collection
-    /// on detachFromProject. The collection is detached exactly
-    /// while it holds one. The content machinery itself is unported,
-    /// so the port fills the slot with a placeholder object - the
-    /// detach state machine is what the measured law preserves.
-    public internal(set) var content: NSObject?
+    /// The raw detached-content slot (ivar _content, offset slot
+    /// 0x66c330): the object the project's
+    /// detachCollectionContentForSmartCollection: hands the
+    /// collection on detachFromProject. The collection is detached
+    /// exactly while it holds one. The content machinery itself is
+    /// unported, so the port fills the slot with a placeholder
+    /// object - the detach state machine is what the measured law
+    /// preserves.
+    private var rawContent: NSObject?
+
+    /// Measured -[MOSmartCollection content] (0x1639e0): a SELECTED
+    /// or DETACHED collection serves its own slot, falling back to
+    /// the project's content ([[self project] content] - unported,
+    /// reports empty); any other collection logs the warning
+    /// "!!! MOSmartCollection content !_isDeletingAndNotDetached"
+    /// (CFString 0x5e95c0) and returns nil.
+    public var content: NSObject? {
+        get {
+            if isSelectedCollection || isDetachedFromProject {
+                return rawContent
+            }
+            return nil
+        }
+        set { rawContent = newValue }
+    }
 
     /// Measured MOSmartCollection isDetachedFromProject (0x162c1c):
     /// the _content slot is non-nil - a detached collection is one
     /// that HOLDS its detached content.
-    public var isDetachedFromProject: Bool { content != nil }
+    public var isDetachedFromProject: Bool { rawContent != nil }
 
     /// The record of the paired row-ID snapshot demand and of
     /// [[self project] unsetSmartCollectionAsContentOwnerProxy:self]
@@ -675,6 +716,72 @@ public class MOSmartCollection: MOCollection {
         fetchedSelectedVariantRowIDs = nil
         fetchedCompareVariantRowIDs = nil
     }
+
+    // MARK: - The content getters and the selection restore
+    // (0x162ecc, 0x1639e0..0x163f34)
+
+    /// The records of the didBecomeSelectedCollection demands
+    /// (0x162ecc): the project's
+    /// setSmartCollectionAsContentOwnerProxy: (0x46a780), the
+    /// content resort ([[self content] resort], 0x45ee40) and the
+    /// paired row-ID restores into resultingVariants
+    /// (setSelectedVariantsWithRowIDs: 0x469fa0 /
+    /// setCompareVariantsWithRowIDs: 0x462c40) - all ride the
+    /// unported project/content machinery.
+    public internal(set) var setSmartCollectionAsContentOwnerProxyCalls = 0
+    public internal(set) var contentResortCalls = 0
+    public internal(set) var restoreVariantRowIDsCalls = 0
+    public internal(set) var countOfVariantsCalls = 0
+
+    /// Measured MOSmartCollection didBecomeSelectedCollection
+    /// (0x162ecc): an ATTACHED collection re-establishes itself -
+    /// the project takes it as the content-owner proxy, its content
+    /// resorts, it refilters, and the selected/compare row-ID
+    /// snapshots (each falling back to its fetched cache) restore
+    /// into the resulting variants; when the fetched selected cache
+    /// holds a value, checkPrimaryAndCompareVariants runs. A
+    /// DETACHED collection skips all of it. Either way the super
+    /// didBecomeSelectedCollection (selref 0x6595d0) closes.
+    public override func didBecomeSelectedCollection() {
+        if !isDetachedFromProject {
+            setSmartCollectionAsContentOwnerProxyCalls += 1
+            contentResortCalls += 1
+            refilterCalls += 1
+            restoreVariantRowIDsCalls += 1
+            if fetchedSelectedVariantRowIDs != nil {
+                checkPrimaryAndCompareVariantsCalls += 1
+            }
+        }
+        super.didBecomeSelectedCollection()
+    }
+
+    /// Measured MOSmartCollection countOfVariants (0x163a78): a
+    /// SELECTED or DETACHED collection asks the base count (selref
+    /// 0x658b68); otherwise the project's content counts the
+    /// variants matching the smart unfilter
+    /// (variantCountForFilter:). Both branches ride the unported
+    /// content machinery - the port records the demand and reports
+    /// zero.
+    public func countOfVariants() -> Int {
+        countOfVariantsCalls += 1
+        return 0
+    }
+
+    /// Measured MOSmartCollection variantCount (0x163a70): an EMPTY
+    /// stub - the selector declares an object return and the body
+    /// answers nil.
+    public var variantCount: NSObject? { nil }
+
+    /// Measured MOSmartCollection isSmartAlbum (0x163f34): a
+    /// constant YES getter. The port cannot override the base's
+    /// mutable stored flag with a read-only property (Swift forbids
+    /// it), so the constant renders as the creation paths setting
+    /// the base flag - every measured init lands isSmartAlbum
+    /// true.
+    ///
+    /// Measured MOSmartCollection stowAway (0x163f30): an EMPTY
+    /// stub.
+    public func stowAway() {}
 
     // MARK: - The criteria/filter family (0x162e68..0x163504)
 
