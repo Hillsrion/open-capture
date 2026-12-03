@@ -362,6 +362,12 @@ public class MOCatalogFolderCollection: MOFolderCollection {
         }
     }
 
+    /// Measured MOCatalogFolderCollection syncWithFSPath (0x11d8d8):
+    /// EMPTY - the catalog folder collection does not follow the
+    /// watched descriptor's re-point; the base FSDidChange:flags:
+    /// perform lands on this no-op override.
+    public override func syncWithFSPath() {}
+
     /// Measured MOCollection makePersistable (0x12b8f8, ported on the
     /// folder collection - the family's membership home): the base
     /// implementation runs first (objc_msgSendSuper2 [super

@@ -1023,8 +1023,8 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
         DispatchQueue.main.async { drained.fulfill() }
         wait(for: [drained], timeout: 1.0)
 
-        XCTAssertEqual(folder.syncWithFSPathCalls, 1,
-                       "the 0x20 bit performed syncWithFSPath")
+        XCTAssertEqual(folder.syncWithFSPathCalls, 0,
+                       "the catalog collection's syncWithFSPath override is EMPTY (0x11d8d8)")
         XCTAssertEqual(folder.fsContentsDidChangeCalls, 1,
                        "the 0xA mask performed FSContentsDidChange")
     }
@@ -1226,5 +1226,76 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
         folderCollection.awakeFromFetch()
         XCTAssertEqual(folderCollection.children.map(\.collectionIndex), [5, 2],
                        "the folder collection sorts its children in loadChildren")
+    }
+
+    // MARK: - syncWithFSPath (0x142924 / the empty 0x11d8d8 override)
+    // and FSContentsDidChange (0x142b2c)
+
+    func testSyncWithFSPathFollowsTheWatchedDescriptor() throws {
+        // fcntl(F_GETPATH) reports the kernel's true path, so the
+        // fixture roots under the symlink-resolved temporary directory.
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .resolvingSymlinksInPath().path
+        let base = root + "/c1-fs-path-\(UUID().uuidString)"
+        let moved = base + "-moved"
+        try FileManager.default.createDirectory(
+            atPath: base, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(atPath: moved)
+            try? FileManager.default.removeItem(atPath: base)
+        }
+        let fd = open(base, O_EVTONLY)
+        XCTAssertNotEqual(fd, -1, "the watched descriptor opens")
+        defer { close(fd) }
+
+        let folder = MOFolderCollection(uuid: UUID().uuidString, context: context)
+        folder.folderPath = base
+        folder.watchedFileDescriptor = fd
+        try FileManager.default.moveItem(atPath: base, toPath: moved)
+
+        folder.syncWithFSPath()
+        // fcntl(F_GETPATH) reports the kernel's true path (the /private
+        // prefix under macOS's /var firmlink), so the assertion rides
+        // on the rename itself - the follow, not the spelling.
+        XCTAssertNotEqual(folder.folderPath, base,
+                          "the folder left its original path")
+        XCTAssertTrue(folder.folderPath?.hasSuffix("-moved") ?? false,
+                      "fcntl(F_GETPATH) reports the descriptor's new point - the rename-follow law")
+    }
+
+    func testSyncWithFSPathIsEmptyOnCatalogFolderCollections() throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .resolvingSymlinksInPath().path
+        let base = root + "/c1-fs-catalog-\(UUID().uuidString)"
+        let moved = base + "-moved"
+        try FileManager.default.createDirectory(
+            atPath: base, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(atPath: moved)
+            try? FileManager.default.removeItem(atPath: base)
+        }
+        let fd = open(base, O_EVTONLY)
+        XCTAssertNotEqual(fd, -1)
+        defer { close(fd) }
+
+        let folder = catalog.addFolderAtPath(base, transient: false)
+        folder.watchedFileDescriptor = fd
+        try FileManager.default.moveItem(atPath: base, toPath: moved)
+
+        folder.syncWithFSPath()
+        XCTAssertEqual(folder.folderPath, base,
+                       "the measured catalog override is EMPTY - no descriptor re-point")
+    }
+
+    func testFSContentsDidChangeDebouncesWithoutATypeSixActivity() {
+        let folder = MOFolderCollection(uuid: UUID().uuidString, context: context)
+        folder.folderPath = nil
+        folder.fsContentsDidChange()
+        XCTAssertEqual(folder.fsContentsDidChangeCalls, 1)
+        // Without a type-6 activity the sync debounces (1.0s perform);
+        // nothing syncs immediately. The pending perform is canceled
+        // here to keep the suite clean.
+        NSObject.cancelPreviousPerformRequests(
+            withTarget: folder, selector: #selector(folder.syncWithFSContents), object: nil)
     }
 }

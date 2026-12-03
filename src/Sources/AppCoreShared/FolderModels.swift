@@ -1,4 +1,5 @@
 import DataCore
+import Darwin
 import Foundation
 
 /// Reconstructed Collection implementations for AppCoreShared.
@@ -150,22 +151,68 @@ public class MOFolderCollection: MOCollection {
         }
     }
 
+    /// The stored file descriptor the measured syncWithFSPath
+    /// (0x142924) resolves: the collection keeps the watched folder's
+    /// fd and asks the kernel where it NOW points (fcntl F_GETPATH) -
+    /// the rename-following law (the ivar offset slot 0x66c1d4).
+    public var watchedFileDescriptor: Int32?
     /// The measured syncWithFSPath (performed on the main thread by
-    /// FSDidChange:flags:'s 0x20 bit, selref 0x655410): the path-level
-    /// rescan surface; the port records the demand - the body belongs
-    /// to the FS-sync family.
+    /// FSDidChange:flags:'s 0x20 bit, selref 0x655410); the call
+    /// record for the observation.
     public private(set) var syncWithFSPathCalls = 0
-    public func syncWithFSPath() {
-        syncWithFSPathCalls += 1
+    /// The measured FSContentsDidChange (performed on the main thread
+    /// by the 0xA mask, selref 0x656740); the call record for the
+    /// observation.
+    public private(set) var fsContentsDidChangeCalls = 0
+
+    /// The measured pathIsInSystemTrash: gate (0x459fc0's method): the
+    /// port approximates the system-trash test with the macOS trash
+    /// locations - a path under a .Trash component is system trash.
+    public func pathIsInSystemTrash(_ path: String) -> Bool {
+        path.hasPrefix(NSHomeDirectory() + "/.Trash") || path.contains("/.Trash/")
     }
 
-    /// The measured FSContentsDidChange (performed on the main thread
-    /// by the 0xA mask, selref 0x656740): the contents-change reaction
-    /// surface; the port records the demand - the body belongs to the
-    /// FS-sync family.
-    public private(set) var fsContentsDidChangeCalls = 0
+    /// Measured MOFolderCollection syncWithFSPath (0x142924): without a
+    /// managed object context nothing runs; a 4096-byte buffer takes
+    /// the stored file descriptor's CURRENT path (fcntl(fd, F_GETPATH
+    /// = 50)), and - unless the path is in the system trash - the
+    /// folder moves there through setFolderPath:andClearImages:NO.
+    /// (The measured body calls the MOFolderCollection-level
+    /// setFolderPath:andClearImages:; the port's location rebuild
+    /// lives on MOCatalogFolderCollection - milestone 5's documented
+    /// placement - so the move dispatches there for the catalog
+    /// family and falls back to the raw path write otherwise.)
+    public func syncWithFSPath() {
+        syncWithFSPathCalls += 1
+        guard managedObjectContext != nil, let fd = watchedFileDescriptor else { return }
+        var buffer = [CChar](repeating: 0, count: 4096)
+        guard fcntl(fd, F_GETPATH, &buffer) == 0 else { return }
+        let path = String(cString: buffer)
+        guard !pathIsInSystemTrash(path) else { return }
+        if let catalogFolder = self as? MOCatalogFolderCollection {
+            catalogFolder.setFolderPath(path, andClearImages: false)
+        } else {
+            folderPath = path
+        }
+    }
+
+    /// Measured MOFolderCollection FSContentsDidChange (0x142b2c):
+    /// without a managed object context nothing runs; a running
+    /// activity of type 6 ([[ActivityMonitor sharedInstance]
+    /// allActivities], any [activity type] == 6) syncs IMMEDIATELY
+    /// (0x142c68); otherwise any pending syncWithFSContents perform
+    /// cancels and a new one goes out with a 1.0-second delay - the
+    /// debounce (0x142c30-0x142c60).
     public func fsContentsDidChange() {
         fsContentsDidChangeCalls += 1
+        guard managedObjectContext != nil else { return }
+        if ActivityMonitor.shared.allActivities.contains(where: { $0.type == 6 }) {
+            syncWithFSContents()
+            return
+        }
+        NSObject.cancelPreviousPerformRequests(
+            withTarget: self, selector: #selector(syncWithFSContents), object: nil)
+        perform(#selector(syncWithFSContents), with: nil, afterDelay: 1.0)
     }
     
     /// Logic recovery: Perform a local-only scan of the folder.
