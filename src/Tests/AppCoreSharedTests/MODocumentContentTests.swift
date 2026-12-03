@@ -267,6 +267,58 @@ final class MODocumentContentTests: XCTestCase {
                     "an untouched row has no uuid")
     }
 
+    // MARK: - The import options/destinations stubs
+    // (0x140994..0x140a14) and the includeSubfolderContents pair
+
+    func testImportOptionsFamilyIsTheMeasuredStub() {
+        let content = MODocumentContent(managedObjectContext: nil)
+        // The int quadruples return 0 and nil.
+        XCTAssertEqual(content.importCollectionOptions, 0)
+        XCTAssertNil(content.importCollectionOptionsAsNSNumber)
+        XCTAssertEqual(content.importDestinationBackupType, 0)
+        XCTAssertNil(content.importDestinationBackupTypeAsNSNumber)
+        XCTAssertEqual(content.importDestinationFolderType, 0)
+        XCTAssertNil(content.importDestinationFolderTypeAsNSNumber)
+        // The destination paths and tokens return nil.
+        XCTAssertNil(content.importDestinationBackupCustomPath)
+        XCTAssertNil(content.importDestinationCapturePath)
+        XCTAssertNil(content.importDestinationCustomPath)
+        XCTAssertNil(content.importDestinationSessionPath)
+        XCTAssertNil(content.importDestinationSubfolderTokens)
+
+        // Every setter is an empty body: writing leaves the getters
+        // at the measured stub results.
+        content.setImportCollectionOptions(7)
+        content.setImportCollectionOptionsAsNSNumber(NSNumber(value: 7))
+        content.setImportDestinationBackupType(3)
+        content.setImportDestinationBackupTypeAsNSNumber(NSNumber(value: 3))
+        content.setImportDestinationFolderType(2)
+        content.setImportDestinationFolderTypeAsNSNumber(NSNumber(value: 2))
+        content.setImportDestinationBackupCustomPath("/backup")
+        content.setImportDestinationCapturePath("/capture")
+        content.setImportDestinationCustomPath("/custom")
+        content.setImportDestinationSessionPath("/session")
+        content.setImportDestinationSubfolderTokens(["<date>"])
+        XCTAssertEqual(content.importCollectionOptions, 0)
+        XCTAssertNil(content.importDestinationBackupTypeAsNSNumber)
+        XCTAssertNil(content.importDestinationBackupCustomPath)
+        XCTAssertNil(content.importDestinationSubfolderTokens)
+    }
+
+    func testIncludeSubfolderContentsPairAndFolderAliases() {
+        let content = MODocumentContent(managedObjectContext: nil)
+        XCTAssertFalse(content.includeSubfolderContents,
+                       "the ivar byte starts clear")
+        content.includeSubfolderContents = true
+        XCTAssertTrue(content.foldersIncludeSubfolderContents,
+                       "the folders... alias reads the same ivar (0x140250)")
+        content.foldersIncludeSubfolderContents = false
+        XCTAssertFalse(content.includeSubfolderContents,
+                       "the folders... alias writes the same ivar (0x140254)")
+        content.foldersIncludeSubfolderContents = true
+        XCTAssertTrue(content.includeSubfolderContents)
+    }
+
     // MARK: - The preference delegation
 
     func testUseImportCounterDelegatesTheCaptureSurface() {

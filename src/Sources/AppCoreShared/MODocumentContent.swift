@@ -435,4 +435,102 @@ public final class MODocumentContent: BaseObject {
         setCaptureCounterIncrement(Int(Int16(truncatingIfNeeded: value.intValue)))
         setCaptureCounter(captureCounter - value.intValue + oldIncrement)
     }
+
+    // MARK: - The import options/destinations stubs
+    // (0x140994..0x140a14)
+
+    /// Measured -[MODocumentContent importCollectionOptions] /
+    /// importCollectionOptionsAsNSNumber / setImportCollectionOptions: /
+    /// setImportCollectionOptionsAsNSNumber: (0x140994, 0x14099c,
+    /// 0x1409a4, 0x1409a8): the whole import options/destinations
+    /// surface is STUBBED in the original binary - the int getter
+    /// returns 0, the AsNSNumber getter returns nil, and both
+    /// setters are empty bodies. The import dialog's settings never
+    /// round-trip through MODocumentContent in 16.7; the port models
+    /// the same dead surface. The argument types (Int / NSNumber /
+    /// String) are the documented substitution - the original stubs
+    /// ignore their arguments, so only the return laws are
+    /// observable.
+    public var importCollectionOptions: Int { 0 }
+
+    public var importCollectionOptionsAsNSNumber: NSNumber? { nil }
+
+    public func setImportCollectionOptions(_ value: Int) {}
+
+    public func setImportCollectionOptionsAsNSNumber(_ value: NSNumber?) {}
+
+    /// Measured importDestinationBackupType family
+    /// (0x1409ac..0x1409c0): the same stub quadruple as
+    /// importCollectionOptions - int 0, nil, empty setters.
+    public var importDestinationBackupType: Int { 0 }
+
+    public var importDestinationBackupTypeAsNSNumber: NSNumber? { nil }
+
+    public func setImportDestinationBackupType(_ value: Int) {}
+
+    public func setImportDestinationBackupTypeAsNSNumber(_ value: NSNumber?) {}
+
+    /// Measured importDestinationFolderType family
+    /// (0x1409c4..0x1409d8): the same stub quadruple.
+    public var importDestinationFolderType: Int { 0 }
+
+    public var importDestinationFolderTypeAsNSNumber: NSNumber? { nil }
+
+    public func setImportDestinationFolderType(_ value: Int) {}
+
+    public func setImportDestinationFolderTypeAsNSNumber(_ value: NSNumber?) {}
+
+    /// Measured importDestinationBackupCustomPath pair (0x1409dc,
+    /// 0x1409e4): nil getter, empty setter.
+    public var importDestinationBackupCustomPath: String? { nil }
+
+    public func setImportDestinationBackupCustomPath(_ value: String?) {}
+
+    /// Measured importDestinationCapturePath pair (0x1409e8,
+    /// 0x1409f0): nil getter, empty setter.
+    public var importDestinationCapturePath: String? { nil }
+
+    public func setImportDestinationCapturePath(_ value: String?) {}
+
+    /// Measured importDestinationCustomPath pair (0x1409f4,
+    /// 0x1409fc): nil getter, empty setter.
+    public var importDestinationCustomPath: String? { nil }
+
+    public func setImportDestinationCustomPath(_ value: String?) {}
+
+    /// Measured importDestinationSessionPath pair (0x140a00,
+    /// 0x140a08): nil getter, empty setter.
+    public var importDestinationSessionPath: String? { nil }
+
+    public func setImportDestinationSessionPath(_ value: String?) {}
+
+    /// Measured importDestinationSubfolderTokens pair (0x140a0c,
+    /// 0x140a14): nil getter, empty setter. The original returns an
+    /// unspecified object (the token list of the import subfolder
+    /// naming scheme); the port types it as the token strings.
+    public var importDestinationSubfolderTokens: [String]? { nil }
+
+    public func setImportDestinationSubfolderTokens(_ value: [String]?) {}
+
+    // MARK: - The includeSubfolderContents pair
+    // (0x141a40/0x141a50 + the folder aliases 0x140250/0x140254)
+
+    /// Measured -[MODocumentContent includeSubfolderContents]
+    /// (0x141a40) / setIncludeSubfolderContents: (0x141a50): a plain
+    /// ivar-backed BOOL byte (offset slot 0x66c1c4) - no Core Data
+    /// attribute, no KVO bracket. The port's stored property is the
+    /// direct analog. NOTE: this is the DOCUMENT-level flag, a
+    /// different surface from MOCatalogFolderCollection's own
+    /// includesChildContents.
+    public var includeSubfolderContents = false
+
+    /// Measured foldersIncludeSubfolderContents (0x140250) /
+    /// setFoldersIncludeSubfolderContents: (0x140254): pure tail
+    /// branches to includeSubfolderContents /
+    /// setIncludeSubfolderContents: - the "folders..." names are
+    /// aliases of the same ivar.
+    public var foldersIncludeSubfolderContents: Bool {
+        get { includeSubfolderContents }
+        set { includeSubfolderContents = newValue }
+    }
 }
