@@ -60,4 +60,33 @@ public class BaseObject: NSObject, ObservableObject {
             managedObjectContext?.addToInserted(self)
         }
     }
+
+    // MARK: - Measured alive law (BaseObject isAlive 0x24728)
+
+    /// The owning document. The original resolves it through the managed
+    /// object context ([self document]); the port keeps a direct
+    /// reference the owning catalog/session assigns at creation - the
+    /// same substitution the folder-hierarchy family documents for its
+    /// context fetches.
+    public var owningDocument: AnyObject?
+
+    /// The owning document's closed state. The original asks its document
+    /// through documentWasClosed; the port keeps the flag directly.
+    public var owningDocumentWasClosed = false
+
+    /// The deleted state ([self isDeleted] in the original; the port
+    /// keeps a plain flag - the managed-object deletion machinery is not
+    /// part of this surface).
+    public var isDeleted = false
+
+    /// Measured BaseObject isAlive (0x24728): NO when deleted, NO
+    /// without an owning document, NO once the owning document was
+    /// closed - otherwise YES. The Swift name avoids the VariantBase
+    /// isAlive surface (MOVariant isAlive 0x183c88) ported earlier;
+    /// the measured selector is the comment's law.
+    public func objectIsAlive() -> Bool {
+        if isDeleted { return false }
+        if owningDocument == nil { return false }
+        return !owningDocumentWasClosed
+    }
 }

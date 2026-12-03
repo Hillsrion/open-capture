@@ -190,19 +190,270 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
 
     // MARK: - loadCatalogFolderHierarchyForPath: (0x1ee0dc)
 
-    func testLoadCatalogFolderHierarchyForPathMatchesTheRootCollection() {
+    func testLoadCatalogFolderHierarchyForPathMatchesTheVolumeForTheTreeRoot() {
+        // The measured law: the tree root matches a VOLUME (ivar
+        // 0x66cb44, walked REVERSED) - setupVolumes builds it for a
+        // non-/Volumes path as the transient "/" collection. The
+        // findNode gate then requires the volume to already hold the
+        // "Users" collection (the disk-scan population in the
+        // original); the test seeds it the way a populated volume looks.
+        catalog.setupVolumes(["/Users/foo"])
+        XCTAssertEqual(catalog.volumes.count, 1)
+        let volume = catalog.volumes.first!
+        XCTAssertEqual(volume.absolutePath, "/")
+
         let users = catalog.addFolderAtPath("/Users", transient: false)
-        users.parent = catalog.rootCollection
-        catalog.rootCollection.children.append(users)
-        catalog.rootCollection.collectionDirectoryNode = nil
+        users.parent = volume
+        volume.children.append(users)
 
         let ok = catalog.loadCatalogFolderHierarchy(forPath: "/Users/foo")
         XCTAssertTrue(ok)
+        XCTAssertTrue(
+            volume.children.contains { $0 === users },
+            "the tree root's first child grafts onto the volume collection")
         let foo = catalog.folderCollections.first { $0.folderPath == "/Users/foo" }
-        XCTAssertNotNil(foo, "the first child of the tree root loads into the root collection")
+        XCTAssertNotNil(foo, "the leaf under the matched volume persists")
         XCTAssertFalse(foo!.isTransient)
         XCTAssertTrue(
             users.children.contains { ($0 as? MOCatalogFolderCollection)?.uuid == foo!.uuid })
+    }
+
+    // MARK: - BaseObject isAlive (0x24728)
+
+    func testTheAliveLaw() {
+        let collection = catalog.addFolderAtPath("/Users/foo", transient: false)
+        XCTAssertTrue(collection.objectIsAlive(), "a fresh collection has an owning document")
+
+        collection.isDeleted = true
+        XCTAssertFalse(collection.objectIsAlive(), "a deleted object is not alive")
+        collection.isDeleted = false
+
+        let saved = collection.owningDocument
+        collection.owningDocument = nil
+        XCTAssertFalse(collection.objectIsAlive(), "no owning document is not alive")
+        collection.owningDocument = saved
+
+        collection.owningDocumentWasClosed = true
+        XCTAssertFalse(collection.objectIsAlive(), "a closed document is not alive")
+        collection.owningDocumentWasClosed = false
+        XCTAssertTrue(collection.objectIsAlive())
+    }
+
+    // MARK: - compare: (0x142140) and allDescendants (0x12a9cc)
+
+    func testCompareIsTheCaseInsensitiveAbsolutePathCompare() {
+        let lower = catalog.addFolderAtPath("/volumes/alpha", transient: true)
+        let upper = catalog.addFolderAtPath("/Volumes/Beta", transient: true)
+        XCTAssertEqual(lower.compare(upper), .orderedAscending)
+        XCTAssertEqual(upper.compare(lower), .orderedDescending)
+        XCTAssertEqual(lower.compare(lower), .orderedSame)
+    }
+
+    func testAllDescendantsFlattensTheChildrenTree() {
+        let a = catalog.addFolderAtPath("/a", transient: true)
+        let b = catalog.addFolderAtPath("/a/b", transient: true)
+        let c = catalog.addFolderAtPath("/a/b/c", transient: true)
+        b.parent = a
+        a.children.append(b)
+        c.parent = b
+        b.children.append(c)
+
+        let descendants = a.allDescendants()
+        XCTAssertEqual(descendants.count, 2)
+        XCTAssertTrue(descendants[0] === b)
+        XCTAssertTrue(descendants[1] === c)
+    }
+
+    // MARK: - volumesFromPaths: (0x1ee314)
+
+    func testVolumesFromPathsBuildsVolumePaths() {
+        let volumes = catalog.volumesFromPaths([
+            "/Users/foo", "/Volumes/Alpha/x", "/Volumes/Alpha/y", "/Volumes/Beta"])
+        XCTAssertEqual(volumes, ["/", "/Volumes/Alpha", "/Volumes/Beta"])
+    }
+
+    func testVolumesFromPathsNormalizesLowercaseVolumes() {
+        // Either input order converges on the properly-cased volume: a
+        // lowercase "/volumes" registration is replaced by a "/Volumes"
+        // path; the reverse keeps the proper-case one.
+        let one = catalog.volumesFromPaths(["/volumes/alpha/p", "/Volumes/Alpha/q"])
+        let other = catalog.volumesFromPaths(["/Volumes/Alpha/q", "/volumes/alpha/p"])
+        XCTAssertEqual(one, ["/Volumes/Alpha"])
+        XCTAssertEqual(other, ["/Volumes/Alpha"])
+    }
+
+    func testVolumesFromPathsSkipsShortVolumePaths() {
+        // "/Volumes" itself lacks the "/Volumes/" prefix, so it counts
+        // as a non-volume path - the root "/" covers it.
+        XCTAssertEqual(catalog.volumesFromPaths(["/Volumes"]), ["/"])
+    }
+
+    // MARK: - setupVolumes: (0x1ee644)
+
+    func testSetupVolumesKeepsAliveVolumesAndCreatesMissingOnes() {
+        let keep = catalog.addFolderAtPath("/Volumes/Keep", transient: false)
+        keep.owningDocumentWasClosed = false
+        catalog.volumes = [keep]
+
+        catalog.setupVolumes(["/Volumes/Alpha/x"])
+        XCTAssertEqual(catalog.volumes.count, 2, "the kept volume plus the new one")
+        let alpha = catalog.volumes.first { $0.absolutePath == "/Volumes/Alpha" }
+        XCTAssertNotNil(alpha, "the missing volume becomes a TRANSIENT collection")
+        XCTAssertTrue(alpha!.isTransient)
+        XCTAssertTrue(alpha!.parent === catalog.rootCollection)
+        XCTAssertTrue(catalog.volumes.contains { $0 === keep })
+    }
+
+    func testSetupVolumesDropsDeadVolumes() {
+        let dead = catalog.addFolderAtPath("/Volumes/Dead", transient: false)
+        dead.isDeleted = true
+        catalog.volumes = [dead]
+
+        catalog.setupVolumes(["/Volumes/Alive/x"])
+        XCTAssertFalse(
+            catalog.volumes.contains { $0 === dead },
+            "a deleted volume is not kept by setupVolumes")
+    }
+
+    func testSetupVolumesSkipsCoveredCaseInsensitively() {
+        let existing = catalog.addFolderAtPath("/volumes/alpha", transient: false)
+        existing.absolutePath = "/volumes/alpha"
+        catalog.volumes = [existing]
+
+        catalog.setupVolumes(["/Volumes/Alpha/x"])
+        XCTAssertTrue(
+            catalog.volumes.contains { $0 === existing },
+            "the case-insensitive path-component match covers the volume")
+        XCTAssertNil(
+            catalog.folderCollections.first {
+                $0 !== existing && $0.folderPath == "/Volumes/Alpha"
+            },
+            "no second collection is created for a covered volume")
+    }
+
+    // MARK: - sortMountedVolumes (0x1bc440)
+
+    func testSortMountedVolumesFrontGroupsMissingVolumesAndHomesLast() {
+        // None of these paths exist on the test machine, so all three
+        // join the front group in forward compare order; the home
+        // directory (a real, browsable volume) joins the back group and
+        // the measured home rule moves it to the end.
+        let a = catalog.addFolderAtPath("/Volumes/aaa", transient: true)
+        let m = catalog.addFolderAtPath("/Volumes/mmm", transient: true)
+        let home = catalog.addFolderAtPath(NSHomeDirectory() + "/sub", transient: true)
+        home.folderPath = NSHomeDirectory()
+        home.absolutePath = NSHomeDirectory()
+
+        let sorted = catalog.sortMountedVolumes([m, home, a])
+        XCTAssertEqual(
+            sorted.map { $0.absolutePath ?? "" },
+            ["/Volumes/aaa", "/Volumes/mmm", NSHomeDirectory()],
+            "the missing volumes come forward-sorted, the home volume last")
+    }
+
+    // MARK: - the KVO swap (CFString 0x5f5340)
+
+    func testSetupVolumesOnlyBracketsTheSwapWhenTheListDiffers() {
+        final class RecordingCatalog: MOCatalog {
+            var events: [String] = []
+            override func willChangeValue(forKey key: String) {
+                events.append("will:\(key)")
+                super.willChangeValue(forKey: key)
+            }
+            override func didChangeValue(forKey key: String) {
+                events.append("did:\(key)")
+                super.didChangeValue(forKey: key)
+            }
+        }
+        let catalog = RecordingCatalog(
+            documentUUID: UUID().uuidString, context: context)
+
+        catalog.setupVolumes(["/Volumes/Alpha/x"])
+        XCTAssertEqual(catalog.events, ["will:volumes", "did:volumes"])
+
+        catalog.events.removeAll()
+        catalog.setupVolumes(["/Volumes/Alpha/y"])
+        XCTAssertTrue(
+            catalog.events.isEmpty,
+            "an unchanged volume list is not re-bracketed nor re-swapped")
+    }
+
+    // MARK: - initializeFoldersHierarchy (0x1ef50c) / _initializeFoldersHierarchy: (0x1ef260)
+
+    func testInitializeFoldersHierarchyRebuildsFromNonTransientPaths() {
+        let persistent = catalog.addFolderAtPath("/Volumes/Alpha/x", transient: false)
+        persistent.parent = catalog.rootCollection
+        catalog.rootCollection.children.append(persistent)
+        let transient = catalog.addFolderAtPath("/Volumes/Beta/y", transient: true)
+        transient.parent = catalog.rootCollection
+        catalog.rootCollection.children.append(transient)
+
+        catalog.initializeFoldersHierarchy()
+        XCTAssertEqual(
+            catalog.volumes.map { $0.absolutePath ?? "" }
+                .filter { $0 != NSHomeDirectory() && $0 != "/" },
+            ["/Volumes/Alpha"],
+            "the transient folder does not feed the volume build")
+    }
+
+    func testInitializeFoldersHierarchyLinksUnlinkedVolumesToTrees() {
+        let linked = catalog.addFolderAtPath("/Volumes/Linked", transient: true)
+        let tree = PODirectoryTree()
+        let node = tree.getOrMakeDirectoryNode(
+            forDirectoryPath: "/Volumes/Linked", caseSensitive: true)
+        linked.collectionDirectoryNode = node
+        catalog.volumes = [linked]
+
+        catalog._initializeFoldersHierarchy(["/Volumes/Linked/inside", "/Volumes/New/z"])
+        XCTAssertTrue(
+            linked.collectionDirectoryNode === node,
+            "an already-linked volume keeps its node")
+        let newVolume = catalog.volumes.first { $0.absolutePath == "/Volumes/New" }
+        XCTAssertNotNil(newVolume)
+        XCTAssertEqual(
+            newVolume?.collectionDirectoryNode?.path, "/Volumes/New",
+            "the unlinked volume takes the tree node of its path")
+    }
+
+    // MARK: - insertCollectionIntoRootCollection: (0x1efb80)
+
+    func testInsertCollectionIntoRootCollectionSetsParentAndInverse() {
+        let collection = catalog.addFolderAtPath("/Users/foo", transient: false)
+        collection.parent = nil
+        catalog.insertCollectionIntoRootCollection(collection)
+        XCTAssertTrue(collection.parent === catalog.rootCollection)
+        XCTAssertTrue(catalog.rootCollection.children.contains { $0 === collection })
+    }
+
+    // MARK: - setupFolders (0x1ef6ac)
+
+    func testSetupFoldersReseedsAndRebuildsAndRegisters() {
+        let folder = catalog.addFolderAtPath("/Volumes/Alpha/x", transient: false)
+        folder.parent = catalog.rootCollection
+        catalog.rootCollection.children.append(folder)
+        catalog.shouldSkipFolderUpdates = true
+        catalog.imagesForPath["/stale"] = []
+
+        catalog.setupFolders()
+
+        XCTAssertFalse(catalog.shouldSkipFolderUpdates, "the skip flag is written NO")
+        XCTAssertTrue(catalog.imagesForPath.isEmpty, "the import cache is reseeded")
+        XCTAssertEqual(
+            catalog.volumes.map { $0.absolutePath ?? "" }.filter { $0 != "/" },
+            ["/Volumes/Alpha"],
+            "the volumes are rebuilt from the root's non-transient folder paths")
+        XCTAssertEqual(
+            catalog.volumes.first?.collectionDirectoryNode?.path, "/Volumes/Alpha")
+
+        let center = NotificationCenter.default
+        center.post(name: .poImporterAddedImage, object: nil)
+        center.post(name: .poImporterSucceeded, object: nil)
+        center.post(name: .imagesCapturedIntoFolder, object: nil)
+        center.post(name: .poImageRelocated, object: nil)
+        XCTAssertEqual(
+            catalog.receivedNotifications,
+            ["imageImported:", "importSucceeded:", "imageCaptured:", "imageRelocated:"],
+            "the four measured observers deliver to their selectors")
     }
 
     // MARK: - createChildrenOfFolder (0x1ed450)

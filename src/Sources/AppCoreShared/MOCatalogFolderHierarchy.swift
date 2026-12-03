@@ -76,6 +76,31 @@ public final class MOCatalogFolderCollection: MOFolderCollection {
         updateWithFolderPath(newPath, clear: false, synchronizeFS: false)
         absolutePath = newPath
     }
+
+    /// Measured MOFolderCollection compare: (0x142140): a
+    /// case-insensitive comparison of the two absolute paths (a nil
+    /// path matches the original's nil-messaging: orderedSame).
+    public func compare(_ other: MOCatalogFolderCollection) -> ComparisonResult {
+        guard let mine = absolutePath, let theirs = other.absolutePath else {
+            return .orderedSame
+        }
+        return mine.caseInsensitiveCompare(theirs)
+    }
+
+    /// Measured MOCollection allDescendants (0x12a9cc): the recursive
+    /// flattening of the children tree - a pure computation whose only
+    /// call site in this family (_initializeFoldersHierarchy: 0x1ef470)
+    /// discards the result.
+    public func allDescendants() -> [CollectionBase] {
+        var result: [CollectionBase] = []
+        for child in children {
+            result.append(child)
+            if let folder = child as? MOCatalogFolderCollection {
+                result.append(contentsOf: folder.allDescendants())
+            }
+        }
+        return result
+    }
 }
 
 /// The measured MOCatalog folder-hierarchy family (AppCoreShared
@@ -94,12 +119,27 @@ public class MOCatalog: SessionBase {
     /// catalog's path-keyed image dictionary): images imported at a path,
     /// whose variants join the folder collection at that path.
     public var imagesForPath: [String: [ImageBase]] = [:]
+    /// The measured volumes (ivar 0x66cb44, getter volumes 0x1ecfe4): the
+    /// catalog's volume-level folder collections. setupFolders seeds a
+    /// fresh array, setupVolumes: rebuilds it, and the load family and
+    /// _initializeFoldersHierarchy: walk it REVERSED.
+    public internal(set) var volumes: [MOCatalogFolderCollection] = []
+    /// Measured shouldSkipFolderUpdates (setupFolders 0x1ef6c4 writes NO
+    /// through setShouldSkipFolderUpdates: 0x46a480).
+    public var shouldSkipFolderUpdates = false
+    /// The notifications the measured setupFolders observers received.
+    /// The four registrations are measured; the HANDLER BODIES are not -
+    /// the port records the arrival until those surfaces are measured.
+    public private(set) var receivedNotifications: [String] = []
 
     public init(documentUUID: String, context: ObjectContext?) {
         self.rootCollection = MOCatalogFolderCollection(
             uuid: UUID().uuidString, context: context)
         super.init(documentUUID: documentUUID, type: 1, context: context)
         rootCollection.catalog = self
+        // The port's stand-in for the context's document resolution: the
+        // owning document back-reference the isAlive law (0x24728) reads.
+        rootCollection.owningDocument = self
         // The root collection's path invariant is the one the load family
         // measures: its absolutePath matches the tree root's "/".
         rootCollection.folderPath = "/"
@@ -136,7 +176,13 @@ public class MOCatalog: SessionBase {
     public func addFolderAtPath(
         _ path: String, transient: Bool
     ) -> MOCatalogFolderCollection {
-        if let existing = folderCollections.first(where: { $0.folderPath == path }) {
+        // The original resolves the existing collection through the
+        // context's folderCollectionsForPath: fetch (0x16dc24), which
+        // only returns folder collections - the port's root IS one, so
+        // the registry lookup skips it.
+        if let existing = folderCollections.first(where: {
+            $0 !== rootCollection && $0.folderPath == path
+        }) {
             if !transient {
                 existing.makePersistable()
             }
@@ -145,6 +191,7 @@ public class MOCatalog: SessionBase {
         let collection = MOCatalogFolderCollection(
             uuid: UUID().uuidString, context: managedObjectContext)
         collection.catalog = self
+        collection.owningDocument = self
         collection.name = (path as NSString).lastPathComponent
         collection.collectionType = 0
         // The measured factory +[MOCatalogFolderCollection
@@ -331,20 +378,20 @@ public class MOCatalog: SessionBase {
 
     /// Measured loadCatalogFolderHierarchyForPath: (0x1ee0dc): the
     /// directory tree of the single path (the first of the created trees)
-    /// is loaded into the catalog's collection whose absolute path equals
-    /// the tree root's path case-insensitively - the collections are
-    /// walked REVERSED and the first match takes the tree root's FIRST
-    /// CHILD.
+    /// is loaded into the catalog's VOLUME whose absolute path equals
+    /// the tree root's path case-insensitively - the volumes are walked
+    /// REVERSED (ivar 0x66cb44) and the first match takes the tree
+    /// root's FIRST CHILD.
     public func loadCatalogFolderHierarchy(forPath path: String) -> Bool {
         let trees = createDirectoryTrees([path])
         guard let treeRoot = trees.first, let rootPath = treeRoot.path else {
             return false
         }
         let rootPathLower = rootPath.lowercased()
-        for collection in folderCollections.reversed() {
-            if collection.absolutePath?.lowercased() == rootPathLower {
+        for volume in volumes.reversed() {
+            if volume.absolutePath?.lowercased() == rootPathLower {
                 guard let firstChild = treeRoot.children.first else { return false }
-                return loadCatalogFolderHierarchy(forNode: firstChild, collection: collection)
+                return loadCatalogFolderHierarchy(forNode: firstChild, collection: volume)
             }
         }
         return false
@@ -398,6 +445,281 @@ public class MOCatalog: SessionBase {
         return true
     }
 
+    // MARK: - Measured volumes family (0x1ecfe4, 0x1ee314, 0x1ee644,
+    // 0x1bc440, 0x1ef260, 0x1ef50c, 0x1efb80, 0x1ef6ac)
+
+    /// Measured volumesFromPaths: (0x1ee314): the volume paths for a set
+    /// of folder paths. A path under an already-registered volume is
+    /// skipped (the "%@/"-formatted prefix match is the case-insensitive
+    /// hasPathPrefix:); a lowercase "/volumes" volume is REPLACED when
+    /// a properly-cased "/Volumes" path arrives; "/Volumes/<name>/..."
+    /// paths contribute their first THREE components; every other path
+    /// contributes the root "/" (CFString 0x5d4760).
+    public func volumesFromPaths(_ paths: Set<String>) -> Set<String> {
+        var result = Set<String>()
+        for path in paths {
+            var matched: String? = nil
+            for volumePath in result {
+                if path.hasPathPrefix("\(volumePath)/") {
+                    matched = volumePath
+                    break
+                }
+            }
+            if let existing = matched {
+                // The measured case-normalization: only a lowercase
+                // "/volumes" registration is replaced by a proper-case
+                // "/Volumes" path (hasPrefix: is the case-SENSITIVE
+                // NSString compare here).
+                if existing.hasPrefix("/volumes") && path.hasPrefix("/Volumes") {
+                    result.remove(existing)
+                } else {
+                    continue
+                }
+            }
+            if path.hasPathPrefix("/Volumes/") || path.hasPathPrefix("/volumes/") {
+                let components = (path as NSString).pathComponents
+                if components.count >= 3 {
+                    result.insert(
+                        NSString.path(withComponents: Array(components.prefix(3))))
+                }
+            } else {
+                result.insert("/")
+            }
+        }
+        return result
+    }
+
+    /// Measured setupVolumes: (0x1ee644): the still-alive existing
+    /// volumes are kept; every volume path from volumesFromPaths: not
+    /// already covered (an isEqualToPathComponent: match against an
+    /// alive volume's absolutePath) becomes a TRANSIENT folder
+    /// collection; the list is ordered through sortMountedVolumes and -
+    /// only when it differs (isEqualToArray:) - replaces the volumes
+    /// array inside a willChange/didChange pair on the "volumes" key
+    /// (CFString 0x5f5340).
+    public func setupVolumes(_ paths: Set<String>) {
+        var alive: [MOCatalogFolderCollection] = []
+        for volume in volumes where volume.objectIsAlive() {
+            alive.append(volume)
+        }
+        for path in volumesFromPaths(paths) {
+            let covered = alive.contains {
+                $0.absolutePath?.isEqualToPathComponent(path) == true
+            }
+            if !covered {
+                let created = addFolderAtPath(path, transient: true)
+                alive.append(created)
+            }
+        }
+        let sorted = sortMountedVolumes(alive)
+        if volumes != sorted {
+            willChangeValue(forKey: "volumes")
+            volumes.removeAll()
+            volumes.append(contentsOf: sorted)
+            didChangeValue(forKey: "volumes")
+        }
+    }
+
+    /// The mounted-gate check of the measured
+    /// NSMutableArray(LibraryAdditions) sortMountedVolumes (0x1bc440):
+    /// the original asks the volume's URL for a bound Foundation NSURL
+    /// volume key (chained-fixup bind ordinal 1336 in AppCoreShared) and
+    /// boolValue's the result. The exact key name could not be resolved
+    /// from the import table (the pool holds the VolumeIsEjectable/
+    /// Internal/Local/ReadOnly/Removable keys); the port keeps the
+    /// measured call structure with volumeIsBrowsable - the Foundation
+    /// key matching the measured mounted semantics - isolating the
+    /// unresolved bind in this one method.
+    private func mountedGate(_ url: URL) -> Bool {
+        let values = try? url.resourceValues(forKeys: [.volumeIsBrowsableKey])
+        return values?.volumeIsBrowsable == true
+    }
+
+    /// Measured sortMountedVolumes (0x1bc440): the list is sorted with
+    /// compare: (case-insensitive absolutePath, MOFolderCollection
+    /// 0x142140) and REVERSED; walking the reversed list from its end
+    /// (= forward compare order), a volume whose path is missing on
+    /// disk - or whose mounted-gate value is false - joins the front
+    /// group first and leaves the scan; the remaining volumes follow
+    /// REVERSED; the FIRST volume whose path is the home directory
+    /// (the bind at stub 0x43aa5c resolves NSHomeDirectory - its other
+    /// call sites, ApplicationPathUtilities iccLibraryPath 0x20aa0 and
+    /// RecipesManager loadExpressRecipe 0x22bbd4, build home-relative
+    /// paths) moves to the END and the loop stops.
+    public func sortMountedVolumes(
+        _ list: [MOCatalogFolderCollection]
+    ) -> [MOCatalogFolderCollection] {
+        var scan = list
+        scan.sort { $0.compare($1) == .orderedAscending }
+        scan.reverse()
+        var keep: [MOCatalogFolderCollection] = []
+        let fileManager = FileManager.default
+        let home = NSHomeDirectory()
+        var index = scan.count - 1
+        while index >= 0 {
+            let volume = scan[index]
+            let path = volume.folderPath ?? ""
+            var mounted = fileManager.fileExists(atPath: path)
+            if mounted {
+                mounted = mountedGate(URL(fileURLWithPath: path))
+            }
+            if !mounted {
+                if !keep.contains(where: { $0 === volume }) {
+                    keep.append(volume)
+                }
+                scan.remove(at: index)
+            }
+            index -= 1
+        }
+        index = scan.count - 1
+        while index >= 0 {
+            let volume = scan[index]
+            if !keep.contains(where: { $0 === volume }) {
+                keep.append(volume)
+            }
+            scan.remove(at: index)
+            index -= 1
+        }
+        for (position, volume) in keep.enumerated() {
+            if (volume.folderPath ?? "") == home {
+                keep.remove(at: position)
+                keep.append(volume)
+                break
+            }
+        }
+        return keep
+    }
+
+    /// The root's non-transient folder collections for the hierarchy
+    /// build. The original asks the root MOProjectCollection through
+    /// nonTransientFolderCollections (0x15c2c8 ->
+    /// folderCollectionsIncludingTransient: 0x15bf68): every
+    /// MOCatalogFolderCollection among its collections, excluding the
+    /// trash/capture/all-images system collections and - with the flag
+    /// NO - the transient ones. The port walks the root's descendants
+    /// (the port's root is itself a folder collection, so the walk
+    /// skips it the way the original's kind filter did; the registry
+    /// holds only folder collections, so the system-collection
+    /// exclusions have no port equivalents).
+    private func nonTransientFolderCollectionsOfRoot() -> [MOCatalogFolderCollection] {
+        var result: [MOCatalogFolderCollection] = []
+        var queue: [CollectionBase] = [rootCollection]
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            for child in current.children {
+                if let folder = child as? MOCatalogFolderCollection,
+                   folder !== rootCollection, !folder.isTransient {
+                    result.append(folder)
+                }
+                queue.append(child)
+            }
+        }
+        return result
+    }
+
+    /// Measured initializeFoldersHierarchy (0x1ef50c): a fresh path set,
+    /// the volumes cleared, then every non-transient folder path of the
+    /// root joins the set before _initializeFoldersHierarchy: rebuilds
+    /// the volume list and links the trees.
+    public func initializeFoldersHierarchy() {
+        var paths = Set<String>()
+        volumes.removeAll()
+        for collection in nonTransientFolderCollectionsOfRoot() {
+            if let path = collection.folderPath {
+                paths.insert(path)
+            }
+        }
+        _initializeFoldersHierarchy(paths)
+    }
+
+    /// Measured _initializeFoldersHierarchy: (0x1ef260): setupVolumes:
+    /// rebuilds the volume list, _createDirectoryTrees: builds the
+    /// trees, and every UNLINKED volume (walked REVERSED) whose
+    /// absolutePath matches a tree's path case-insensitively
+    /// (lowercaseString isEqualToString:) takes that tree's node; the
+    /// allDescendants call on the volume has its result discarded.
+    public func _initializeFoldersHierarchy(_ paths: Set<String>) {
+        setupVolumes(paths)
+        let trees = createDirectoryTrees(paths)
+        for volume in volumes.reversed() {
+            if volume.collectionDirectoryNode != nil { continue }
+            for tree in trees {
+                guard let treePath = tree.path else { continue }
+                if treePath.lowercased() == (volume.absolutePath ?? "").lowercased() {
+                    volume.collectionDirectoryNode = tree
+                    _ = volume.allDescendants()
+                    break
+                }
+            }
+        }
+    }
+
+    /// Measured insertCollectionIntoRootCollection: (0x1efb80): the
+    /// single setParent: onto the root collection; the port maintains
+    /// the Core Data relationship's inverse (the root's children)
+    /// explicitly, as the graft family does.
+    public func insertCollectionIntoRootCollection(
+        _ collection: MOCatalogFolderCollection
+    ) {
+        collection.parent = rootCollection
+        if !rootCollection.children.contains(where: { $0 === collection }) {
+            rootCollection.children.append(collection)
+        }
+    }
+
+    /// Measured setupFolders (0x1ef6ac): clears the folder-update skip
+    /// flag (setShouldSkipFolderUpdates: NO), fetches the root's
+    /// catalog collection (0x442ca0) and discards the result - the
+    /// port's root has no catalog collection, so the discarded fetch is
+    /// recorded - reseeds the import cache (ivar 0x66cb48) and the
+    /// volumes array (ivar 0x66cb44), rebuilds the hierarchy, and
+    /// registers the four import/capture notifications on the default
+    /// center with observer self and object nil.
+    public func setupFolders() {
+        shouldSkipFolderUpdates = false
+        imagesForPath = [:]
+        volumes = []
+        initializeFoldersHierarchy()
+        let center = NotificationCenter.default
+        center.addObserver(
+            self, selector: #selector(imageImported(_:)),
+            name: .poImporterAddedImage, object: nil)
+        center.addObserver(
+            self, selector: #selector(importSucceeded(_:)),
+            name: .poImporterSucceeded, object: nil)
+        center.addObserver(
+            self, selector: #selector(imageCaptured(_:)),
+            name: .imagesCapturedIntoFolder, object: nil)
+        center.addObserver(
+            self, selector: #selector(imageRelocated(_:)),
+            name: .poImageRelocated, object: nil)
+    }
+
+    /// The four notification handlers setupFolders registers. The
+    /// REGISTRATIONS are measured (selectors imageImported:
+    /// selref 0x65aea0, importSucceeded: 0x6555a0, imageCaptured:
+    /// 0x6555a8, imageRelocated: 0x6555b0; names POImporterAddedImage-
+    /// NotifName 0x5f5360, POImporterSucceededNotifName 0x5f5380,
+    /// ImagesCapturedIntoFolderNotifName 0x5f53a0,
+    /// POImageRelocatedNotifName 0x5f53c0); the handler BODIES are not
+    /// yet measured - the port records the arrival until those surfaces
+    /// are ported.
+    @objc public func imageImported(_ note: Notification?) {
+        receivedNotifications.append("imageImported:")
+    }
+
+    @objc public func importSucceeded(_ note: Notification?) {
+        receivedNotifications.append("importSucceeded:")
+    }
+
+    @objc public func imageCaptured(_ note: Notification?) {
+        receivedNotifications.append("imageCaptured:")
+    }
+
+    @objc public func imageRelocated(_ note: Notification?) {
+        receivedNotifications.append("imageRelocated:")
+    }
+
     /// The measured children lazy-load hook (MOCatalogFolderCollection
     /// loadChildren 0x11d358 drives the on-demand folder population); the
     /// port marks the flags - the disk-scan population belongs to the
@@ -407,4 +729,17 @@ public class MOCatalog: SessionBase {
         collection.childrenLoaded = true
         collection.loadingChildren = false
     }
+}
+
+/// The measured notification names setupFolders registers (CFString
+/// records in AppCoreShared).
+public extension Notification.Name {
+    /// POImporterAddedImageNotifName (0x5f5360).
+    static let poImporterAddedImage = Notification.Name("POImporterAddedImageNotifName")
+    /// POImporterSucceededNotifName (0x5f5380).
+    static let poImporterSucceeded = Notification.Name("POImporterSucceededNotifName")
+    /// ImagesCapturedIntoFolderNotifName (0x5f53a0).
+    static let imagesCapturedIntoFolder = Notification.Name("ImagesCapturedIntoFolderNotifName")
+    /// POImageRelocatedNotifName (0x5f53c0).
+    static let poImageRelocated = Notification.Name("POImageRelocatedNotifName")
 }
