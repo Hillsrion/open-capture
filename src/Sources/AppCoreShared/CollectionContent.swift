@@ -181,6 +181,116 @@ public class CollectionContentBase: NSObject {
         }
         indexes = shifted
     }
+
+    // MARK: - The variants-changed engine (milestone 41: 0x13d548/0x13d644/0x13d448/0x13d4c8)
+
+    /// Measured variantIndexesWillChange:atIndexes:forKey:
+    /// (0x13d448) / variantIndexesDidChange:atIndexes:forKey:
+    /// (0x13d4c8): an EMPTY atIndexes skips the whole body;
+    /// otherwise the passthrough to the content's
+    /// ownerWillChange/ownerDidChange (the accessor's +8 ivar).
+    public func variantIndexesWillChange(
+        _ change: NSKeyValueChange, atIndexes: IndexSet, forKey key: String
+    ) {
+        guard !atIndexes.isEmpty else { return }
+        content.ownerWillChange(change, valuesAt: atIndexes, forKey: key)
+    }
+
+    public func variantIndexesDidChange(
+        _ change: NSKeyValueChange, atIndexes: IndexSet, forKey key: String
+    ) {
+        guard !atIndexes.isEmpty else { return }
+        content.ownerDidChange(change, valuesAt: atIndexes, forKey: key)
+    }
+
+    /// Measured
+    /// variantsChangedAtItemIndexes:forKey:includeItemIndexInFilter:
+    /// (0x13d548): the index-set enumeration with the wrapper block
+    /// (0x13d600) that first calls the include block, then hands the
+    /// item index and the resulting flag to
+    /// variantChangedAtItemIndex:forKey:includeItemIndexInFilter:.
+    public func variantsChanged(
+        atItemIndexes: IndexSet, forKey key: String,
+        includeItemIndexInFilter: (Int) -> Bool
+    ) {
+        for itemIndex in atItemIndexes {
+            variantChanged(
+                atItemIndex: itemIndex, forKey: key,
+                includeItemIndexInFilter: includeItemIndexInFilter(itemIndex))
+        }
+    }
+
+    /// Measured variantChangedAtItemIndex:forKey:
+    /// includeItemIndexInFilter: (0x13d644): a CONTAINED item with
+    /// the include flag CLEAR leaves the index set - the RANK
+    /// (indexOfIndex:) answers the removal bracket (change 3),
+    /// then removeIndex: + updateMap, then the did bracket; an
+    /// ABSENT item with the include flag SET joins the index set -
+    /// the insertion bracket (change 2) rides the count of members
+    /// strictly below the item index (countOfIndexesInRange:{0,
+    /// indexLessThanIndex:} + 1, 0 on the empty set or when
+    /// firstIndex >= the item index), then addIndex: + updateMap,
+    /// then the did bracket; the two other combinations change
+    /// nothing.
+    public func variantChanged(
+        atItemIndex: Int, forKey key: String, includeItemIndexInFilter: Bool
+    ) {
+        let contained = indexes.contains(atItemIndex)
+        if contained && !includeItemIndexInFilter {
+            guard let rank = Self.rank(of: atItemIndex, in: indexes) else { return }
+            variantIndexesWillChange(.removal, atIndexes: IndexSet(integer: rank), forKey: key)
+            indexes.remove(atItemIndex)
+            updateMap()
+            variantIndexesDidChange(.removal, atIndexes: IndexSet(integer: rank), forKey: key)
+        } else if !contained && includeItemIndexInFilter {
+            let rank = Self.countOfIndexes(indexes, below: atItemIndex)
+            variantIndexesWillChange(.insertion, atIndexes: IndexSet(integer: rank), forKey: key)
+            indexes.insert(atItemIndex)
+            updateMap()
+            variantIndexesDidChange(.insertion, atIndexes: IndexSet(integer: rank), forKey: key)
+        }
+    }
+
+    /// The NSIndexSet indexOfIndex: the variant-changed engine
+    /// rides (the rank of a member; nil when absent).
+    static func rank(of index: Int, in set: IndexSet) -> Int? {
+        set.contains(index) ? countOfIndexes(set, below: index) : nil
+    }
+
+    /// The NSIndexSet countOfIndexesInRange:{0, position} the
+    /// engine rides (0x4451e0) - rendered over the range view.
+    static func countOfIndexes(_ set: IndexSet, below position: Int) -> Int {
+        var count = 0
+        for range in set.rangeView {
+            if range.lowerBound >= position { break }
+            count += min(range.upperBound, position) - range.lowerBound
+        }
+        return count
+    }
+
+    /// The NSIndexSet shift the selection machinery renders over
+    /// (shiftIndexesStartingAtIndex:by: 0x46ce00 - the IMP is not
+    /// statically present in the bundle, the law is inferred from
+    /// the call sites): the members at and above the start shift
+    /// by the delta; a NEGATIVE delta consumes the window
+    /// [index+delta, index) - the members inside leave with the
+    /// consumed range (the removal paths pre-empt the window via
+    /// removeIndexes:, so the add/remove family never meets the
+    /// drop; the selection stash does).
+    static func shift(_ set: IndexSet, startingAt index: Int, by delta: Int) -> IndexSet {
+        guard delta != 0 else { return set }
+        var shifted = IndexSet()
+        for member in set {
+            if member >= index {
+                shifted.insert(member + delta)
+            } else if member >= index + delta {
+                continue
+            } else {
+                shifted.insert(member)
+            }
+        }
+        return shifted
+    }
 }
 
 /// Measured __Collection_Content_ImageLinks__ (superclass
@@ -269,6 +379,82 @@ public class CollectionContentVariantsWithSelection: CollectionContentVariants {
             shifted.insert(member >= index ? member + delta : member)
         }
         selectedIndexes = shifted
+    }
+
+    // MARK: - The variant-index change overrides (milestone 41: 0x13db50/0x13dd60)
+
+    /// The measured _nextSelectedIndexes ivar (offset 0x48): the
+    /// pending-selection stash the removal will-bracket copies.
+    public private(set) var nextSelectedIndexes: IndexSet?
+
+    /// Measured override variantIndexesWillChange:atIndexes:forKey:
+    /// (0x13db50): a non-nil pending stash trips the m:2235 assert;
+    /// an EMPTY atIndexes returns before the super call; the super
+    /// runs first, then an INSERTION returns - only the
+    /// removal/replace changes stash the mutable copy of the
+    /// selection and reverse-shift the stash over the at-indexes
+    /// ranges (enumerateRangesWithOptions:2, the block 0x13dd44:
+    /// shift (loc+len) by -len). The invalid changes raise.
+    override public func variantIndexesWillChange(
+        _ change: NSKeyValueChange, atIndexes: IndexSet, forKey key: String
+    ) {
+        if nextSelectedIndexes != nil {
+            assertionFailure(
+                "the pending selection is already stashed (MOCollectionContent.m:2235, 0x5eb40)")
+        }
+        guard !atIndexes.isEmpty else { return }
+        super.variantIndexesWillChange(change, atIndexes: atIndexes, forKey: key)
+        switch change {
+        case .insertion:
+            return
+        case .removal, .replacement:
+            var next = selectedIndexes
+            for range in atIndexes.rangeView.reversed() {
+                next = Self.shift(next, startingAt: range.upperBound, by: -range.count)
+            }
+            nextSelectedIndexes = next
+        default:
+            assertionFailure(
+                "the variant-index change is not insertion/removal/replace (0x13dcec)")
+        }
+    }
+
+    /// Measured override variantIndexesDidChange:atIndexes:forKey:
+    /// (0x13dd60): an EMPTY atIndexes returns before the super
+    /// call; the work runs BEFORE the super and the pending-stash
+    /// clear - an INSERTION forward-shifts the selection over the
+    /// at-indexes ranges (enumerateRangesUsingBlock:, the block
+    /// 0x13df34: shift loc by len); a removal/replace replaces the
+    /// selection with the stash when the stash count dropped
+    /// (with the selectedVariantsDidChange) or when the stash's
+    /// lastIndex is below the selection's (silently); the invalid
+    /// changes raise.
+    override public func variantIndexesDidChange(
+        _ change: NSKeyValueChange, atIndexes: IndexSet, forKey key: String
+    ) {
+        guard !atIndexes.isEmpty else { return }
+        switch change {
+        case .insertion:
+            for range in atIndexes.rangeView {
+                selectedIndexes = Self.shift(
+                    selectedIndexes, startingAt: range.lowerBound, by: range.count)
+            }
+        case .removal, .replacement:
+            let selectedLast = selectedIndexes.last
+            if let next = nextSelectedIndexes {
+                if next.count < selectedIndexes.count {
+                    selectedIndexes = next
+                    content.selectedVariantsDidChange()
+                } else if (next.last ?? -1) < (selectedLast ?? -1) {
+                    selectedIndexes = next
+                }
+            }
+        default:
+            assertionFailure(
+                "the variant-index change is not insertion/removal/replace (0x13de78)")
+        }
+        nextSelectedIndexes = nil
+        super.variantIndexesDidChange(change, atIndexes: atIndexes, forKey: key)
     }
 
     /// The compare-variants surface the MOCollection compareVariants
@@ -1365,6 +1551,98 @@ public class CollectionContent: NSObject {
                            forKey: ownerUnfilteredVariantsKey)
         }
         ownerDidChange(.removal, valuesAt: fullLinkIndexes, forKey: ownerImageLinksKey)
+    }
+
+    // MARK: - The expand/collapse pair (milestone 41: 0x137444/0x1376b8)
+
+    /// The expand/collapse demand records.
+    public internal(set) var expandImageLinkCalls = 0
+    public internal(set) var collapseImageLinkCalls = 0
+
+    /// Measured expandImageLinkAtIndex:map: (0x137444): the map
+    /// translates the index (map[index], the raw C-array load); the
+    /// link start snaps down (indexLessThanOrEqualToIndex: over
+    /// the imageLinks accessor's index set); the next link start
+    /// (indexGreaterThanIndex:) or the items count bounds the
+    /// group; a single-item group (start == next-1) returns; every
+    /// group item's marks byte clears the 0x80 collapse bit
+    /// (marks &= 0x7f); the whole group range then rides the
+    /// filtered accessor's
+    /// variantsChangedAtItemIndexes:forKey:
+    /// includeItemIndexInFilter: with the per-item metadata
+    /// evaluation block (0x1375f4: the variant rowid through
+    /// rowIDAtIndex:type:map:nil, then the owner context's
+    /// evaluatePredicate:withMetadataOfVariantWithRowID: over the
+    /// owner's filter - the metadata engine is unported, the
+    /// demand records and the benign default answers true, the
+    /// no-filter alias).
+    public func expandImageLink(at index: Int, map: [Int]? = nil) {
+        expandImageLinkCalls += 1
+        let itemIndex = map?[index] ?? index
+        guard let linkStart = imageLinksAccessor.indexes.last(where: { $0 <= itemIndex }) else {
+            return
+        }
+        let next = imageLinksAccessor.indexes.integerGreaterThan(itemIndex) ?? items.count
+        if linkStart == next - 1 { return }
+        var groupIndexes = IndexSet()
+        for i in linkStart..<next {
+            items[i].marks &= 0x7f
+            groupIndexes.insert(i)
+        }
+        filteredVariantsAccessor.variantsChanged(
+            atItemIndexes: groupIndexes, forKey: ownerFilteredVariantsKey,
+            includeItemIndexInFilter: { [weak self] _ in
+                guard let self else { return false }
+                filterEvaluationCalls += 1
+                return true
+            })
+    }
+
+    /// Measured collapseImageLinkAtIndex:map: (0x1376b8): the same
+    /// map/snap/bound law with the end clamped to the items count
+    /// (min(next, count)); a single-item group returns; the owner's
+    /// unfilter predicate loads once; the all-matched flag starts
+    /// up and DROPS on a MATCH (the flag law 0x137850/0x137870,
+    /// the same law as the init build); an item takes the 0x80
+    /// mark and joins the changed set when it failed the unfilter
+    /// OR the flag already dropped (with no predicate every item
+    /// matches - the first stays visible, the rest collapse); the
+    /// CHANGED set (not the whole group) rides the filtered
+    /// accessor's variantsChangedAtItemIndexes:forKey:
+    /// includeItemIndexInFilter: with the CONSTANT-FALSE block
+    /// (0x1378ec) - the collapsed items always leave the filtered
+    /// surface.
+    public func collapseImageLink(at index: Int, map: [Int]? = nil) {
+        collapseImageLinkCalls += 1
+        let itemIndex = map?[index] ?? index
+        guard let linkStart = imageLinksAccessor.indexes.last(where: { $0 <= itemIndex }) else {
+            return
+        }
+        let end = min(
+            imageLinksAccessor.indexes.integerGreaterThan(itemIndex) ?? items.count,
+            items.count)
+        if linkStart == end - 1 { return }
+        let moOwner = owner as? MOCollection
+        let unfilterPredicate = moOwner?.unfilter()
+        var changedIndexes = IndexSet()
+        var allMatched = true
+        for i in linkStart..<end {
+            let matched: Bool
+            if unfilterPredicate != nil {
+                unfilterEvaluationCalls += 1
+                matched = true
+            } else {
+                matched = true
+            }
+            if !(matched && allMatched) {
+                changedIndexes.insert(i)
+                items[i].marks |= 0x80
+            }
+            allMatched = matched ? false : allMatched
+        }
+        filteredVariantsAccessor.variantsChanged(
+            atItemIndexes: changedIndexes, forKey: ownerFilteredVariantsKey,
+            includeItemIndexInFilter: { _ in false })
     }
 
     /// The NSIndexSet indexOfIndex: the remove walk rides (the rank

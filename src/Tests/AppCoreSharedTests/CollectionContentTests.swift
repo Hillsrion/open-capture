@@ -619,6 +619,141 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertTrue(emptyOwner.atWillKeys.isEmpty,
                       "empty items return before any bracket fires")
     }
+
+    // MARK: - The expand/collapse pair (milestone 41)
+
+    func testCollapseMarksTheGroupBehindTheFirstMatch() {
+        let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner)
+        built.content.collapseImageLink(at: 0)
+        XCTAssertEqual(built.content.items[0].marks & 0x80, 0,
+                       "the first item stays visible - the still-set all-matched flag (0x137850)")
+        XCTAssertEqual(built.content.items[1].marks & 0x80, 0x80,
+                       "the flag dropped on the match - the later item collapses (0x137870)")
+        XCTAssertEqual(built.content.items[2].marks & 0x80, 0,
+                       "the other link's item never takes the mark")
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.indexes, IndexSet([0, 2]),
+                       "the collapsed item leaves the filtered surface (the constant-false block)")
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.map, [0, 2],
+                       "the sparse map materializes")
+        XCTAssertEqual(built.content.unfilteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<3),
+                       "the unfiltered surface never changes in the collapse")
+        XCTAssertEqual(owner.atWillKeys, ["resultingVariants"],
+                       "the removal bracket rides the owner's filtered key (change 3)")
+        XCTAssertEqual(owner.atDidKeys, ["resultingVariants"])
+    }
+
+    func testTheCollapseSelectionLaws() {
+        // The selected variant itself collapses - the count-drop branch.
+        let dropping = makeTwoLinkContent(selected: [310])
+        XCTAssertEqual(dropping.content.filteredVariantsAccessor?.selectedIndexes,
+                       IndexSet(integer: 1))
+        let dropOwner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
+        // rebuild with the recorder to observe the notifications
+        let withRecorder = makeTwoLinkContent(owner: dropOwner, selected: [310])
+        withRecorder.content.collapseImageLink(at: 0)
+        XCTAssertEqual(withRecorder.content.filteredVariantsAccessor?.selectedIndexes, IndexSet(),
+                       "the selected member inside the removed range leaves the selection (the window drop)")
+        XCTAssertEqual(dropOwner.valueDidKeys, ["selectedVariants"],
+                       "the count drop issues selectedVariantsDidChange (0x13de48)")
+        // A selected member ABOVE the removed range - the silent lastIndex branch.
+        let above = makeTwoLinkContent(selected: [320])
+        above.content.collapseImageLink(at: 0)
+        XCTAssertEqual(above.content.filteredVariantsAccessor?.selectedIndexes,
+                       IndexSet(integer: 1),
+                       "the member above the removed rank shifts down silently (0x13df0c)")
+        // A selected member BELOW the removed range - untouched.
+        let below = makeTwoLinkContent(selected: [300])
+        below.content.collapseImageLink(at: 0)
+        XCTAssertEqual(below.content.filteredVariantsAccessor?.selectedIndexes,
+                       IndexSet(integer: 0),
+                       "the member below the removed range keeps its rank")
+        _ = dropping
+    }
+
+    func testExpandRestoresTheGroupAndShiftsTheSelection() {
+        let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner, selected: [320])
+        built.content.collapseImageLink(at: 0)
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.selectedIndexes,
+                       IndexSet(integer: 1))
+        built.content.expandImageLink(at: 0)
+        XCTAssertEqual(built.content.items[1].marks, 0,
+                       "the expand clears the 0x80 mark over the whole group (marks &= 0x7f)")
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<3),
+                       "the expanded item rejoins the filtered surface (the include block)")
+        XCTAssertNil(built.content.filteredVariantsAccessor?.map,
+                     "the full-range identity frees the map")
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.selectedIndexes,
+                       IndexSet(integer: 2),
+                       "the insertion shifts the selection up past the restored rank (0x13df34)")
+        XCTAssertEqual(owner.atWillKeys,
+                       ["resultingVariants", "resultingVariants"],
+                       "the collapse removal then the expand insertion ride the filtered key")
+        XCTAssertEqual(owner.atDidKeys,
+                       ["resultingVariants", "resultingVariants"])
+    }
+
+    func testTheVariantsChangedEngineRankLaws() {
+        let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner)
+        built.content.filteredVariantsAccessor?.indexes = IndexSet([0, 2])
+        built.content.filteredVariantsAccessor?.updateMap()
+        // The add path: the rank is the count of members strictly below.
+        built.content.filteredVariantsAccessor?.variantsChanged(
+            atItemIndexes: IndexSet(integer: 1), forKey: "resultingVariants",
+            includeItemIndexInFilter: { _ in true })
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<3),
+                       "the absent included index joins at its below-count rank (0x13d70c)")
+        XCTAssertNil(built.content.filteredVariantsAccessor?.map)
+        XCTAssertEqual(owner.atWillKeys, ["resultingVariants"],
+                       "the insertion bracket fires (change 2)")
+        // The remove path: the rank is the member's own position.
+        built.content.filteredVariantsAccessor?.variantsChanged(
+            atItemIndexes: IndexSet(integer: 1), forKey: "resultingVariants",
+            includeItemIndexInFilter: { _ in false })
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.indexes, IndexSet([0, 2]),
+                       "the contained excluded index leaves (indexOfIndex: answers the rank)")
+        XCTAssertEqual(owner.atWillKeys, ["resultingVariants", "resultingVariants"],
+                       "the removal bracket fires over the same key")
+        // The two no-op combinations change nothing.
+        built.content.filteredVariantsAccessor?.variantsChanged(
+            atItemIndexes: IndexSet(integer: 0), forKey: "resultingVariants",
+            includeItemIndexInFilter: { _ in true })
+        built.content.filteredVariantsAccessor?.variantsChanged(
+            atItemIndexes: IndexSet(integer: 5), forKey: "resultingVariants",
+            includeItemIndexInFilter: { _ in false })
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.indexes, IndexSet([0, 2]))
+        XCTAssertEqual(owner.atWillKeys.count, 2,
+                       "the no-op combinations never bracket")
+        // The empty atIndexes skip.
+        built.content.filteredVariantsAccessor?.variantIndexesWillChange(
+            .removal, atIndexes: IndexSet(), forKey: "resultingVariants")
+        XCTAssertEqual(owner.atWillKeys.count, 2,
+                       "an empty atIndexes never notifies (0x13d484)")
+    }
+
+    func testTheSingleItemGroupAndTheMapTranslation() {
+        let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner)
+        built.content.collapseImageLink(at: 2)
+        XCTAssertEqual(built.content.collapseImageLinkCalls, 1)
+        XCTAssertEqual(built.content.items.reduce(0) { $0 | Int($1.marks) } & 0x80, 0,
+                       "a single-item group returns before the marks walk (0x137768)")
+        XCTAssertTrue(owner.atWillKeys.isEmpty,
+                      "the early return never brackets")
+        // The map translation: the filtered-space index routes to the item space.
+        built.content.expandImageLink(at: 1, map: [0, 2])
+        XCTAssertEqual(built.content.expandImageLinkCalls, 1)
+        XCTAssertTrue(owner.atWillKeys.isEmpty,
+                      "the translated single-item group still returns early")
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<3),
+                       "the filtered surface is untouched")
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol
