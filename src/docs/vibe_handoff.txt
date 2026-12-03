@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 91e2664f (THE ACTIVITY MONITOR CLEANUP LAW IS COMPLETED: cleanupForMainThread 0x9bac4 now ends exactly like the original - endAppNapActivity called at 0x9bc10, the activity's isRunning flag stopped, 'ActivityEndedNotificationName' posted (0x5de400) with the activity, the delegate's refreshActivity: invoked and the activity's owner cleared; endAppNapActivity 0x9cde4 releases the held NSProcessInfo activity only when both the visible and pending lists are empty then nils the token; getTotal:numProcessed:forActivityType: 0x9cb10 zeroes both out-parameters and sums total/numProcessed over the VISIBLE activities of the matching type (pending not counted); two new tests pin the ended-notification/refresh/owner-clearing law and the per-type aggregation; suites 1647/0/75 BOTH CONFIGS; the ActivityMonitor surface still unmeasured: terminateActivitiesForDocument:force:ignoreSave: 0x9c5d4, object:isRegisteredType: 0x9c84c, registerObjects:registrationType: 0x9c934, unregisterObject:registrationType: 0x9ca44, plus the Activity isDone consult selector 0x9b424+0x88..0xe0 and estimatedTimeRemaining 0x9b1d0
+Checkpoint: dd6225f0 (Port the measured Activity status law and the monitor termination surface)
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
