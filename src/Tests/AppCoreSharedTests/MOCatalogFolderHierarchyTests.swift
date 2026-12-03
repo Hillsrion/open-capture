@@ -1010,4 +1010,54 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
         XCTAssertEqual(first.folderPath, "/Users/foo",
                        "the conflicting collection keeps its path")
     }
+
+    // MARK: - FSDidChange:flags: (0x11de6c / super 0x142cac)
+
+    func testFSDidChangeFlagsPerformsTheSyncSurfaces() {
+        let folder = catalog.addFolderAtPath("/Volumes/A/x", transient: false)
+        // 0x20 performs syncWithFSPath, 0xA performs FSContentsDidChange;
+        // both ride the main thread in the measured original.
+        folder.fsDidChange(0x2A)
+
+        let drained = expectation(description: "main queue drained")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 1.0)
+
+        XCTAssertEqual(folder.syncWithFSPathCalls, 1,
+                       "the 0x20 bit performed syncWithFSPath")
+        XCTAssertEqual(folder.fsContentsDidChangeCalls, 1,
+                       "the 0xA mask performed FSContentsDidChange")
+    }
+
+    func testFSDidChangeFlagsPostsTheFolderUpdateOnTheMainThread() {
+        let folder = catalog.addFolderAtPath("/Volumes/A/x", transient: false)
+        let posted = expectation(description: "POCatalogFolderHasBeenUpdated posted")
+        var gotPath: String?
+        let observer = NotificationCenter.default.addObserver(
+            forName: .poCatalogFolderHasBeenUpdated, object: nil, queue: nil
+        ) { note in
+            gotPath = note.userInfo?[Notification.Name
+                .poCatalogFolderHasBeenUpdatedFolderNameKey] as? String
+            posted.fulfill()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        folder.fsDidChange(0)
+        wait(for: [posted], timeout: 1.0)
+        XCTAssertEqual(gotPath, "/Volumes/A/x",
+                       "the main-queue block posts the folder's absolute path")
+    }
+
+    func testFSDidChangeFlagsDropsEventsWithoutAContext() {
+        let folder = MOCatalogFolderCollection(uuid: UUID().uuidString, context: nil)
+        folder.fsDidChange(0x2A)
+
+        let drained = expectation(description: "main queue drained")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 1.0)
+
+        XCTAssertEqual(folder.syncWithFSPathCalls, 0,
+                       "the super body drops the event without a context")
+        XCTAssertEqual(folder.fsContentsDidChangeCalls, 0)
+    }
 }

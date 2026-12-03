@@ -70,9 +70,53 @@ public class MOFolderCollection: MOCollection {
         observation = nil
         observedPath = nil
     }
+
+    /// Measured MOFolderCollection FSDidChange:flags: (0x142cac): the
+    /// event is dropped without a managed object context; a flags bit
+    /// of 0x20 cancels any pending syncWithFSContents perform
+    /// (cancelPreviousPerformRequestsWithTarget:selector:object:) and
+    /// performs syncWithFSPath on the main thread
+    /// (performSelectorOnMainThread:withObject:waitUntilDone:NO); the
+    /// 0xA mask performs FSContentsDidChange on the main thread (the
+    /// tail). The port maps the main-thread performs onto the main
+    /// queue; the pending-perform cancellation keeps the measured
+    /// selector pairing.
+    @objc public func fsDidChange(_ flags: Int) {
+        guard managedObjectContext != nil else { return }
+        if flags & 0x20 != 0 {
+            NSObject.cancelPreviousPerformRequests(
+                withTarget: self, selector: #selector(syncWithFSContents), object: nil)
+            DispatchQueue.main.async { [weak self] in
+                self?.syncWithFSPath()
+            }
+        }
+        if flags & 0xA != 0 {
+            DispatchQueue.main.async { [weak self] in
+                self?.fsContentsDidChange()
+            }
+        }
+    }
+
+    /// The measured syncWithFSPath (performed on the main thread by
+    /// FSDidChange:flags:'s 0x20 bit, selref 0x655410): the path-level
+    /// rescan surface; the port records the demand - the body belongs
+    /// to the FS-sync family.
+    public private(set) var syncWithFSPathCalls = 0
+    public func syncWithFSPath() {
+        syncWithFSPathCalls += 1
+    }
+
+    /// The measured FSContentsDidChange (performed on the main thread
+    /// by the 0xA mask, selref 0x656740): the contents-change reaction
+    /// surface; the port records the demand - the body belongs to the
+    /// FS-sync family.
+    public private(set) var fsContentsDidChangeCalls = 0
+    public func fsContentsDidChange() {
+        fsContentsDidChangeCalls += 1
+    }
     
     /// Logic recovery: Perform a local-only scan of the folder.
-    public func syncWithFSContents() {
+    @objc public func syncWithFSContents() {
         do {
             try syncWithFSContentsThrowing()
         } catch {

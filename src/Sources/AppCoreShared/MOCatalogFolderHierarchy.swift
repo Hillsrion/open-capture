@@ -282,6 +282,27 @@ public class MOCatalogFolderCollection: MOFolderCollection {
         childrenLoaded = true
     }
 
+    /// Measured MOCatalogFolderCollection FSDidChange:flags:
+    /// (0x11de6c): the super implementation runs first
+    /// (objc_msgSendSuper2 with the same selector), then a block goes
+    /// to the MAIN queue (dispatch_async(dispatch_get_main_queue(),
+    /// ...) capturing a weak self) that posts
+    /// POCatalogFolderHasBeenUpdated (CFString 0x5e6f80), object nil,
+    /// userInfo {"POCatalogFolderHasBeenUpdatedFolderNameKey"
+    /// (0x5e6fa0): [self absolutePath]} - a dead weak self, a missing
+    /// managed object context or a missing path skips the post.
+    public override func fsDidChange(_ flags: Int) {
+        super.fsDidChange(flags)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.managedObjectContext != nil,
+                let path = self.absolutePath else { return }
+            NotificationCenter.default.post(
+                name: .poCatalogFolderHasBeenUpdated,
+                object: nil,
+                userInfo: [Notification.Name.poCatalogFolderHasBeenUpdatedFolderNameKey: path])
+        }
+    }
+
     /// Measured MOCatalogFolderCollection _checkCollectionPathLocations
     /// (0x11cf38): walks the loaded children; a child with a
     /// folderLocation, or without images, is fine. The first child that
@@ -1160,4 +1181,10 @@ public extension Notification.Name {
     static let poImageRelocated = Notification.Name("POImageRelocatedNotifName")
     /// FoldersBatchChangeDidEnd (0x5f5420).
     static let foldersBatchChangeDidEnd = Notification.Name("FoldersBatchChangeDidEnd")
+    /// POCatalogFolderHasBeenUpdated (0x5e6f80), posted on the main
+    /// queue by MOCatalogFolderCollection FSDidChange:flags:'s block.
+    static let poCatalogFolderHasBeenUpdated = Notification.Name("POCatalogFolderHasBeenUpdated")
+    /// The userInfo key of the post (0x5e6fa0), carrying the folder's
+    /// absolutePath.
+    static let poCatalogFolderHasBeenUpdatedFolderNameKey = "POCatalogFolderHasBeenUpdatedFolderNameKey"
 }
