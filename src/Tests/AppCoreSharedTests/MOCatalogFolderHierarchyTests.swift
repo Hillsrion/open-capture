@@ -1298,4 +1298,25 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
         NSObject.cancelPreviousPerformRequests(
             withTarget: folder, selector: #selector(folder.syncWithFSContents), object: nil)
     }
+
+    // MARK: - FSFolderDidChange: (0x142d54)
+
+    func testFSFolderDidChangeReactsOnlyToItsOwnPath() {
+        let folder = catalog.addFolderAtPath("/Volumes/A/x", transient: false)
+        folder.owningDocument = catalog
+
+        let other = Notification(
+            name: .init("POFolderDidChangeNotif"), object: nil,
+            userInfo: [Notification.Name.poFolderDidChangeNotifFoldersListKey: ["/Volumes/other"]])
+        folder.fsFolderDidChange(other)
+        XCTAssertEqual(folder.fsContentsDidChangeCalls, 0,
+                       "a foreign path list does not reach the collection")
+
+        let own = Notification(
+            name: .init("POFolderDidChangeNotif"), object: nil,
+            userInfo: [Notification.Name.poFolderDidChangeNotifFoldersListKey: ["/Volumes/A/x"]])
+        folder.fsFolderDidChange(own)
+        XCTAssertEqual(folder.fsContentsDidChangeCalls, 1,
+                       "the collection's own path in the list drives the reaction")
+    }
 }

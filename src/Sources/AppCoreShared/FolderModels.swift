@@ -196,6 +196,24 @@ public class MOFolderCollection: MOCollection {
         }
     }
 
+    /// Measured MOFolderCollection FSFolderDidChange: (0x142d54): the
+    /// note's userInfo folders list
+    /// (POFolderDidChangeNotifFoldersListKey, CFString 0x5e7d40)
+    /// decides - when it contains the collection's absolutePath, the
+    /// contents-change reaction runs (FSContentsDidChange). (The
+    /// measured absolutePath 0x142e2c and folderPath 0x142de8 BOTH
+    /// derive from [[self folderLocation] fullPath]; the port's base
+    /// compares against the stored folderPath - the same value by the
+    /// derivation law - and the catalog family's stored absolutePath
+    /// takes precedence for it.)
+    public func fsFolderDidChange(_ note: Notification) {
+        let paths = note.userInfo?["POFolderDidChangeNotifFoldersListKey"] as? [Any] ?? []
+        let mine = (self as? MOCatalogFolderCollection)?.absolutePath ?? folderPath
+        if paths.contains(where: { ($0 as? String) == mine }) {
+            fsContentsDidChange()
+        }
+    }
+
     /// Measured MOFolderCollection FSContentsDidChange (0x142b2c):
     /// without a managed object context nothing runs; a running
     /// activity of type 6 ([[ActivityMonitor sharedInstance]

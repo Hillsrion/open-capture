@@ -1303,4 +1303,7 @@ public extension Notification.Name {
     /// The userInfo key of the post (0x5e6fa0), carrying the folder's
     /// absolutePath.
     static let poCatalogFolderHasBeenUpdatedFolderNameKey = "POCatalogFolderHasBeenUpdatedFolderNameKey"
+    /// The folders-list key FSFolderDidChange:'s note carries
+    /// (CFString 0x5e7d40).
+    static let poFolderDidChangeNotifFoldersListKey = "POFolderDidChangeNotifFoldersListKey"
 }
