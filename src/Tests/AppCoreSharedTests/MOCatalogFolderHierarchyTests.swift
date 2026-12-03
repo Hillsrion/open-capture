@@ -879,6 +879,10 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
         // document is closed and marked for verification - the load
         // still finishes (the close is not an early return).
         let child = catalog.addFolderAtPath("/Volumes/A/x", transient: false)
+        // The measured creation routes through setFolderPath:, so the
+        // child normally HAS a location; the corrupt state this check
+        // exists for is the location-less child.
+        child.folderLocation = nil
         child.parent = volume
         volume.children.append(child)
         child.directlyContainedImages.append(makeImage("/Volumes/A/x/a.raw"))
@@ -893,6 +897,7 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
     func testCheckCollectionPathLocationsFailsWhenAnImageHasALocation() {
         let volume = catalog.addFolderAtPath("/Volumes/A", transient: false)
         let child = catalog.addFolderAtPath("/Volumes/A/x", transient: false)
+        child.folderLocation = nil
         child.parent = volume
         volume.children.append(child)
         child.directlyContainedImages.append(makeImage("/Volumes/A/x/a.raw"))
@@ -905,6 +910,7 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
     func testCheckCollectionPathLocationsFixesACorruptedFolder() {
         let volume = catalog.addFolderAtPath("/Volumes/A", transient: false)
         let child = catalog.addFolderAtPath("/Volumes/A/x", transient: false)
+        child.folderLocation = nil
         child.parent = volume
         volume.children.append(child)
         child.directlyContainedImages.append(makeImage(""))
@@ -932,5 +938,76 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
 
         XCTAssertTrue(volume.checkCollectionPathLocations(),
                       "located children and image-less children are fine")
+    }
+
+    // MARK: - setFolderPath: (0x11d8dc) and
+    // MOFolderCollection setFolderPath:andClearImages: (0x142eb4)
+
+    func testSetFolderPathAndClearImagesRebuildsTheLocation() {
+        let folder = catalog.addFolderAtPath("/Users/foo", transient: true)
+        let image = makeImage("/Users/foo/a.raw")
+        folder.memberImageUUIDs.insert(image.imageUUID)
+        folder.directlyContainedImages.append(image)
+
+        folder.setFolderPath("/Users/baz", andClearImages: false)
+        XCTAssertEqual(folder.folderPath, "/Users/baz")
+        XCTAssertEqual(folder.absolutePath, "/Users/baz")
+        XCTAssertEqual(folder.folderLocation?.folderPath, "/Users/baz",
+                       "the move rebuilds the folder location at the new path")
+        XCTAssertTrue(folder.folderLocation?.isTransient ?? false,
+                      "the rebuilt location carries the transient state")
+        XCTAssertTrue(folder.memberImageUUIDs.contains(image.imageUUID),
+                      "without clearImages the membership survives the move")
+    }
+
+    func testSetFolderPathAndClearImagesClearsTheMembership() {
+        let folder = catalog.addFolderAtPath("/Users/foo", transient: false)
+        let image = makeImage("/Users/foo/a.raw")
+        folder.memberImageUUIDs.insert(image.imageUUID)
+        folder.memberVariantUUIDs.insert(image.variants[0].variantUUID)
+        folder.directlyContainedImages.append(image)
+
+        folder.setFolderPath("/Users/baz", andClearImages: true)
+        XCTAssertTrue(folder.memberImageUUIDs.isEmpty, "removeAllImages clears the image links")
+        XCTAssertTrue(folder.memberVariantUUIDs.isEmpty,
+                      "the variant links go with them (image settings kept)")
+        XCTAssertTrue(folder.directlyContainedImages.isEmpty)
+        XCTAssertEqual(image.variants.count, 1, "the images and their settings survive")
+    }
+
+    func testSetFolderPathBracketsTheFolderPathKVO() {
+        final class RecordingFolder: MOCatalogFolderCollection {
+            var events: [String] = []
+            override func willChangeValue(forKey key: String) {
+                events.append("will:\(key)")
+                super.willChangeValue(forKey: key)
+            }
+            override func didChangeValue(forKey key: String) {
+                events.append("did:\(key)")
+                super.didChangeValue(forKey: key)
+            }
+        }
+        let folder = RecordingFolder(uuid: UUID().uuidString, context: context)
+        folder.catalog = catalog
+        folder.folderPath = "/Users/foo"
+        folder.absolutePath = "/Users/foo"
+
+        folder.setFolderPath("/Users/foo")
+        XCTAssertTrue(folder.events.isEmpty, "an unchanged path brackets nothing")
+
+        folder.setFolderPath("/Users/baz")
+        XCTAssertEqual(folder.events, ["will:folderPath", "did:folderPath"],
+                       "the measured KVO bracket wraps the location rebuild")
+    }
+
+    func testSetFolderPathConflictsStillMove() {
+        let first = catalog.addFolderAtPath("/Users/foo", transient: false)
+        let second = catalog.addFolderAtPath("/Users/bar", transient: false)
+
+        second.setFolderPath("/Users/foo")
+        XCTAssertEqual(second.folderPath, "/Users/foo",
+                       "the conflict warning does not block the move")
+        XCTAssertEqual(first.folderPath, "/Users/foo",
+                       "the conflicting collection keeps its path")
     }
 }

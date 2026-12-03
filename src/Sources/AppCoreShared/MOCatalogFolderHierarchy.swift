@@ -28,7 +28,7 @@ public final class MOPathLocation {
 /// the in-memory directory graph. The measured surface ported here: the
 /// directory-node/children-loaded accessors, visibleParent, notifyParentOf,
 /// setFolderPath: and the transient bookkeeping.
-public final class MOCatalogFolderCollection: MOFolderCollection {
+public class MOCatalogFolderCollection: MOFolderCollection {
     /// Measured collectionDirectoryNode (0x11e144)/setCollectionDirectoryNode:
     /// (0x11e154): the node of the PODirectoryTree this collection mirrors.
     public var collectionDirectoryNode: PODirectoryNode?
@@ -103,6 +103,20 @@ public final class MOCatalogFolderCollection: MOFolderCollection {
     /// claims is logged as a conflict; an existing folder stops its
     /// filesystem observation first; the store then goes through the base
     /// setFolderPath:andClearImages:NO path.
+    /// Measured MOCatalogFolderCollection setFolderPath: (0x11d8dc): an
+    /// unchanged path is a no-op; the new path is fetched through the
+    /// context (folderCollectionsForPath: allObjects filtered by a
+    /// predicate block - its objc_opt_class/objc_opt_isKindOfClass pair
+    /// tests the same class as self) and the first same-class hit logs
+    /// the warning "!!! Changing a collection's folderPath to one for
+    /// which a collection already exists" (format 0x5e7040, args self +
+    /// the conflicting collection) through the shared logger; the move
+    /// still proceeds. An existing folderPath first stops the FS
+    /// observation, then the measured tail runs:
+    /// setFolderPath:andClearImages:NO. (The port's registry lookup
+    /// stands in for the context fetch; the startObservingFS the old
+    /// port version did is NOT in the measured chain - the observation
+    /// restart belongs to the FS-observation surface.)
     public func setFolderPath(_ newPath: String) {
         if folderPath == newPath { return }
         if let other = catalog?.folderCollections.first(where: {
@@ -117,9 +131,56 @@ public final class MOCatalogFolderCollection: MOFolderCollection {
         if folderPath != nil {
             stopObservingFS()
         }
-        updateWithFolderPath(newPath, clear: false, synchronizeFS: false)
-        absolutePath = newPath
+        setFolderPath(newPath, andClearImages: false)
     }
+
+    /// Measured MOFolderCollection setFolderPath:andClearImages:
+    /// (0x142eb4): an unchanged path is a no-op; the "folderPath" KVO
+    /// bracket (CFString 0x5d3820) wraps a rebuilt folder location -
+    /// [MOPathLocation pathLocationForFolderPath:newPath
+    /// withDocument:[self document] asTransient:[self isTransient]] -
+    /// and setFolderLocation: (0x464480); with clearImages the
+    /// collection then runs removeAllImages. The original's folderPath
+    /// attribute derives from the location through Core Data; the port
+    /// stores it (and absolutePath) directly.
+    public func setFolderPath(_ folderPath: String, andClearImages clearImages: Bool) {
+        guard self.folderPath != folderPath else { return }
+        willChangeValue(forKey: "folderPath")
+        folderLocation = MOPathLocation.pathLocationForFolderPath(
+            folderPath, withDocument: document, asTransient: isTransient)
+        self.folderPath = folderPath
+        absolutePath = folderPath
+        didChangeValue(forKey: "folderPath")
+        if clearImages {
+            removeAllImages()
+        }
+    }
+
+    /// Measured MOCollection removeAllImages (0x12870c):
+    /// removeAllVariantAndImageLinks_keepImageSettings:YES then a
+    /// tail-jump to removeAllImageProperties. The port's membership
+    /// model keeps image settings by construction (they live on the
+    /// images, not the links).
+    public func removeAllImages() {
+        removeAllVariantAndImageLinks(keepImageSettings: true)
+        removeAllImageProperties()
+    }
+
+    /// The measured link surgery behind
+    /// removeAllVariantAndImageLinks_keepImageSettings: (0x45d940's
+    /// method): the port's membership model - the member UUID sets and
+    /// the directly contained images - is the analog of the Core Data
+    /// link rows; the image settings live on the images and are kept.
+    private func removeAllVariantAndImageLinks(keepImageSettings: Bool) {
+        memberImageUUIDs.removeAll()
+        memberVariantUUIDs.removeAll()
+        directlyContainedImages.removeAll()
+    }
+
+    /// The measured removeAllImageProperties tail (0x45d840's method):
+    /// the port has no property surface beyond the membership model,
+    /// so the clear rides the link reset above.
+    private func removeAllImageProperties() {}
 
     /// Measured MOFolderCollection compare: (0x142140): a
     /// case-insensitive comparison of the two absolute paths (a nil
@@ -674,17 +735,16 @@ public class MOCatalog: SessionBase {
 
     /// The mounted-gate check of the measured
     /// NSMutableArray(LibraryAdditions) sortMountedVolumes (0x1bc440):
-    /// the original asks the volume's URL for a bound Foundation NSURL
-    /// volume key (chained-fixup bind ordinal 1336 in AppCoreShared) and
-    /// boolValue's the result. The exact key name could not be resolved
-    /// from the import table (the pool holds the VolumeIsEjectable/
-    /// Internal/Local/ReadOnly/Removable keys); the port keeps the
-    /// measured call structure with volumeIsBrowsable - the Foundation
-    /// key matching the measured mounted semantics - isolating the
-    /// unresolved bind in this one method.
+    /// the original asks the volume's URL for the bound Foundation NSURL
+    /// volume key and boolValue's the result. The bind is RESOLVED: the
+    /// chained-fixup import ordinal 1336 of the AppCoreShared GOT maps
+    /// to _NSURLVolumeIsRemovableKey (dyld_info imports table of the
+    /// original arm64 slice) - the gate treats REMOVABLE volumes as
+    /// mounted, so non-removable internal volumes join the front group
+    /// alongside the missing paths.
     private func mountedGate(_ url: URL) -> Bool {
-        let values = try? url.resourceValues(forKeys: [.volumeIsBrowsableKey])
-        return values?.volumeIsBrowsable == true
+        let values = try? url.resourceValues(forKeys: [.volumeIsRemovableKey])
+        return values?.volumeIsRemovable == true
     }
 
     /// Measured sortMountedVolumes (0x1bc440): the list is sorted with
