@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 0205a549 milestone 24 - the MOSmartCollection detach pair (isDetachedFromProject 0x162c1c = the _content ivar slot 0x66c330 != nil, correcting m23's stored-Bool; detachFromProject 0x162b74: the no-op gate over the filled slot, the project's detachCollectionContentForSmartCollection: demand 0x447980, checkPrimaryAndCompareVariants 0x443060, both fetched caches cleared); suites 1796/0/75 both configs.
+Checkpoint: e8731119 milestone 25 - the MOSmartCollection creation, awake and fetch family (init 0x1625dc the untrashed default predicate, initWithPredicate: 0x162634 + _initFilter slot 0x66c320, setupCloudSyncAllImagesFilter 0x162738 the documentType-0 cloud filter 0x5e95a0, isImageCollapsingSupported NO, isVariantBased 0x16282c = the project delegation, the fetch pair 0x162868/0x16295c via SelectedVariantsDatabaseHelper recorded, the awake family 0x162a50/0x162ae4/0x162af0 with the real super chain to MOCollection 0x11e8f0, dealloc 0x1627c0 the predicate-observation removal); plus the ActivityMonitor estimated-time test made deterministic (a pre-existing Release flake); TempAndSmartCollectionTests 11; suites 1801/0/75 both configs.
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
