@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: 11fce662 milestone 30 - the flattened-base laws: SmartCollectionBase/TempFolderCollectionBase measured (reset = the main-thread-bracketed translated-setters-nil walk, recorded; KVC dispatch/pure-super; the row pass-through setters with KVO brackets), setSmartCriteria bracket completing m26, setName, suites 1816/0/75 both configs
+Checkpoint: 5e8ae779 milestone 31 - ProjectCollectionBase, the project-collection translation base (class 0x671ea0/ro 0x633fe8, 73 methods 0x212ff0..0x215ed8) ported as a real Swift class: the reset walk recorded, the eight scalar families (SXTH truncation, isNullCol no-op guards, the attribute-key KVO brackets, AsNSNumber nil-when-null), the string columns with pointer-equality no-ops, the cached to-many fetches (allCollections/enabledRecipes - FetchArray filters "zproject = %lli"/"zenabledInProject = %lli"), the three to-one relations with rowid-equality no-ops + maintenance records + _rowid fast paths; ProjectCollectionBaseTests 8; suites 1824/0/75 both configs
 
 Prompt to use in Vibe:
   Read src/docs/vibe_handoff.txt and the repository's AGENTS.md. Continue the
