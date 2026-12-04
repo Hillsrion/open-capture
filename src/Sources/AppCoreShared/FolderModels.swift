@@ -746,8 +746,10 @@ public class MOCollection: CollectionBase {
     }
 
     /// The _lastAutoSelectedImage ivar (the offset slot 0x66c090)
-    /// stand-in.
-    public internal(set) var lastAutoSelectedImage: BaseObject?
+    /// stand-in - the m55 auto-select-pause compare reads it (the
+    /// port's stand-in carries the setter the tests ride; the
+    /// binary keeps the ivar private).
+    public var lastAutoSelectedImage: BaseObject?
 
     /// The _autoSelectImages ivar (the offset slot 0x66c098)
     /// stand-in - the auto-select image batch.
@@ -1136,6 +1138,177 @@ public class MOCollection: CollectionBase {
     /// timer - the m15-era catalog-folder placement moved to the
     /// base.
     public var pendingResortTimer: Timer?
+
+    // MARK: - The primary-variant setter family (milestone 55:
+    // 0x11fbdc..0x121960)
+
+    /// Measured -[MOCollection setPrimaryWithRowID:] (0x11fbdc):
+    /// the [self resultingVariants] touch, then the walk over
+    /// [[self resultingVariants] allVariants] finding the variant
+    /// whose [variant rowid] equals the argument - the match hands
+    /// to setPrimaryVariant:; no match does nothing.
+    public func setPrimaryWithRowID(_ rowID: UInt64) {
+        guard let variants = resultingVariants() else { return }
+        for variant in variants.allVariants() {
+            if (variant as? CollectionContentItemBuilding)?.rowid == rowID {
+                setPrimaryVariant(variant as? BaseObject)
+                return
+            }
+        }
+    }
+
+    /// The _primaryPath ivar (the offset slot 0x66c088) stand-in.
+    public private(set) var primaryPath: String?
+
+    /// Measured -[MOCollection setPrimaryPath:] (0x11fd14): the
+    /// pointer-equality no-op guard, then the [arg copy] store
+    /// (the old released - the value-type String substitution
+    /// documents the copy).
+    public func setPrimaryPath(_ path: String?) {
+        if primaryPath == path { return }
+        primaryPath = path
+    }
+
+    /// Measured -[MOCollection hasRelativePathStyle] (0x121958):
+    /// the constant NO.
+    public var hasRelativePathStyle: Bool { false }
+
+    /// Measured -[MOCollection _releasePrimaryPath] (0x121960):
+    /// the _primaryPath ivar clears (the old released).
+    public func _releasePrimaryPath() {
+        primaryPath = nil
+    }
+
+    /// Measured -[MOCollection _setPrimaryVariant:] (0x11fd64): the
+    /// pointer-equality no-op guard; [[self
+    /// collectionAnalyticsReporter]
+    /// reportAnalyticsOnPrimaryVariantWillChange:[self
+    /// primaryVariant]] (0x45e5a0); the undo registration -
+    /// [[self undoManager] prepareWithInvocationTarget:self] with
+    /// setValueWithUndoKey:andRegisterUndoForKey:
+    /// @"primaryVariant" (the CFString 0x5da800)
+    /// onObjectWithUndoKey: plus the action-name lookup (the
+    /// global dictionary 0x68e098) through [undoManager
+    /// setActionName:]; the super setPrimaryVariant: store (the
+    /// selref 0x661920 - the CollectionBase law); [[self
+    /// collectionAnalyticsReporter]
+    /// reportAnalyticsOnPrimaryVariantDidChange:[self
+    /// primaryVariant]]. The analytics/undo machinery is
+    /// unported - the demands record; the super store is REAL.
+    public internal(set) var primaryVariantUndoCalls = 0
+    public internal(set) var primaryVariantAnalyticsWillChangeCalls = 0
+    public internal(set) var primaryVariantAnalyticsDidChangeCalls = 0
+    public func _setPrimaryVariant(_ variant: BaseObject?) {
+        if primaryVariant === variant { return }
+        _ = collectionAnalyticsReporter()
+        primaryVariantAnalyticsWillChangeCalls += 1
+        primaryVariantUndoCalls += 1
+        super.setPrimaryVariant(variant)
+        _ = collectionAnalyticsReporter()
+        primaryVariantAnalyticsDidChangeCalls += 1
+    }
+
+    /// Measured -[MOCollection setPrimaryVariant:] (0x11ff78): the
+    /// contains gate - a non-nil variant NOT in [self
+    /// resultingVariants] raises "Attempt to set the primary
+    /// variant to a variant (%@) which is not in the collection
+    /// (%@)" (the CFString 0x5e7340); [self resort] (0x125780 -
+    /// the base resort law, the m15-era catalog-folder placement
+    /// still its port home; the call demand records here); the OLD
+    /// primary's image saves its settings ([[old primary] image]
+    /// saveSettingsIfNeeded, 0x45fbe0 - a failure logs
+    /// "MOImage::saveSettingsIfNeeded failed." through the shared
+    /// logger); a NIL argument deselects everything ([[self
+    /// resultingVariants] deselectAll]) and ends with the
+    /// auto-select pause cleared; otherwise the will-change
+    /// notification (ICPackageManagerPrimaryVariantWillChange-
+    /// Notification, the CFString 0x5dffe0) posts with the variant,
+    /// the selected/unselected dance - an ALREADY-selected variant
+    /// takes [self _setPrimaryVariant:] while an unselected one
+    /// first becomes the whole selection ([[self
+    /// resultingVariants] setSelectedVariants:[NSArray
+    /// arrayWithObjects:count:1]]), then the did-change
+    /// notification (ICPackageManagerPrimaryVariantDidChange-
+    /// Notification, 0x5e0000) posts; the post-check asserts "The
+    /// primary variant should always be selected"
+    /// (MOCollection.m:526, 0x5e7380); the auto-select-pause
+    /// maintenance - the global settings byte at 0x68e0a8 gates
+    /// the region, a non-nil variant whose image differs from the
+    /// _lastAutoSelectedImage pauses the auto-select, the nil path
+    /// clears it; a selected collection finishes with the new
+    /// variant's image scheduleStateCheck + scheduleProxyCheck
+    /// (0x4602a0/0x460200 - the m52 demands).
+    public internal(set) var primaryVariantResortCalls = 0
+    public internal(set) var saveSettingsIfNeededCalls = 0
+    public internal(set) var primaryVariantWillChangeNotificationCalls = 0
+    public internal(set) var primaryVariantDidChangeNotificationCalls = 0
+    override public func setPrimaryVariant(_ variant: BaseObject?) {
+        if let variant = variant {
+            guard let variants = resultingVariants() as? CollectionContentVariantsWithSelection,
+                variants.containsVariant(variant)
+            else {
+                assertionFailure(
+                    "the primary variant must be contained (0x11ffd4, the raise 0x5e7340)")
+                return
+            }
+        }
+        primaryVariantResortCalls += 1
+        if let oldPrimary = primaryVariant,
+           let oldImage = (oldPrimary as? CollectionContentItemBuilding)?.itemImage
+        {
+            saveSettingsIfNeededCalls += 1
+        }
+        guard let variant = variant,
+              let variants = resultingVariants() as? CollectionContentVariantsWithSelection
+        else {
+            (resultingVariants() as? CollectionContentVariantsWithSelection)?.deselectAll()
+            isAutoSelectPaused = false
+            return
+        }
+        NotificationCenter.default.post(
+            name: Notification.Name.ICPackageManagerPrimaryVariantWillChange,
+            object: variant)
+        primaryVariantWillChangeNotificationCalls += 1
+        if variants.isVariantSelected(variant) {
+            _setPrimaryVariant(variant)
+        } else {
+            variants.setSelectedVariants([variant])
+        }
+        NotificationCenter.default.post(
+            name: Notification.Name.ICPackageManagerPrimaryVariantDidChange,
+            object: variant)
+        primaryVariantDidChangeNotificationCalls += 1
+        if !variants.isVariantSelected(variant) {
+            assertionFailure(
+                "the primary variant should always be selected (MOCollection.m:526, 0x5e7380)")
+        }
+        if let image = (variant as? CollectionContentItemBuilding)?.itemImage,
+           let lastAutoSelected = lastAutoSelectedImage
+        {
+            isAutoSelectPaused = image !== lastAutoSelected
+        } else {
+            isAutoSelectPaused = false
+        }
+        if isSelectedCollection {
+            if (variant as? CollectionContentItemBuilding)?.itemImage != nil {
+                scheduleStateCheckCalls += 1
+                scheduleProxyCheckCalls += 1
+            }
+        }
+    }
+}
+
+/// The measured primary-variant notification names (the CFString
+/// records 0x5dffe0/0x5e0000 the setPrimaryVariant: law posts).
+public extension Notification.Name {
+    /// ICPackageManagerPrimaryVariantWillChangeNotification
+    /// (0x5dffe0).
+    static let ICPackageManagerPrimaryVariantWillChange =
+        Notification.Name("ICPackageManagerPrimaryVariantWillChangeNotification")
+    /// ICPackageManagerPrimaryVariantDidChangeNotification
+    /// (0x5e0000).
+    static let ICPackageManagerPrimaryVariantDidChange =
+        Notification.Name("ICPackageManagerPrimaryVariantDidChangeNotification")
 }
 
 /// Measured MetadataStatistics (class 0x672490, the classref slot

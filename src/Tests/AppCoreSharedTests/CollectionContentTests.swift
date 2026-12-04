@@ -1497,8 +1497,10 @@ final class CollectionContentTests: XCTestCase {
         owner.checkPrimaryAndCompareVariants()
         XCTAssertEqual(owner.protectedUndoDemandCalls, 1,
                        "the undo/lock machinery demands record (the unported engines)")
-        XCTAssertEqual(owner.primaryVariantSetCalls, 1,
-                       "the nil primary hands firstSelectedVariant to the setter")
+        XCTAssertEqual(owner.primaryVariantResortCalls, 1,
+                       "the nil primary hands the (nil, empty-selection) firstSelectedVariant to the m55 setter law")
+        XCTAssertEqual(owner.primaryVariantSetCalls, 0,
+                       "the empty-selection nil path deselects without the raw store")
         // With a selection, the nil primary takes the first selected.
         accessor.selectVariants(at: IndexSet(integer: 1))
         owner.checkPrimaryAndCompareVariants()
@@ -1863,6 +1865,92 @@ final class CollectionContentTests: XCTestCase {
         _ = owner.imagePropertiesCache()
         XCTAssertEqual(owner.imageInCollectionPropertiesCalls, 2,
                        "the rebuild re-fetches")
+    }
+
+    // MARK: - The primary-variant setter family (milestone 55:
+    // 0x11fbdc..0x121960)
+
+    func testThePrimaryVariantSetterFamily() {
+        let owner = RecordingMOCollection(uuid: UUID().uuidString, context: nil)
+        owner.isVariantBased = true
+        let built = makeTwoLinkContent(owner: owner)
+        owner.content = built.content
+        let accessor = built.content.filteredVariantsAccessor!
+        let variantA1 = built.imageA.itemVariants[0] as! FixtureContentVariant
+        let variantA2 = built.imageA.itemVariants[1] as! FixtureContentVariant
+        // The variants' owning image (the fixture poses it
+        // manually - the save/pause laws read it).
+        variantA1.itemImage = built.imageA
+        variantA2.itemImage = built.imageA
+        // The UNSELECTED path: the variant becomes the whole
+        // selection; the raw primary store NEVER runs (0x11ff78).
+        owner.setPrimaryVariant(variantA2)
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integer: 1),
+                       "an unselected variant first becomes the whole selection")
+        XCTAssertNil(owner.primaryVariant,
+                     "the unselected path selects without the raw primary store")
+        XCTAssertEqual(owner.primaryVariantWillChangeNotificationCalls, 1)
+        XCTAssertEqual(owner.primaryVariantDidChangeNotificationCalls, 1)
+        XCTAssertEqual(owner.primaryVariantUndoCalls, 0)
+        XCTAssertEqual(owner.primaryVariantResortCalls, 1)
+        // The SELECTED path: the raw setter with the undo and
+        // analytics brackets (0x11fd64).
+        owner.setPrimaryVariant(variantA2)
+        XCTAssertTrue(owner.primaryVariant === variantA2,
+                      "the selected variant takes the raw store")
+        XCTAssertEqual(owner.primaryVariantUndoCalls, 1)
+        XCTAssertEqual(owner.primaryVariantAnalyticsWillChangeCalls, 1)
+        XCTAssertEqual(owner.primaryVariantAnalyticsDidChangeCalls, 1)
+        XCTAssertEqual(owner.primaryVariantSetCalls, 1,
+                       "the super store lands through the CollectionBase law")
+        // A DIFFERENT unselected variant: the old primary's image
+        // saves its settings; the selection replaces; the primary
+        // KEEPS the old value (the measured law).
+        owner.setPrimaryVariant(variantA1)
+        XCTAssertEqual(owner.saveSettingsIfNeededCalls, 1,
+                       "the old primary's image saves its settings")
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integer: 0))
+        XCTAssertTrue(owner.primaryVariant === variantA2,
+                      "the unselected path leaves the primary untouched")
+        // The NIL path: everything deselects, no notifications.
+        owner.setPrimaryVariant(nil)
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(),
+                       "the nil variant deselects everything")
+        XCTAssertEqual(owner.primaryVariantWillChangeNotificationCalls, 3)
+        XCTAssertEqual(owner.primaryVariantDidChangeNotificationCalls, 3)
+        XCTAssertFalse(owner.isAutoSelectPaused)
+        // setPrimaryWithRowID: the rowid search hands to the
+        // setter; no match does nothing (0x11fbdc).
+        owner.setPrimaryWithRowID(300)
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integer: 0),
+                       "the rowid match lands through the setter")
+        XCTAssertEqual(owner.primaryVariantResortCalls, 5)
+        owner.setPrimaryWithRowID(9999)
+        XCTAssertEqual(owner.primaryVariantResortCalls, 5,
+                       "a rowid without a match does nothing")
+        // The auto-select-pause maintenance (0x120290): the image
+        // compare against the last auto-selected image.
+        owner.lastAutoSelectedImage = built.imageA
+        owner.setPrimaryVariant(variantA1)
+        XCTAssertFalse(owner.isAutoSelectPaused,
+                       "the matching image keeps the auto-select running")
+        owner.lastAutoSelectedImage = built.imageB
+        owner.setPrimaryVariant(variantA1)
+        XCTAssertTrue(owner.isAutoSelectPaused,
+                      "a differing image pauses the auto-select")
+        // The same-pointer guard of the raw setter (0x11fd64).
+        let undoBefore = owner.primaryVariantUndoCalls
+        owner._setPrimaryVariant(owner.primaryVariant)
+        XCTAssertEqual(owner.primaryVariantUndoCalls, undoBefore,
+                       "the same-pointer guard is the no-op")
+        // The primaryPath pair (0x11fd14/0x121960/0x121958).
+        XCTAssertFalse(owner.hasRelativePathStyle,
+                       "the constant NO (0x121958)")
+        owner.setPrimaryPath("/x")
+        XCTAssertEqual(owner.primaryPath, "/x")
+        owner._releasePrimaryPath()
+        XCTAssertNil(owner.primaryPath,
+                     "the release clears the ivar (0x121960)")
     }
 }
 

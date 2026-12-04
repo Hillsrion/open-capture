@@ -548,15 +548,27 @@ final class MOProjectCollectionTests: XCTestCase {
         XCTAssertNil(project.primaryVariant,
                      "the nil-proxy branch rides the CollectionBase rowid getter (0x61c38)")
         XCTAssertEqual(project.primaryVariantFetchCalls, 1)
+        // The m55 setter law sits in the project's super chain
+        // (msgSendSuper2 searches ProjectCollectionBase, then the
+        // MOCollection 0x11ff78 law before the CollectionBase
+        // store): the NIL variant rides the law's deselect path -
+        // the resort demand proves the forward.
+        project.setPrimaryVariant(nil)
+        XCTAssertEqual(project.primaryVariantResortCalls, 1,
+                       "the nil-proxy branch forwards into the MOCollection setter law")
+        XCTAssertEqual(project.primaryVariantSetCalls, 0,
+                       "the nil path deselects without the raw store")
+        // The raw store poses the project's primary (the
+        // CollectionBase mirror the proxy branch reads).
         let variant = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
-        project.setPrimaryVariant(variant)
+        project._setPrimaryVariant(variant)
         XCTAssertEqual(project.primaryVariantSetCalls, 1,
-                       "the nil-proxy branch forwards to the CollectionBase setter (0x61d14)")
+                       "the raw store lands through the CollectionBase setter (0x61d14)")
         XCTAssertTrue(project.primaryVariant === variant,
                       "the mirror store answers")
         // A proxy: the proxy's own surfaces answer (0x15ddf8/0x15de9c).
         let smart = MOSmartCollection()
-        smart.setPrimaryVariant(variant)
+        smart._setPrimaryVariant(variant)
         project.setSmartCollectionAsContentOwnerProxy(smart)
         XCTAssertTrue(project.primaryVariant === variant,
                       "the proxy's own primaryVariant answers")

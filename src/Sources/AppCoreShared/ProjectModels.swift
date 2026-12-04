@@ -1549,9 +1549,10 @@ public class MOProjectCollection: ProjectCollectionBase {
     }
 
     /// Measured setPrimaryVariant: (0x15de9c): a proxy set forwards to
-    /// the proxy and ENDS (no super); a nil proxy forwards to the
-    /// CollectionBase setter (0x61d14, the rowid-equality no-op
-    /// law).
+    /// the proxy and ENDS (no super); a nil proxy forwards into the
+    /// super chain - the MOCollection setter law (0x11ff78,
+    /// milestone 55) intercepts before the CollectionBase store
+    /// (0x61d14) its _setPrimaryVariant: tail reaches.
     public override func setPrimaryVariant(_ value: BaseObject?) {
         if let proxy = contentOwnerProxy {
             proxy.setPrimaryVariant(value)
