@@ -414,25 +414,13 @@ public class MOCatalogFolderCollection: MOFolderCollection {
     /// perform lands on this no-op override.
     public override func syncWithFSPath() {}
 
-    /// Measured MOCollection makePersistable (0x12b8f8, ported on the
-    /// folder collection - the family's membership home): the base
-    /// implementation runs first (objc_msgSendSuper2 [super
-    /// makePersistable] = the BaseObject 0x246c8 law: a transient
-    /// object clears the 0x40 bit and registers with its context's
-    /// inserted set); a collection that WAS transient then cascades
-    /// persistence into its image links ([[self imageLinks]
-    /// allImageLinks]) and its image-in-collection properties. The
-    /// port has no link or property rows - the directly contained
-    /// images are the membership analog and take the cascade.
-    public override func makePersistable() {
-        let wasTransient = isTransient
-        super.makePersistable()
-        if wasTransient {
-            for image in directlyContainedImages {
-                image.makePersistable()
-            }
-        }
-    }
+    /// The measured MOCollection makePersistable (0x12b8f8) is the
+    /// BASE law (milestone 53): the BaseObject super call, the
+    /// wasTransient gate, then the link/property row cascades
+    /// (unported - the demands record on the base). The m15-era
+    /// port carried it here with a directlyContainedImages
+    /// substitution - removed; the measured cascade rides the
+    /// RELATION rows, not the image rows.
 
     /// Measured MOCatalogFolderCollection _checkCollectionPathLocations
     /// (0x11cf38): walks the loaded children; a child with a

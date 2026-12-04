@@ -1653,6 +1653,122 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertEqual(owner.sortOrder, SortIDs.manualSortID,
                        "a collection that supports manual sorting keeps its order (0x124550)")
     }
+
+    // MARK: - The lifecycle family (milestone 53: 0x1224b0,
+    // 0x1236e8, 0x123818, 0x126938..0x12b8f8)
+
+    func testTheLifecycleFamily() {
+        // imagePaths: the [image path] collect over [self images]
+        // (0x126cc4).
+        let owner = RecordingMOCollection(uuid: UUID().uuidString, context: nil)
+        owner.isVariantBased = true
+        let built = makeTwoLinkContent(owner: owner)
+        owner.content = built.content
+        let realImage = ImageBase(imageUUID: "img-u", path: "/v/a.raw", context: nil)
+        let emptyImage = ImageBase(imageUUID: "img-e", path: "", context: nil)
+        built.content.unfilteredVariantsAccessor?.images = [realImage, emptyImage]
+        XCTAssertEqual(owner.imagePaths(), ["/v/a.raw"],
+                       "the image paths collect; the nil-path stand-in never joins (0x126cc4)")
+        built.content.unfilteredVariantsAccessor?.images = []
+        // directlyContainedImageLinks: the [link collection]
+        // compare (0x126fa4).
+        let linkOwner = FixtureLinkOwnerCollection(uuid: UUID().uuidString, context: nil)
+        let owned = makeTwoLinkContent(owner: linkOwner)
+        linkOwner.content = owned.content
+        owned.linkA.itemCollection = linkOwner
+        XCTAssertEqual(linkOwner.directlyContainedImageLinks().count, 1,
+                       "the link whose collection IS the receiver joins (0x126fa4)")
+        XCTAssertTrue(linkOwner.directlyContainedImageLinks().first === owned.linkA)
+        // The parent handler pair over a shared content: the
+        // includesChildContents gate, the content remove/add, the
+        // upward forward (0x128734/0x1224b0).
+        let parent = RecordingMOCollection(uuid: UUID().uuidString, context: nil)
+        parent.includesChildren = true
+        parent.content = owned.content
+        linkOwner.parent = parent
+        let itemsBefore = owned.content.items.count
+        linkOwner.detachChildContents()
+        XCTAssertEqual(owned.content.items.count, itemsBefore - 2,
+                       "the parent handler removed the child's links from the content (0x128734)")
+        linkOwner.attachChildContents()
+        XCTAssertEqual(owned.content.items.count, itemsBefore,
+                       "the add mirror rebuilt the link's items (0x1224b0)")
+        // stowAway + the cache invalidation recursion
+        // (0x126938/0x1236e8).
+        owner.parent = parent
+        owner.stowAway()
+        XCTAssertEqual(owner.linkStowAwayCalls, 2,
+                       "the walk sends stowAway per link (0x126938)")
+        XCTAssertEqual(owner.invalidateCacheCalls, 1,
+                       "stowAway finishes with the cache invalidation")
+        XCTAssertEqual(parent.invalidateCacheCalls, 1,
+                       "the aggregating parent (the PARENT's includesChildContents gate) invalidates its own cache (0x1236e8)")
+        let plain = RecordingMOCollection(uuid: UUID().uuidString, context: nil)
+        owner.parent = plain
+        owner.invalidateImagePropertiesCache()
+        XCTAssertEqual(plain.invalidateCacheCalls, 0,
+                       "a non-aggregating parent is never notified (the PARENT's gate)")
+        XCTAssertEqual(owner.invalidateCacheCalls, 2)
+        // project: the super column read, the root fallback
+        // (0x126a94).
+        XCTAssertNil(owner.project(),
+                     "the unported column answers nil; a document-less collection has no root (0x126a94)")
+        XCTAssertEqual(owner.projectFetchCalls, 1)
+        // freeze: the depth counter (0x12b70c/0x12b750/0x12b794).
+        let frozenChild = RecordingMOCollection(uuid: UUID().uuidString, context: nil)
+        XCTAssertFalse(frozenChild.isFrozen)
+        frozenChild.freeze()
+        frozenChild.freeze()
+        XCTAssertTrue(frozenChild.isFrozen)
+        XCTAssertEqual(frozenChild.freezeCount, 2)
+        frozenChild.unfreeze()
+        XCTAssertTrue(frozenChild.isFrozen,
+                      "the depth stays non-zero while frozen (0x12b794)")
+        frozenChild.unfreeze()
+        XCTAssertFalse(frozenChild.isFrozen)
+        // hasFrozenChildren: the walk + the unloaded-folder abort
+        // (0x12b7ac).
+        let treeParent = RecordingMOCollection(uuid: UUID().uuidString, context: nil)
+        let folder = MOCatalogFolderCollection(uuid: UUID().uuidString, context: nil)
+        frozenChild.freeze()
+        treeParent.children = [folder, frozenChild]
+        XCTAssertFalse(treeParent.hasFrozenChildren(),
+                       "the unloaded folder child aborts the walk with NO (0x12b7ac)")
+        folder.childrenLoaded = true
+        XCTAssertTrue(treeParent.hasFrozenChildren(),
+                      "the loaded folder passes the gate; the frozen child answers")
+        treeParent.children = [folder]
+        XCTAssertFalse(treeParent.hasFrozenChildren(),
+                       "an unfrozen subtree answers NO")
+        // makePersistable: the super law, the wasTransient gate,
+        // the relation-row cascade (0x12b8f8).
+        let persisting = RecordingMOCollection(uuid: UUID().uuidString, context: nil)
+        persisting.isVariantBased = true
+        let persistedContent = makeTwoLinkContent(owner: persisting)
+        persisting.content = persistedContent.content
+        persisting.addStates(0x40)
+        persisting.makePersistable()
+        XCTAssertFalse(persisting.isTransient,
+                       "the super law cleared the 0x40 bit")
+        XCTAssertEqual(persisting.superMakePersistableCalls, 1)
+        XCTAssertEqual(persisting.linkMakePersistableCalls, 2,
+                       "the transient cascade walks every link (0x12b8f8)")
+        XCTAssertEqual(persisting.propertyMakePersistableCalls, 0,
+                       "the unported property fetch answers empty")
+        XCTAssertEqual(persisting.imageInCollectionPropertiesCalls, 1,
+                       "the property fetch demand records")
+        persisting.makePersistable()
+        XCTAssertEqual(persisting.superMakePersistableCalls, 2)
+        XCTAssertEqual(persisting.linkMakePersistableCalls, 2,
+                       "a non-transient collection skips the cascade")
+        // pathLocations / insertNewImageProperties: the unported
+        // context demands (0x12b6c0/0x123818).
+        XCTAssertTrue(owner.pathLocations().isEmpty,
+                      "the unported context fetch answers empty (0x12b6c0)")
+        XCTAssertEqual(owner.pathLocationsForCollectionIDCalls, 1)
+        XCTAssertNil(owner.insertNewImageProperties())
+        XCTAssertEqual(owner.insertNewImagePropertiesCalls, 1)
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol
@@ -1736,6 +1852,15 @@ private final class RecordingMOCollection: MOCollection {
     var atDidKeys: [String] = []
     var valueWillKeys: [String] = []
     var valueDidKeys: [String] = []
+    /// The m53 lifecycle surfaces: the includesChildContents gate
+    /// and the cache-invalidation counter.
+    var includesChildren = false
+    var invalidateCacheCalls = 0
+    override var includesChildContents: Bool { includesChildren }
+    override func invalidateImagePropertiesCache() {
+        invalidateCacheCalls += 1
+        super.invalidateImagePropertiesCache()
+    }
     override func willChangeValue(forKey key: String) {
         valueWillKeys.append(key)
     }
@@ -1752,4 +1877,14 @@ private final class RecordingMOCollection: MOCollection {
     ) {
         atDidKeys.append(key)
     }
+}
+
+/// The link-owner fixture (m53): a MOCollection conforming to the
+/// item-building protocol so the [link collection] === receiver
+/// compare of directlyContainedImageLinks resolves.
+private final class FixtureLinkOwnerCollection: MOTempFolderCollection,
+    CollectionContentItemBuilding
+{
+    var rowid: UInt64 = 0
+    func itemIsImageCollapsed(_ image: CollectionContentItemBuilding) -> Bool { false }
 }

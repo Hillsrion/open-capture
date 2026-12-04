@@ -1063,7 +1063,7 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
 
     // MARK: - MOCollection makePersistable (0x12b8f8)
 
-    func testMakePersistableCascadesIntoTheContainedImages() {
+    func testMakePersistableCascadesTheRelationRowsNotTheImages() {
         let folder = catalog.addFolderAtPath("/Volumes/A/x", transient: true)
         let image = makeImage("/Volumes/A/x/a.raw")
         folder.directlyContainedImages.append(image)
@@ -1072,8 +1072,12 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
         folder.makePersistable()
         XCTAssertFalse(folder.isTransient,
                        "the base law cleared the collection's transient bit")
-        XCTAssertFalse(image.isTransient,
-                       "a collection that was transient cascades into its images")
+        XCTAssertTrue(image.isTransient,
+                       "the measured cascade rides the link/property relation rows - the image rows are separate machinery (the m15-era directlyContainedImages analog removed)")
+        XCTAssertEqual(folder.superMakePersistableCalls, 1,
+                       "the super call records once")
+        XCTAssertEqual(folder.linkMakePersistableCalls, 0,
+                       "a content-less folder carries no links")
     }
 
     // MARK: - removeVariants: measured notification surfaces (0x12775c)

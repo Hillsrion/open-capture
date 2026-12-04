@@ -648,6 +648,247 @@ public class MOCollection: CollectionBase {
         linkedVariantRowIDs = []
         _ = readPersistedVariantLinks()
     }
+
+    // MARK: - The lifecycle family (milestone 53: 0x1224b0,
+    // 0x1236e8, 0x123818, 0x126938..0x12b8f8)
+
+    /// Measured -[MOCollection childDidAddImageLinks:] (0x1224b0):
+    /// unless the collection includes child contents the links
+    /// come straight back; otherwise [[self content]
+    /// addImageLinks:] runs FIRST, then [[self parent]
+    /// childDidAddImageLinks:] forwards the same links up the
+    /// chain. The tail returns the links.
+    @discardableResult
+    public func childDidAddImageLinks(_ links: [BaseObject]) -> [BaseObject] {
+        if includesChildContents {
+            (content as? CollectionContent)?.addImageLinks(links)
+            (parent as? MOCollection)?.childDidAddImageLinks(links)
+        }
+        return links
+    }
+
+    /// Measured -[MOCollection childWillRemoveImageLinks:]
+    /// (0x128734): the mirror - the includesChildContents gate, the
+    /// parent forward FIRST, then [[self content]
+    /// removeImageLinks:]; the tail returns the links.
+    @discardableResult
+    public func childWillRemoveImageLinks(_ links: [BaseObject]) -> [BaseObject] {
+        if includesChildContents {
+            (parent as? MOCollection)?.childWillRemoveImageLinks(links)
+            (content as? CollectionContent)?.removeImageLinks(links)
+        }
+        return links
+    }
+
+    /// The _imagePropertiesCache ivar (the offset slot 0x66c0a4)
+    /// stand-in - the property-row dictionary the m15-era
+    /// updateImageInCollectionProperties law reads through
+    /// allValues; the port never populates it.
+    public internal(set) var imagePropertiesCache: [String: BaseObject] = [:]
+
+    /// Measured -[MOCollection invalidateImagePropertiesCache]
+    /// (0x1236e8): the _imagePropertiesCache ivar clears (the old
+    /// object released), then the parent fetch with the PARENT's
+    /// includesChildContents gate - an aggregating parent
+    /// invalidates its own cache (the recursion).
+    public func invalidateImagePropertiesCache() {
+        imagePropertiesCache = [:]
+        if let parent = parent as? MOCollection, parent.includesChildContents {
+            parent.invalidateImagePropertiesCache()
+        }
+    }
+
+    /// Measured -[MOCollection insertNewImageProperties] (0x123818):
+    /// [[self managedObjectContext]
+    /// insertNewObjectForEntityNamed:[MOImageInCollectionProperties
+    /// entityName] asTransient:[self isTransient]] (the classref
+    /// 0x669bf8, 0x451560) - the entity-creation machinery is
+    /// unported; the demand records and nil answers.
+    public internal(set) var insertNewImagePropertiesCalls = 0
+    public func insertNewImageProperties() -> BaseObject? {
+        insertNewImagePropertiesCalls += 1
+        return nil
+    }
+
+    /// The _lastAutoSelectedImage ivar (the offset slot 0x66c090)
+    /// stand-in.
+    public internal(set) var lastAutoSelectedImage: BaseObject?
+
+    /// The _autoSelectImages ivar (the offset slot 0x66c098)
+    /// stand-in - the auto-select image batch.
+    public internal(set) var autoSelectImages: [BaseObject] = []
+
+    /// Measured -[MOCollection stowAway] (0x126938): the [self
+    /// content] touch (retained and released without use - the
+    /// lazy build side effect is the observable), the walk over
+    /// [[self content] imageLinks] sending [link stowAway] per
+    /// link (0x46e580 - the link's own stow-away machinery,
+    /// unported; the demand records), the _lastAutoSelectedImage
+    /// and _autoSelectImages ivars clear, then [self
+    /// invalidateImagePropertiesCache] finishes.
+    public internal(set) var linkStowAwayCalls = 0
+    public func stowAway() {
+        _ = content
+        for link in imageLinks()?.links ?? [] {
+            linkStowAwayCalls += 1
+        }
+        lastAutoSelectedImage = nil
+        autoSelectImages = []
+        invalidateImagePropertiesCache()
+    }
+
+    /// Measured -[MOCollection project] (0x126a94): [super
+    /// project] (the CollectionBase CD to-one column,
+    /// objc_msgSendSuper2 over the classref 0x66aee8) answers when
+    /// set; a nil column falls back to [[self documentContent]
+    /// rootCollection]. The port's column stand-in answers nil
+    /// (CollectionBase.project), so the owning document's root
+    /// collection - the m25-era substitution - serves.
+    public override func project() -> BaseObject? {
+        if let project = super.project() {
+            return project
+        }
+        return (owningDocument as? MOCatalog)?.documentContent.rootCollection
+    }
+
+    /// Measured -[MOCollection imagePaths] (0x126cc4): the fresh
+    /// mutable set (the dyld-bound container class), the [self
+    /// images] enumeration adding each [image path] (0x459f00) - a
+    /// NIL path never joins; the set answers. The port's
+    /// ImageBase.path is a non-optional String - the empty string
+    /// stands in for the nil path.
+    public func imagePaths() -> Set<String> {
+        var paths: Set<String> = []
+        for image in images() ?? [] {
+            if let path = (image as? ImageBase)?.path, !path.isEmpty {
+                paths.insert(path)
+            }
+        }
+        return paths
+    }
+
+    /// Measured -[MOCollection directlyContainedImageLinks]
+    /// (0x126fa4): the fresh mutable array; the walk over
+    /// [[self content] imageLinks] allImageLinks] (the accessor's
+    /// full link surface - the port's carried links stand in)
+    /// keeps each link whose [link collection] IS the receiver
+    /// (the pointer compare).
+    public func directlyContainedImageLinks() -> [BaseObject] {
+        var contained: [BaseObject] = []
+        for link in imageLinks()?.links ?? [] {
+            if (link as? CollectionContentItemBuilding)?.itemCollection === self {
+                contained.append(link)
+            }
+        }
+        return contained
+    }
+
+    /// Measured -[MOCollection detachChildContents] (0x12ac88):
+    /// the [self children] walk recurses [child
+    /// detachChildContents] first, then [[self parent]
+    /// childWillRemoveImageLinks:[self
+    /// directlyContainedImageLinks]] notifies the parent.
+    public func detachChildContents() {
+        for child in children {
+            (child as? MOCollection)?.detachChildContents()
+        }
+        (parent as? MOCollection)?.childWillRemoveImageLinks(directlyContainedImageLinks())
+    }
+
+    /// Measured -[MOCollection attachChildContents] (0x12adc0):
+    /// the mirror - the children recursion, then [[self parent]
+    /// childDidAddImageLinks:[self directlyContainedImageLinks]].
+    public func attachChildContents() {
+        for child in children {
+            (child as? MOCollection)?.attachChildContents()
+        }
+        (parent as? MOCollection)?.childDidAddImageLinks(directlyContainedImageLinks())
+    }
+
+    /// Measured -[MOCollection pathLocations] (0x12b6c0):
+    /// [[self managedObjectContext]
+    /// pathLocationsForCollectionID:self] (0x45a080) - the
+    /// context's path-location machinery is unported; the demand
+    /// records and the empty array answers.
+    public internal(set) var pathLocationsForCollectionIDCalls = 0
+    public func pathLocations() -> [BaseObject] {
+        pathLocationsForCollectionIDCalls += 1
+        return []
+    }
+
+    /// The _freezeCount ivar (the offset slot 0x66c0bc) stand-in -
+    /// the depth counter.
+    public internal(set) var freezeCount = 0
+
+    /// Measured -[MOCollection freeze] (0x12b70c): the [self lock]
+    /// bracket (0x43b98c - the unported context-lock machinery)
+    /// around the _freezeCount increment; the tail returns self.
+    @discardableResult
+    public func freeze() -> Self {
+        freezeCount += 1
+        return self
+    }
+
+    /// Measured -[MOCollection unfreeze] (0x12b750): the mirror -
+    /// the lock bracket around the decrement; the tail returns
+    /// self.
+    @discardableResult
+    public func unfreeze() -> Self {
+        freezeCount -= 1
+        return self
+    }
+
+    /// Measured -[MOCollection isFrozen] (0x12b794): the raw
+    /// _freezeCount read - the depth is non-zero while frozen.
+    public var isFrozen: Bool { freezeCount != 0 }
+
+    /// Measured -[MOCollection hasFrozenChildren] (0x12b7ac): the
+    /// [self children] walk - an unloaded MOCatalogFolderCollection
+    /// child (the classref 0x669ba0 compare) answers NO outright
+    /// (the childrenLoaded gate); otherwise a frozen child or a
+    /// child with frozen children answers YES.
+    public func hasFrozenChildren() -> Bool {
+        for child in children {
+            if let folder = child as? MOCatalogFolderCollection, !folder.childrenLoaded {
+                return false
+            }
+            guard let collection = child as? MOCollection else { continue }
+            if collection.isFrozen { return true }
+            if collection.hasFrozenChildren() { return true }
+        }
+        return false
+    }
+
+    /// Measured -[MOCollection makePersistable] (0x12b8f8): [super
+    /// makePersistable] (the BaseObject 0x246c8 law - a transient
+    /// object clears the 0x40 bit and registers with its
+    /// context's inserted set) runs FIRST; a NON-transient
+    /// collection is done (the isTransient sampled BEFORE the
+    /// super call); the transient walk cascades [link
+    /// makePersistable] over [[self imageLinks] allImageLinks]
+    /// (the accessor's full link surface - the port's carried
+    /// links stand in) then [property makePersistable] over [self
+    /// imageInCollectionProperties] - the link/property row
+    /// machinery is unported; the demands record. The m15-era
+    /// catalog-folder port carried this law with a
+    /// directlyContainedImages substitution - the measured base
+    /// law replaces it (the cascade rides the RELATION rows, the
+    /// image rows are separate machinery).
+    public internal(set) var superMakePersistableCalls = 0
+    public internal(set) var linkMakePersistableCalls = 0
+    public internal(set) var propertyMakePersistableCalls = 0
+    public override func makePersistable() {
+        let wasTransient = isTransient
+        super.makePersistable()
+        superMakePersistableCalls += 1
+        guard wasTransient else { return }
+        for link in imageLinks()?.links ?? [] {
+            linkMakePersistableCalls += 1
+        }
+        for property in imageInCollectionProperties() {
+            propertyMakePersistableCalls += 1
+        }
+    }
 }
 
 /// Measured MetadataStatistics (class 0x672490, the classref slot
@@ -1384,8 +1625,8 @@ public class MOSmartCollection: MOCollection {
     /// true.
     ///
     /// Measured MOSmartCollection stowAway (0x163f30): an EMPTY
-    /// stub.
-    public func stowAway() {}
+    /// stub - the override of the m53 base law.
+    public override func stowAway() {}
 
     // MARK: - The criteria/filter family (0x162e68..0x163504)
 

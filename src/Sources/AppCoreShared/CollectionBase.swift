@@ -85,6 +85,28 @@ public class CollectionBase: BaseObject {
         mPrimaryVariant = value
     }
 
+    /// Measured -[CollectionBase project] (the CD to-one column
+    /// getter, the projectHasBeenSet/projectIsNil twins ride the
+    /// standard family): the row-backed fetch - the row machinery
+    /// is unported; the nil stand-in answers (MOCollection's
+    /// fallback law rides the nil).
+    public internal(set) var projectFetchCalls = 0
+    public func project() -> BaseObject? {
+        projectFetchCalls += 1
+        return nil
+    }
+
+    /// Measured -[CollectionBase imageInCollectionProperties] (the
+    /// CD to-many accessor, the imageInCollectionPropertiesHasBeenSet/
+    /// IsNil twins ride the standard family): the row-backed
+    /// fetch - the row machinery is unported; the demand records
+    /// and the empty array answers.
+    public internal(set) var imageInCollectionPropertiesCalls = 0
+    public func imageInCollectionProperties() -> [BaseObject] {
+        imageInCollectionPropertiesCalls += 1
+        return []
+    }
+
     
     // MARK: - Initialization
     public init(uuid: String, context: ObjectContext?) {
