@@ -1773,6 +1773,229 @@ public class MOCollection: CollectionBase {
         beginWhenReadyCapturePresentation(
             next, waitForBitmapRendering: selectedImages()?.count == 1)
     }
+
+    // MARK: - The add/link family (milestone 58)
+
+    /// Measured MOCollection addVariantsFetchArray: (0x1224ac):
+    /// the 4-byte trampoline - the pure tail-jump to addVariants:
+    /// (the m35-era demand law).
+    public func addVariantsFetchArray(_ variants: [Any]) {
+        addVariants(variants)
+    }
+
+    /// Measured -[MOCollection imageLinkRowidForImage:]
+    /// (0x122b2c): a NON-DETACHED smart collection delegates to its
+    /// project (the runtime isKindOfClass: pair against the
+    /// classref 0x669950 = MOSmartCollection +
+    /// ![self isDetachedFromProject] -> [[self project]
+    /// imageLinkRowidForImage:]); else the DIRECT search - the
+    /// image's collectionLinks walk comparing [[link collection]
+    /// rowid] == [self rowid], the match answers [link rowid];
+    /// without an own link and with [self includesChildContents]
+    /// the CHILDREN recurse (the first found answer wins); the
+    /// NSNotFound sentinel (INT64_MAX) answers otherwise.
+    public func imageLinkRowid(for image: BaseObject?) -> UInt64? {
+        guard let image = image else { return nil }
+        if let smart = self as? MOSmartCollection, !smart.isDetachedFromProject {
+            return (project() as? MOCollection)?.imageLinkRowid(for: image)
+        }
+        let ownRowid = (self as? CollectionContentItemBuilding)?.rowid
+        for link in (image as? CollectionContentItemBuilding)?.itemCollectionLinks ?? [] {
+            let collection = (link as? CollectionContentItemBuilding)?.itemCollection
+            if (collection as? CollectionContentItemBuilding)?.rowid == ownRowid {
+                return (link as? CollectionContentItemBuilding)?.rowid
+            }
+        }
+        if includesChildContents {
+            for child in children {
+                if let rowid = (child as? MOCollection)?.imageLinkRowid(for: image) {
+                    return rowid
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Measured -[MOCollection isImageInCollection:] (0x122da0):
+    /// the pure predicate - [self imageLinkRowidForImage:] !=
+    /// NSNotFound.
+    public func isImageInCollection(_ image: BaseObject?) -> Bool {
+        imageLinkRowid(for: image) != nil
+    }
+
+    /// The unported DB-fetch demand - [[self managedObjectContext]
+    /// objectForClass:withRowID:] (0x458960). The port answers the
+    /// rowid-matched link from its own link surfaces (the same
+    /// object the DB rowid names).
+    public internal(set) var linkFetchDemandCalls = 0
+
+    /// Measured -[MOCollection linkForImage:] (0x122dc0): the rowid
+    /// search; the NSNotFound sentinel answers nil; else the
+    /// context fetch - the port's stand-in walks the content's
+    /// image links for the rowid match.
+    public func linkForImage(_ image: BaseObject?) -> BaseObject? {
+        guard let rowid = imageLinkRowid(for: image) else { return nil }
+        linkFetchDemandCalls += 1
+        for link in imageLinks()?.links ?? [] {
+            if (link as? CollectionContentItemBuilding)?.rowid == rowid {
+                return link
+            }
+        }
+        return nil
+    }
+
+    /// Measured -[MOCollection variantLinkRowidForVariant:]
+    /// (0x123198): the SAME search law over the variant's
+    /// collectionLinks - the smart-collection project delegation
+    /// (the classref 0x669950), the walk comparing [[link
+    /// collection] rowid] == [self rowid], the children recursion
+    /// under includesChildContents, the NSNotFound sentinel.
+    public func variantLinkRowid(for variant: BaseObject?) -> UInt64? {
+        guard let variant = variant else { return nil }
+        if let smart = self as? MOSmartCollection, !smart.isDetachedFromProject {
+            return (project() as? MOCollection)?.variantLinkRowid(for: variant)
+        }
+        let ownRowid = (self as? CollectionContentItemBuilding)?.rowid
+        for link in (variant as? CollectionContentItemBuilding)?.itemCollectionLinks ?? [] {
+            let collection = (link as? CollectionContentItemBuilding)?.itemCollection
+            if (collection as? CollectionContentItemBuilding)?.rowid == ownRowid {
+                return (link as? CollectionContentItemBuilding)?.rowid
+            }
+        }
+        if includesChildContents {
+            for child in children {
+                if let rowid = (child as? MOCollection)?.variantLinkRowid(for: variant) {
+                    return rowid
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Measured -[MOCollection linkForVariant:] (0x12340c): the
+    /// variant-side rowid search; the sentinel answers nil; else
+    /// the context fetch - the port's stand-in walks the variant's
+    /// own collection links for the rowid match.
+    public func linkForVariant(_ variant: BaseObject?) -> BaseObject? {
+        guard let variant = variant,
+              let rowid = variantLinkRowid(for: variant)
+        else { return nil }
+        linkFetchDemandCalls += 1
+        for link in (variant as? CollectionContentItemBuilding)?.itemCollectionLinks ?? [] {
+            if (link as? CollectionContentItemBuilding)?.rowid == rowid {
+                return link as? BaseObject
+            }
+        }
+        return nil
+    }
+
+    /// Measured -[MOCollection createNewLinkForVariant:]
+    /// (0x122fe0): a NIL variant answers nil; [self
+    /// insertNewVariantLink] (the Protected DB insert - unported,
+    /// the demand records) with [link setVariant:] + [link
+    /// setCollection:] riding it; then the variant's rowid APPENDS
+    /// to the linkedVariantRowIDs (the m52 ivar - the real
+    /// observable).
+    public internal(set) var insertNewVariantLinkDemandCalls = 0
+    @discardableResult
+    public func createNewLinkForVariant(_ variant: BaseObject?) -> BaseObject? {
+        guard let variant = variant else { return nil }
+        insertNewVariantLinkDemandCalls += 1
+        linkedVariantRowIDs.append(
+            (variant as? CollectionContentItemBuilding)?.rowid ?? 0)
+        return nil
+    }
+
+    /// The unported DB-delete demand - [link
+    /// prepareForDeletion] + invalidateUndoKeyBeforeDeletion +
+    /// [[self managedObjectContext] deleteObject:].
+    public internal(set) var deleteLinkDemandCalls = 0
+
+    /// Measured -[MOCollection removeLinkForVariant:] (0x1230b4):
+    /// linkForVariant: - a NIL link returns; else the variant's
+    /// rowid REMOVES from linkedVariantRowIDs (removeObject: - all
+    /// occurrences), then the DB delete demands.
+    public func removeLinkForVariant(_ variant: BaseObject?) {
+        guard let link = linkForVariant(variant) else { return }
+        if let rowid = (variant as? CollectionContentItemBuilding)?.rowid {
+            linkedVariantRowIDs.removeAll { $0 == rowid }
+        }
+        deleteLinkDemandCalls += 1
+        _ = link
+    }
+
+    /// Measured -[MOCollection createNewImageLinkForImage:]
+    /// (0x122538): a NIL image answers nil; an image ALREADY in
+    /// the collection answers nil; hasRelativePathStyle sets the
+    /// image location's isRelative (the location machinery
+    /// unported - the demand records); [self insertNewImageLink]
+    /// (the Protected DB insert - unported, the demand) with [link
+    /// setImage:], the import-collection collapse dance ([self
+    /// setImage:collapsed:![image skipMetadataCache]]), the
+    /// link's-image assert (m:1053, the format 0x5e7400) and the
+    /// transient-consistency assert (m:1054, 0x5e7420), then [link
+    /// setCollection:self]. The unported insert answers nil.
+    public internal(set) var insertNewImageLinkDemandCalls = 0
+    public internal(set) var relativeLocationDemandCalls = 0
+    @discardableResult
+    public func createNewImageLinkForImage(_ image: BaseObject?) -> BaseObject? {
+        guard let image = image else { return nil }
+        guard !isImageInCollection(image) else { return nil }
+        if hasRelativePathStyle {
+            relativeLocationDemandCalls += 1
+        }
+        insertNewImageLinkDemandCalls += 1
+        return nil
+    }
+
+    /// Measured -[MOCollection
+    /// insertImageLinkDeletingExisting:] (0x122788): a NIL link
+    /// returns; the link's image must exist (the assert m:1072, the
+    /// format 0x5e7440); hasRelativePathStyle -> the location's
+    /// isRelative (the demand); the EXISTING link = [self
+    /// linkForImage:] - when found (its image must exist, the
+    /// assert m:1084): the parent's childWillRemoveImageLinks:
+    /// with the single-link array, [[self content]
+    /// removeImageLink:] (the m40 law), the DB delete demands;
+    /// then [link setCollection:self] (the link's collection
+    /// store), [[self content] addImageLink:] (the m40 law), the
+    /// parent's childDidAddImageLinks: (the m53 law); the
+    /// primary-path tail - [[image path] isEqualToPathComponent:
+    /// [self primaryPath]] -> [self setPrimaryVariant:[image
+    /// pick]] (the m55 law) + the performSelector:afterDelay:1.0
+    /// deferred tail (the selref 0x6553e8 - the demand records).
+    public internal(set) var deferredResortDemandCalls = 0
+    public func insertImageLinkDeletingExisting(_ link: BaseObject?) {
+        guard let link = link else { return }
+        guard let image = (link as? CollectionContentItemBuilding)?.itemImage else {
+            assertionFailure(
+                "the link's image must be set (MOCollection.m:1072, the format 0x5e7440)")
+            return
+        }
+        if hasRelativePathStyle {
+            relativeLocationDemandCalls += 1
+        }
+        if let existing = linkForImage(image as? BaseObject) {
+            if (existing as? CollectionContentItemBuilding)?.itemImage == nil {
+                assertionFailure(
+                    "the existing link's image must be set (MOCollection.m:1084)")
+            }
+            _ = (parent as? MOCollection)?.childWillRemoveImageLinks([existing])
+            (content as? CollectionContent)?.removeImageLink(existing)
+            deleteLinkDemandCalls += 1
+        }
+        // [link setCollection:self] - the link's collection store
+        // rides the fixture link's own surface.
+        (content as? CollectionContent)?.addImageLink(link)
+        _ = (parent as? MOCollection)?.childDidAddImageLinks([link])
+        if let path = (image as? CollectionContentItemBuilding)?.itemPath,
+           path == primaryPath
+        {
+            setPrimaryVariant(
+                (image as? CollectionContentItemBuilding)?.itemPick as? BaseObject)
+            deferredResortDemandCalls += 1
+        }
+    }
 }
 
 /// The measured primary-variant notification names (the CFString

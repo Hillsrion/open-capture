@@ -2333,6 +2333,106 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertEqual(captureOwner.setSelectedVariantsCalls, 3,
                        "the three pair calls (the first proceed + the two recursion legs)")
     }
+
+    func testTheAddLinkFamily() {
+        // The link-search fixture: an owner carrying the rowid the
+        // link's collection compare reads (0x122b2c).
+        let owner = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: nil)
+        owner.rowid = 5001
+        let built = makeTwoLinkContent(owner: owner)
+        owner.content = built.content
+        let variantA1 = built.imageA.itemVariants[0] as! FixtureContentVariant
+        // The links' collection surface points at the owner; the
+        // image's inverse link list carries the own link.
+        built.linkA.itemCollection = owner
+        built.imageA.itemCollectionLinks = [built.linkA]
+
+        // imageLinkRowidForImage: the direct search (0x122bf0).
+        XCTAssertEqual(owner.imageLinkRowid(for: built.imageA), 101,
+                       "the link whose collection rowid matches answers its rowid")
+        XCTAssertTrue(owner.isImageInCollection(built.imageA),
+                      "the predicate rides the rowid search (0x122da0)")
+        let fetched = owner.linkForImage(built.imageA)
+        XCTAssertTrue(fetched === built.linkA,
+                      "the fetch stand-in walks the content's image links")
+        XCTAssertEqual(owner.linkFetchDemandCalls, 1)
+        // An image without an own link answers the sentinel.
+        let strangerImage = FixtureContentImage(rowid: 203)
+        XCTAssertNil(owner.imageLinkRowid(for: strangerImage))
+        XCTAssertFalse(owner.isImageInCollection(strangerImage))
+        XCTAssertNil(owner.linkForImage(strangerImage))
+        // The child recursion (0x122c6c): the child's own rowid
+        // matches the link's collection.
+        owner.includesChildren = true
+        let child = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: nil)
+        child.rowid = 5002
+        owner.children.append(child)
+        let childLink = FixtureContentLink(rowid: 103)
+        childLink.itemCollection = child
+        let otherImage = FixtureContentImage(rowid: 204)
+        otherImage.itemCollectionLinks = [childLink]
+        XCTAssertEqual(owner.imageLinkRowid(for: otherImage), 103,
+                       "the includesChildContents recursion finds the child's link")
+        XCTAssertEqual(child.imageLinkRowid(for: otherImage), 103)
+        // Without the flag the recursion never runs.
+        owner.includesChildren = false
+        otherImage.itemCollectionLinks = []
+        XCTAssertNil(owner.imageLinkRowid(for: otherImage))
+
+        // The variant side (0x123198/0x12340c).
+        let variantLink = FixtureContentLink(rowid: 301)
+        variantLink.itemCollection = owner
+        variantA1.itemCollectionLinks = [variantLink]
+        XCTAssertEqual(owner.variantLinkRowid(for: variantA1), 301)
+        XCTAssertTrue(owner.linkForVariant(variantA1) === variantLink)
+        XCTAssertNil(owner.variantLinkRowid(for: strangerImage))
+
+        // createNewLinkForVariant: the append is the real
+        // observable (0x122fe0).
+        owner.createNewLinkForVariant(variantA1)
+        XCTAssertEqual(owner.insertNewVariantLinkDemandCalls, 1)
+        XCTAssertEqual(owner.linkedVariantRowIDs, [300],
+                       "the variant's rowid appends to the linked list")
+        // removeLinkForVariant: the rowid removal (0x1230b4).
+        owner.removeLinkForVariant(variantA1)
+        XCTAssertEqual(owner.linkedVariantRowIDs, [],
+                       "the found link removes the variant's rowid")
+        XCTAssertEqual(owner.deleteLinkDemandCalls, 1)
+        owner.removeLinkForVariant(strangerImage)
+        XCTAssertEqual(owner.deleteLinkDemandCalls, 1,
+                       "an unknown variant takes the nil-link early return")
+
+        // createNewImageLinkForImage: the gates (0x122538).
+        XCTAssertNil(owner.createNewImageLinkForImage(nil))
+        XCTAssertEqual(owner.insertNewImageLinkDemandCalls, 0,
+                       "the nil gate never reaches the insert")
+        XCTAssertNil(owner.createNewImageLinkForImage(built.imageA))
+        XCTAssertEqual(owner.insertNewImageLinkDemandCalls, 0,
+                       "an image already in the collection never inserts")
+        XCTAssertNil(owner.createNewImageLinkForImage(strangerImage))
+        XCTAssertEqual(owner.insertNewImageLinkDemandCalls, 1,
+                       "a new image records the unported insert demand")
+
+        // insertImageLinkDeletingExisting (0x122788): the nil gate.
+        owner.insertImageLinkDeletingExisting(nil)
+        XCTAssertEqual(owner.deleteLinkDemandCalls, 1)
+        // The full law: the existing link deletes, the new link
+        // adds, the primary-path tail fires the m55 setter.
+        built.imageA.itemPath = "/capture/a"
+        owner.setPrimaryPath("/capture/a")
+        let resortBefore = owner.primaryVariantResortCalls
+        let newLink = FixtureContentLink(rowid: 104)
+        newLink.itemImage = built.imageA
+        owner.insertImageLinkDeletingExisting(newLink)
+        XCTAssertEqual(owner.deleteLinkDemandCalls, 2,
+                       "the existing link takes the DB delete demand")
+        XCTAssertEqual(owner.deferredResortDemandCalls, 1,
+                       "the primary-path match schedules the deferred tail")
+        XCTAssertEqual(owner.primaryVariantResortCalls, resortBefore + 1,
+                       "the primary-path tail rides the m55 setter law")
+        XCTAssertEqual(built.content.items.count, 3,
+                       "the remove/add pair keeps the content's items")
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol
@@ -2356,6 +2456,9 @@ private final class FixtureContentImage: BaseObject, CollectionContentItemBuildi
     /// The path surface the capture laws feed to setPrimaryPath:
     /// (0x459f00).
     var itemPath: String?
+    /// The image's collection links (0x443a00) - the link-rowid
+    /// searches walk it.
+    var itemCollectionLinks: [CollectionContentItemBuilding] = []
     init(rowid: UInt64) {
         self.rowid = rowid
         super.init(managedObjectContext: nil)
@@ -2371,6 +2474,9 @@ private final class FixtureContentVariant: BaseObject, CollectionContentItemBuil
     /// The UUID surface the deferred capture bookkeeping keys on
     /// (0x472a60).
     var itemVariantUUID: String?
+    /// The variant's collection links (0x443a00) - the variant-side
+    /// link searches walk it.
+    var itemCollectionLinks: [CollectionContentItemBuilding] = []
     /// The KVC surface the delegation tests ride (the @objc
     /// exposure makes it key-value coding compliant).
     @objc public var rating: Int = 0
@@ -2457,4 +2563,15 @@ private final class FixtureLinkOwnerCollection: MOTempFolderCollection,
 {
     var rowid: UInt64 = 0
     func itemIsImageCollapsed(_ image: CollectionContentItemBuilding) -> Bool { false }
+}
+
+/// The link-search fixture (m58): a MOCollection carrying the rowid
+/// the link's collection compare reads, with the child-recursion
+/// flag for the link-rowid searches.
+private final class LinkSearchOwnerCollection: MOCollection,
+    CollectionContentItemBuilding
+{
+    var rowid: UInt64 = 0
+    var includesChildren = false
+    override var includesChildContents: Bool { includesChildren }
 }

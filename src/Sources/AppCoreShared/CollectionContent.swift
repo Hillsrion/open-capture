@@ -103,6 +103,11 @@ public protocol CollectionContentItemBuilding: AnyObject {
     /// Measured variantUUID (0x472a60) - the variant's UUID; the
     /// deferred capture bookkeeping keys on the pick's UUID.
     var itemVariantUUID: String? { get }
+
+    /// Measured collectionLinks (0x443a00) - the item's collection
+    /// links (the image's / the variant's inverse relationship);
+    /// the link-rowid searches walk it.
+    var itemCollectionLinks: [CollectionContentItemBuilding] { get }
 }
 
 public extension CollectionContentItemBuilding {
@@ -120,6 +125,9 @@ public extension CollectionContentItemBuilding {
     /// Measured variantUUID (0x472a60) - the variant's UUID; the
     /// deferred capture bookkeeping keys on the pick's UUID.
     var itemVariantUUID: String? { nil }
+    /// Measured collectionLinks (0x443a00) - the item's collection
+    /// links (the image's / the variant's inverse relationship).
+    var itemCollectionLinks: [CollectionContentItemBuilding] { [] }
 }
 
 /// Measured __Collection_Content_Base__ (class 0x671ba8): the
