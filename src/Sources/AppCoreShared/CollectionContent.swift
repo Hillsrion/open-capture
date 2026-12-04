@@ -521,10 +521,62 @@ public class CollectionContentVariants: CollectionContentBase {
         super.init(content: content, type: 2)
     }
 
-    /// Measured allVariants (0x13d95c): [self allObjects] - the
-    /// ordered-set contents.
+    /// Measured allVariants (0x13d95c): the pure tail-jump to the
+    /// base allObjects - the content's objectsAtIndexes:type:map:
+    /// over the accessor's index set with the nil map.
     public func allVariants() -> [Any] {
-        variants.map { $0 }
+        allObjects()
+    }
+
+    /// Measured firstVariant (0x13d7cc): the [self count] guard - an
+    /// empty accessor answers nil; else the base objectAtIndex: at
+    /// 0 (0x13d7ec).
+    public func firstVariant() -> BaseObject? {
+        count() == 0 ? nil : object(at: 0)
+    }
+
+    /// Measured lastVariant (0x13d804): the same count guard; the
+    /// base objectAtIndex: at count - 1 (0x13d824).
+    public func lastVariant() -> BaseObject? {
+        let total = count()
+        return total == 0 ? nil : object(at: total - 1)
+    }
+
+    /// Measured variantAtIndex: (0x13d844): the rethinned base
+    /// objectAtIndex: - [[self content] objectAtIndex:index
+    /// type:self.type map:self.map].
+    public func variant(at index: Int) -> BaseObject? {
+        object(at: index)
+    }
+
+    /// Measured variantsAtIndexes: (0x13d89c): the rethinned base
+    /// objectsAtIndexes: - [[self content] objectsAtIndexes:indexes
+    /// type:self.type map:self.map].
+    public func variants(at indexes: IndexSet) -> [BaseObject] {
+        objects(at: indexes)
+    }
+
+    /// Measured variantsInRange: (0x13d904): the fresh
+    /// indexSetWithIndexesInRange: (classref 0x669920) feeds
+    /// variantsAtIndexes:.
+    public func variants(in range: NSRange) -> [BaseObject] {
+        variants(at: NSIndexSet(indexesIn: range) as IndexSet)
+    }
+
+    /// Measured indexOfVariant: (0x13d960): a NIL variant answers
+    /// NSNotFound directly (the 0x7fffffffffffffff mov at
+    /// 0x13d990); else the variant's rowid feeds the tail-jump to
+    /// the base indexOfRowID: (NO class check - unlike
+    /// indexOfObject:).
+    public func indexOfVariant(_ variant: BaseObject?) -> Int {
+        guard let variant else { return NSNotFound }
+        return indexOfRowID((variant as? CollectionContentItemBuilding)?.rowid)
+    }
+
+    /// Measured containsVariant: (0x13d998): the indexOfVariant:
+    /// answer compared against NSNotFound (the cset ne).
+    public func containsVariant(_ variant: BaseObject?) -> Bool {
+        indexOfVariant(variant) != NSNotFound
     }
 
     // MARK: - The variant-change engine (milestone 44: 0x13cd58/0x13d208)

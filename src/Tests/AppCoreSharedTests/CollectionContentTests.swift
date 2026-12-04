@@ -1212,6 +1212,46 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertEqual(built.content.imagesForVariantFilterCalls, 1)
         XCTAssertEqual(built.content.variantFilterEvaluationCalls, 1)
     }
+
+    // MARK: - The Variants variant-surface family (milestone 46: 0x13d7cc..0x13d9ac)
+
+    func testTheVariantsSurfaceFamilyRidesTheBaseDelegation() {
+        let built = makeTwoLinkContent()
+        let accessor = built.content.unfilteredVariantsAccessor
+        XCTAssertEqual((accessor?.firstVariant() as? FixtureContentVariant)?.rowid, 300,
+                       "firstVariant answers the base objectAtIndex: at 0 (0x13d7ec)")
+        XCTAssertEqual((accessor?.lastVariant() as? FixtureContentVariant)?.rowid, 320,
+                       "lastVariant answers objectAtIndex: at count-1 (0x13d824)")
+        XCTAssertEqual((accessor?.variant(at: 1) as? FixtureContentVariant)?.rowid, 310,
+                       "variantAtIndex: is the rethinned base objectAtIndex: (0x13d844)")
+        XCTAssertEqual(
+            accessor?.variants(at: IndexSet([0, 2]))
+                .compactMap { ($0 as? FixtureContentVariant)?.rowid }, [300, 320],
+            "variantsAtIndexes: is the rethinned base objectsAtIndexes: (0x13d89c)")
+        XCTAssertEqual(
+            accessor?.variants(in: NSRange(location: 1, length: 2))
+                .compactMap { ($0 as? FixtureContentVariant)?.rowid }, [310, 320],
+            "variantsInRange: builds the index set from the range (0x13d91c)")
+        let variantA2 = built.imageA.itemVariants[1] as? FixtureContentVariant
+        XCTAssertEqual(accessor?.indexOfVariant(variantA2), 1,
+                       "indexOfVariant: rides the rowid through the base (0x13d98c)")
+        XCTAssertEqual(accessor?.indexOfVariant(nil), NSNotFound,
+                       "a nil variant answers NSNotFound directly (0x13d990)")
+        XCTAssertTrue(accessor?.containsVariant(variantA2) ?? false,
+                      "containsVariant: is the NSNotFound compare (0x13d998)")
+        XCTAssertFalse(accessor?.containsVariant(FixtureContentVariant(rowid: 999, index: 0)) ?? true,
+                       "an absent variant does not contain")
+        XCTAssertEqual(
+            accessor?.allVariants().compactMap { ($0 as? FixtureContentVariant)?.rowid },
+            [300, 310, 320],
+            "allVariants is the pure tail-jump to allObjects over the index set (0x13d95c)")
+        let empty = makeTwoLinkContent()
+        empty.content.unfilteredVariantsAccessor?.indexes = IndexSet()
+        XCTAssertNil(empty.content.unfilteredVariantsAccessor?.firstVariant(),
+                     "the count guard answers nil (the cbz at 0x13d7e0)")
+        XCTAssertNil(empty.content.unfilteredVariantsAccessor?.lastVariant(),
+                     "the same count guard on the last")
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol
