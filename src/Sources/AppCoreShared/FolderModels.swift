@@ -502,6 +502,152 @@ public class MOCollection: CollectionBase {
         protectedInsertNewVariantLinkCalls += 1
         return nil
     }
+
+    // MARK: - The base content/init and state family (milestone 52:
+    // 0x11f0fc..0x124004)
+
+    /// Measured -[MOCollection initializeContentIncludingParents]
+    /// (0x11f0fc): the [self content] touch (the object retained
+    /// and released without use - the lazy build side effect is
+    /// the observable) then [[self parent]
+    /// initializeContentIncludingParents] - the walk climbs the
+    /// whole parent chain.
+    public func initializeContentIncludingParents() {
+        _ = content
+        (parent as? MOCollection)?.initializeContentIncludingParents()
+    }
+
+    /// The port-side call record for the measured law - the
+    /// folder-era port introduced it as its stand-in's observable;
+    /// the catalog tests assert it on the walked collections.
+    public internal(set) var reinitializeContentCalls = 0
+
+    /// Measured -[MOCollection recursivelyReinitializeContent]
+    /// (0x11f14c): the "resultingVariants" KVO bracket (the
+    /// CFString 0x5e7220) around the whole body; the walk over
+    /// [self children] recurses first, then the _content ivar
+    /// clears (the old object released, content = nil) and
+    /// setCachedVariantCount:0 lands; the bracket closes and the
+    /// invalidateMetadataStatistics + resetToAutomaticSortingIfNeeded
+    /// pair finishes the reset. The m33-era catalog-folder port
+    /// carried a partial stand-in of this law - the full body
+    /// lives on the base now.
+    public func recursivelyReinitializeContent() {
+        reinitializeContentCalls += 1
+        willChangeValue(forKey: "resultingVariants")
+        for child in children {
+            (child as? MOCollection)?.recursivelyReinitializeContent()
+        }
+        content = nil
+        cachedVariantCount = NSNumber(value: 0)
+        didChangeValue(forKey: "resultingVariants")
+        invalidateMetadataStatistics()
+        resetToAutomaticSortingIfNeeded()
+    }
+
+    /// Measured -[MOCollection resetToAutomaticSortingIfNeeded]
+    /// (0x11f290): a collection that supports manual sorting keeps
+    /// its order; an automatically-sorted one has nothing to do; a
+    /// manually-sorted one without manual-sort support falls back
+    /// to [SortIDs defaultSortID] through setSortOrder:. The m15
+    /// port had placed this IMP on the catalog-folder subclass -
+    /// the measured law is the MOCollection base, moved here (the
+    /// subclass gates ride the supportsManualSorting override).
+    public func resetToAutomaticSortingIfNeeded() {
+        if supportsManualSorting { return }
+        if !isSortingManually { return }
+        sortOrder = SortIDs.defaultSortID
+    }
+
+    /// Measured -[MOCollection supportsManualSorting] (0x124550):
+    /// the constant YES - the MOCatalogFolderCollection override
+    /// (0x11e0ec) is the only narrowing.
+    public var supportsManualSorting: Bool { true }
+
+    /// Measured -[MOCollection isSortingManually] (0x1244b8):
+    /// [@"-" isEqualToString:[[SortIDs sorterForSortID:[self
+    /// sortOrder]] sortingType]] - the collection sorts manually
+    /// when its sort-order id belongs to the @"-"-typed (manual)
+    /// sorter.
+    public var isSortingManually: Bool {
+        sortOrder == SortIDs.manualSortID
+    }
+
+    /// Measured -[MOCollection checkImages] (0x11f9dc): the
+    /// enumeration over [self images] sends [image
+    /// scheduleStateCheck] per image (the alive filtering rides the
+    /// images chain) - the state-check machinery is unported; the
+    /// demand records per image.
+    public internal(set) var scheduleStateCheckCalls = 0
+    public func checkImages() {
+        for image in images() ?? [] {
+            _ = image
+            scheduleStateCheckCalls += 1
+        }
+    }
+
+    /// Measured -[MOCollection scheduleProxyCheckForImages]
+    /// (0x11fadc): the same walk with [image scheduleProxyCheck].
+    public internal(set) var scheduleProxyCheckCalls = 0
+    public func scheduleProxyCheckForImages() {
+        for image in images() ?? [] {
+            _ = image
+            scheduleProxyCheckCalls += 1
+        }
+    }
+
+    /// Measured -[MOCollection isAutoSelectPaused] (0x1217a4) /
+    /// setIsAutoSelectPaused: (0x1217e4): the raw ivar accessor
+    /// pair - an 18-line getter with no selector, a stored Bool.
+    public var isAutoSelectPaused = false
+
+    /// Measured -[MOCollection collapseAllImages] (0x123e38): the
+    /// enumeration over [self imageLinks] (the content's link
+    /// accessor) fetches [link image] per link and sends [image
+    /// setImage:image collapsed:YES] (setImage:collapsed:
+    /// 0x464ea0, w3=1) - the image collapse machinery is
+    /// unported; the demand records per link with the collapsed
+    /// flag.
+    public internal(set) var setImageCollapsedCalls = 0
+    public internal(set) var setImageCollapsedFlags: [Bool] = []
+    public func collapseAllImages() {
+        for link in imageLinks()?.links ?? [] {
+            let image = (link as? CollectionContentItemBuilding)?.itemImage
+            setImageCollapsedCalls += 1
+            setImageCollapsedFlags.append(true)
+            _ = image
+        }
+    }
+
+    /// Measured -[MOCollection expandAllImages] (0x123f58): the
+    /// same walk with collapsed:NO (the w3=0 at 0x124000).
+    public func expandAllImages() {
+        for link in imageLinks()?.links ?? [] {
+            let image = (link as? CollectionContentItemBuilding)?.itemImage
+            setImageCollapsedCalls += 1
+            setImageCollapsedFlags.append(false)
+            _ = image
+        }
+    }
+
+    /// The _linkedVariantRowIDs ivar (the accessor pair 0x12bd48 /
+    /// 0x12bd58) stand-in.
+    public internal(set) var linkedVariantRowIDs: [UInt64] = []
+
+    /// Measured -[MOCollection initContent] (0x122e40): unless the
+    /// collection is variant-based there is nothing to do; the
+    /// linkedVariantRowIDs reset to a fresh array, then the walk
+    /// over [self readPersistedVariantLinks] appends each [[link
+    /// variant] rowid] (the numberWithUnsignedLongLong: wrap,
+    /// re-reading [self linkedVariantRowIDs] per link) into the
+    /// live array. The variant-links fetch is the unported
+    /// machinery answering empty, so the walk has no work in the
+    /// port.
+    public func initContent() {
+        guard isVariantBased else { return }
+        linkedVariantRowIDs = []
+        _ = readPersistedVariantLinks()
+    }
 }
 
 /// Measured MetadataStatistics (class 0x672490, the classref slot

@@ -1452,7 +1452,7 @@ public class MOProjectCollection: ProjectCollectionBase {
     /// demand records and the real CollectionContent build runs over
     /// the empty link set.
     public internal(set) var checkPrimaryAndCompareVariantsCalls = 0
-    public func initContent() {
+    public override func initContent() {
         initContentCalls += 1
         let images = fetchImages()
         transientImageLinkInsertCalls += 1

@@ -1572,6 +1572,87 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertNil(owner.insertNewVariantLink())
         XCTAssertEqual(owner.protectedInsertNewVariantLinkCalls, 1)
     }
+
+    // MARK: - The base content/init and state family (milestone 52:
+    // 0x11f0fc..0x124004)
+
+    func testTheBaseContentInitFamily() {
+        // initializeContentIncludingParents: the content touch climbs
+        // the parent chain (0x11f0fc).
+        let parentCollection = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        let child = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        child.parent = parentCollection
+        child.initializeContentIncludingParents()
+        XCTAssertEqual(child.baseContentBuildCalls, 1,
+                       "the walk touches the child's content first (0x11f0fc)")
+        XCTAssertEqual(parentCollection.baseContentBuildCalls, 1,
+                       "the walk recurses into the parent")
+        // checkImages / scheduleProxyCheckForImages: the per-image
+        // demands over the content's images (the accessor carries
+        // the images the m39 build rides).
+        let owner = RecordingMOCollection(uuid: UUID().uuidString, context: nil)
+        owner.isVariantBased = true
+        let built = makeTwoLinkContent(owner: owner)
+        owner.content = built.content
+        built.content.unfilteredVariantsAccessor?.images = [
+            built.imageA as BaseObject, built.imageB as BaseObject,
+        ]
+        owner.checkImages()
+        XCTAssertEqual(owner.scheduleStateCheckCalls, 2,
+                       "the walk sends scheduleStateCheck per image (0x11f9dc)")
+        owner.scheduleProxyCheckForImages()
+        XCTAssertEqual(owner.scheduleProxyCheckCalls, 2,
+                       "the proxy-check twin walks the same images (0x11fadc)")
+        // collapseAllImages / expandAllImages: the per-link
+        // setImage:collapsed: demands with their flags.
+        owner.collapseAllImages()
+        owner.expandAllImages()
+        XCTAssertEqual(owner.setImageCollapsedCalls, 4,
+                       "the pair walks every link's image (0x123e38/0x123f58)")
+        XCTAssertEqual(owner.setImageCollapsedFlags, [true, true, false, false],
+                       "collapse passes collapsed:YES, expand collapsed:NO (the w3 law)")
+        // initContent: the isVariantBased guard, the fresh
+        // linkedVariantRowIDs, the fetch demand.
+        owner.initContent()
+        XCTAssertEqual(owner.linkedVariantRowIDs, [],
+                       "the variant-based reset builds the fresh rowid array (0x122e40)")
+        XCTAssertEqual(owner.protectedReadPersistedVariantLinksCalls, 1,
+                       "the persisted-links fetch demand records")
+        owner.isVariantBased = false
+        owner.initContent()
+        XCTAssertEqual(owner.protectedReadPersistedVariantLinksCalls, 1,
+                       "a non-variant-based collection returns before the reset and the fetch")
+        // isAutoSelectPaused: the raw ivar accessor pair.
+        XCTAssertFalse(owner.isAutoSelectPaused,
+                       "the stored flag starts NO (0x1217a4)")
+        owner.isAutoSelectPaused = true
+        XCTAssertTrue(owner.isAutoSelectPaused,
+                      "the setter pair stores the flag (0x1217e4)")
+        // recursivelyReinitializeContent: the full reset (0x11f14c).
+        let childInTree = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        childInTree.content = NSObject()
+        owner.children.append(childInTree)
+        owner.recursivelyReinitializeContent()
+        XCTAssertEqual(owner.valueWillKeys, ["resultingVariants"],
+                       "the reset opens with the resultingVariants bracket (0x11f14c)")
+        XCTAssertEqual(owner.valueDidKeys, ["resultingVariants"],
+                       "the bracket closes after the clears")
+        XCTAssertNil(owner.content,
+                     "the _content ivar clears")
+        XCTAssertNil(childInTree.content,
+                     "the walk recurses down the children first")
+        XCTAssertEqual(owner.cachedVariantCount, NSNumber(value: 0),
+                       "setCachedVariantCount:0 lands")
+        XCTAssertEqual(owner.metadataStatistics().invalidateCalls, 1,
+                       "the reset finishes with the statistics invalidation")
+        // The sort gate: the base supports manual sorting, so the
+        // manual order survives (the folder override's fallback
+        // stays covered by the hierarchy suite).
+        owner.sortOrder = SortIDs.manualSortID
+        owner.resetToAutomaticSortingIfNeeded()
+        XCTAssertEqual(owner.sortOrder, SortIDs.manualSortID,
+                       "a collection that supports manual sorting keeps its order (0x124550)")
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol
@@ -1653,6 +1734,14 @@ private final class NotificationRecorderCollection: CollectionBase {
 private final class RecordingMOCollection: MOCollection {
     var atWillKeys: [String] = []
     var atDidKeys: [String] = []
+    var valueWillKeys: [String] = []
+    var valueDidKeys: [String] = []
+    override func willChangeValue(forKey key: String) {
+        valueWillKeys.append(key)
+    }
+    override func didChangeValue(forKey key: String) {
+        valueDidKeys.append(key)
+    }
     override func willChange(
         _ change: NSKeyValueChange, valuesAt indexes: IndexSet, forKey key: String
     ) {

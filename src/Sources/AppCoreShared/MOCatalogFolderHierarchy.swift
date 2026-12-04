@@ -96,11 +96,6 @@ public class MOCatalogFolderCollection: MOFolderCollection {
     /// directlyContainedImageLinks); the port has no link machinery, so
     /// the add/remove membership paths keep the objects here.
     public internal(set) var directlyContainedImages: [ImageBase] = []
-    /// The port-side call record for the measured
-    /// recursivelyReinitializeContent (0x11f14c) - its cache clears hit
-    /// surfaces the port does not model, so the record stands in for the
-    /// observation.
-    public private(set) var reinitializeContentCalls = 0
     /// Measured -[MOCatalogFolderCollection includesChildContents]
     /// (0x11d230): [[self documentContent]
     /// foldersIncludeSubfolderContents]; the MOCollection base returns
@@ -123,16 +118,12 @@ public class MOCatalogFolderCollection: MOFolderCollection {
     /// (0x11e0ec): a collection that includes child contents supports
     /// manual sorting only while it has NO children
     /// ([[self children] count] == 0); every other collection supports
-    /// it (the MOCollection base returns YES, 0x124550).
-    public var supportsManualSorting: Bool {
+    /// it (the MOCollection base returns YES, 0x124550 - ported to
+    /// the MOCollection base in milestone 52; the isSortingManually
+    /// gate and the resetToAutomaticSortingIfNeeded law moved with
+    /// it).
+    public override var supportsManualSorting: Bool {
         includesChildContents ? children.isEmpty : true
-    }
-    /// Measured -[MOCollection isSortingManually] (0x1244b8):
-    /// [@"-" isEqualToString:[[SortIDs sorterForSortID:[self
-    /// sortOrder]] sortingType]] - the collection sorts manually when
-    /// its sort-order id belongs to the "-"-typed (manual) sorter.
-    public var isSortingManually: Bool {
-        sortOrder == SortIDs.manualSortID
     }
     /// Measured -[MOCollection manualSortIndexes] (0x124380): the lazy
     /// ivar dictionary (offset 0x66c078) mapping each image's rowID to
@@ -341,25 +332,6 @@ public class MOCatalogFolderCollection: MOFolderCollection {
         updateCloudSyncFlagsCalls += 1
     }
 
-    /// Measured MOCollection recursivelyReinitializeContent (0x11f14c):
-    /// a willChange/didChange pair on "resultingVariants" (CFString
-    /// 0x5e7220) around the recursive walk of the children. The original
-    /// additionally drops a cached contents array (ivar 0x66c80),
-    /// zeroes the cached variant count, invalidates the metadata
-    /// statistics and resets to automatic sorting - cache surfaces the
-    /// port does not model; the call record stands in for the
-    /// observation.
-    public func recursivelyReinitializeContent() {
-        reinitializeContentCalls += 1
-        willChangeValue(forKey: "resultingVariants")
-        for child in children {
-            (child as? MOCatalogFolderCollection)?.recursivelyReinitializeContent()
-        }
-        didChangeValue(forKey: "resultingVariants")
-        invalidateMetadataStatistics()
-        resetToAutomaticSortingIfNeeded()
-    }
-
     /// Measured MOCatalogFolderCollection loadChildren (0x11d358): the
     /// lazy population. Guards on childrenLoaded (ivar 0x90) and the
     /// directory node (ivar 0x98); sets loadingChildren around the work;
@@ -489,17 +461,6 @@ public class MOCatalogFolderCollection: MOFolderCollection {
             return true
         }
         return true
-    }
-
-    /// Measured MOCollection resetToAutomaticSortingIfNeeded
-    /// (0x11f290): a collection that supports manual sorting keeps its
-    /// order; an automatically-sorted one has nothing to do; a
-    /// manually-sorted one without manual-sort support falls back to
-    /// [SortIDs defaultSortID] through setSortOrder:.
-    public func resetToAutomaticSortingIfNeeded() {
-        if supportsManualSorting { return }
-        if !isSortingManually { return }
-        sortOrder = SortIDs.defaultSortID
     }
 
     /// Measured -[MOCollection hasManualSorting] (0x124478):
