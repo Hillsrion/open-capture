@@ -856,8 +856,9 @@ public class MOProjectCollection: ProjectCollectionBase {
 
     // MARK: - The flag getters
 
-    /// Measured isImageCollapsingSupported (0x15b194): the constant NO.
-    public var isImageCollapsingSupported: Bool { false }
+    /// Measured isImageCollapsingSupported (0x15b194): the constant
+    /// NO (the base law 0x123a90 answers ![filterEffective]).
+    public override var isImageCollapsingSupported: Bool { false }
 
     /// The _selectedVariantRowIDs ivar (slot 0x66c2f0) stand-in.
     public internal(set) var selectedVariantRowIDsStore: [Int64]?

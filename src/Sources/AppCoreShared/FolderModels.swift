@@ -5,6 +5,36 @@ import Foundation
 /// Reconstructed Collection implementations for AppCoreShared.
 /// Manages the hierarchical organization of images and variants.
 
+/// Measured MOImageInCollectionProperties (the classref 0x669bf8,
+/// the entity-creation insert 0x123818): the per-image
+/// collection-membership property row the m59 cluster reads and
+/// writes. The entity machinery is unported - the protocol is the
+/// stand-in surface the property-row cache stores; the fixture rows
+/// adopt it.
+public protocol ImagePropertiesBuilding: AnyObject {
+    /// Measured image (0x44daa0)/setImage: (0x464e80) - the
+    /// property row's owning image (the getOrCreate tail stores
+    /// the argument image).
+    var propertiesImage: BaseObject? { get set }
+
+    /// Measured collection (0x443920)/setCollection: (0x462a00) -
+    /// the property row's owning collection (the smart-album tail
+    /// stores self; the link tail stores the LINK's collection).
+    var propertiesCollection: BaseObject? { get set }
+
+    /// Measured collapsed (0x4438e0)/setCollapsed: (0x4629c0) - the
+    /// stack-collapse flag.
+    var propertiesCollapsed: Bool { get set }
+
+    /// Measured canBeDeletedBecauseValuesAreDefault (0x442360) -
+    /// the default-value cleanup gate of setImage:collapsed:.
+    var propertiesCanBeDeletedBecauseValuesAreDefault: Bool { get }
+
+    /// Measured deleteFromManagedObjectContext (0x4472a0) - the
+    /// managed-object deletion the cleanup branch sends.
+    func propertiesDeleteFromManagedObjectContext()
+}
+
 public class MOCollection: CollectionBase {
     
     public func deleteFromManagedObjectContext(keepImageSettings: Bool) {
@@ -211,11 +241,11 @@ public class MOCollection: CollectionBase {
     /// Measured MOCollection setSelectedVariants:withPrimaryVariant:
     /// (0x125fd0): the main-thread assert (the NSExceptionHandler
     /// handleFailureInMethod pass, MOCollection.m:1665); the
-    /// per-variant walk - each variant's image takes [self
-    /// linkForImage:] (0x122dc0), a found link's image with
-    /// isImageCollapsed: (0x123aa8) expands through setImage:
-    /// collapsed:NO (0x123af4) - the link machinery is unported,
-    /// the demand records per image-bearing variant; the new
+    /// per-variant walk (0x1260e0) - each variant's image takes
+    /// [self linkForImage:] (the m58 law), a found link's IMAGE
+    /// with [self isImageCollapsed:] (the m59 law) expands through
+    /// [self setImage:collapsed:NO] (the LINK's image, not the
+    /// variant's); the new
     /// primary is the ARGUMENT when [variants containsObject:]
     /// answers, else the array's firstObject; the
     /// willChangeValueForKey:@"selectedVariants" bracket
@@ -233,13 +263,20 @@ public class MOCollection: CollectionBase {
     public func setSelectedVariants(_ variants: [Any], withPrimaryVariant primary: Any?) {
         setSelectedVariantsCalls += 1
         for variant in variants {
-            guard (variant as? CollectionContentItemBuilding)?.itemImage != nil else {
-                continue
-            }
-            // [self linkForImage:] and the collapsed-restore ride
-            // the unported link family; the demand records the
-            // walk.
+            guard let variantImage =
+                (variant as? CollectionContentItemBuilding)?.itemImage as? BaseObject
+            else { continue }
+            // The walk demand keeps the m56 observable (per
+            // image-bearing variant); the link search and the
+            // collapsed-restore are the real m58/m59 laws.
             setSelectedVariantsLinkWalkCalls += 1
+            if let link = linkForImage(variantImage) {
+                let linkImage =
+                    (link as? CollectionContentItemBuilding)?.itemImage as? BaseObject
+                if isImageCollapsed(linkImage) {
+                    setImage(linkImage, collapsed: false)
+                }
+            }
         }
         let newPrimary: BaseObject?
         if let primary = primary as? BaseObject,
@@ -738,20 +775,14 @@ public class MOCollection: CollectionBase {
     }
 
     /// Measured -[MOCollection collapseAllImages] (0x123e38): the
-    /// enumeration over [self imageLinks] (the content's link
-    /// accessor) fetches [link image] per link and sends [image
-    /// setImage:image collapsed:YES] (setImage:collapsed:
-    /// 0x464ea0, w3=1) - the image collapse machinery is
-    /// unported; the demand records per link with the collapsed
-    /// flag.
-    public internal(set) var setImageCollapsedCalls = 0
-    public internal(set) var setImageCollapsedFlags: [Bool] = []
+    /// enumeration over [self imageLinks] fetches [link image] per
+    /// link and sends [SELF setImage:image collapsed:YES] (the
+    /// receiver is the collection; setImage:collapsed: 0x464ea0,
+    /// w3=1) - the m59 law is the real port.
     public func collapseAllImages() {
         for link in imageLinks()?.links ?? [] {
-            let image = (link as? CollectionContentItemBuilding)?.itemImage
-            setImageCollapsedCalls += 1
-            setImageCollapsedFlags.append(true)
-            _ = image
+            let image = (link as? CollectionContentItemBuilding)?.itemImage as? BaseObject
+            setImage(image, collapsed: true)
         }
     }
 
@@ -759,10 +790,8 @@ public class MOCollection: CollectionBase {
     /// same walk with collapsed:NO (the w3=0 at 0x124000).
     public func expandAllImages() {
         for link in imageLinks()?.links ?? [] {
-            let image = (link as? CollectionContentItemBuilding)?.itemImage
-            setImageCollapsedCalls += 1
-            setImageCollapsedFlags.append(false)
-            _ = image
+            let image = (link as? CollectionContentItemBuilding)?.itemImage as? BaseObject
+            setImage(image, collapsed: false)
         }
     }
 
@@ -1996,6 +2025,138 @@ public class MOCollection: CollectionBase {
             deferredResortDemandCalls += 1
         }
     }
+
+    // MARK: - The image-properties/collapsed cluster (milestone 59:
+    // 0x123774..0x123e34)
+
+    /// Measured -[MOCollection propertiesForImage:] (0x123774):
+    /// [[self imagePropertiesCache] objectForKeyedSubscript:
+    /// [NSNumber numberWithUnsignedLongLong:[image rowid]]] - the
+    /// m54 lazy-cache read keyed by the image's rowid.
+    public func propertiesForImage(_ image: BaseObject?) -> BaseObject? {
+        guard let image = image as? CollectionContentItemBuilding else { return nil }
+        return imagePropertiesCache()[image.rowid]
+    }
+
+    /// Measured -[MOCollection getOrCreatePropertiesForImage:]
+    /// (0x12389c): [self propertiesForImage:] answers a non-nil
+    /// row directly; the miss branches on [self isSmartAlbum] - a
+    /// smart album stores insertNewImageProperties +
+    /// setCollection:self, a regular collection takes [self
+    /// linkForImage:] (the m58 law) and stores [link collection]
+    /// (the LINK's collection, not self); the common tail stores
+    /// the argument image (setImage:), writes the row into
+    /// [[self imagePropertiesCache] setObject:forKeyedSubscript:]
+    /// keyed by the image's rowid, then the parent gate -
+    /// [[[props collection] parent] includesChildContents] answers
+    /// the parent's invalidateImagePropertiesCache (the m53 law).
+    public func getOrCreateProperties(for image: BaseObject?) -> BaseObject? {
+        if let props = propertiesForImage(image) { return props }
+        let props: BaseObject?
+        if isSmartAlbum {
+            props = insertNewImageProperties()
+            (props as? ImagePropertiesBuilding)?.propertiesCollection = self
+        } else {
+            let link = linkForImage(image)
+            let linkCollection =
+                (link as? CollectionContentItemBuilding)?.itemCollection as? BaseObject
+            props = insertNewImageProperties()
+            (props as? ImagePropertiesBuilding)?.propertiesCollection = linkCollection
+        }
+        guard let building = props as? ImagePropertiesBuilding else {
+            // The measured insertNewImageProperties answers a real
+            // managed object; the port's unported entity-creation
+            // demand answers nil - the tail never runs.
+            return props
+        }
+        building.propertiesImage = image
+        if let rowid = (image as? CollectionContentItemBuilding)?.rowid {
+            _ = imagePropertiesCache()
+            rawImagePropertiesCache[rowid] = props
+        }
+        let parent =
+            (building.propertiesCollection as? MOCollection)?.parent as? MOCollection
+        if let parent, parent.includesChildContents {
+            parent.invalidateImagePropertiesCache()
+        }
+        return props
+    }
+
+    /// Measured -[MOCollection isImageCollapsingSupported]
+    /// (0x123a90): ![self filterEffective] - the search-filter
+    /// read's w0 inverted; the port's nil-predicate rendering
+    /// (0x12a374) makes the filterless collection the collapsible
+    /// one.
+    public var isImageCollapsingSupported: Bool { filterEffective == nil }
+
+    /// Measured -[MOCollection isImageCollapsed:] (0x123aa8):
+    /// [self propertiesForImage:] - a nil row answers NO;
+    /// otherwise [props collapsed].
+    public func isImageCollapsed(_ image: BaseObject?) -> Bool {
+        guard let props = propertiesForImage(image) else { return false }
+        return (props as? ImagePropertiesBuilding)?.propertiesCollapsed ?? false
+    }
+
+    /// The undo-registration demands of setImage:collapsed: (the
+    /// unported undoManager machinery - the m55-era convention:
+    /// [[self undoManager] prepareWithInvocationTarget:self] +
+    /// performBlock:onObjectWithUndoKey:[image undoKey]).
+    public internal(set) var collapseUndoRegistrationCalls = 0
+    /// The action-name selection per registration - the measured
+    /// csel ([undoManager isUndoing] XOR collapsed) answers the
+    /// "Collapse Stack" key (0x5e7460) or the "Expand Stack" key
+    /// (0x5e7480), localized through [[NSBundle mainBundle]
+    /// localizedStringForKey:value:@""(0x5d23a0) table:nil] +
+    /// setActionName:; the port evaluates the XOR with the
+    /// not-undoing registration state.
+    public internal(set) var collapseUndoActionNames: [String] = []
+
+    /// Measured -[MOCollection setImage:collapsed:] (0x123af4):
+    /// the no-op guard ([self isImageCollapsed:] == the argument);
+    /// the link fetch ([self linkForImage:]); collapsed answers
+    /// getOrCreatePropertiesForImage:, the expand answers the
+    /// plain propertiesForImage:; [props setCollapsed:]; the
+    /// canBeDeletedBecauseValuesAreDefault cleanup branch
+    /// (deleteFromManagedObjectContext + the props' collection's
+    /// invalidateImagePropertiesCache); the ANCESTOR loop - the
+    /// props' collection chain takes [[collection imageLinks]
+    /// collapseImageLink:/expandImageLink:link] per level (the
+    /// accessor-level messages; the m46 CONTENT laws are the
+    /// index-level pair), the walk climbing only while [[[collection
+    /// parent] includesChildContents]] answers; the undo
+    /// registration (the block 0x123de4 casts the target through
+    /// the protocol ref 0x669458 and re-sends setImage:collapsed:
+    /// with the inverted flag) - the machinery is unported, the
+    /// demands record.
+    public func setImage(_ image: BaseObject?, collapsed: Bool) {
+        if isImageCollapsed(image) == collapsed { return }
+        let link = linkForImage(image)
+        let props: BaseObject? = collapsed
+            ? getOrCreateProperties(for: image)
+            : propertiesForImage(image)
+        let building = props as? ImagePropertiesBuilding
+        building?.propertiesCollapsed = collapsed
+        if let building, building.propertiesCanBeDeletedBecauseValuesAreDefault {
+            let propsCollection = building.propertiesCollection
+            building.propertiesDeleteFromManagedObjectContext()
+            (propsCollection as? MOCollection)?.invalidateImagePropertiesCache()
+        }
+        var collection = building?.propertiesCollection
+        while let level = collection {
+            let links = (level as? MOCollection)?.imageLinks()
+            if collapsed {
+                links?.collapseImageLink(link)
+            } else {
+                links?.expandImageLink(link)
+            }
+            guard let parent = (level as? MOCollection)?.parent as? MOCollection,
+                parent.includesChildContents
+            else { break }
+            collection = parent
+        }
+        collapseUndoRegistrationCalls += 1
+        collapseUndoActionNames.append(collapsed ? "Collapse Stack" : "Expand Stack")
+    }
 }
 
 /// The measured primary-variant notification names (the CFString
@@ -2523,8 +2684,9 @@ public class MOSmartCollection: MOCollection {
     }
 
     /// Measured MOSmartCollection isImageCollapsingSupported
-    /// (0x162824): NO - a smart collection's rows never collapse.
-    public var isImageCollapsingSupported: Bool { false }
+    /// (0x162824): NO - a smart collection's rows never collapse
+    /// (the base law 0x123a90 answers ![filterEffective]).
+    public override var isImageCollapsingSupported: Bool { false }
 
     /// Measured MOSmartCollection isVariantBased (0x16282c):
     /// [[self project] isVariantBased] - the answer IS the project

@@ -521,6 +521,23 @@ public class CollectionContentImageLinks: CollectionContentBase {
         }
         updateMap()
     }
+
+    /// Measured collapseImageLink:/expandImageLink: (the msgSend
+    /// stubs 0x4438a0/0x449b40): the accessor-level link-object
+    /// messages the m59 ancestor loop of setImage:collapsed: sends
+    /// per collection level; the m46 CONTENT laws
+    /// (collapseImageLink(at:map:)/expandImageLink(at:map:)) are
+    /// the index-level pair - do not confuse them. The accessor's
+    /// own IMP is unported; the demands record.
+    public internal(set) var collapseImageLinkCalls = 0
+    public func collapseImageLink(_ link: BaseObject?) {
+        collapseImageLinkCalls += 1
+    }
+
+    public internal(set) var expandImageLinkCalls = 0
+    public func expandImageLink(_ link: BaseObject?) {
+        expandImageLinkCalls += 1
+    }
 }
 
 /// Measured __Collection_Content_Variants__ (superclass

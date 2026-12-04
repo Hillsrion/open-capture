@@ -1605,14 +1605,19 @@ final class CollectionContentTests: XCTestCase {
         owner.scheduleProxyCheckForImages()
         XCTAssertEqual(owner.scheduleProxyCheckCalls, 2,
                        "the proxy-check twin walks the same images (0x11fadc)")
-        // collapseAllImages / expandAllImages: the per-link
-        // setImage:collapsed: demands with their flags.
+        // collapseAllImages / expandAllImages (0x123e38/0x123f58):
+        // the real m59 law - [self setImage:link.image
+        // collapsed:flag]. The unported props insert answers nil,
+        // so each collapse walk records the undo registration; the
+        // expand takes the measured no-op guard (the images never
+        // collapsed).
         owner.collapseAllImages()
         owner.expandAllImages()
-        XCTAssertEqual(owner.setImageCollapsedCalls, 4,
-                       "the pair walks every link's image (0x123e38/0x123f58)")
-        XCTAssertEqual(owner.setImageCollapsedFlags, [true, true, false, false],
-                       "collapse passes collapsed:YES, expand collapsed:NO (the w3 law)")
+        XCTAssertEqual(owner.collapseUndoRegistrationCalls, 2,
+                       "the collapse walk sends setImage:collapsed: per link image")
+        XCTAssertEqual(owner.collapseUndoActionNames,
+                       ["Collapse Stack", "Collapse Stack"],
+                       "the not-undoing registration state answers the collapse key")
         // initContent: the isVariantBased guard, the fresh
         // linkedVariantRowIDs, the fetch demand.
         owner.initContent()
@@ -2433,6 +2438,189 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertEqual(built.content.items.count, 3,
                        "the remove/add pair keeps the content's items")
     }
+
+    // MARK: - The image-properties/collapsed cluster (milestone 59:
+    // 0x123774..0x123e34)
+
+    func testThePropertiesCollapseCluster() {
+        // propertiesForImage (0x123774): the m54 cache read keyed
+        // by the image's rowid.
+        let owner = PropertiesOwnerCollection(uuid: UUID().uuidString, context: nil)
+        owner.rowid = 5001
+        let built = makeTwoLinkContent(owner: owner)
+        owner.content = built.content
+        let propsA = FixtureImageProperties()
+        owner.rawImagePropertiesCache = [built.imageA.rowid: propsA]
+        owner.imagePropertiesCacheBuilt = true
+        XCTAssertTrue(owner.propertiesForImage(built.imageA) === propsA,
+                      "the cache row answers")
+        XCTAssertNil(owner.propertiesForImage(built.imageB),
+                     "a rowid without a cache entry answers nil")
+        // isImageCollapsed (0x123aa8): the nil row answers NO, the
+        // row reads the flag.
+        XCTAssertFalse(owner.isImageCollapsed(built.imageB))
+        propsA.propertiesCollapsed = true
+        XCTAssertTrue(owner.isImageCollapsed(built.imageA))
+        // isImageCollapsingSupported (0x123a90): the base law
+        // answers ![filterEffective] - the filterless collection
+        // is the collapsible one; the smart override stays NO.
+        XCTAssertTrue(owner.isImageCollapsingSupported)
+        XCTAssertFalse(
+            MOSmartCollection(uuid: UUID().uuidString, context: nil)
+                .isImageCollapsingSupported,
+            "the smart override answers the constant NO (0x162824)")
+
+        // getOrCreateProperties (0x12389c): the existing row
+        // answers directly.
+        XCTAssertTrue(owner.getOrCreateProperties(for: built.imageA) === propsA)
+        XCTAssertEqual(owner.insertNewImagePropertiesCalls, 0)
+        // The smart-album branch: the fresh row stores SELF and
+        // the argument image, then the cache write.
+        owner.isSmartAlbum = true
+        let smartProps =
+            owner.getOrCreateProperties(for: built.imageB) as! FixtureImageProperties
+        XCTAssertEqual(owner.insertNewImagePropertiesCalls, 1)
+        XCTAssertTrue(smartProps.propertiesCollection === owner,
+                      "the smart album stores setCollection:self")
+        XCTAssertTrue(smartProps.propertiesImage === built.imageB,
+                      "the common tail stores the argument image")
+        XCTAssertTrue(
+            owner.rawImagePropertiesCache[built.imageB.rowid] === smartProps,
+            "the tail writes the row into the cache")
+        // The parent gate: the props' collection's PARENT
+        // invalidates under the includesChildContents gate (the
+        // m53 law).
+        let grand = PropertiesOwnerCollection(uuid: UUID().uuidString, context: nil)
+        grand.includesChildren = true
+        owner.parent = grand
+        let gatedImage = FixtureContentImage(rowid: 203)
+        let gatedProps =
+            owner.getOrCreateProperties(for: gatedImage) as! FixtureImageProperties
+        XCTAssertTrue(gatedProps.propertiesCollection === owner)
+        XCTAssertEqual(grand.invalidateCacheCalls, 1,
+                       "the aggregating parent invalidates")
+        XCTAssertEqual(owner.invalidateCacheCalls, 0,
+                       "the props' collection itself never invalidates here")
+
+        // The link branch: the fresh row stores the LINK's
+        // collection - a different object carrying the same rowid.
+        let linkOwner = PropertiesOwnerCollection(uuid: UUID().uuidString, context: nil)
+        linkOwner.rowid = 6001
+        let linkBuilt = makeTwoLinkContent(owner: linkOwner)
+        linkOwner.content = linkBuilt.content
+        let linkCollection = PropertiesOwnerCollection(uuid: UUID().uuidString, context: nil)
+        linkCollection.rowid = 6001
+        linkBuilt.linkA.itemCollection = linkCollection
+        linkBuilt.imageA.itemCollectionLinks = [linkBuilt.linkA]
+        let linkProps =
+            linkOwner.getOrCreateProperties(for: linkBuilt.imageA) as! FixtureImageProperties
+        XCTAssertEqual(linkOwner.insertNewImagePropertiesCalls, 1)
+        XCTAssertTrue(linkProps.propertiesCollection === linkCollection,
+                      "the link branch stores the LINK's collection, not self (0x123944)")
+        XCTAssertTrue(linkProps.propertiesImage === linkBuilt.imageA)
+        XCTAssertTrue(
+            linkOwner.rawImagePropertiesCache[linkBuilt.imageA.rowid] === linkProps,
+            "the store lands on SELF's cache")
+        XCTAssertEqual(linkOwner.linkFetchDemandCalls, 1)
+
+        // setImage:collapsed: (0x123af4) - the collapse through the
+        // real link: the guard passes, the link fetch runs twice
+        // (the direct fetch + the getOrCreate branch), the fresh
+        // row stores the flag, the ancestor loop sends the
+        // accessor-level collapse, the undo demands record.
+        let collapseOwner = PropertiesOwnerCollection(uuid: UUID().uuidString, context: nil)
+        collapseOwner.rowid = 7001
+        let collapseBuilt = makeTwoLinkContent(owner: collapseOwner)
+        collapseOwner.content = collapseBuilt.content
+        collapseBuilt.linkA.itemCollection = collapseOwner
+        collapseBuilt.imageA.itemCollectionLinks = [collapseBuilt.linkA]
+        let accessor = collapseBuilt.content.imageLinksAccessor!
+        collapseOwner.setImage(collapseBuilt.imageA, collapsed: true)
+        let collapseProps =
+            collapseOwner.rawImagePropertiesCache[collapseBuilt.imageA.rowid]
+                as! FixtureImageProperties
+        XCTAssertTrue(collapseProps.propertiesCollapsed,
+                      "the setCollapsed: store rides the fresh row")
+        XCTAssertEqual(accessor.collapseImageLinkCalls, 1,
+                       "the ancestor loop sends the accessor-level collapse per level")
+        XCTAssertEqual(collapseOwner.linkFetchDemandCalls, 2,
+                       "the direct fetch + the getOrCreate branch")
+        XCTAssertEqual(collapseOwner.collapseUndoRegistrationCalls, 1)
+        XCTAssertEqual(collapseOwner.collapseUndoActionNames, ["Collapse Stack"])
+        XCTAssertTrue(collapseOwner.isImageCollapsed(collapseBuilt.imageA))
+        // The no-op guard: the equal state returns early
+        // (0x123b30).
+        collapseOwner.setImage(collapseBuilt.imageA, collapsed: true)
+        XCTAssertEqual(collapseOwner.collapseUndoRegistrationCalls, 1,
+                       "the equal state is the measured no-op")
+        // The expand path: the cached row takes the
+        // default-value cleanup branch - the delete demand, the
+        // props' collection's invalidation, the accessor-level
+        // expand, the "Expand Stack" name.
+        collapseProps.propertiesCanBeDeletedBecauseValuesAreDefault = true
+        collapseOwner.setImage(collapseBuilt.imageA, collapsed: false)
+        XCTAssertFalse(collapseProps.propertiesCollapsed)
+        XCTAssertEqual(collapseProps.propertiesDeleteCalls, 1,
+                       "the default-valued row deletes (0x123ba8)")
+        XCTAssertEqual(collapseOwner.invalidateCacheCalls, 1,
+                       "the props' collection invalidates after the delete")
+        XCTAssertEqual(accessor.expandImageLinkCalls, 1,
+                       "the ancestor loop sends the accessor-level expand")
+        XCTAssertEqual(collapseOwner.collapseUndoRegistrationCalls, 2)
+        XCTAssertEqual(collapseOwner.collapseUndoActionNames,
+                       ["Collapse Stack", "Expand Stack"])
+        XCTAssertFalse(collapseOwner.isImageCollapsed(collapseBuilt.imageA),
+                       "the invalidation cleared the cached row")
+
+        // The ancestor climb: the loop visits the props'
+        // collection, then the aggregating parent's own link
+        // surface (0x123bd4..0x123c48).
+        let climbOwner = PropertiesOwnerCollection(uuid: UUID().uuidString, context: nil)
+        climbOwner.rowid = 8001
+        let climbBuilt = makeTwoLinkContent(owner: climbOwner)
+        climbOwner.content = climbBuilt.content
+        let climbParent = PropertiesOwnerCollection(uuid: UUID().uuidString, context: nil)
+        climbParent.includesChildren = true
+        climbParent.content = makeTwoLinkContent(owner: climbParent).content
+        climbOwner.parent = climbParent
+        climbBuilt.linkA.itemCollection = climbOwner
+        climbBuilt.imageA.itemCollectionLinks = [climbBuilt.linkA]
+        climbOwner.setImage(climbBuilt.imageA, collapsed: true)
+        XCTAssertEqual(climbBuilt.content.imageLinksAccessor!.collapseImageLinkCalls, 1,
+                       "the props' collection level collapses the link")
+        XCTAssertEqual(
+            (climbParent.content as! CollectionContent).imageLinksAccessor!
+                .collapseImageLinkCalls, 1,
+            "the aggregating parent's level collapses the link too")
+        XCTAssertEqual(climbParent.invalidateCacheCalls, 1,
+                       "the getOrCreate parent gate fired on the way in")
+        XCTAssertEqual(climbOwner.invalidateCacheCalls, 0)
+
+        // The m56 walk rewire: setSelectedVariants restores a
+        // collapsed linked image through the real m58/m59 laws -
+        // the LINK's image, not the variant's
+        // (0x1260e0..0x126190).
+        let walkOwner = PropertiesOwnerCollection(uuid: UUID().uuidString, context: nil)
+        walkOwner.rowid = 9001
+        let walkBuilt = makeTwoLinkContent(owner: walkOwner)
+        walkOwner.content = walkBuilt.content
+        walkBuilt.linkA.itemCollection = walkOwner
+        walkBuilt.imageA.itemCollectionLinks = [walkBuilt.linkA]
+        let walkVariant = walkBuilt.imageA.itemVariants[0] as! FixtureContentVariant
+        walkVariant.itemImage = walkBuilt.imageA
+        let walkProps = FixtureImageProperties()
+        walkProps.propertiesCollapsed = true
+        walkProps.propertiesCollection = walkOwner
+        walkOwner.rawImagePropertiesCache = [walkBuilt.imageA.rowid: walkProps]
+        walkOwner.imagePropertiesCacheBuilt = true
+        walkOwner.setSelectedVariants([walkVariant], withPrimaryVariant: walkVariant)
+        XCTAssertFalse(walkProps.propertiesCollapsed,
+                       "the walk expands the linked image")
+        XCTAssertEqual(walkOwner.setSelectedVariantsLinkWalkCalls, 1)
+        XCTAssertEqual(walkOwner.collapseUndoActionNames, ["Expand Stack"],
+                       "the restore registers the expand action name")
+        XCTAssertEqual(walkBuilt.content.imageLinksAccessor!.expandImageLinkCalls, 1)
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol
@@ -2568,10 +2756,44 @@ private final class FixtureLinkOwnerCollection: MOTempFolderCollection,
 /// The link-search fixture (m58): a MOCollection carrying the rowid
 /// the link's collection compare reads, with the child-recursion
 /// flag for the link-rowid searches.
-private final class LinkSearchOwnerCollection: MOCollection,
+private class LinkSearchOwnerCollection: MOCollection,
     CollectionContentItemBuilding
 {
     var rowid: UInt64 = 0
     var includesChildren = false
     override var includesChildContents: Bool { includesChildren }
+}
+
+/// The m59 cluster fixture: a link-search owner answering the
+/// property-row entity-creation demand with the stand-in row and
+/// counting the cache invalidation.
+private final class PropertiesOwnerCollection: LinkSearchOwnerCollection {
+    var invalidateCacheCalls = 0
+    var insertedProps: [FixtureImageProperties] = []
+    override func insertNewImageProperties() -> BaseObject? {
+        _ = super.insertNewImageProperties()
+        let props = FixtureImageProperties()
+        insertedProps.append(props)
+        return props
+    }
+    override func invalidateImagePropertiesCache() {
+        invalidateCacheCalls += 1
+        super.invalidateImagePropertiesCache()
+    }
+}
+
+/// The property-row fixture (the MOImageInCollectionProperties
+/// stand-in the m59 cluster stores in the cache).
+private final class FixtureImageProperties: BaseObject, ImagePropertiesBuilding {
+    var propertiesImage: BaseObject?
+    var propertiesCollection: BaseObject?
+    var propertiesCollapsed = false
+    var propertiesCanBeDeletedBecauseValuesAreDefault = false
+    var propertiesDeleteCalls = 0
+    func propertiesDeleteFromManagedObjectContext() {
+        propertiesDeleteCalls += 1
+    }
+    init() {
+        super.init(managedObjectContext: nil)
+    }
 }
