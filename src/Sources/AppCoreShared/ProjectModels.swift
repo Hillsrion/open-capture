@@ -1995,10 +1995,22 @@ public class MOProjectCollection: ProjectCollectionBase {
         return true
     }
 
-    /// Measured sortOrder (0x15ee1c) and manualSortIndexes (0x15d990):
-    /// the same proxy-forwarding law - the proxy's own sortOrder/
-    /// manualSortIndexes answer when the proxy is set, else super. The
-    /// port's stored CollectionBase sortOrder and MOCollection
-    /// manualSortIndexes render them (a stored property cannot be
-    /// overridden by a computed one - the isSmartAlbum convention).
+    /// Measured -[MOSmartCollection sortOrder] (0x15ee1c): the same
+    /// proxy-forwarding law - the proxy's own sortOrder answers when
+    /// the proxy is set, else super. The port's stored
+    /// CollectionBase sortOrder renders it (a stored property
+    /// cannot be overridden by a computed one - the isSmartAlbum
+    /// convention).
+    ///
+    /// Measured -[MOSmartCollection manualSortIndexes] (0x15d990):
+    /// the proxy's own manualSortIndexes answer when the proxy is
+    /// set, else the MOCollection lazy fetch - the m69 move made
+    /// the base member a method, so the forwarding override renders
+    /// (the m15-era stored stand-in could not).
+    public override func manualSortIndexes() -> [UInt64: Int] {
+        if let proxy = contentOwnerProxy {
+            return proxy.manualSortIndexes()
+        }
+        return super.manualSortIndexes()
+    }
 }

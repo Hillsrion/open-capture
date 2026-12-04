@@ -2732,6 +2732,202 @@ final class CollectionContentTests: XCTestCase {
                        "the metadata-true block restores the collapsed item")
     }
 
+    // MARK: - The manual-sort family (milestone 69:
+    // 0x124380..0x1251c4 + the property rebuild 0x11eaa4)
+
+    /// The four-link fixture the reorder laws ride: one variant per
+    /// link, the item space 0..<4, the picked-image rowids
+    /// [200, 201, 202, 203].
+    private func makeFourLinkContent(
+        owner: CollectionBase?
+    ) -> (content: CollectionContent, links: [FixtureContentLink],
+          images: [FixtureContentImage]) {
+        var links: [FixtureContentLink] = []
+        var images: [FixtureContentImage] = []
+        for i in 0..<4 {
+            let link = FixtureContentLink(rowid: UInt64(100 + i))
+            let image = FixtureContentImage(rowid: UInt64(200 + i))
+            let variant = FixtureContentVariant(rowid: UInt64(300 + i), index: 0)
+            image.itemVariants = [variant]
+            image.itemPick = variant
+            link.itemImage = image
+            links.append(link)
+            images.append(image)
+        }
+        let content = CollectionContent(
+            links: links, selectedVariantsRowIDs: [],
+            compareVariantsRowIDs: [], owner: owner)
+        return (content, links, images)
+    }
+
+    /// Wires an owner for the link searches (the m58 law): each
+    /// link's collection + each image's links.
+    private func wireManualSortOwner(
+        _ owner: LinkSearchOwnerCollection,
+        content: CollectionContent,
+        links: [FixtureContentLink], images: [FixtureContentImage]
+    ) {
+        owner.content = content
+        for (link, image) in zip(links, images) {
+            link.itemCollection = owner
+            image.itemCollectionLinks = [link]
+        }
+    }
+
+    func testTheManualSortIndexCacheAndItsGates() {
+        let owner = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: nil)
+        // The lazy fetch: the demand records once, the ivar caches.
+        XCTAssertTrue(owner.manualSortIndexes().isEmpty)
+        XCTAssertEqual(owner.fetchManualSortIndexesForCollectionCalls, 1,
+                       "the lazy getter fetches on the first read (0x124448)")
+        XCTAssertTrue(owner.manualSortIndexes().isEmpty)
+        XCTAssertEqual(owner.fetchManualSortIndexesForCollectionCalls, 1,
+                       "the ivar caches the fetched dictionary")
+        XCTAssertFalse(owner.hasManualSorting,
+                       "an empty dictionary carries no manual sorting")
+        // The inserted branch: the fresh empty WITHOUT the fetch.
+        let inserted = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: nil)
+        inserted.isInserted = true
+        XCTAssertTrue(inserted.manualSortIndexes().isEmpty)
+        XCTAssertEqual(inserted.fetchManualSortIndexesForCollectionCalls, 0,
+                       "an inserted collection answers the fresh empty (0x124424)")
+        // The prepare: the undo snapshot + the fresh empty ivar.
+        let built = makeTwoLinkContent(owner: owner)
+        owner.content = built.content
+        owner.resetManualSorting()
+        XCTAssertEqual(owner.manualSortIndexes(), [201: 1, 202: 2],
+                       "the reset writes the 1-based positions over the picked rowids")
+        owner.prepareForChangingManualSortIndexes()
+        XCTAssertTrue(owner.manualSortIndexes().isEmpty,
+                      "the prepare stores the fresh empty dictionary (0x124644)")
+        XCTAssertEqual(owner.manualSortIndexesBeforeLastChange, [201: 1, 202: 2],
+                       "the snapshot keeps what the undo block would restore")
+        XCTAssertEqual(owner.prepareForChangingManualSortIndexesCalls, 2,
+                       "the reset's prepare + this prepare")
+        XCTAssertTrue(owner.hasManualSorting == false)
+    }
+
+    func testTheManualSortPropertyRebuildWalk() {
+        let owner = PropertiesOwnerCollection(uuid: UUID().uuidString, context: nil)
+        owner.rowid = 6901
+        let built = makeTwoLinkContent(owner: owner)
+        wireManualSortOwner(
+            owner, content: built.content,
+            links: [built.linkA, built.linkB], images: [built.imageA, built.imageB])
+        // Two cached property rows - one carrying a stale position -
+        // and a foreign row no dictionary entry names.
+        let propsA = FixtureImageProperties()
+        let propsB = FixtureImageProperties()
+        propsB.propertiesManualSortIndexAsNSNumber = 42
+        let foreignProps = FixtureImageProperties()
+        foreignProps.propertiesManualSortIndexAsNSNumber = 9
+        owner.rawImagePropertiesCache = [201: propsA, 202: propsB, 999: foreignProps]
+        owner.imagePropertiesCacheBuilt = true
+
+        owner.resetManualSorting()
+        XCTAssertEqual(propsA.propertiesManualSortIndexAsNSNumber, 1,
+                       "the walk stores the 1-based position on the image's row (0x11ecec)")
+        XCTAssertEqual(propsB.propertiesManualSortIndexAsNSNumber, 2)
+        XCTAssertNil(foreignProps.propertiesManualSortIndexAsNSNumber,
+                    "the clear pass nils every cached row (0x11eb6c)")
+        XCTAssertEqual(owner.manualSortImageFetchCalls, 2,
+                       "one context fetch per dictionary entry (0x458960)")
+        XCTAssertEqual(owner.updateImageInCollectionPropertiesWithManualSortIndexesCalls, 1)
+        XCTAssertEqual(owner.manualSortIndexes(), [201: 1, 202: 2])
+    }
+
+    func testManuallySortCollectionReordersZeroBasedOverRowids() {
+        let owner = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: nil)
+        owner.rowid = 6902
+        let built = makeFourLinkContent(owner: owner)
+        wireManualSortOwner(
+            owner, content: built.content, links: built.links, images: built.images)
+        owner.sortOrder = SortIDs.manualSortID
+
+        // The count guard: a partial input logs and returns.
+        owner.manuallySortCollection([built.images[2]])
+        XCTAssertEqual(owner.manualSortCountMismatchLogCalls, 1,
+                       "the count mismatch only logs (0x124b54)")
+        XCTAssertEqual(owner.prepareForChangingManualSortIndexesCalls, 0,
+                       "the guards return before the undo prepare")
+        // The missing-link guard: a foreign image aborts the sort.
+        let foreign = FixtureContentImage(rowid: 999)
+        owner.manuallySortCollection(
+            [built.images[0], built.images[1], built.images[2], foreign])
+        XCTAssertEqual(owner.manualSortMissingLinkLogCalls, 1,
+                       "the missing link only logs (0x124b8c)")
+        XCTAssertEqual(owner.prepareForChangingManualSortIndexesCalls, 0)
+        XCTAssertTrue(owner.manualSortIndexes().isEmpty,
+                      "the aborted sort never touches the dictionary")
+        // The full request reorders 0-based over the asked order:
+        // image D first, then A, B, C.
+        owner.manuallySortCollection(
+            [built.images[3], built.images[0], built.images[1], built.images[2]])
+        XCTAssertEqual(owner.manualSortIndexes(),
+                       [203: 0, 200: 1, 201: 2, 202: 3],
+                       "the new order is 0-based over the requested sequence")
+        XCTAssertEqual(owner.manualSortIndexesBeforeLastChange, [:],
+                       "the undo prepare captured the pre-sort dictionary")
+        XCTAssertEqual(owner.prepareForChangingManualSortIndexesCalls, 1)
+        XCTAssertEqual(owner.contentResortCalls, 1,
+                       "the tail sends the content resort")
+        XCTAssertEqual(owner.updateImageInCollectionPropertiesWithManualSortIndexesCalls, 1)
+    }
+
+    func testMoveAndSortAndMoveImageLinksReassignTheRowidIndexes() {
+        let owner = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: nil)
+        owner.rowid = 6903
+        let built = makeFourLinkContent(owner: owner)
+        wireManualSortOwner(
+            owner, content: built.content, links: built.links, images: built.images)
+        owner.sortOrder = SortIDs.manualSortID
+
+        // The move: the survivors below, the moved indexes, the
+        // survivors above - 1-based positions.
+        XCTAssertTrue(owner.moveImageLinks(at: IndexSet([2]), beforeIndex: 0))
+        XCTAssertEqual(owner.manualSortIndexes(),
+                       [202: 1, 200: 2, 201: 3, 203: 4],
+                       "the moved link takes the first position; the rest follow")
+        XCTAssertEqual(owner.manualSortIndexesBeforeLastChange, [:],
+                       "the undo prepare captured the pre-move dictionary")
+        XCTAssertEqual(owner.contentResortCalls, 1)
+
+        XCTAssertTrue(owner.moveImageLinks(at: IndexSet([1, 3]), beforeIndex: 2))
+        XCTAssertEqual(owner.manualSortIndexes(),
+                       [200: 1, 201: 2, 203: 3, 202: 4],
+                       "the moved links land before the insertion point")
+        XCTAssertEqual(owner.contentResortCalls, 2)
+
+        // An out-of-range moved index clears the guard: the work
+        // copy is restored and the move answers NO.
+        let before = owner.manualSortIndexes()
+        XCTAssertFalse(owner.moveImageLinks(at: IndexSet([7]), beforeIndex: 0))
+        XCTAssertEqual(owner.manualSortIndexes(), before,
+                       "the failed move restores the pre-move dictionary (0x124ec0)")
+        XCTAssertEqual(owner.contentResortCalls, 2,
+                       "the abort never resorts")
+        XCTAssertEqual(owner.prepareForChangingManualSortIndexesCalls, 3,
+                       "the abort's prepare still ran (the flag answers NO)")
+
+        // sortAndMove: fewer than 2 moved indexes silently return.
+        owner.sortAndMoveImageLinks(at: IndexSet([1])) { _, _ in false }
+        XCTAssertEqual(owner.prepareForChangingManualSortIndexesCalls, 3,
+                       "the single-index early return runs before the prepare")
+        // The sorted moved links take the positions from the first
+        // moved index; the comparator stands in for the descriptors.
+        // Links 1 and 3 move; the comparator puts link 3 first.
+        owner.sortAndMoveImageLinks(at: IndexSet([1, 3])) { lhs, rhs in
+            let left = (lhs as? CollectionContentItemBuilding)?.rowid ?? 0
+            let right = (rhs as? CollectionContentItemBuilding)?.rowid ?? 0
+            return left > right
+        }
+        XCTAssertEqual(owner.manualSortIndexes(),
+                       [200: 1, 203: 2, 201: 3, 202: 4],
+                       "the sorted moved links start at the first moved index")
+        XCTAssertEqual(owner.contentResortCalls, 3)
+        XCTAssertEqual(owner.updateImageInCollectionPropertiesWithManualSortIndexesCalls, 3)
+    }
+
     // MARK: - The resort/leftover family (milestone 60: the resort
     // base 0x125780, the invalid pair 0x126ed0/0x126f18,
     // directlyContainedVariantLinks 0x12711c,
@@ -3737,6 +3933,7 @@ private final class FixtureImageProperties: BaseObject, ImagePropertiesBuilding 
     var propertiesCollapsed = false
     var propertiesCanBeDeletedBecauseValuesAreDefault = false
     var propertiesDeleteCalls = 0
+    var propertiesManualSortIndexAsNSNumber: NSNumber?
     func propertiesDeleteFromManagedObjectContext() {
         propertiesDeleteCalls += 1
     }

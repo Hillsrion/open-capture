@@ -33,6 +33,12 @@ public protocol ImagePropertiesBuilding: AnyObject {
     /// Measured deleteFromManagedObjectContext (0x4472a0) - the
     /// managed-object deletion the cleanup branch sends.
     func propertiesDeleteFromManagedObjectContext()
+
+    /// Measured manualSortIndexAsNSNumber (the getter the property
+    /// rebuild reads) / setManualSortIndexAsNSNumber: (0x4671e0) -
+    /// the manual-sort position the m69 rebuild walk clears (nil)
+    /// then re-stores per the manualSortIndexes dictionary entry.
+    var propertiesManualSortIndexAsNSNumber: NSNumber? { get set }
 }
 
 public class MOCollection: CollectionBase {
@@ -823,6 +829,304 @@ public class MOCollection: CollectionBase {
     /// sorter.
     public var isSortingManually: Bool {
         sortOrder == SortIDs.manualSortID
+    }
+
+    // MARK: - The manual-sort family (milestone 69:
+    // 0x124380..0x1251c4 + the property rebuild 0x11eaa4)
+
+    /// The _manualSortIndexes ivar (the offset slot 0x66c078)
+    /// stand-in - the lazy cache behind manualSortIndexes, keyed
+    /// by the IMAGE rowid (the rowIDsOfPickedImages space).
+    private var manualSortIndexesIvar: [UInt64: Int]?
+
+    /// The recorded fetch demand of the lazy getter - the measured
+    /// [self fetchManualSortIndexesForCollection:self] send
+    /// (0x44a0a0): the row-store machinery is unported, the
+    /// demand records and the empty dictionary answers.
+    public internal(set) var fetchManualSortIndexesForCollectionCalls = 0
+
+    /// The NSManagedObject isInserted stand-in (the branch at
+    /// 0x124424): an inserted collection stores the fresh empty
+    /// dictionary WITHOUT the fetch.
+    public var isInserted = false
+
+    /// Measured -[MOCollection manualSortIndexes] (0x124380): the
+    /// main-thread assert ("Should be on main thread",
+    /// POAssertionHandler, MOCollection.m:1403), then the lazy
+    /// ivar - a cached dictionary answers; an INSERTED collection
+    /// answers the fresh empty dictionary; otherwise the context
+    /// fetch fills the ivar (unported here, the demand records).
+    public func manualSortIndexes() -> [UInt64: Int] {
+        if !Thread.isMainThread {
+            assertionFailure("Should be on main thread (MOCollection.m:1403)")
+        }
+        if let cached = manualSortIndexesIvar {
+            return cached
+        }
+        let fresh: [UInt64: Int] = isInserted ? [:] : {
+            fetchManualSortIndexesForCollectionCalls += 1
+            return [:]
+        }()
+        manualSortIndexesIvar = fresh
+        return fresh
+    }
+
+    /// Measured -[MOCollection hasManualSorting] (0x124478):
+    /// [[self manualSortIndexes] count] != 0.
+    public var hasManualSorting: Bool {
+        !manualSortIndexes().isEmpty
+    }
+
+    /// The recorded undo-registration demand of the prepare: the
+    /// [[self undoManager] prepareWithInvocationTarget:self] +
+    /// performBlock:onObjectWithUndoKey:[self undoKey] pair
+    /// (0x124558) - the undo manager is unported machinery.
+    public internal(set) var prepareForChangingManualSortIndexesCalls = 0
+
+    /// The recorded property-rebuild demand (0x11eaa4).
+    public internal(set) var updateImageInCollectionPropertiesWithManualSortIndexesCalls = 0
+
+    /// The dictionary snapshot the measured undo block captures
+    /// (the block 0x124678 restores it into the ivar at undo
+    /// time, then [[collection content] resort] +
+    /// updateImageInCollectionPropertiesWithManualSortIndexes) -
+    /// the undo machinery is unported, the port keeps the
+    /// snapshot.
+    public private(set) var manualSortIndexesBeforeLastChange: [UInt64: Int] = [:]
+
+    /// Measured -[MOCollection prepareForChangingManualSortIndexes]
+    /// (0x124558): registers the undo block over the CURRENT
+    /// dictionary, then the ivar takes the FRESH empty dictionary
+    /// (the +0x78 store at 0x124644).
+    public func prepareForChangingManualSortIndexes() {
+        prepareForChangingManualSortIndexesCalls += 1
+        manualSortIndexesBeforeLastChange = manualSortIndexes()
+        manualSortIndexesIvar = [:]
+    }
+
+    /// The recorded per-entry image fetch of the property rebuild
+    /// - the measured [[self managedObjectContext]
+    /// objectForClass:MOImage withRowID:] (0x458960); the port
+    /// answers the rowid-matched image from the link surfaces.
+    public internal(set) var manualSortImageFetchCalls = 0
+
+    /// The objectForClass:MOImage withRowID: stand-in: the link
+    /// surfaces walk (the m58 linkForImage pattern) answering the
+    /// image the rowid names.
+    private func imageForRowID(_ rowid: UInt64) -> BaseObject? {
+        for link in imageLinks()?.links ?? [] {
+            if let image = (link as? CollectionContentItemBuilding)?.itemImage,
+                image.rowid == rowid {
+                return image as? BaseObject
+            }
+        }
+        return nil
+    }
+
+    /// Measured -[MOCollection
+    /// updateImageInCollectionPropertiesWithManualSortIndexes]
+    /// (0x11eaa4): every cached property row's sort index clears
+    /// ([[self imagePropertiesCache] allValues], each
+    /// setManualSortIndexAsNSNumber:nil), then per dictionary
+    /// entry the block fetches the image by the rowid key
+    /// (objectForClass:MOImage withRowID:, protocolCast:), a NIL
+    /// fetch SKIPS the entry (the cbz at 0x11eccc), and the
+    /// surviving image's getOrCreatePropertiesForImage: row takes
+    /// setManualSortIndexAsNSNumber: with the dictionary value.
+    public func updateImageInCollectionPropertiesWithManualSortIndexes() {
+        updateImageInCollectionPropertiesWithManualSortIndexesCalls += 1
+        let current = manualSortIndexes()
+        for property in imagePropertiesCache().values {
+            (property as? ImagePropertiesBuilding)?.propertiesManualSortIndexAsNSNumber = nil
+        }
+        for (rowid, position) in current {
+            manualSortImageFetchCalls += 1
+            guard let image = imageForRowID(rowid) else { continue }
+            let property = getOrCreateProperties(for: image)
+            (property as? ImagePropertiesBuilding)?.propertiesManualSortIndexAsNSNumber =
+                position as NSNumber
+        }
+    }
+
+    /// Measured -[MOCollection resetManualSorting] (0x1246f0):
+    /// prepareForChangingManualSortIndexes FIRST, then the
+    /// 1-BASED positions over [[self imageLinks]
+    /// rowIDsOfPickedImages] (the running counter starts at 1,
+    /// incremented after each write, 0x124784..0x1247f8), then
+    /// the property rebuild - NO content resort on this path.
+    public func resetManualSorting() {
+        prepareForChangingManualSortIndexes()
+        var position = 1
+        for rowid in imageLinks()?.rowIDsOfPickedImages() ?? [] {
+            manualSortIndexesIvar?[rowid] = position
+            position += 1
+        }
+        updateImageInCollectionPropertiesWithManualSortIndexes()
+    }
+
+    /// The recorded sharedLogger demands of the two
+    /// manuallySortCollection: guards (the
+    /// logObject:method:message: sends at 0x124b54/0x124b8c) -
+    /// the logger is unported machinery.
+    public internal(set) var manualSortCountMismatchLogCalls = 0
+    public internal(set) var manualSortMissingLinkLogCalls = 0
+
+    /// Measured -[MOCollection manuallySortCollection:]
+    /// (0x124868): the manual-sort assert (MOCollection.m:1454),
+    /// then the input count must equal [[self imageLinks]
+    /// allImageLinks] count - a mismatch only LOGS and returns;
+    /// per input image [self linkForImage:] must answer (a miss
+    /// only logs and returns - the WHOLE sort aborts before the
+    /// undo prepare); the link's
+    /// [[self imageLinks] indexOfImageLink:] ordinal picks
+    /// rowIDsOfPickedImages[ordinal] as the key and the 0-BASED
+    /// input offset as the value; the fresh dictionary replaces
+    /// the ivar AFTER the undo prepare, then the content resort
+    /// (recorded as contentResortCalls) and the property rebuild.
+    public func manuallySortCollection(_ images: [BaseObject]) {
+        if !isSortingManually {
+            assertionFailure("Collection must be in manual sorting mode (MOCollection.m:1454)")
+        }
+        let accessor = imageLinks()
+        guard images.count == (accessor?.allImageLinks().count ?? 0) else {
+            manualSortCountMismatchLogCalls += 1
+            return
+        }
+        let rowids = accessor?.rowIDsOfPickedImages() ?? []
+        var newIndexes: [UInt64: Int] = [:]
+        for (offset, image) in images.enumerated() {
+            guard let link = linkForImage(image) else {
+                manualSortMissingLinkLogCalls += 1
+                return
+            }
+            let ordinal = accessor?.indexOfImageLink(link) ?? NSNotFound
+            guard ordinal != NSNotFound, ordinal < rowids.count else {
+                assertionFailure(
+                    "the rowid subscript is out of range (objectAtIndexedSubscript:)")
+                return
+            }
+            newIndexes[rowids[ordinal]] = offset
+        }
+        prepareForChangingManualSortIndexes()
+        manualSortIndexesIvar = newIndexes
+        contentResortCalls += 1
+        updateImageInCollectionPropertiesWithManualSortIndexes()
+    }
+
+    /// Measured -[MOCollection moveImageLinksAtIndexes:beforeIndex:]
+    /// (0x124bf8): the manual-sort assert (MOCollection.m:1482),
+    /// the work copy of the CURRENT dictionary (the abort
+    /// restores it), the undo prepare, then the three-phase
+    /// reassignment over the SURVIVOR set (the full
+    /// {0..<accessor count} minus the at-indexes) - the survivors
+    /// below the insertion point (range {0, beforeIndex}), the
+    /// moved indexes, then the survivors at or above it (range
+    /// {beforeIndex, rowids count - beforeIndex} - the unsigned
+    /// length wraps, so the phase visits every survivor above) -
+    /// each writing ivar[rowIDsOfPickedImages[index]] = the
+    /// running counter (1-BASED, incremented after use). A block
+    /// that meets an index at or beyond the rowid list stops its
+    /// enumeration and clears the guard flag; the method then
+    /// restores the work copy and answers NO. The success path
+    /// sends the content resort, rebuilds the properties and
+    /// answers the flag.
+    public func moveImageLinks(at indexes: IndexSet, beforeIndex: Int) -> Bool {
+        if !isSortingManually {
+            assertionFailure("Collection must be in manual sorting mode (MOCollection.m:1482)")
+        }
+        let work = manualSortIndexes()
+        prepareForChangingManualSortIndexes()
+        let accessor = imageLinks()
+        let rowids = accessor?.rowIDsOfPickedImages() ?? []
+        let survivors = IndexSet(integersIn: 0..<(accessor?.count() ?? 0))
+            .subtracting(indexes)
+        var counter = 1
+        var ok = true
+        func assign(_ index: Int) -> Bool {
+            guard index < rowids.count else { return false }
+            manualSortIndexesIvar?[rowids[index]] = counter
+            counter += 1
+            return true
+        }
+        for index in survivors where index < beforeIndex {
+            if !assign(index) { ok = false; break }
+        }
+        if ok {
+            for index in indexes {
+                if !assign(index) { ok = false; break }
+            }
+        }
+        if ok {
+            for index in survivors where index >= beforeIndex {
+                if !assign(index) { ok = false; break }
+            }
+        }
+        if !ok {
+            manualSortIndexesIvar = work
+            return false
+        }
+        contentResortCalls += 1
+        updateImageInCollectionPropertiesWithManualSortIndexes()
+        return true
+    }
+
+    /// Measured -[MOCollection
+    /// sortAndMoveImageLinksAtIndexes:usingDescriptors:]
+    /// (0x1251c4): the manual-sort assert (MOCollection.m:1539);
+    /// fewer than 2 moved indexes silently return. The moved
+    /// links ([[self imageLinks] imageLinksAtIndexes:]) sort
+    /// through the descriptors (sortedArrayUsingDescriptors:) -
+    /// the port's ImageBase is not KVC-visible, so the sort order
+    /// arrives as a comparator standing in for the descriptors.
+    /// The undo prepare runs, then the three-phase reassignment -
+    /// the survivors below the FIRST moved index (range {0,
+    /// firstIndex}), the SORTED links (each keyed by its OWN
+    /// [[link image] rowid], not the rowid list), then the
+    /// survivors at or above it - each taking the running counter
+    /// (1-BASED; unlike moveImageLinksAtIndexes: these blocks
+    /// hold no range guard - the out-of-range subscript raises).
+    /// Then the content resort and the property rebuild.
+    public func sortAndMoveImageLinks(
+        at indexes: IndexSet, using comparator: (BaseObject, BaseObject) -> Bool
+    ) {
+        if !isSortingManually {
+            assertionFailure("Collection must be in manual sorting mode (MOCollection.m:1539)")
+        }
+        guard indexes.count >= 2, let firstIndex = indexes.first else { return }
+        let accessor = imageLinks()
+        let moved = accessor?.imageLinks(at: indexes) ?? []
+        let sortedMoved = moved.sorted(by: comparator)
+        prepareForChangingManualSortIndexes()
+        let rowids = accessor?.rowIDsOfPickedImages() ?? []
+        let survivors = IndexSet(integersIn: 0..<(accessor?.count() ?? 0))
+            .subtracting(indexes)
+        var counter = 1
+        for index in survivors where index < firstIndex {
+            guard index < rowids.count else {
+                assertionFailure(
+                    "the rowid subscript is out of range (objectAtIndexedSubscript:)")
+                return
+            }
+            manualSortIndexesIvar?[rowids[index]] = counter
+            counter += 1
+        }
+        for link in sortedMoved {
+            let rowid =
+                (link as? CollectionContentItemBuilding)?.itemImage?.rowid ?? 0
+            manualSortIndexesIvar?[rowid] = counter
+            counter += 1
+        }
+        for index in survivors where index >= firstIndex {
+            guard index < rowids.count else {
+                assertionFailure(
+                    "the rowid subscript is out of range (objectAtIndexedSubscript:)")
+                return
+            }
+            manualSortIndexesIvar?[rowids[index]] = counter
+            counter += 1
+        }
+        contentResortCalls += 1
+        updateImageInCollectionPropertiesWithManualSortIndexes()
     }
 
     /// Measured -[MOCollection checkImages] (0x11f9dc): the
