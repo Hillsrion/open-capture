@@ -547,6 +547,14 @@ public class CollectionContentImageLinks: CollectionContentBase {
     public func expandImageLink(_ link: BaseObject?) {
         expandImageLinkCalls += 1
     }
+
+    /// Measured imageLinksAtIndexes: (0x13ca3c): the rethinned base
+    /// objectsAtIndexes: - [[self content] objectsAtIndexes:indexes
+    /// type:self.type map:self.map], the same law the variants
+    /// accessor renders (variantsAtIndexes: 0x13d89c).
+    public func imageLinks(at indexes: IndexSet) -> [BaseObject] {
+        objects(at: indexes)
+    }
 }
 
 /// Measured __Collection_Content_Variants__ (superclass

@@ -2433,8 +2433,8 @@ final class CollectionContentTests: XCTestCase {
                        "the existing link takes the DB delete demand")
         XCTAssertEqual(owner.deferredResortDemandCalls, 1,
                        "the primary-path match schedules the deferred tail")
-        XCTAssertEqual(owner.primaryVariantResortCalls, resortBefore + 1,
-                       "the primary-path tail rides the m55 setter law")
+        XCTAssertEqual(owner.primaryVariantResortCalls, resortBefore + 2,
+                       "the primary-path tail AND the m64 resultingVariants-removal did-restore both ride the m55 setter law (the content's remove brackets fire the to-many pair on the owner, 0x129d68)")
         XCTAssertEqual(built.content.items.count, 3,
                        "the remove/add pair keeps the content's items")
     }
@@ -2966,6 +2966,201 @@ final class CollectionContentTests: XCTestCase {
         owner.didChangeValue(forKey: "name")
         XCTAssertTrue(context.isModified(owner))
     }
+
+    // MARK: - The KVO to-many overrides (milestone 64:
+    // 0x129694/0x129ca4)
+
+    func testTheKVOToManyResultingVariantsBranches() {
+        let context = ObjectContext()
+        let owner = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: context)
+        let built = makeTwoLinkContent(owner: owner, selected: [300])
+        owner.content = built.content
+        let variantA1 = built.imageA.itemVariants[0] as! FixtureContentVariant
+        let variantA2 = built.imageA.itemVariants[1] as! FixtureContentVariant
+        variantA1.itemImage = built.imageA
+        variantA2.itemImage = built.imageA
+        owner._setPrimaryVariant(variantA1)
+
+        // The unselected-candidate removal (0x12974c): the m56 law
+        // answers the next primary, the INVERTED out-parameter sets
+        // the byte, the undo demand records (0x1297bc).
+        owner.willChange(.removal, valuesAt: IndexSet(integer: 0), forKey: "resultingVariants")
+        XCTAssertTrue(owner.nextPrimaryVariant === variantA2,
+                      "the next-primary candidate defers through the ivar (0x129798)")
+        XCTAssertTrue(owner.willChangeSelectedVariants,
+                      "the byte takes the inverted out-parameter (0x1297b4)")
+        XCTAssertEqual(owner.selectedVariantsUndoCalls, 1,
+                       "an UNSELECTED candidate registers the undo snapshot")
+        // The restore (0x129d5c): the public setPrimaryVariant: law
+        // spends the candidate, the slot nils.
+        owner.didChange(.removal, valuesAt: IndexSet(integer: 0), forKey: "resultingVariants")
+        XCTAssertTrue(owner.primaryVariant === variantA2,
+                      "the deferred candidate lands through setPrimaryVariant:")
+        XCTAssertNil(owner.nextPrimaryVariant,
+                     "the did-restore nils the slot (0x129d70)")
+        XCTAssertFalse(owner.willChangeSelectedVariants)
+
+        // The selected-candidate removal: the candidates survive
+        // the excluding set, no undo registers (the tbnz 0x1297b8).
+        let owner2 = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: context)
+        let built2 = makeTwoLinkContent(owner: owner2, selected: [300, 310])
+        owner2.content = built2.content
+        let variant2A1 = built2.imageA.itemVariants[0] as! FixtureContentVariant
+        let variant2A2 = built2.imageA.itemVariants[1] as! FixtureContentVariant
+        variant2A1.itemImage = built2.imageA
+        variant2A2.itemImage = built2.imageA
+        owner2._setPrimaryVariant(variant2A1)
+        owner2.willChange(.removal, valuesAt: IndexSet(integer: 0), forKey: "resultingVariants")
+        XCTAssertTrue(owner2.nextPrimaryVariant === variant2A2)
+        XCTAssertFalse(owner2.willChangeSelectedVariants,
+                       "a selected candidate keeps the byte clear")
+        XCTAssertEqual(owner2.selectedVariantsUndoCalls, 0,
+                       "a selected candidate never registers the undo")
+        owner2.didChange(.removal, valuesAt: IndexSet(integer: 0), forKey: "resultingVariants")
+        XCTAssertTrue(owner2.primaryVariant === variant2A2)
+
+        // The fallback (0x12a0a0): a nil candidate with the byte
+        // set re-enters the to-one KVO machinery BELOW the override
+        // - the manual cycle's super didChangeValueForKey reaches
+        // BaseObject's context hook.
+        let owner3 = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: context)
+        let built3 = makeTwoLinkContent(owner: owner3, selected: [300])
+        owner3.content = built3.content
+        let variant3A1 = built3.imageA.itemVariants[0] as! FixtureContentVariant
+        owner3._setPrimaryVariant(variant3A1)
+        owner3.willChange(.removal, valuesAt: IndexSet(integersIn: 0..<3),
+                          forKey: "resultingVariants")
+        XCTAssertNil(owner3.nextPrimaryVariant,
+                     "the empty candidate set answers nil")
+        XCTAssertTrue(owner3.willChangeSelectedVariants)
+        XCTAssertEqual(owner3.selectedVariantsUndoCalls, 1)
+        XCTAssertFalse(context.isModified(owner3))
+        owner3.didChange(.removal, valuesAt: IndexSet(integersIn: 0..<3),
+                         forKey: "resultingVariants")
+        XCTAssertNil(owner3.primaryVariant,
+                     "the manual cycle stores the nil primary through _setPrimaryVariant:")
+        XCTAssertFalse(owner3.willChangeSelectedVariants)
+        XCTAssertTrue(context.isModified(owner3),
+                      "the fallback's super didChangeValueForKey reaches the context hook")
+
+        // The non-removal changes never enter the branch (the cmp
+        // #3 at 0x129744).
+        owner3.willChange(.insertion, valuesAt: IndexSet(integer: 0), forKey: "resultingVariants")
+        XCTAssertNil(owner3.nextPrimaryVariant)
+        XCTAssertFalse(owner3.willChangeSelectedVariants)
+    }
+
+    func testTheKVOToManyUnfilteredVariantsBranches() {
+        let owner = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner, selected: [], compare: [300])
+        owner.content = built.content
+        XCTAssertEqual((owner.compareVariants() ?? []).count, 1)
+
+        // The removal branch (0x129940): the statistics invalidate,
+        // the compare-variants prune records the demand.
+        owner.willChange(.removal, valuesAt: IndexSet(integer: 0), forKey: "unfilteredVariants")
+        XCTAssertEqual(owner.metadataStatisticsObject?.invalidateCalls, 1,
+                       "the removal invalidates the metadata statistics (0x12995c)")
+        XCTAssertEqual(owner.setCompareVariantsDemand.count, 1,
+                       "the pruned copy records the setCompareVariants: demand")
+        XCTAssertTrue(owner.setCompareVariantsDemand[0].isEmpty,
+                      "the removed variant leaves the compare copy empty")
+        // A removal that prunes NOTHING still invalidates - the
+        // count gate only guards the demand (0x1299f8).
+        owner.willChange(.removal, valuesAt: IndexSet(integer: 2), forKey: "unfilteredVariants")
+        XCTAssertEqual(owner.setCompareVariantsDemand.count, 1,
+                       "an untouched compare list never re-records")
+        XCTAssertEqual(owner.metadataStatisticsObject?.invalidateCalls, 2,
+                       "every removal-will invalidates the statistics")
+        // The insertion on the WILL side never enters the branch.
+        owner.willChange(.insertion, valuesAt: IndexSet(integer: 0), forKey: "unfilteredVariants")
+        XCTAssertEqual(owner.metadataStatisticsObject?.invalidateCalls, 2,
+                       "the will side never runs the insertion branch")
+        // The did insertion branch.
+        owner.didChange(.insertion, valuesAt: IndexSet(integer: 0), forKey: "unfilteredVariants")
+        XCTAssertEqual(owner.metadataStatisticsObject?.invalidateCalls, 3)
+        // The did removal never enters the branch.
+        owner.didChange(.removal, valuesAt: IndexSet(integer: 0), forKey: "unfilteredVariants")
+        XCTAssertEqual(owner.metadataStatisticsObject?.invalidateCalls, 3)
+    }
+
+    func testTheKVOToManyImageLinksBranches() {
+        let owner = ProjectPosingCollection(uuid: UUID().uuidString, context: nil)
+        let project = MOProjectCollection(uuid: UUID().uuidString, context: nil)
+        owner.posedProject = project
+        let session = SessionBase(documentUUID: UUID().uuidString, type: 0, context: nil)
+        session.selectedCollection = owner
+        owner.owningDocument = session
+        let built = makeTwoLinkContent(owner: owner)
+        owner.content = built.content
+
+        // The will removal on the SELECTED collection (0x129a58):
+        // the per-link image watch demands record.
+        owner.willChange(.removal, valuesAt: IndexSet(integer: 0), forKey: "imageLinks")
+        XCTAssertEqual(owner.imageLinkStopWatchingFilesystemCalls, 1)
+        XCTAssertEqual(owner.imageLinkCancelProxyCheckCalls, 1)
+        XCTAssertEqual(owner.imageLinkCancelStateCheckCalls, 1,
+                       "each affected link's image takes the three-stop family")
+        XCTAssertEqual(project.kvoDeepNotificationCalls, 1,
+                       "the project notification records (0x129b64)")
+        // The will INSERTION still notifies - the receiver's own
+        // removal gate (0x160754) denies the walk.
+        owner.willChange(.insertion, valuesAt: IndexSet(integer: 0), forKey: "imageLinks")
+        XCTAssertEqual(owner.imageLinkStopWatchingFilesystemCalls, 1,
+                       "the will loop only runs for a removal")
+        XCTAssertEqual(project.kvoDeepNotificationCalls, 1,
+                       "the MOProjectCollection will receiver gates the insertion away")
+        // The did insertion on the SELECTED collection: the
+        // schedule family records, the receiver accepts.
+        owner.didChange(.insertion, valuesAt: IndexSet(integer: 0), forKey: "imageLinks")
+        XCTAssertEqual(owner.imageLinkScheduleStateCheckCalls, 1)
+        XCTAssertEqual(owner.imageLinkScheduleProxyCheckCalls, 1)
+        XCTAssertEqual(owner.imageLinkStartWatchingFilesystemCalls, 1)
+        XCTAssertEqual(project.kvoDeepNotificationCalls, 2,
+                       "the did notification records (0x129f18)")
+        // The did REMOVAL notifies but the receiver gates it.
+        owner.didChange(.removal, valuesAt: IndexSet(integer: 0), forKey: "imageLinks")
+        XCTAssertEqual(owner.imageLinkScheduleStateCheckCalls, 1,
+                       "the did loop only runs for an insertion")
+        XCTAssertEqual(project.kvoDeepNotificationCalls, 2,
+                       "the MOProjectCollection did receiver gates the removal away")
+        // An UNSELECTED collection never walks the links, the
+        // notification still fires.
+        session.selectedCollection = nil
+        owner.willChange(.removal, valuesAt: IndexSet(integer: 0), forKey: "imageLinks")
+        XCTAssertEqual(owner.imageLinkStopWatchingFilesystemCalls, 1,
+                       "the unselected collection skips the stop loop (0x129a60)")
+        XCTAssertEqual(project.kvoDeepNotificationCalls, 3,
+                       "the notification is unconditional over the selection state")
+    }
+
+    func testTheKVOToManyChildrenBranches() {
+        let owner = KVOSuperRecordingCollection(uuid: UUID().uuidString, context: nil)
+        let childA = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: nil)
+        let childB = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: nil)
+        owner.children = [childA, childB]
+        let posedProject = FixtureContentLink(rowid: 360)
+        owner.posedProject = posedProject
+
+        // The did insertion (0x129fac): each child at the indexes
+        // takes the children project.
+        owner.didChange(.insertion, valuesAt: IndexSet(integer: 0), forKey: "children")
+        XCTAssertTrue(childA.projectStore === posedProject,
+                      "the inserted child takes _setProject: (0x12a054)")
+        XCTAssertNil(childB.projectStore,
+                     "the child outside the indexes is untouched")
+        // The will removal (0x129b88): the child at the indexes
+        // loses the project.
+        owner.willChange(.removal, valuesAt: IndexSet(integer: 0), forKey: "children")
+        XCTAssertNil(childA.projectStore,
+                     "the removed child's project clears (0x129c1c)")
+        XCTAssertNil(childB.projectStore)
+        // Non-matching changes never enter the branches.
+        owner.didChange(.removal, valuesAt: IndexSet(integer: 0), forKey: "children")
+        owner.willChange(.insertion, valuesAt: IndexSet(integer: 0), forKey: "children")
+        XCTAssertNil(childA.projectStore)
+        XCTAssertNil(childB.projectStore)
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol
@@ -3161,6 +3356,16 @@ private final class KVOSuperRecordingCollection: LinkSearchOwnerCollection {
     /// The posed project the @"project" did-branch walks.
     var posedProject: BaseObject?
     override public func projectForChildrenCollections() -> BaseObject? {
+        posedProject
+    }
+}
+
+/// The m64 imageLinks-branch fixture: the posed project answers the
+/// [self project] send the collection:willChange:imageLinksAtIndexes:
+/// notifications ride (the MOProjectCollection receiver records).
+private final class ProjectPosingCollection: LinkSearchOwnerCollection {
+    var posedProject: BaseObject?
+    override public func project() -> BaseObject? {
         posedProject
     }
 }

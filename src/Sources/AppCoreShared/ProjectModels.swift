@@ -1936,27 +1936,32 @@ public class MOProjectCollection: ProjectCollectionBase {
     public internal(set) var proxyIsVariantPropertyChangedForwards = 0
 
     /// Measured collection:willChange:imageLinksAtIndexes:
-    /// (0x160700): the shouldUpdateOnImageInCollectionChanges gate,
+    /// (0x160700): the NSKeyValueChangeRemoval gate (the cmp #3 at
+    /// 0x160754), then the
+    /// shouldUpdateOnImageInCollectionChanges gate (changeKind 3),
     /// then the affected-links walk ([[content imageLinks]
     /// imageLinksAtIndexes:] -> per link [link image] ->
     /// countOfCollectionsInContainingImage: -> the variants walk) -
-    /// the link machinery is unported, the demands record.
+    /// the link machinery is unported, the demands record. The m64
+    /// MOCollection KVO to-many imageLinks branch sends it.
     public func collectionWillChangeImageLinks(
-        _ collection: MOCollection, atIndexes indexes: IndexSet
+        _ collection: MOCollection, change: NSKeyValueChange, atIndexes indexes: IndexSet
     ) {
-        guard shouldUpdateOnImageInCollectionChanges(
-            collection, changeKind: 3) else { return }
+        guard change == .removal,
+            shouldUpdateOnImageInCollectionChanges(collection, changeKind: 3) else { return }
         kvoDeepNotificationCalls += 1
     }
 
     /// Measured collection:didChange:imageLinksAtIndexes:
-    /// (0x160940): the twin gate and walk (the isVariantBased branch
-    /// over the affected links' variants).
+    /// (0x160940): the NSKeyValueChangeInsertion gate (the cmp #2 at
+    /// 0x160994), the twin gate with changeKind 2 and the walk (the
+    /// isVariantBased branch over the affected links' variants). The
+    /// m64 MOCollection KVO to-many imageLinks branch sends it.
     public func collectionDidChangeImageLinks(
-        _ collection: MOCollection, atIndexes indexes: IndexSet
+        _ collection: MOCollection, change: NSKeyValueChange, atIndexes indexes: IndexSet
     ) {
-        guard shouldUpdateOnImageInCollectionChanges(
-            collection, changeKind: 3) else { return }
+        guard change == .insertion,
+            shouldUpdateOnImageInCollectionChanges(collection, changeKind: 2) else { return }
         kvoDeepNotificationCalls += 1
     }
 

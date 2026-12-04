@@ -2513,7 +2513,10 @@ public class MOCollection: CollectionBase {
     /// @"selectedVariants"(0x5e7120) onObjectWithUndoKey:[self
     /// undoKey], the action-name lookup (the global dictionary
     /// 0x68e098) + setActionName: - the undo machinery is
-    /// unported; the demand records.
+    /// unported; the demand records. The m64 to-many removal dance
+    /// (0x1297bc..0x129908, the resultingVariants branch with an
+    /// UNSELECTED next-primary candidate) registers the SAME
+    /// snapshot - the shared demand records both intercepts.
     public internal(set) var selectedVariantsUndoCalls = 0
 
     /// Measured -[MOCollection willChangeValueForKey:]
@@ -2586,6 +2589,196 @@ public class MOCollection: CollectionBase {
             return
         }
         super.didChangeValue(forKey: key)
+    }
+
+    // MARK: - The KVO to-many overrides (milestone 64:
+    // 0x129694/0x129ca4)
+
+    /// The recorded setCompareVariants: demand of the
+    /// unfilteredVariants will-branch (the send at 0x129a08): the
+    /// pruned mutable copy - the count-changed gate passed - the
+    /// collection hands the measured MOCollection
+    /// setCompareVariants: (0x125e44: the main-thread assert, the
+    /// @"compareVariants" KVO bracket, the context
+    /// disableChangeNotifications pair around [[self
+    /// resultingVariants] setCompareVariants:]); the method remains
+    /// unported, the demand records the array.
+    public internal(set) var setCompareVariantsDemand: [[Any]] = []
+
+    /// The recorded per-image sends of the imageLinks will-branch
+    /// (the removal loop 0x129a64..0x129b3c): each affected link's
+    /// image takes stopWatchingFilesystem (0x46e560),
+    /// cancelProxyCheck (0x442620) and cancelStateCheck (0x442680)
+    /// - the watching machinery is unported, the demands record per
+    /// enumerated link.
+    public internal(set) var imageLinkStopWatchingFilesystemCalls = 0
+    public internal(set) var imageLinkCancelProxyCheckCalls = 0
+    public internal(set) var imageLinkCancelStateCheckCalls = 0
+
+    /// The recorded per-image sends of the imageLinks did-branch
+    /// (the insertion loop 0x129e18..0x129ef0): scheduleStateCheck
+    /// (0x4602a0), scheduleProxyCheck (0x460200) and
+    /// startWatchingFilesystem (0x46e2a0) per affected link's
+    /// image.
+    public internal(set) var imageLinkScheduleStateCheckCalls = 0
+    public internal(set) var imageLinkScheduleProxyCheckCalls = 0
+    public internal(set) var imageLinkStartWatchingFilesystemCalls = 0
+
+    /// Measured -[MOCollection willChange:valuesAtIndexes:forKey:]
+    /// (0x129694): the UNCONDITIONAL super FIRST (msgSendSuper2 at
+    /// 0x12970c), then the four keyed branches. @\"resultingVariants\"
+    /// (the selref 0x65f2a8) gates NSKeyValueChangeRemoval (the cmp
+    /// #3 at 0x129744): a pending _nextPrimaryVariant raises
+    /// \"Invalid use of change notifications\" (the NSException
+    /// raise:format: at 0x129778, the CFString 0x5e75e0); else
+    /// [self nextPrimaryVariantExcludingIndexes:isNextPrimaryVariant
+    /// Selected:] (the m56 law) stores the candidate and the
+    /// _willChangeSelectedVariants byte takes the INVERTED
+    /// out-parameter; a SELECTED candidate exits (the tbnz at
+    /// 0x1297b8), an UNSELECTED one registers the undo snapshot -
+    /// the same selectedVariants dance as the m63 to-one intercept
+    /// (the isUndoing/isRedoing gates, prepareWithInvocationTarget,
+    /// setValue:arrayWithUndoKeys:andRegisterUndoForKey:
+    /// @\"selectedVariants\" onObjectWithUndoKey:, the action-name
+    /// dictionary 0x68e098) - the demand records.
+    /// @\"unfilteredVariants\" (the selref 0x6639f8) gates removal:
+    /// [[self metadataStatistics] invalidateStatistics], then the
+    /// compare-variants prune - [[self unfilteredVariants]
+    /// variantsAtIndexes:] leaves the mutable
+    /// [[self compareVariants] mutableCopy] through
+    /// removeObjectsInArray: and a COUNT CHANGE takes [self
+    /// setCompareVariants:] (the demand records the pruned array).
+    /// @\"imageLinks\" (the selref 0x65aed8): a removal on the
+    /// SELECTED collection stops each affected link's image's
+    /// filesystem watching and proxy/state checks (the demands
+    /// record per link); every change then notifies [[self project]
+    /// collection:self willChange:change imageLinksAtIndexes:]
+    /// (the MOProjectCollection law 0x160700).
+    /// @\"children\" (the CFString 0x5da6e0) gates removal: each
+    /// child at the indexes takes [child _setProject:nil].
+    override public func willChange(
+        _ change: NSKeyValueChange, valuesAt indexes: IndexSet, forKey key: String
+    ) {
+        super.willChange(change, valuesAt: indexes, forKey: key)
+        if key == "resultingVariants" {
+            guard change == .removal else { return }
+            if nextPrimaryVariant != nil {
+                assertionFailure(
+                    "Invalid use of change notifications (0x5e75e0)")
+                return
+            }
+            var isNextSelected = false
+            nextPrimaryVariant = nextPrimaryVariant(
+                excludingIndexes: indexes, isNextPrimaryVariantSelected: &isNextSelected)
+            willChangeSelectedVariants = !isNextSelected
+            if !isNextSelected {
+                selectedVariantsUndoCalls += 1
+            }
+            return
+        }
+        if key == "unfilteredVariants" {
+            guard change == .removal else { return }
+            metadataStatistics().invalidateStatistics()
+            let removed = unfilteredVariants()?.variants(at: indexes) ?? []
+            let current = compareVariants() ?? []
+            let removedIds = Set(removed.map(ObjectIdentifier.init))
+            let pruned = current.filter { variant in
+                if let object = variant as? BaseObject {
+                    return !removedIds.contains(ObjectIdentifier(object))
+                }
+                return true
+            }
+            if pruned.count != current.count {
+                setCompareVariantsDemand.append(pruned)
+            }
+            return
+        }
+        if key == "imageLinks" {
+            if change == .removal && isSelectedCollection {
+                for link in imageLinks()?.imageLinks(at: indexes) ?? [] {
+                    _ = (link as? CollectionContentItemBuilding)?.itemImage
+                    imageLinkStopWatchingFilesystemCalls += 1
+                    imageLinkCancelProxyCheckCalls += 1
+                    imageLinkCancelStateCheckCalls += 1
+                }
+            }
+            if let project = project() as? MOProjectCollection {
+                project.collectionWillChangeImageLinks(
+                    self, change: change, atIndexes: indexes)
+            }
+            return
+        }
+        if key == "children" {
+            guard change == .removal else { return }
+            for (position, child) in children.enumerated()
+            where indexes.contains(position) {
+                (child as? MOCollection)?._setProject(nil)
+            }
+        }
+    }
+
+    /// Measured -[MOCollection didChange:valuesAtIndexes:forKey:]
+    /// (0x129ca4): the four keyed branches, then the UNCONDITIONAL
+    /// super LAST (msgSendSuper2 at 0x129f24 - every path
+    /// converges there). @\"resultingVariants\" (removal): the
+    /// _willChangeSelectedVariants byte == 1 with a NIL
+    /// _nextPrimaryVariant takes the FALLBACK (0x12a0a0) - the byte
+    /// clears, then the manual to-one cycle super
+    /// willChangeValueForKey:@\"selectedVariants\" (the selref
+    /// 0x664498), [self _setPrimaryVariant:nil] (the raw m55 store)
+    /// and super didChangeValueForKey:@\"selectedVariants\" (the
+    /// selref 0x6595f0) re-enter the KVO machinery BELOW this
+    /// override; every other state takes the RESTORE (0x129d5c) -
+    /// the byte clears, [self setPrimaryVariant:] spends the
+    /// pending _nextPrimaryVariant (the PUBLIC m55 law, 0x468920)
+    /// and the slot nils. @\"unfilteredVariants\" (insertion, the
+    /// cmp #2 at 0x129dac): [[self metadataStatistics]
+    /// invalidateStatistics]. @\"imageLinks\": an insertion on the
+    /// SELECTED collection schedules each affected link's image's
+    /// state/proxy checks and starts its filesystem watching (the
+    /// demands record per link); every change then notifies [[self
+    /// project] collection:self didChange:change
+    /// imageLinksAtIndexes:] (the MOProjectCollection law
+    /// 0x160940). @\"children\" (insertion): each child at the
+    /// indexes takes [child _setProject:[self
+    /// projectForChildrenCollections]].
+    override public func didChange(
+        _ change: NSKeyValueChange, valuesAt indexes: IndexSet, forKey key: String
+    ) {
+        if key == "resultingVariants", change == .removal {
+            if willChangeSelectedVariants && nextPrimaryVariant == nil {
+                willChangeSelectedVariants = false
+                super.willChangeValue(forKey: "selectedVariants")
+                _setPrimaryVariant(nil)
+                super.didChangeValue(forKey: "selectedVariants")
+            } else {
+                willChangeSelectedVariants = false
+                setPrimaryVariant(nextPrimaryVariant)
+                nextPrimaryVariant = nil
+            }
+        } else if key == "unfilteredVariants", change == .insertion {
+            metadataStatistics().invalidateStatistics()
+        } else if key == "imageLinks" {
+            if change == .insertion && isSelectedCollection {
+                for link in imageLinks()?.imageLinks(at: indexes) ?? [] {
+                    _ = (link as? CollectionContentItemBuilding)?.itemImage
+                    imageLinkScheduleStateCheckCalls += 1
+                    imageLinkScheduleProxyCheckCalls += 1
+                    imageLinkStartWatchingFilesystemCalls += 1
+                }
+            }
+            if let project = project() as? MOProjectCollection {
+                project.collectionDidChangeImageLinks(
+                    self, change: change, atIndexes: indexes)
+            }
+        } else if key == "children", change == .insertion {
+            let project = projectForChildrenCollections()
+            for (position, child) in children.enumerated()
+            where indexes.contains(position) {
+                (child as? MOCollection)?._setProject(project)
+            }
+        }
+        super.didChange(change, valuesAt: indexes, forKey: key)
     }
 }
 

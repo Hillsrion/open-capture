@@ -727,13 +727,13 @@ final class MOProjectCollectionTests: XCTestCase {
         XCTAssertTrue(project.shouldUpdateOnImageInCollectionChanges(kept, changeKind: 3))
         XCTAssertFalse(project.shouldUpdateOnImageInCollectionChanges(transient, changeKind: 3),
                       "a transient collection answers NO (the isTransient answer)")
-        project.collectionWillChangeImageLinks(smart, atIndexes: IndexSet(integer: 0))
+        project.collectionWillChangeImageLinks(smart, change: .removal, atIndexes: IndexSet(integer: 0))
         XCTAssertEqual(project.kvoDeepNotificationCalls, 0,
                        "the gate denies the smart album walk (0x160700)")
-        project.collectionWillChangeImageLinks(kept, atIndexes: IndexSet(integer: 0))
+        project.collectionWillChangeImageLinks(kept, change: .removal, atIndexes: IndexSet(integer: 0))
         XCTAssertEqual(project.kvoDeepNotificationCalls, 1,
                        "the gate passes and the affected-links walk records")
-        project.collectionDidChangeImageLinks(kept, atIndexes: IndexSet(integer: 0))
+        project.collectionDidChangeImageLinks(kept, change: .insertion, atIndexes: IndexSet(integer: 0))
         XCTAssertEqual(project.kvoDeepNotificationCalls, 2,
                        "the did twin records the same way (0x160940)")
         let image = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
