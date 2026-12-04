@@ -1419,7 +1419,6 @@ final class CollectionContentTests: XCTestCase {
             accessor.compareVariantsList.compactMap { ($0 as? FixtureContentVariant)?.rowid },
             [300],
             "the rowID collect rides the base indexOfRowID: (0x13f9d4)")
-        accessor.images = [built.imageA as BaseObject, built.imageB as BaseObject]
         accessor.selectAll()
         XCTAssertEqual(accessor.selectedImages().count, 2,
                        "a selection EQUAL to the count answers [self images] (0x13fb30)")
@@ -1596,9 +1595,6 @@ final class CollectionContentTests: XCTestCase {
         owner.isVariantBased = true
         let built = makeTwoLinkContent(owner: owner)
         owner.content = built.content
-        built.content.unfilteredVariantsAccessor?.images = [
-            built.imageA as BaseObject, built.imageB as BaseObject,
-        ]
         owner.checkImages()
         XCTAssertEqual(owner.scheduleStateCheckCalls, 2,
                        "the walk sends scheduleStateCheck per image (0x11f9dc)")
@@ -1669,14 +1665,29 @@ final class CollectionContentTests: XCTestCase {
         // (0x126cc4).
         let owner = RecordingMOCollection(uuid: UUID().uuidString, context: nil)
         owner.isVariantBased = true
-        let built = makeTwoLinkContent(owner: owner)
-        owner.content = built.content
-        let realImage = ImageBase(imageUUID: "img-u", path: "/v/a.raw", context: nil)
-        let emptyImage = ImageBase(imageUUID: "img-e", path: "", context: nil)
-        built.content.unfilteredVariantsAccessor?.images = [realImage, emptyImage]
+        // The m70 images() law answers the content's own images -
+        // a link content with ImageBase-backed images carries the
+        // paths the collect reads.
+        let realImage = CloudOnlyImageFixture(
+            imageUUID: "img-u", path: "/v/a.raw", context: nil)
+        realImage.rowid = 201
+        realImage.itemVariants = [FixtureContentVariant(rowid: 300, index: 0)]
+        realImage.itemPick = realImage.itemVariants[0]
+        let emptyImage = CloudOnlyImageFixture(
+            imageUUID: "img-e", path: "", context: nil)
+        emptyImage.rowid = 202
+        emptyImage.itemVariants = [FixtureContentVariant(rowid: 320, index: 0)]
+        emptyImage.itemPick = emptyImage.itemVariants[0]
+        let realLink = FixtureContentLink(rowid: 101)
+        realLink.itemImage = realImage
+        let emptyLink = FixtureContentLink(rowid: 102)
+        emptyLink.itemImage = emptyImage
+        let pathContent = CollectionContent(
+            links: [realLink, emptyLink], selectedVariantsRowIDs: [],
+            compareVariantsRowIDs: [], owner: owner)
+        owner.content = pathContent
         XCTAssertEqual(owner.imagePaths(), ["/v/a.raw"],
                        "the image paths collect; the nil-path stand-in never joins (0x126cc4)")
-        built.content.unfilteredVariantsAccessor?.images = []
         // directlyContainedImageLinks: the [link collection]
         // compare (0x126fa4).
         let linkOwner = FixtureLinkOwnerCollection(uuid: UUID().uuidString, context: nil)
@@ -2928,6 +2939,60 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertEqual(owner.updateImageInCollectionPropertiesWithManualSortIndexesCalls, 3)
     }
 
+    // MARK: - The variants accessor's link/image views (milestone
+    // 70: 0x13d9b8..0x13dac4)
+
+    func testTheVariantsAccessorLinksAndImagesFamily() {
+        let owner = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner)
+        guard let accessor = built.content.unfilteredVariantsAccessor else {
+            XCTFail("the content builds the unfiltered variants accessor")
+            return
+        }
+
+        // imageLinkAtIndex: (0x13d9b8): the content's
+        // objectAtIndex:type:map: with the LITERAL type 0 (the link
+        // objects, not the accessor's own type 2) and the
+        // accessor's OWN map - every item of a group names the
+        // group's link.
+        XCTAssertTrue(accessor.imageLink(at: 0) === built.linkA)
+        XCTAssertTrue(accessor.imageLink(at: 1) === built.linkA,
+                      "the second item of linkA's group names the same link")
+        XCTAssertTrue(accessor.imageLink(at: 2) === built.linkB)
+
+        // imageLinks (0x13da14): the content's
+        // imageLinksForVariantsAtIndexes:map: over the accessor's
+        // own index set with the map NIL - the dedup twin.
+        XCTAssertEqual(accessor.imageLinks().count, 2)
+        XCTAssertTrue(accessor.imageLinks()[0] === built.linkA)
+        XCTAssertTrue(accessor.imageLinks()[1] === built.linkB)
+
+        // images (0x13dac4): the content's imagesAtIndexes:map:
+        // over the accessor's own index set with the map NIL.
+        XCTAssertEqual(accessor.images().count, 2)
+        XCTAssertTrue(accessor.images()[0] === built.imageA)
+        XCTAssertTrue(accessor.images()[1] === built.imageB)
+
+        // variantsForImageLinkAtIndex:imageLink: (0x13da60): the
+        // content's both-ways walk threading the accessor's OWN
+        // index set and map; the out-param stores the resolved
+        // link.
+        var resolvedLink: BaseObject?
+        let variants = accessor.variantsForImageLink(at: 0, imageLink: &resolvedLink)
+        XCTAssertEqual(
+            variants.compactMap { ($0 as? FixtureContentVariant)?.rowid }, [300, 310],
+            "the linkA group's variants walk both ways from the index")
+        XCTAssertTrue(resolvedLink === built.linkA,
+                      "the content resolves the link at the index and stores it (0x1380e4)")
+
+        // A nil out-param still answers the variants.
+        XCTAssertEqual(
+            accessor.variantsForImageLink(at: 2, imageLink: nil)
+                .compactMap { ($0 as? FixtureContentVariant)?.rowid },
+            [320],
+            "the nil out-param walks the boundary-stopped group")
+    }
+
     // MARK: - The resort/leftover family (milestone 60: the resort
     // base 0x125780, the invalid pair 0x126ed0/0x126f18,
     // directlyContainedVariantLinks 0x12711c,
@@ -3689,10 +3754,6 @@ final class CollectionContentTests: XCTestCase {
         let owner = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: nil)
         let built = makeTwoLinkContent(owner: owner)
         owner.content = built.content
-        built.content.unfilteredVariantsAccessor?.images = [
-            built.imageA as BaseObject, built.imageB as BaseObject,
-        ]
-
         // The image-check context (0x1265d0): checkImages.
         owner.observeValue(
             forKeyPath: nil, of: nil, change: nil,
@@ -3989,6 +4050,8 @@ private final class BuiltInPosingProjectCollection: MOProjectCollection {
 /// carrying the cloud-only flag the updateCloudSyncState: walk clears.
 private final class CloudOnlyImageFixture: ImageBase, CollectionContentItemBuilding {
     var rowid: UInt64 = 0
+    var itemVariants: [CollectionContentItemBuilding] = []
+    var itemPick: CollectionContentItemBuilding?
     override init(imageUUID: String, path: String, context: ObjectContext?) {
         super.init(imageUUID: imageUUID, path: path, context: context)
     }

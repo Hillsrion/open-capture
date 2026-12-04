@@ -656,8 +656,40 @@ public class CollectionContentVariants: CollectionContentBase {
     public internal(set) var variants: [BaseObject] = []
 
     /// The images surface the MOCollection images/filteredImages
-    /// chains ride ([list images], 0x44e5e0).
-    public internal(set) var images: [BaseObject] = []
+    /// chains ride ([list images], 0x44e5e0) - the measured law
+    /// (0x13dac4) forwards to the content seam below.
+    public func images() -> [BaseObject] {
+        content.images(atIndexes: indexes, map: nil)
+    }
+
+    /// Measured imageLinkAtIndex: (0x13d9b8): the content's
+    /// objectAtIndex:type:map: with the LITERAL type 0 (the link
+    /// objects, NOT the accessor's own type 2) and the accessor's
+    /// OWN map.
+    public func imageLink(at index: Int) -> BaseObject? {
+        content.object(at: index, type: 0, map: map)
+    }
+
+    /// Measured imageLinks (0x13da14): the content's
+    /// imageLinksForVariantsAtIndexes:map: over the accessor's own
+    /// index set with the map NIL (the literal 0 at 0x13da34 - the
+    /// dedup twin of the m59 images family).
+    public func imageLinks() -> [BaseObject] {
+        content.imageLinksForVariants(atIndexes: indexes, map: nil)
+    }
+
+    /// Measured variantsForImageLinkAtIndex:imageLink:
+    /// (0x13da60): the content's
+    /// variantsForImageLinkAtIndex:indexes:map:imageInCollection:
+    /// threading the accessor's OWN index set and map with the
+    /// caller's out-param - the content resolves the link at the
+    /// index and stores it when the pointer is non-nil.
+    public func variantsForImageLink(
+        at index: Int, imageLink out: AutoreleasingUnsafeMutablePointer<BaseObject?>?
+    ) -> [BaseObject] {
+        content.variantsForImageLink(
+            at: index, indexes: indexes, map: map, imageInCollection: out)
+    }
 
     /// Measured initWithContent: (the 0x13d794 trampoline): [super
     /// initWithContent:content type:2].
@@ -981,7 +1013,7 @@ public class CollectionContentVariantsWithSelection: CollectionContentVariants {
     /// map:[self map]] (the type-1 dedup).
     public func selectedImages() -> [BaseObject] {
         if selectedIndexes.count == count() {
-            return images
+            return images()
         }
         return content.imagesForVariants(atIndexes: selectedIndexes, map: map)
     }

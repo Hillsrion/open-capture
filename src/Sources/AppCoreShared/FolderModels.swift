@@ -394,13 +394,13 @@ public class MOCollection: CollectionBase {
     /// Measured MOCollection images (0x126e04): the chain
     /// [[self content] unfilteredVariants] images].
     public func images() -> [Any]? {
-        unfilteredVariants()?.images.map { $0 }
+        unfilteredVariants()?.images().map { $0 }
     }
 
     /// Measured MOCollection filteredImages (0x126e48): the chain
     /// [[self resultingVariants] images].
     public func filteredImages() -> [Any]? {
-        resultingVariants()?.images.map { $0 }
+        resultingVariants()?.images().map { $0 }
     }
 
     /// Measured MOCollection setSelectedVariants:withPrimaryVariant:
