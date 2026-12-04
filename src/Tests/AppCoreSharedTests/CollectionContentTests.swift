@@ -2534,15 +2534,14 @@ final class CollectionContentTests: XCTestCase {
         collapseOwner.content = collapseBuilt.content
         collapseBuilt.linkA.itemCollection = collapseOwner
         collapseBuilt.imageA.itemCollectionLinks = [collapseBuilt.linkA]
-        let accessor = collapseBuilt.content.imageLinksAccessor!
         collapseOwner.setImage(collapseBuilt.imageA, collapsed: true)
         let collapseProps =
             collapseOwner.rawImagePropertiesCache[collapseBuilt.imageA.rowid]
                 as! FixtureImageProperties
         XCTAssertTrue(collapseProps.propertiesCollapsed,
                       "the setCollapsed: store rides the fresh row")
-        XCTAssertEqual(accessor.collapseImageLinkCalls, 1,
-                       "the ancestor loop sends the accessor-level collapse per level")
+        XCTAssertEqual(collapseBuilt.content.collapseImageLinkCalls, 1,
+                       "the ancestor loop's accessor-level collapse forwards to the content's index-level law")
         XCTAssertEqual(collapseOwner.linkFetchDemandCalls, 2,
                        "the direct fetch + the getOrCreate branch")
         XCTAssertEqual(collapseOwner.collapseUndoRegistrationCalls, 1)
@@ -2564,8 +2563,8 @@ final class CollectionContentTests: XCTestCase {
                        "the default-valued row deletes (0x123ba8)")
         XCTAssertEqual(collapseOwner.invalidateCacheCalls, 1,
                        "the props' collection invalidates after the delete")
-        XCTAssertEqual(accessor.expandImageLinkCalls, 1,
-                       "the ancestor loop sends the accessor-level expand")
+        XCTAssertEqual(collapseBuilt.content.expandImageLinkCalls, 1,
+                       "the ancestor loop's accessor-level expand forwards to the content law")
         XCTAssertEqual(collapseOwner.collapseUndoRegistrationCalls, 2)
         XCTAssertEqual(collapseOwner.collapseUndoActionNames,
                        ["Collapse Stack", "Expand Stack"])
@@ -2586,12 +2585,11 @@ final class CollectionContentTests: XCTestCase {
         climbBuilt.linkA.itemCollection = climbOwner
         climbBuilt.imageA.itemCollectionLinks = [climbBuilt.linkA]
         climbOwner.setImage(climbBuilt.imageA, collapsed: true)
-        XCTAssertEqual(climbBuilt.content.imageLinksAccessor!.collapseImageLinkCalls, 1,
-                       "the props' collection level collapses the link")
+        XCTAssertEqual(climbBuilt.content.collapseImageLinkCalls, 1,
+                       "the props' collection level forwards the collapse to its content")
         XCTAssertEqual(
-            (climbParent.content as! CollectionContent).imageLinksAccessor!
-                .collapseImageLinkCalls, 1,
-            "the aggregating parent's level collapses the link too")
+            (climbParent.content as! CollectionContent).collapseImageLinkCalls, 1,
+            "the aggregating parent's level forwards the collapse to its own content")
         XCTAssertEqual(climbParent.invalidateCacheCalls, 1,
                        "the getOrCreate parent gate fired on the way in")
         XCTAssertEqual(climbOwner.invalidateCacheCalls, 0)
@@ -2619,7 +2617,119 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertEqual(walkOwner.setSelectedVariantsLinkWalkCalls, 1)
         XCTAssertEqual(walkOwner.collapseUndoActionNames, ["Expand Stack"],
                        "the restore registers the expand action name")
-        XCTAssertEqual(walkBuilt.content.imageLinksAccessor!.expandImageLinkCalls, 1)
+        XCTAssertEqual(walkBuilt.content.expandImageLinkCalls, 1)
+    }
+
+    // MARK: - The imageLinks accessor family (milestone 68:
+    // 0x13c96c..0x13cd54)
+
+    func testTheImageLinksAccessorFamily() {
+        let owner = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner)
+        guard let accessor = built.content.imageLinksAccessor else {
+            XCTFail("the content builds the links accessor")
+            return
+        }
+
+        // firstImageLink/lastImageLink (0x13c96c/0x13c9a4): the
+        // count guards - an empty accessor answers nil, else
+        // imageLinkAtIndex: at the ends.
+        XCTAssertTrue(accessor.firstImageLink() === built.linkA)
+        XCTAssertTrue(accessor.lastImageLink() === built.linkB)
+        accessor.indexes = IndexSet()
+        XCTAssertNil(accessor.firstImageLink(),
+                     "the empty accessor's count guard answers nil (0x13c980)")
+        XCTAssertNil(accessor.lastImageLink())
+        accessor.indexes = IndexSet([0, 2])
+
+        // imageLinkAtIndex: (0x13c9e4): the rethinned base
+        // objectAtIndex: - the RANK space rides the sparse map.
+        XCTAssertTrue(accessor.imageLink(at: 0) === built.linkA)
+        XCTAssertTrue(accessor.imageLink(at: 1) === built.linkB,
+                      "rank 1 routes through the map to item 2")
+
+        // indexOfImageLink: (0x13caa4): the two-level tail - the
+        // base indexOfRowID: answers the ITEM POSITION, then the
+        // rank within the index set answers the ACCESSOR ordinal.
+        XCTAssertEqual(accessor.indexOfImageLink(built.linkA), 0)
+        XCTAssertEqual(accessor.indexOfImageLink(built.linkB), 1,
+                       "linkB's item position 2 ranks 1 within the accessor")
+        XCTAssertEqual(accessor.indexOfImageLink(nil), NSNotFound,
+                       "the nil link's zero rowid never joins the list")
+        let foreignLink = FixtureContentLink(rowid: 999)
+        XCTAssertEqual(accessor.indexOfImageLink(foreignLink), NSNotFound)
+
+        // containsImageLink: (0x13cadc): the NSNotFound compare.
+        XCTAssertTrue(accessor.containsImageLink(built.linkA))
+        XCTAssertTrue(accessor.containsImageLink(built.linkB))
+        XCTAssertFalse(accessor.containsImageLink(foreignLink))
+        XCTAssertFalse(accessor.containsImageLink(nil))
+
+        // allImageLinks (0x13cafc): the tail-jump to the base
+        // allObjects.
+        XCTAssertEqual(accessor.allImageLinks().count, 2)
+        XCTAssertTrue(accessor.allImageLinks()[0] === built.linkA)
+        XCTAssertTrue(accessor.allImageLinks()[1] === built.linkB)
+
+        // images (0x13cb00): the content's imagesAtIndexes:map: over
+        // the accessor's own index set with the map NIL.
+        XCTAssertEqual(accessor.images().count, 2)
+        XCTAssertTrue(accessor.images()[0] === built.imageA)
+        XCTAssertTrue(accessor.images()[1] === built.imageB)
+
+        // rowIDsOfPickedImages (0x13cb4c): the type-1 rowids over
+        // the accessor's index set (the image rowids).
+        XCTAssertEqual(accessor.rowIDsOfPickedImages(), [201, 202])
+
+        // variants (0x13cb9c): the FRESH 0..<count index set covers
+        // the WHOLE content - the full variant list, not the
+        // accessor's slice.
+        let variants = accessor.variants()
+        XCTAssertEqual(variants.count, 3,
+                       "the fresh index set spans the content's three items")
+        XCTAssertTrue(variants[0] === built.imageA.itemVariants[0] as? BaseObject)
+        XCTAssertTrue(variants[1] === built.imageA.itemVariants[1] as? BaseObject)
+        XCTAssertTrue(variants[2] === built.imageB.itemVariants[0] as? BaseObject)
+
+        // collapseImageLinkAtIndex: (0x13cc30): the content's
+        // index-level law with the accessor's OWN map - rank 1
+        // routes to item 2, the single-item linkB group returns
+        // before the marks walk.
+        accessor.collapseImageLink(at: 1)
+        XCTAssertEqual(built.content.collapseImageLinkCalls, 1,
+                       "the atIndex pair forwards to the content seam")
+        XCTAssertEqual(built.content.items.reduce(0) { $0 | Int($1.marks) } & 0x80, 0,
+                       "the single-item group returns before the marks walk")
+
+        // expandImageLinkAtIndex: (0x13ccc4): the same own-map
+        // forwarding.
+        accessor.expandImageLink(at: 1)
+        XCTAssertEqual(built.content.expandImageLinkCalls, 1,
+                       "the atIndex pair forwards to the content seam")
+
+        // collapseImageLink: (0x13cc74): the link's rowid takes the
+        // base indexOfRowID: (the item position), then the
+        // content's law with the map NIL - the real group walk.
+        accessor.collapseImageLink(built.linkA)
+        XCTAssertEqual(built.content.collapseImageLinkCalls, 2,
+                       "the object pair forwards to the content seam")
+        XCTAssertNotEqual(built.content.items[1].marks & 0x80, 0,
+                          "the linkA group walk marks the collapsed items (the flag-drop law)")
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.indexes,
+                       IndexSet([0, 2]),
+                       "the collapsed item leaves the filtered surface (the constant-false block)")
+
+        // expandImageLink: (0x13cd08): the same position + NIL-map
+        // law - the walk clears the marks and restores the
+        // filtered surface.
+        accessor.expandImageLink(built.linkA)
+        XCTAssertEqual(built.content.expandImageLinkCalls, 2,
+                       "the object pair forwards to the content seam")
+        XCTAssertEqual(built.content.items.reduce(0) { $0 | Int($1.marks) } & 0x80, 0,
+                       "the expand walk clears the 0x80 marks over the group")
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.indexes,
+                       IndexSet(integersIn: 0..<3),
+                       "the metadata-true block restores the collapsed item")
     }
 
     // MARK: - The resort/leftover family (milestone 60: the resort

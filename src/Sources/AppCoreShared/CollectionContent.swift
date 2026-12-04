@@ -531,21 +531,27 @@ public class CollectionContentImageLinks: CollectionContentBase {
         updateMap()
     }
 
-    /// Measured collapseImageLink:/expandImageLink: (the msgSend
-    /// stubs 0x4438a0/0x449b40): the accessor-level link-object
-    /// messages the m59 ancestor loop of setImage:collapsed: sends
-    /// per collection level; the m46 CONTENT laws
-    /// (collapseImageLink(at:map:)/expandImageLink(at:map:)) are
-    /// the index-level pair - do not confuse them. The accessor's
-    /// own IMP is unported; the demands record.
-    public internal(set) var collapseImageLinkCalls = 0
-    public func collapseImageLink(_ link: BaseObject?) {
-        collapseImageLinkCalls += 1
+    /// Measured firstImageLink (0x13c96c): the [self count] guard
+    /// - an empty accessor answers nil; else imageLinkAtIndex: at
+    /// 0 (the same law the variants accessor renders:
+    /// firstVariant 0x13d7cc).
+    public func firstImageLink() -> BaseObject? {
+        count() == 0 ? nil : imageLink(at: 0)
     }
 
-    public internal(set) var expandImageLinkCalls = 0
-    public func expandImageLink(_ link: BaseObject?) {
-        expandImageLinkCalls += 1
+    /// Measured lastImageLink (0x13c9a4): the same count guard;
+    /// imageLinkAtIndex: at count - 1 (lastVariant 0x13d804).
+    public func lastImageLink() -> BaseObject? {
+        let total = count()
+        return total == 0 ? nil : imageLink(at: total - 1)
+    }
+
+    /// Measured imageLinkAtIndex: (0x13c9e4): the rethinned base
+    /// objectAtIndex: - [[self content] objectAtIndex:index
+    /// type:self.type map:self.map] (the ldp x3,x4,[+0x18] pair;
+    /// variantAtIndex: 0x13d844 is the same rethin).
+    public func imageLink(at index: Int) -> BaseObject? {
+        object(at: index)
     }
 
     /// Measured imageLinksAtIndexes: (0x13ca3c): the rethinned base
@@ -554,6 +560,88 @@ public class CollectionContentImageLinks: CollectionContentBase {
     /// accessor renders (variantsAtIndexes: 0x13d89c).
     public func imageLinks(at indexes: IndexSet) -> [BaseObject] {
         objects(at: indexes)
+    }
+
+    /// Measured indexOfImageLink: (0x13caa4): NO nil guard (the
+    /// nil link's rowid msgSend answers 0, a rowid never in the
+    /// list) - the link's rowid takes the base indexOfRowID:
+    /// (the POSITION in the content's item list, scoped to the
+    /// accessor's own type and index set), then the two-level
+    /// tail ranks that position within the accessor's index set
+    /// ([[self indexes] indexOfIndex:], 0x44f340) - the answer is
+    /// the ACCESSOR's ordinal, not the item position.
+    public func indexOfImageLink(_ link: BaseObject?) -> Int {
+        let position = indexOfRowID((link as? CollectionContentItemBuilding)?.rowid)
+        return Self.rank(of: position, in: indexes) ?? NSNotFound
+    }
+
+    /// Measured containsImageLink: (0x13cadc): the indexOfImageLink:
+    /// answer compared against NSNotFound (the cset ne).
+    public func containsImageLink(_ link: BaseObject?) -> Bool {
+        indexOfImageLink(link) != NSNotFound
+    }
+
+    /// Measured allImageLinks (0x13cafc): the pure tail-jump to the
+    /// base allObjects (0x13c390) - the ordered-set contents.
+    public func allImageLinks() -> [BaseObject] {
+        allObjects()
+    }
+
+    /// Measured images (0x13cb00): the content's
+    /// imagesAtIndexes:map: over the accessor's OWN index set with
+    /// the map NIL (the literal 0 at 0x13cb20 - NOT the
+    /// accessor's map).
+    public func images() -> [BaseObject] {
+        content.images(atIndexes: indexes, map: nil)
+    }
+
+    /// Measured rowIDsOfPickedImages (0x13cb4c): the content's
+    /// rowIDsAtIndexes:type:map: over the accessor's own index set
+    /// with the type 1 (the image rowids, data[1]) and the map
+    /// NIL - the seam the m69 manual-sort family rides.
+    public func rowIDsOfPickedImages() -> [UInt64] {
+        content.rowIDs(at: indexes, type: 1, map: nil)
+    }
+
+    /// Measured variants (0x13cb9c): the FRESH
+    /// indexSetWithIndexesInRange:{0, [content count]} (the
+    /// classref 0x669920) covers the WHOLE content - the type-2
+    /// objectsAtIndexes:type:map: with the map nil answers the
+    /// content's FULL variant list, not the accessor's slice.
+    public func variants() -> [BaseObject] {
+        content.objects(at: IndexSet(integersIn: 0..<content.count()), type: 2, map: nil)
+    }
+
+    /// Measured collapseImageLinkAtIndex: (0x13cc30): the content's
+    /// collapseImageLinkAtIndex:map: with the accessor's OWN map
+    /// (the +0x20 ivar load) - the m41 index-level law.
+    public func collapseImageLink(at index: Int) {
+        content.collapseImageLink(at: index, map: map)
+    }
+
+    /// Measured collapseImageLink: (0x13cc74): the link's rowid
+    /// takes the base indexOfRowID: (the item position), then the
+    /// content's collapseImageLinkAtIndex:map: with the map NIL
+    /// (the literal 0 at 0x13ccac - unlike the atIndex pair) - the
+    /// m59 ancestor loop of setImage:collapsed: sends this per
+    /// collection level.
+    public func collapseImageLink(_ link: BaseObject?) {
+        let position = indexOfRowID((link as? CollectionContentItemBuilding)?.rowid)
+        content.collapseImageLink(at: position, map: nil)
+    }
+
+    /// Measured expandImageLinkAtIndex: (0x13ccc4): the content's
+    /// expandImageLinkAtIndex:map: with the accessor's OWN map.
+    public func expandImageLink(at index: Int) {
+        content.expandImageLink(at: index, map: map)
+    }
+
+    /// Measured expandImageLink: (0x13cd08): the same
+    /// rowid-position + NIL-map law as collapseImageLink: - the
+    /// m59 ancestor loop's expand per collection level.
+    public func expandImageLink(_ link: BaseObject?) {
+        let position = indexOfRowID((link as? CollectionContentItemBuilding)?.rowid)
+        content.expandImageLink(at: position, map: nil)
     }
 }
 
