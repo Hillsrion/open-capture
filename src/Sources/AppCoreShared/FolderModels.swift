@@ -2323,6 +2323,172 @@ public class MOCollection: CollectionBase {
     public func variantsDidChangeForImage(_ image: BaseObject?, inImageLink link: BaseObject) {
         (content as? CollectionContent)?.addImageLink(link)
     }
+
+    // MARK: - The variant property-change family (milestone 62:
+    // 0x128ad4/0x128d10/0x12a524)
+
+    /// Measured +[MOCollection variantPropertyChangeKeys]
+    /// (0x128ad4): the dispatch_once static NSSet (the once token
+    /// 0x68e0d0, the static slot 0x68e0c8) - the block (0x128b04)
+    /// collects [SortIDs allSorters]' sort descriptors' keys
+    /// (valueForKey:@"sortDescriptors" 0x5e75a0 then per-subarray
+    /// valueForKey:@"key" 0x5e75c0) plus [FilterKeys defaultKeys]'
+    /// allKeys' modelKeys (valueForKey:@"modelKey" 0x5e32c0), the
+    /// immutable [[NSSet alloc] initWithSet:] copy. The SortIDs
+    /// sorter registry and the FilterKeys key registry are
+    /// unported - the port keeps the once-answered set injectable
+    /// with the empty default.
+    public static var variantPropertyChangeKeysOverride: Set<String>?
+    public static var variantPropertyChangeKeys: Set<String> {
+        variantPropertyChangeKeysOverride ?? []
+    }
+
+    /// The FilterKeys statistics-membership gate of
+    /// _updateVariantPropertyInMetadataStatistics (0x12a524): the
+    /// measured +[FilterKeys defaultKeysContainsPropertyKey:
+    /// inGroup:@"kFilterKeysGroup_MetadataStatistics"] (the class
+    /// 0x66fd30, the group CFString via the slot 0x5bb6d0) - the
+    /// key registry is unported; the port keeps the membership test
+    /// injectable with the permissive default.
+    public var defaultKeysContainsPropertyKey: (String) -> Bool = { _ in true }
+
+    /// Measured -[MOCollection
+    /// _updateVariantPropertyInMetadataStatisticsForKey:oldValue:
+    /// newValue:] (0x12a524): the FilterKeys gate first; the
+    /// isKindOfClass:NSArray checks on the two values (the classref
+    /// 0x669838) branch - the SINGLE-VALUE path (neither is an
+    /// array) takes [[self metadataStatistics]
+    /// decrementCountForKey:value:old] then [increment...:new]; the
+    /// MULTI-VALUE path builds the two NSSets (a nil value is the
+    /// empty set; a bare value wraps into the 1-element array),
+    /// then the removed set (old minus new) decrements per member -
+    /// with the leading [newSet count] == 0 incrementCount:nil -
+    /// and the added set (new minus old) increments per member -
+    /// with the leading [oldSet count] == 0 decrementCount:nil.
+    public func _updateVariantPropertyInMetadataStatistics(
+        forKey key: String?, oldValue: AnyObject?, newValue: AnyObject?
+    ) {
+        guard let key, defaultKeysContainsPropertyKey(key) else { return }
+        let oldIsArray = oldValue is NSArray
+        let newIsArray = newValue is NSArray
+        let stats = metadataStatistics()
+        if !oldIsArray && !newIsArray {
+            stats.decrementCount(forKey: key, value: oldValue)
+            stats.incrementCount(forKey: key, value: newValue)
+            return
+        }
+        let oldSet = valueSet(oldValue, isArray: oldIsArray)
+        let newSet = valueSet(newValue, isArray: newIsArray)
+        let removed = oldSet.subtracting(newSet)
+        let added = newSet.subtracting(oldSet)
+        if !removed.isEmpty {
+            if newSet.isEmpty {
+                stats.incrementCount(forKey: key, value: nil)
+            }
+            for value in removed {
+                stats.decrementCount(forKey: key, value: value as AnyObject?)
+            }
+        }
+        if !added.isEmpty {
+            if oldSet.isEmpty {
+                stats.decrementCount(forKey: key, value: nil)
+            }
+            for value in added {
+                stats.incrementCount(forKey: key, value: value as AnyObject?)
+            }
+        }
+    }
+
+    /// The nil/wrap/bare-value set construction of the multi-value
+    /// path: a nil value is the empty set; an array value takes its
+    /// contents; a bare value wraps into the 1-element set.
+    private func valueSet(_ value: AnyObject?, isArray: Bool) -> Set<AnyHashable> {
+        guard let value else { return [] }
+        if isArray, let array = value as? [AnyHashable] {
+            return Set(array)
+        }
+        if let hashable = value as? AnyHashable {
+            return [hashable]
+        }
+        return []
+    }
+
+    /// The recorded delegate demand of the metadata-change branch
+    /// (0x128e74): [[self delegate] variantMetadataDidChange:variant
+    /// key:key] - the delegate machinery is unported; the demand
+    /// records with the variant/key pair.
+    public internal(set) var variantMetadataDidChangeCalls:
+        [(variant: BaseObject?, key: String?)] = []
+
+    /// The measured willSortingAffectedByModelKey: sorter gate
+    /// (0x473840) - the sorter registry is unported; the port
+    /// keeps the model-key test injectable with the inert default.
+    public var willSortingAffectedByModelKey: (String) -> Bool = { _ in false }
+
+    /// The measured selectedInDocument (0x460740) of the equal
+    /// primary branch - the document-content machinery is
+    /// unported; the port keeps the flag.
+    public var selectedInDocument: AnyObject?
+
+    /// The _isPrimaryLocked ivar byte (the offset slot 0x66c08c)
+    /// stand-in - the equal-primary branch of the resort law sets
+    /// it instead of resorting (NOT the _selectedVariantsChanged
+    /// byte at 0x66c07c).
+    public internal(set) var isPrimaryLocked = false
+
+    /// Measured -[MOCollection variantPropertyChanged:forKey:
+    /// oldValue:newValue:] (0x128d10): the [variant
+    /// temporaryStyleIsBeingApplied] early return; the
+    /// [[self class] variantPropertyChangeKeys] containsObject:
+    /// gate; [self _updateVariantPropertyInMetadataStatistics...];
+    /// [[self content] variantPropertyChanged:]; the
+    /// canPublishRatingOrTagChangesToNotificationCenter branch -
+    /// the key isEqualToString one of basic_rating (0x5bf278)/
+    /// color_tag_index (0x5bf288)/exp_date (0x5bb008) sends
+    /// [[self delegate] variantMetadataDidChange:variant key:]
+    /// (the demand records); the willSortingAffectedByModelKey:
+    /// branch - the changed [variant image] against the
+    /// [[self primaryVariant] image]: DIFFERENT takes [self
+    /// resort]; EQUAL takes the selectedInDocument/shouldHandle
+    /// primaryLocked gate into the _isPrimaryLocked byte else
+    /// [self resort]; the gated parent recursion with the FULL
+    /// form.
+    public func variantPropertyChanged(
+        _ variant: BaseObject?, forKey key: String?, oldValue: Any?, newValue: Any?
+    ) {
+        if (variant as? CollectionContentItemBuilding)?.itemTemporaryStyleIsBeingApplied == true {
+            return
+        }
+        guard let key, Self.variantPropertyChangeKeys.contains(key) else { return }
+        _updateVariantPropertyInMetadataStatistics(
+            forKey: key, oldValue: oldValue as AnyObject?, newValue: newValue as AnyObject?)
+        if let variant, let content = content as? CollectionContent {
+            content.variantPropertyChanged(variant)
+        }
+        if canPublishRatingOrTagChangesToNotificationCenter,
+            key == "basic_rating" || key == "color_tag_index" || key == "exp_date"
+        {
+            variantMetadataDidChangeCalls.append((variant, key))
+        }
+        if willSortingAffectedByModelKey(key) {
+            let changedImage =
+                (variant as? CollectionContentItemBuilding)?.itemImage as? BaseObject
+            let primaryImage =
+                ((primaryVariant as? CollectionContentItemBuilding)?.itemImage)
+                as? BaseObject
+            if changedImage !== primaryImage {
+                resort()
+            } else if selectedInDocument != nil || shouldHandlePrimaryLocked {
+                isPrimaryLocked = true
+            } else {
+                resort()
+            }
+        }
+        if let parentCollection = parent as? MOCollection, parentCollection.includesChildContents {
+            parentCollection.variantPropertyChanged(
+                variant, forKey: key, oldValue: oldValue, newValue: newValue)
+        }
+    }
 }
 
 /// The measured primary-variant notification names (the CFString
@@ -2372,6 +2538,23 @@ public class MetadataStatistics: NSObject {
     public internal(set) var reloadCalls = 0
     public func reloadCountsFromPropertyCountsDictionary(_ dictionary: [String: Any]) {
         reloadCalls += 1
+    }
+
+    /// Measured incrementCountForKey:value: (0x19a55c)/
+    /// decrementCountForKey:value: (0x19a578): the tail-jumps to
+    /// adjustVariantCountBy:+1/-1 forKey:value: (0x19a2d8 - the
+    /// [self metadataQueue] dispatch_async with the adjusting
+    /// block, the amount captured from the first argument); the
+    /// queue machinery is unported - the demands record the
+    /// amount/key/value.
+    public internal(set) var adjustCountCalls:
+        [(amount: Int, key: String, value: AnyObject?)] = []
+    public func incrementCount(forKey key: String, value: AnyObject?) {
+        adjustCountCalls.append((1, key, value))
+    }
+
+    public func decrementCount(forKey key: String, value: AnyObject?) {
+        adjustCountCalls.append((-1, key, value))
     }
 }
 

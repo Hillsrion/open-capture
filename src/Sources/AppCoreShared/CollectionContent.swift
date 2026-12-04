@@ -108,6 +108,11 @@ public protocol CollectionContentItemBuilding: AnyObject {
     /// links (the image's / the variant's inverse relationship);
     /// the link-rowid searches walk it.
     var itemCollectionLinks: [CollectionContentItemBuilding] { get }
+
+    /// Measured temporaryStyleIsBeingApplied (0x46f8e0) - the
+    /// variant's transient-style flag the m62 property-change
+    /// family gates on.
+    var itemTemporaryStyleIsBeingApplied: Bool { get }
 }
 
 public extension CollectionContentItemBuilding {
@@ -128,6 +133,10 @@ public extension CollectionContentItemBuilding {
     /// Measured collectionLinks (0x443a00) - the item's collection
     /// links (the image's / the variant's inverse relationship).
     var itemCollectionLinks: [CollectionContentItemBuilding] { [] }
+    /// Measured temporaryStyleIsBeingApplied (0x46f8e0) - the
+    /// variant's transient-style flag the m62 property-change
+    /// family gates on.
+    var itemTemporaryStyleIsBeingApplied: Bool { false }
 }
 
 /// Measured __Collection_Content_Base__ (class 0x671ba8): the

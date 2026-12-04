@@ -2760,6 +2760,130 @@ final class CollectionContentTests: XCTestCase {
             swapBuilt.content.items.count, itemsBefore,
             "the did trampoline adds the link back (addImageLink:)")
     }
+
+    // MARK: - The variant property-change family (milestone 62:
+    // 0x128ad4/0x128d10/0x12a524)
+
+    func testTheVariantPropertyChangeFamily() {
+        // The once-answered keys set rides the injectable registry
+        // (the SortIDss/FilterKeys registries are unported).
+        MOCollection.variantPropertyChangeKeysOverride =
+            ["filename", "rating", "keywords", "basic_rating", "color_tag_index", "exp_date"]
+        defer { MOCollection.variantPropertyChangeKeysOverride = nil }
+
+        let owner = PropertiesOwnerCollection(uuid: UUID().uuidString, context: nil)
+        owner.owningDocument = NSObject()
+
+        // _updateVariantPropertyInMetadataStatistics (0x12a524):
+        // the single-value path - the old decrements, the new
+        // increments.
+        owner._updateVariantPropertyInMetadataStatistics(
+            forKey: "rating", oldValue: 3 as AnyObject, newValue: 5 as AnyObject)
+        XCTAssertEqual(owner.metadataStatistics().adjustCountCalls.count, 2)
+        XCTAssertEqual(owner.metadataStatistics().adjustCountCalls[0].amount, -1,
+                       "the single-value path decrements the old value")
+        XCTAssertEqual(owner.metadataStatistics().adjustCountCalls[0].key, "rating")
+        XCTAssertEqual(owner.metadataStatistics().adjustCountCalls[0].value as? Int, 3)
+        XCTAssertEqual(owner.metadataStatistics().adjustCountCalls[1].amount, 1)
+        XCTAssertEqual(owner.metadataStatistics().adjustCountCalls[1].value as? Int, 5)
+        // The FilterKeys gate: a rejected key never adjusts.
+        owner.defaultKeysContainsPropertyKey = { $0 != "rejected" }
+        owner._updateVariantPropertyInMetadataStatistics(
+            forKey: "rejected", oldValue: nil, newValue: nil)
+        XCTAssertEqual(owner.metadataStatistics().adjustCountCalls.count, 2,
+                       "the group gate stops the non-member key")
+        owner.defaultKeysContainsPropertyKey = { _ in true }
+        // The multi-value path: the added member increments.
+        owner.metadataStatistics().adjustCountCalls.removeAll()
+        owner._updateVariantPropertyInMetadataStatistics(
+            forKey: "keywords",
+            oldValue: NSArray(object: "red"),
+            newValue: NSArray(objects: "red", "green"))
+        XCTAssertEqual(owner.metadataStatistics().adjustCountCalls.count, 1,
+                       "the surviving member never adjusts (the set difference)")
+        XCTAssertEqual(owner.metadataStatistics().adjustCountCalls[0].amount, 1)
+        XCTAssertEqual(owner.metadataStatistics().adjustCountCalls[0].value as? String, "green")
+        // The removed side: the leading nil increment when the new
+        // set is empty, then the per-member decrement.
+        owner.metadataStatistics().adjustCountCalls.removeAll()
+        owner._updateVariantPropertyInMetadataStatistics(
+            forKey: "keywords", oldValue: NSArray(object: "red"), newValue: nil)
+        XCTAssertEqual(owner.metadataStatistics().adjustCountCalls.count, 2)
+        XCTAssertEqual(owner.metadataStatistics().adjustCountCalls[0].amount, 1)
+        XCTAssertNil(owner.metadataStatistics().adjustCountCalls[0].value,
+                     "the emptied new set takes the leading nil increment")
+        XCTAssertEqual(owner.metadataStatistics().adjustCountCalls[1].amount, -1)
+        XCTAssertEqual(owner.metadataStatistics().adjustCountCalls[1].value as? String, "red")
+
+        // variantPropertyChanged:forKey:oldValue:newValue:
+        // (0x128d10): the gates first.
+        let built = makeTwoLinkContent(owner: owner)
+        owner.content = built.content
+        let variantA1 = built.imageA.itemVariants[0] as! FixtureContentVariant
+        variantA1.itemImage = built.imageA
+        owner.metadataStatistics().adjustCountCalls.removeAll()
+        variantA1.itemTemporaryStyleIsBeingApplied = true
+        owner.variantPropertyChanged(variantA1, forKey: "filename", oldValue: nil, newValue: nil)
+        XCTAssertEqual(owner.metadataStatistics().adjustCountCalls.count, 0,
+                       "the temporary-style gate is the early return")
+        variantA1.itemTemporaryStyleIsBeingApplied = false
+        owner.variantPropertyChanged(variantA1, forKey: "unknown_key", oldValue: nil, newValue: nil)
+        XCTAssertEqual(owner.metadataStatistics().adjustCountCalls.count, 0,
+                       "the keys-set gate is the early return")
+        // The full path: the stats update, the content demand, the
+        // different-image resort branch.
+        owner.willSortingAffectedByModelKey = { $0 == "filename" }
+        owner.variantPropertyChanged(
+            variantA1, forKey: "filename", oldValue: 1 as AnyObject, newValue: 2 as AnyObject)
+        XCTAssertEqual(owner.metadataStatistics().adjustCountCalls.count, 2,
+                       "the stats update runs under the pass-through gate")
+        XCTAssertEqual(built.content.variantPropertyChangedCalls, 1,
+                       "the content takes the m38 variantPropertyChanged demand")
+        XCTAssertEqual(owner.contentResortCalls, 1,
+                       "the changed image against the nil primary takes the resort")
+        // The equal-primary branch: without selection the resort
+        // (the fresh stamp keeps the m60 throttle out of the way).
+        owner.lastResortTime = nil
+        owner.mPrimaryVariant = variantA1
+        owner.variantPropertyChanged(variantA1, forKey: "filename", oldValue: nil, newValue: nil)
+        XCTAssertEqual(owner.contentResortCalls, 2,
+                       "the equal primary without selection resorts")
+        XCTAssertFalse(owner.isPrimaryLocked)
+        // The selected branch: the _isPrimaryLocked byte.
+        owner.lastResortTime = nil
+        owner.selectedInDocument = NSObject()
+        owner.variantPropertyChanged(variantA1, forKey: "filename", oldValue: nil, newValue: nil)
+        XCTAssertTrue(owner.isPrimaryLocked,
+                      "the selected collection sets the _isPrimaryLocked byte (0x66c08c)")
+        XCTAssertEqual(owner.contentResortCalls, 2)
+        // The shouldHandlePrimaryLocked branch: the byte too.
+        owner.selectedInDocument = nil
+        owner.shouldHandlePrimaryLocked = true
+        owner.variantPropertyChanged(variantA1, forKey: "filename", oldValue: nil, newValue: nil)
+        XCTAssertTrue(owner.isPrimaryLocked)
+        XCTAssertEqual(owner.contentResortCalls, 2,
+                       "the locked-primary handling never resorts")
+        // The metadata-change delegate branch: the three keys.
+        owner.canPublishRatingOrTagChangesToNotificationCenter = true
+        owner.variantPropertyChanged(
+            variantA1, forKey: "rating", oldValue: 0 as AnyObject, newValue: 5 as AnyObject)
+        XCTAssertEqual(owner.variantMetadataDidChangeCalls.count, 0,
+                       "a non-member key never reaches the delegate")
+        owner.variantPropertyChanged(
+            variantA1, forKey: "basic_rating", oldValue: 0 as AnyObject, newValue: 5 as AnyObject)
+        XCTAssertEqual(owner.variantMetadataDidChangeCalls.count, 1)
+        XCTAssertTrue(owner.variantMetadataDidChangeCalls[0].variant === variantA1)
+        XCTAssertEqual(owner.variantMetadataDidChangeCalls[0].key, "basic_rating")
+        // The parent recursion: the includesChildContents parent
+        // takes the FULL form.
+        let parentCollection = PropertiesOwnerCollection(uuid: UUID().uuidString, context: nil)
+        parentCollection.includesChildren = true
+        owner.parent = parentCollection
+        owner.variantPropertyChanged(
+            variantA1, forKey: "rating", oldValue: 1 as AnyObject, newValue: 2 as AnyObject)
+        XCTAssertEqual(parentCollection.metadataStatistics().adjustCountCalls.count, 2,
+                       "the gated parent recursion carries the full change")
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol
@@ -2804,6 +2928,9 @@ private final class FixtureContentVariant: BaseObject, CollectionContentItemBuil
     /// The variant's collection links (0x443a00) - the variant-side
     /// link searches walk it.
     var itemCollectionLinks: [CollectionContentItemBuilding] = []
+    /// The transient-style flag (0x46f8e0) the m62 property-change
+    /// family gates on.
+    var itemTemporaryStyleIsBeingApplied = false
     /// The KVC surface the delegation tests ride (the @objc
     /// exposure makes it key-value coding compliant).
     @objc public var rating: Int = 0
