@@ -1476,6 +1476,45 @@ final class CollectionContentTests: XCTestCase {
                        "the unported sequence-ID chain answers nil - nothing matches (0x13eb64)")
         XCTAssertEqual(accessor.sequenceIDEvaluationCalls, 3)
     }
+
+    // MARK: - The Protected category (milestone 50: 0x27b2ec..0x27b888)
+
+    func testTheProtectedCategoryTrio() {
+        let owner = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner)
+        owner.content = built.content
+        let accessor = built.content.filteredVariantsAccessor!
+        let variantA2 = built.imageA.itemVariants[1] as! FixtureContentVariant
+        // compareVariantsRowIDs: the chain over the derived compare
+        // indexes riding the inherited base rowIDsAtIndexes:
+        // (0x13c0b8 - the With_Selection carries NO override).
+        accessor.setCompareVariants([variantA2])
+        XCTAssertEqual(owner.compareVariantsRowIDs(), [Int64(bitPattern: 310)],
+                       "the rowIDs ride the derived compare indexes over the content (0x27b2ec)")
+        // checkPrimaryAndCompareVariants: the nil primary replaces
+        // from the first selected variant.
+        XCTAssertEqual(owner.protectedUndoDemandCalls, 0)
+        owner.checkPrimaryAndCompareVariants()
+        XCTAssertEqual(owner.protectedUndoDemandCalls, 1,
+                       "the undo/lock machinery demands record (the unported engines)")
+        XCTAssertEqual(owner.primaryVariantSetCalls, 1,
+                       "the nil primary hands firstSelectedVariant to the setter")
+        // With a selection, the nil primary takes the first selected.
+        accessor.selectVariants(at: IndexSet(integer: 1))
+        owner.checkPrimaryAndCompareVariants()
+        XCTAssertEqual((owner.primaryVariant as? FixtureContentVariant)?.rowid, 310,
+                       "the nil primary takes the FIRST SELECTED variant (0x27b600)")
+        // The found primary selects its index.
+        owner.checkPrimaryAndCompareVariants()
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integer: 1),
+                       "the found primary SELECTS its index (0x27b674)")
+        XCTAssertEqual(owner.protectedUndoDemandCalls, 3)
+        // readPersistedImageLinks: the unported fetch demands record.
+        XCTAssertTrue(owner.readPersistedImageLinks().isEmpty,
+                      "the persisted-link fetch answers empty (0x27b888)")
+        XCTAssertEqual(owner.readPersistedImageLinksCalls, 1)
+        XCTAssertEqual(owner.contentCollectionRowIDsDemandCalls, 1)
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol

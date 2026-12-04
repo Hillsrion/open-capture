@@ -1464,11 +1464,14 @@ public class MOProjectCollection: ProjectCollectionBase {
         setContent(content)
         if let rv1 = resultingVariants() as? CollectionContentVariantsWithSelection,
            let rv2 = resultingVariants() as? CollectionContentVariantsWithSelection {
-            setSelectedVariantRowIDs(rv1.rowIDs(at: rv2.selectedIndexes))
+            setSelectedVariantRowIDs(
+                rv1.rowIDs(at: rv2.selectedIndexes).map { Int64(bitPattern: $0) })
         }
         if let rv3 = resultingVariants() as? CollectionContentVariantsWithSelection,
            let rv4 = resultingVariants() as? CollectionContentVariantsWithSelection {
-            setCompareVariantsRowIDs(rv3.rowIDs(at: rv4.compareVariantsIndexes()))
+            setCompareVariantsRowIDs(
+                rv3.rowIDs(at: rv4.compareVariantsIndexes())
+                    .map { Int64(bitPattern: $0) })
         }
         checkPrimaryAndCompareVariantsCalls += 1
         setContentOwnerProxy(savedProxy)

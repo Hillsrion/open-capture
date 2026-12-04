@@ -933,17 +933,12 @@ public class CollectionContentVariantsWithSelection: CollectionContentVariants {
 
     /// The compare-variants surface the MOCollection compareVariants
     /// chain rides: the measured list getter with the feature gate
-    /// (0x13f62c, ported above).
-
-    /// The rowID snapshot surface the initContent walk rides
-    /// ([rv rowIDsAtIndexes:], 0x45f5a0): the rowIDs of the variants
-    /// at the given indexes.
-    public func rowIDs(at indexes: IndexSet) -> [Int64] {
-        indexes.compactMap { idx -> Int64? in
-            guard variants.indices.contains(idx) else { return nil }
-            return (variants[idx] as? CollectionBase)?.databaseRowID
-        }
-    }
+    /// (0x13f62c, ported above). The m35-era [Int64] rowIDs(at:)
+    /// shadow over the carried variants array is REMOVED - the
+    /// With_Selection class carries NO rowIDsAtIndexes: override in
+    /// the binary (the class dump lists none between 0x13db50 and
+    /// 0x13fbf0), so the BASE's measured law 0x13c0b8 (the per-member
+    /// content rowIDAtIndex:type:map: values) inherits.
 
     /// Measured setSelectedVariantsWithRowIDs: (0x13f878): the
     /// rowID fast enumeration (per NSNumber unsignedLongLongValue

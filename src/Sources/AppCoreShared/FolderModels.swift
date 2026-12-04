@@ -289,6 +289,80 @@ public class MOCollection: CollectionBase {
             didBecomeSelectedCollection()
         }
     }
+
+    // MARK: - The Protected category (milestone 50: 0x27b2ec..0x27b888)
+
+    /// Measured -[MOCollection(Protected) compareVariantsRowIDs]
+    /// (0x27b2ec): [[self resultingVariants]
+    /// rowIDsAtIndexes:[[self resultingVariants]
+    /// compareVariantsIndexes]] - both fetches ride the m35 chain;
+    /// the MOSmartCollection override (0x162cb4, the stored rowIDs
+    /// with the isSelectedCollection/detached nil gates) stays the
+    /// smart class's own measured law.
+    public func compareVariantsRowIDs() -> [Int64] {
+        guard let variants = resultingVariants() as? CollectionContentVariantsWithSelection else {
+            return []
+        }
+        return variants.rowIDs(at: variants.compareVariantsIndexes())
+            .map { Int64(bitPattern: $0) }
+    }
+
+    /// The undo/lock machinery demands of the protected check: the
+    /// [[self undoManager] disableUndoRegistration] pair (the
+    /// BaseObject(Undo) getter 0x536fc over the context's
+    /// undoManagerForContext:) and the context lock +
+    /// disableChangeNotifications (0x43b98c/0x448180) - the
+    /// machinery is unported; the demands record.
+    public internal(set) var protectedUndoDemandCalls = 0
+    public internal(set) var protectedContextLockCalls = 0
+
+    /// Measured -[MOCollection(Protected)
+    /// checkPrimaryAndCompareVariants] (0x27b480): the main-thread
+    /// assert (m:64, the cstring 0x4e3524/file 0x4e3580); the undo
+    /// disable, the context lock + disableChangeNotifications; the
+    /// PRIMARY check - a nil [self primaryVariant], or a primary
+    /// NOT found by [[self resultingVariants] indexOfVariant:],
+    /// REPLACES with [[self resultingVariants]
+    /// firstSelectedVariant:]; a FOUND primary SELECTS its index
+    /// ([[self resultingVariants] selectVariantAtIndex:]); the
+    /// enable pairs close. The compare surface is untouched by
+    /// this body - the selector inventory carries no compare
+    /// message (the name notwithstanding).
+    public func checkPrimaryAndCompareVariants() {
+        protectedUndoDemandCalls += 1
+        protectedContextLockCalls += 1
+        let variants = resultingVariants() as? CollectionContentVariantsWithSelection
+        if let primary = primaryVariant {
+            let idx = variants?.indexOfVariant(primary) ?? NSNotFound
+            if idx == NSNotFound {
+                setPrimaryVariant(variants?.firstSelectedVariant())
+            } else {
+                variants?.selectVariant(at: idx)
+            }
+        } else {
+            setPrimaryVariant(variants?.firstSelectedVariant())
+        }
+    }
+
+    /// The content-collection rowID fetch demand
+    /// (contentCollectionRowIDs 0x4449c0 - the stored to-many of the
+    /// contained collections) and the context's
+    /// imageLinksForCollectionRowIDs: (0x44e040): both unported -
+    /// the demands record and the empty array answers.
+    public internal(set) var readPersistedImageLinksCalls = 0
+    public internal(set) var contentCollectionRowIDsDemandCalls = 0
+
+    /// Measured -[MOCollection(Protected) readPersistedImageLinks]
+    /// (0x27b888): [[self managedObjectContext]
+    /// imageLinksForCollectionRowIDs:[self
+    /// contentCollectionRowIDs]] - the context's persisted-link
+    /// fetch is unported; the demands record and the empty array
+    /// answers.
+    public func readPersistedImageLinks() -> [BaseObject] {
+        readPersistedImageLinksCalls += 1
+        contentCollectionRowIDsDemandCalls += 1
+        return []
+    }
 }
 
 public class MOFolderCollection: MOCollection {
