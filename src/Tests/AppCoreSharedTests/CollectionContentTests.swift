@@ -2694,6 +2694,72 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertTrue(contained.first === ownLink,
                       "the variant link whose collection == self appends (0x12724c)")
     }
+
+    // MARK: - The variant-change notification quadruplet
+    // (milestone 61: 0x12883c..0x128ac8)
+
+    func testTheVariantChangeNotificationQuadruplet() {
+        // The will/did pair through the content law (the m44
+        // transaction) + the includesChildContents parent climb.
+        let owner = PropertiesOwnerCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner)
+        owner.content = built.content
+        let parentCollection = PropertiesOwnerCollection(uuid: UUID().uuidString, context: nil)
+        parentCollection.includesChildren = true
+        let parentBuilt = makeTwoLinkContent(owner: parentCollection)
+        parentCollection.content = parentBuilt.content
+        owner.parent = parentCollection
+        let variantA3 = FixtureContentVariant(rowid: 330, index: 2)
+        built.imageA.itemVariants.append(variantA3)
+
+        owner.variantsWillChange(
+            .insertion, valuesAtIndexes: IndexSet(integer: 2),
+            forImage: built.imageA, inImageLink: built.linkA)
+        XCTAssertEqual(
+            built.content.variantsWillChangeCalls, 1,
+            "the content takes the will (the image argument drops, 0x1288a8)")
+        XCTAssertEqual(built.content.changingVariantItemIndexes, IndexSet(integer: 2))
+        XCTAssertEqual(
+            parentBuilt.content.variantsWillChangeCalls, 1,
+            "the includesChildContents parent climbs with the FULL form (0x128900)")
+        owner.variantsDidChange(
+            .insertion, valuesAtIndexes: IndexSet(integer: 2),
+            forImage: built.imageA, inImageLink: built.linkA)
+        XCTAssertEqual(built.content.variantsDidChangeCalls, 1)
+        XCTAssertEqual(built.content.items.count, 4,
+                       "the content's did half lands the item (the m44 law)")
+        XCTAssertEqual(
+            parentBuilt.content.variantsDidChangeCalls, 1,
+            "the parent's content takes the did too")
+
+        // The climb gate: a parent without includesChildContents
+        // never recurses.
+        parentCollection.includesChildren = false
+        owner.variantsWillChange(
+            .insertion, valuesAtIndexes: IndexSet(integer: 2),
+            forImage: built.imageA, inImageLink: built.linkA)
+        XCTAssertEqual(built.content.variantsWillChangeCalls, 2)
+        XCTAssertEqual(
+            parentBuilt.content.variantsWillChangeCalls, 1,
+            "the climb gate stops the non-aggregating parent")
+
+        // The atomic swap trampolines (0x128a34/0x128a84): the will
+        // removes the link, the did adds it back.
+        let swapOwner = PropertiesOwnerCollection(uuid: UUID().uuidString, context: nil)
+        let swapBuilt = makeTwoLinkContent(owner: swapOwner)
+        swapOwner.content = swapBuilt.content
+        let itemsBefore = swapBuilt.content.items.count
+        swapOwner.variantsWillChangeForImage(
+            swapBuilt.imageA, inImageLink: swapBuilt.linkA)
+        XCTAssertEqual(
+            swapBuilt.content.items.count, itemsBefore - 2,
+            "the will trampoline removes the link's whole group (removeImageLink:)")
+        swapOwner.variantsDidChangeForImage(
+            swapBuilt.imageA, inImageLink: swapBuilt.linkA)
+        XCTAssertEqual(
+            swapBuilt.content.items.count, itemsBefore,
+            "the did trampoline adds the link back (addImageLink:)")
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol

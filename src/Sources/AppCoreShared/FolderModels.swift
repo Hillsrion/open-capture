@@ -2268,6 +2268,61 @@ public class MOCollection: CollectionBase {
         }
         invalidateImagePropertiesCache()
     }
+
+    // MARK: - The variant-change notification quadruplet
+    // (milestone 61: 0x12883c..0x128ac8)
+
+    /// Measured -[MOCollection variantsWillChange:valuesAtIndexes:
+    /// forImage:inImageLink:] (0x12883c): the content law first -
+    /// [[self content] variantsWillChange:valuesAtIndexes:
+    /// forImageLink:] (the m44 transaction; the image argument
+    /// DROPS at the content level) - then the parent climb: the
+    /// [[self parent] includesChildContents] gate runs the
+    /// FULL-form recursion on the parent (the image argument
+    /// returns there).
+    public func variantsWillChange(
+        _ change: NSKeyValueChange, valuesAtIndexes indexes: IndexSet,
+        forImage image: BaseObject?, inImageLink link: BaseObject
+    ) {
+        if let content = content as? CollectionContent {
+            content.variantsWillChange(change, valuesAtIndexes: indexes, forImageLink: link)
+        }
+        if let parentCollection = parent as? MOCollection, parentCollection.includesChildContents {
+            parentCollection.variantsWillChange(
+                change, valuesAtIndexes: indexes, forImage: image, inImageLink: link)
+        }
+    }
+
+    /// Measured -[MOCollection variantsDidChange:valuesAtIndexes:
+    /// forImage:inImageLink:] (0x128938): the did twin - the
+    /// content law then the gated parent recursion.
+    public func variantsDidChange(
+        _ change: NSKeyValueChange, valuesAtIndexes indexes: IndexSet,
+        forImage image: BaseObject?, inImageLink link: BaseObject
+    ) {
+        if let content = content as? CollectionContent {
+            content.variantsDidChange(change, valuesAtIndexes: indexes, forImageLink: link)
+        }
+        if let parentCollection = parent as? MOCollection, parentCollection.includesChildContents {
+            parentCollection.variantsDidChange(
+                change, valuesAtIndexes: indexes, forImage: image, inImageLink: link)
+        }
+    }
+
+    /// Measured -[MOCollection variantsWillChangeForImage:
+    /// inImageLink:] (0x128a34): the atomic swap's will half -
+    /// [[self content] removeImageLink:] (the image argument is
+    /// never read).
+    public func variantsWillChangeForImage(_ image: BaseObject?, inImageLink link: BaseObject) {
+        (content as? CollectionContent)?.removeImageLink(link)
+    }
+
+    /// Measured -[MOCollection variantsDidChangeForImage:
+    /// inImageLink:] (0x128a84): the did half - [[self content]
+    /// addImageLink:].
+    public func variantsDidChangeForImage(_ image: BaseObject?, inImageLink link: BaseObject) {
+        (content as? CollectionContent)?.addImageLink(link)
+    }
 }
 
 /// The measured primary-variant notification names (the CFString
