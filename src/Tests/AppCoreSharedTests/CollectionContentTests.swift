@@ -1175,6 +1175,43 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertEqual(owner.atWillKeys, ["resultingVariants"],
                        "the collapsed no-op never brackets again (absent + false)")
     }
+
+    // MARK: - The real filter family (milestone 45: 0x13b610..0x13b7c8)
+
+    func testVariantCountForFilterAnswersTheNilBranchAndTheEngineRide() {
+        let built = makeTwoLinkContent()
+        XCTAssertEqual(built.content.variantCountForFilter(nil), 3,
+                       "a nil filter answers [self count] directly (the cbz branch, 0x13b6c0)")
+        XCTAssertEqual(built.content.variantFilterEvaluationCalls, 0,
+                       "the nil branch never touches the metadata engine")
+        XCTAssertEqual(built.content.variantCountForFilter(NSPredicate(value: true)), 3,
+                       "the benign default answers the full item range (the engine is unported)")
+        XCTAssertEqual(built.content.variantFilterEvaluationCalls, 1,
+                       "the engine demand records over [self items] (0x449620)")
+        XCTAssertEqual(built.content.variantCountForFilterCalls, 2)
+    }
+
+    func testVariantsForFilterRidesTheTypeTwoObjects() {
+        let built = makeTwoLinkContent()
+        let variants = built.content.variantsForFilter(NSPredicate(value: true))
+            .compactMap { ($0 as? FixtureContentVariant)?.rowid }
+        XCTAssertEqual(variants, [300, 310, 320],
+                       "the engine's index set feeds objectsAtIndexes:type:2:map:nil (0x13b798)")
+        XCTAssertEqual(built.content.variantsForFilterCalls, 1)
+        XCTAssertEqual(built.content.variantFilterEvaluationCalls, 1,
+                       "the same shared engine demand rides (NO nil branch in the measured body)")
+    }
+
+    func testImagesForVariantFilterDeduplicates() {
+        let built = makeTwoLinkContent()
+        let images = built.content.imagesForVariantFilter(NSPredicate(value: true))
+        XCTAssertEqual(images.count, 2,
+                       "the type-1 dedup collapses the two variants of imageA (0x13b870)")
+        XCTAssertTrue(images.contains(where: { $0 === built.imageA as BaseObject }))
+        XCTAssertTrue(images.contains(where: { $0 === built.imageB as BaseObject }))
+        XCTAssertEqual(built.content.imagesForVariantFilterCalls, 1)
+        XCTAssertEqual(built.content.variantFilterEvaluationCalls, 1)
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol

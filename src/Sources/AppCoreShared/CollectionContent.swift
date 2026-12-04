@@ -2388,32 +2388,50 @@ public class CollectionContent: NSObject {
         return result
     }
 
-    /// Measured variantCountForFilter: (0x472640 target): the count
-    /// of the variants matching the filter - the filter machinery is
-    /// unported; the demand records and the carried unfiltered count
-    /// answers.
+    /// Measured variantCountForFilter: (0x13b610): a NIL filter
+    /// answers [self count] directly (the cbz branch at 0x13b634);
+    /// a non-nil filter rides the owner context's metadata engine
+    /// evaluatePredicate:andItemPredicate:
+    /// toMetadataOfVariantsInItems: over [self items] with the nil
+    /// item predicate (0x449620) and answers the matching index
+    /// set's count - the metadata engine is unported; the demand
+    /// records and the benign default answers the full item range.
     public internal(set) var variantCountForFilterCalls = 0
     public func variantCountForFilter(_ filter: Any?) -> Int {
         variantCountForFilterCalls += 1
-        return unfilteredVariantsAccessor?.variants.count ?? 0
+        guard let filter else { return count() }
+        return variantFilterIndexes(filter).count
     }
 
-    /// Measured variantsForFilter: (0x472c20 target): the variants
-    /// matching the filter - the filter machinery is unported; the
-    /// demand records and the carried unfiltered variants answer.
+    /// The owner-context metadata-engine demand the three filter
+    /// surfaces share (evaluatePredicate:andItemPredicate:
+    /// toMetadataOfVariantsInItems:, 0x449620): the engine answers
+    /// the matching item index set - the metadata engine is
+    /// unported; the demand records and the benign default answers
+    /// the full item range (every item matches).
+    public internal(set) var variantFilterEvaluationCalls = 0
+    private func variantFilterIndexes(_ filter: Any?) -> IndexSet {
+        variantFilterEvaluationCalls += 1
+        return IndexSet(integersIn: 0..<items.count)
+    }
+
+    /// Measured variantsForFilter: (0x13b6ec): NO nil branch - the
+    /// engine's matching index set feeds the type-2
+    /// objectsAtIndexes:type:map: with the nil map (0x13b798).
     public internal(set) var variantsForFilterCalls = 0
     public func variantsForFilter(_ filter: Any?) -> [Any] {
         variantsForFilterCalls += 1
-        return unfilteredVariantsAccessor?.variants.map { $0 } ?? []
+        return objects(at: variantFilterIndexes(filter), type: 2, map: nil)
     }
 
-    /// Measured imagesForVariantFilter: (0x44e660 target): the images
-    /// of the variants matching the filter - the filter machinery is
-    /// unported; the demand records and the carried images answer.
+    /// Measured imagesForVariantFilter: (0x13b7c8): the same engine
+    /// ride then imagesForVariantsAtIndexes:map: with the nil map
+    /// (0x13b870 - the type-1 dedup law applies over the matching
+    /// index set).
     public internal(set) var imagesForVariantFilterCalls = 0
     public func imagesForVariantFilter(_ filter: Any?) -> [BaseObject] {
         imagesForVariantFilterCalls += 1
-        return unfilteredVariantsAccessor?.images ?? []
+        return imagesForVariants(atIndexes: variantFilterIndexes(filter), map: nil)
     }
 
     // MARK: - The sort/refilter family (milestone 38: 0x13a360..0x13b7c8)
