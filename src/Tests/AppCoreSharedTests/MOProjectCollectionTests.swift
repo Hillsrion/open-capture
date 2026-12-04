@@ -261,8 +261,8 @@ final class MOProjectCollectionTests: XCTestCase {
 
     func testProjectForChildrenCollectionsAnswersSelf() {
         let project = makeProject()
-        XCTAssertEqual(project.projectForChildrenCollections, project,
-                       "the bare ret answers the receiver (0x1606fc)")
+        XCTAssertTrue(project.projectForChildrenCollections() === project,
+                      "the bare ret answers the receiver (0x1606fc)")
     }
 
     // MARK: - The stored-state tail

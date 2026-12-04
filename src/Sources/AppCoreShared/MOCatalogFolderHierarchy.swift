@@ -149,14 +149,7 @@ public class MOCatalogFolderCollection: MOFolderCollection {
     /// ([[self content] resort, 0x125940) - the content row is
     /// unported, so the resort lands as a recorded call.
     public internal(set) var contentResortCalls = 0
-    /// Measured -[MOCollection lastResortTime] (0x12bd7c) /
-    /// setLastResortTime: (0x12bd90): the stamp resort writes.
-    public var lastResortTime: Date?
-    /// Measured -[MOCollection pendingResortTimer] (0x12bda0) /
-    /// setPendingResortTimer: (0x12bdc0): the debounce timer resort
-    /// schedules (0x125780).
-    public var pendingResortTimer: Timer?
-    /// The recorded invalidateMetadataStatistics demand (the measured
+    /// The measured invalidateMetadataStatistics demand (the measured
     /// [[self metadataStatistics] invalidateStatistics], 0x27b230).
     public internal(set) var invalidateMetadataStatisticsCalls = 0
     /// The measured removeVariants: (0x12775c) notification surfaces -

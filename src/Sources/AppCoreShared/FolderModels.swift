@@ -681,18 +681,53 @@ public class MOCollection: CollectionBase {
     }
 
     /// The _imagePropertiesCache ivar (the offset slot 0x66c0a4)
-    /// stand-in - the property-row dictionary the m15-era
-    /// updateImageInCollectionProperties law reads through
-    /// allValues; the port never populates it.
-    public internal(set) var imagePropertiesCache: [String: BaseObject] = [:]
+    /// stand-in - the raw storage behind the lazy getter (the
+    /// m15-era updateImageInCollectionProperties law reads the
+    /// dictionary through allValues).
+    public internal(set) var rawImagePropertiesCache: [UInt64: BaseObject] = [:]
+    public internal(set) var imagePropertiesCacheBuilt = false
+
+    /// Measured -[MOCollection imagePropertiesCache] (0x12348c):
+    /// the lazy dictionary build - a non-nil ivar answers
+    /// directly; the fresh NSMutableDictionary keys each [property
+    /// image]'s rowid (the numberWithUnsignedLongLong: wrap) to
+    /// the property row over [self imageInCollectionProperties],
+    /// then an includesChildContents collection merges every
+    /// [child imagePropertiesCache] through
+    /// addEntriesFromDictionary:. The property-row fetch is
+    /// unported (the empty fetch builds the empty cache); the
+    /// nil-vs-empty distinction rides the built flag.
+    public func imagePropertiesCache() -> [UInt64: BaseObject] {
+        if imagePropertiesCacheBuilt {
+            return rawImagePropertiesCache
+        }
+        imagePropertiesCacheBuilt = true
+        var cache: [UInt64: BaseObject] = [:]
+        for property in imageInCollectionProperties() {
+            if let image = (property as? CollectionContentItemBuilding)?.itemImage {
+                cache[image.rowid] = property
+            }
+        }
+        if includesChildContents {
+            for child in children {
+                for (rowid, property) in (child as? MOCollection)?.imagePropertiesCache() ?? [:] {
+                    cache[rowid] = property
+                }
+            }
+        }
+        rawImagePropertiesCache = cache
+        return cache
+    }
 
     /// Measured -[MOCollection invalidateImagePropertiesCache]
     /// (0x1236e8): the _imagePropertiesCache ivar clears (the old
-    /// object released), then the parent fetch with the PARENT's
-    /// includesChildContents gate - an aggregating parent
-    /// invalidates its own cache (the recursion).
+    /// object released - the next getter read rebuilds), then the
+    /// parent fetch with the PARENT's includesChildContents gate -
+    /// an aggregating parent invalidates its own cache (the
+    /// recursion).
     public func invalidateImagePropertiesCache() {
-        imagePropertiesCache = [:]
+        rawImagePropertiesCache = [:]
+        imagePropertiesCacheBuilt = false
         if let parent = parent as? MOCollection, parent.includesChildContents {
             parent.invalidateImagePropertiesCache()
         }
@@ -889,6 +924,218 @@ public class MOCollection: CollectionBase {
             propertyMakePersistableCalls += 1
         }
     }
+
+    // MARK: - The accessor tail and lifecycle basics (milestone 54:
+    // 0x11e3cc..0x12bda0)
+
+    /// Measured -[MOCollection description] (0x11e3cc): [NSString
+    /// stringWithFormat:@"%@, name: \"%@\"", [self class], [self
+    /// name]] (the format 0x5e7100) plus the debug-defaults
+    /// extensions - the standardUserDefaults flags (HotFolderMode
+    /// 0x5e71a0, autoSelectsNewCapture 0x5e71c0,
+    /// autoPauseNewCaptureSelection 0x5e71e0) gate the
+    /// sortOrder/selectedVariants/arrangedSelectedVariants/
+    /// variantCount/resultingVariants/filteredImages diagnostics
+    /// over the mainBundle localizedStringForKey: labels
+    /// (0x5e7120..0x5e7260). The debug-default machinery is
+    /// unported; the port renders the name format.
+    public override var description: String {
+        String(format: "%@, name: \"%@\"",
+               String(describing: type(of: self)), name ?? "")
+    }
+
+    /// Measured -[MOCollection dealloc] (0x11e7d0): the
+    /// selected-collection assert (the POAssertionHandler failure
+    /// at MOCollection.m:157 when [self isSelectedCollection] - it
+    /// logs and continues), [self setObserving:NO], the
+    /// pendingResortTimer invalidate, the
+    /// cancelPreviousPerformRequestsWithTarget: pass, the
+    /// metadataStatistics removeObserver:forKeyPath: pass, then
+    /// the super dealloc. The port's deinit is the ARC analog; the
+    /// perform/observer machinery is unported.
+    deinit {
+        if isSelectedCollection {
+            assertionFailure(
+                "deallocating a selected collection (MOCollection.m:157, 0x11e7f0)")
+        }
+        setObserving(false)
+        pendingResortTimer?.invalidate()
+    }
+
+    /// Measured -[MOCollection savingBlock] (0x11ed20): the
+    /// main-thread assert (MOCollection.m:234) then the block
+    /// capturing the selected/compare variant rowID snapshots; the
+    /// block runs the SelectedVariantsDatabaseHelper DB saves
+    /// (saveSelectedVariantsForCollectionRowId:/
+    /// saveCompareVariantsForCollectionRowId:/
+    /// deleteMissingVariantsFromSelectedVariantsInDb:/
+    /// deleteMissingVariantsFromCompareVariantsInDb:) over the
+    /// context's db copy. The DB machinery is unported - the
+    /// snapshots read through the real ported surfaces, the demand
+    /// records, nil answers.
+    public internal(set) var savingBlockCalls = 0
+    public func savingBlock() -> (() -> Void)? {
+        savingBlockCalls += 1
+        _ = selectedVariantRowIDs()
+        _ = compareVariantsRowIDs()
+        return nil
+    }
+
+    /// Measured -[MOCollection setParent:] (0x12ab10): the
+    /// same-parent guard; when BOTH the old and the new parent are
+    /// non-nil and the old parent is NOT the documentContent's
+    /// rootCollection: [self detachChildContents], [newParent
+    /// initializeContentIncludingParents], the super setParent:
+    /// store (the selref 0x661798), [self attachChildContents];
+    /// otherwise the super store alone. The tail ALWAYS runs
+    /// [[self parent] resetToAutomaticSortingIfNeeded] - the
+    /// parent's sort state resets after the adoption.
+    public func setParent(_ newParent: CollectionBase?) {
+        let oldParent = parent
+        if oldParent === newParent {
+            (parent as? MOCollection)?.resetToAutomaticSortingIfNeeded()
+            return
+        }
+        let root = (owningDocument as? MOCatalog)?.documentContent.rootCollection
+        if oldParent != nil, newParent != nil, oldParent !== root {
+            detachChildContents()
+            (newParent as? MOCollection)?.initializeContentIncludingParents()
+            parent = newParent
+            attachChildContents()
+        } else {
+            parent = newParent
+        }
+        (parent as? MOCollection)?.resetToAutomaticSortingIfNeeded()
+    }
+
+    /// Measured -[MOCollection isSyncing] (0x11f9d0): the constant
+    /// NO.
+    public var isSyncing: Bool { false }
+
+    /// Measured -[MOCollection isHideable] (0x12aef8): the tail to
+    /// [self isTransient].
+    public var isHideable: Bool { isTransient }
+
+    /// Measured -[MOCollection projectForChildrenCollections]
+    /// (0x12a0f8): the tail to [self project] - the
+    /// MOProjectCollection override (0x1606fc, the bare
+    /// self-answer) rides the same dispatch.
+    public func projectForChildrenCollections() -> BaseObject? {
+        project()
+    }
+
+    /// The _isCapturing ivar (the offset slot 0x66c0b8) stand-in.
+    private var rawIsCapturing = false
+
+    /// Measured -[MOCollection isCapturing] (0x12b664) /
+    /// setIsCapturing: (0x12b674): the raw byte pair with the
+    /// "isCapturing" KVO bracket (the CFString 0x5e7640) around
+    /// the store.
+    public var isCapturing: Bool {
+        get { rawIsCapturing }
+        set {
+            willChangeValue(forKey: "isCapturing")
+            rawIsCapturing = newValue
+            didChangeValue(forKey: "isCapturing")
+        }
+    }
+
+    /// Measured -[MOCollection cloudID] (0x12bacc): [NSString
+    /// stringWithFormat:@"%@%llu%f"] (the format 0x5e7660) over
+    /// [[self document] uuid], [self rowid], [[self dateCreated]
+    /// timeIntervalSince1970].
+    public func cloudID() -> String {
+        let documentUuid =
+            (owningDocument as? MOCatalog)?.documentContent.documentUUID ?? ""
+        return String(
+            format: "%@%llu%f",
+            documentUuid,
+            UInt64(bitPattern: databaseRowID ?? 0),
+            dateCreated?.timeIntervalSince1970 ?? 0)
+    }
+
+    /// The _collectionAnalyticsReporter ivar (the offset slot
+    /// 0x66c0a8) stand-in.
+    public internal(set) var collectionAnalyticsReporterObject: BaseObject?
+
+    /// Measured -[MOCollection collectionAnalyticsReporter]
+    /// (0x1287bc): the lazy build - a non-nil ivar answers; nil
+    /// builds through [[self document]
+    /// analyticsReporterWithDocument:] (0x43f9a0, the reporter
+    /// class 0x672bc0 unported) into the ivar cache. The demand
+    /// records; the nil build never caches.
+    public internal(set) var analyticsReporterBuildCalls = 0
+    public func collectionAnalyticsReporter() -> BaseObject? {
+        if let reporter = collectionAnalyticsReporterObject {
+            return reporter
+        }
+        analyticsReporterBuildCalls += 1
+        return nil
+    }
+
+    /// The _observing ivar (the offset slot 0x66c084) stand-in.
+    public internal(set) var isObserving = false
+
+    /// Measured -[MOCollection setObserving:] (0x11f6d0): the
+    /// same-value no-op guard, the byte store, then the observer
+    /// machinery - YES adds [self searchManager] addObserver (the
+    /// "predicate" keypath, the CFString 0x5dc060, options 3) plus
+    /// the sharedWorkspace notificationCenter and the
+    /// UserDefaults observers; NO runs the remove passes. The
+    /// observer machinery is unported; the demand records.
+    public internal(set) var observingRegistrationCalls = 0
+    public func setObserving(_ observing: Bool) {
+        if isObserving == observing { return }
+        isObserving = observing
+        observingRegistrationCalls += 1
+    }
+
+    /// The _delegate ivar (the offset slot 0x66c0c0) stand-in - a
+    /// weak reference (the objc_loadWeak getter 0x12bb8c).
+    public weak var delegate: NSObject?
+
+    /// The _previouslySelectedCount ivar (the offset slot
+    /// 0x66c0c8) stand-in.
+    public var previouslySelectedCount: NSNumber?
+
+    /// The _isImportCollection ivar (the offset slot 0x66c0cc)
+    /// stand-in.
+    public var isImportCollection = false
+
+    /// The _canPublishRatingOrTagChangesToNotificationCenter ivar
+    /// (the offset slot 0x66c0d0) stand-in.
+    public var canPublishRatingOrTagChangesToNotificationCenter = false
+
+    /// The _cloudStatus ivar (the offset slot 0x66c0d4) stand-in.
+    public var cloudStatus: NSNumber?
+
+    /// The _cloudSessionUuid ivar (the offset slot 0x66c0d8)
+    /// stand-in.
+    public var cloudSessionUuid: String?
+
+    /// The _shouldHandlePrimaryLocked ivar (the offset slot
+    /// 0x66c0dc) stand-in.
+    public var shouldHandlePrimaryLocked = false
+
+    /// The _servedByLiveForStudio ivar (the offset slot 0x66c0e0)
+    /// stand-in.
+    public var servedByLiveForStudio = false
+
+    /// The _selectedVariantsChanged ivar (the offset slot 0x66c07c)
+    /// stand-in.
+    public internal(set) var selectedVariantsChanged = false
+
+    /// Measured -[MOCollection lastResortTime] (0x12bd6c) /
+    /// setLastResortTime: (0x12bd7c): the weak NSDate stamp pair -
+    /// the m15-era catalog-folder placement moved to the base (the
+    /// Date value stands in for the weak NSDate).
+    public var lastResortTime: Date?
+
+    /// Measured -[MOCollection pendingResortTimer] (0x12bd90) /
+    /// setPendingResortTimer: (0x12bda0): the resort debounce
+    /// timer - the m15-era catalog-folder placement moved to the
+    /// base.
+    public var pendingResortTimer: Timer?
 }
 
 /// Measured MetadataStatistics (class 0x672490, the classref slot

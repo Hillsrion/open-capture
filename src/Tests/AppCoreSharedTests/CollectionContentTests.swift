@@ -1769,6 +1769,101 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertNil(owner.insertNewImageProperties())
         XCTAssertEqual(owner.insertNewImagePropertiesCalls, 1)
     }
+
+    // MARK: - The accessor tail and lifecycle basics (milestone 54:
+    // 0x11e3cc..0x12bda0)
+
+    func testTheAccessorTailAndLifecycleBasics() {
+        let owner = RecordingMOCollection(uuid: UUID().uuidString, context: nil)
+        owner.isVariantBased = true
+        // description: the name format (0x11e3cc).
+        owner.name = "My Album"
+        XCTAssertTrue(owner.description.hasPrefix("RecordingMOCollection"),
+                      "the format takes the class first (0x5e7100)")
+        XCTAssertTrue(owner.description.hasSuffix(", name: \"My Album\""),
+                      "the format renders the name")
+        // The plain tail pairs (0x12bb8c..0x12bcec).
+        XCTAssertFalse(owner.isImportCollection)
+        owner.isImportCollection = true
+        XCTAssertTrue(owner.isImportCollection)
+        XCTAssertFalse(owner.canPublishRatingOrTagChangesToNotificationCenter)
+        XCTAssertNil(owner.cloudStatus)
+        XCTAssertNil(owner.cloudSessionUuid)
+        XCTAssertFalse(owner.shouldHandlePrimaryLocked)
+        XCTAssertFalse(owner.servedByLiveForStudio)
+        XCTAssertFalse(owner.selectedVariantsChanged)
+        XCTAssertNil(owner.previouslySelectedCount)
+        XCTAssertNil(owner.delegate)
+        XCTAssertNil(owner.lastResortTime)
+        XCTAssertNil(owner.pendingResortTimer)
+        // isSyncing / isHideable (0x11f9d0/0x12aef8).
+        XCTAssertFalse(owner.isSyncing, "the constant NO (0x11f9d0)")
+        XCTAssertFalse(owner.isHideable)
+        owner.addStates(0x40)
+        XCTAssertTrue(owner.isHideable,
+                      "isHideable tails to isTransient (0x12aef8)")
+        owner.removeStates(0x40)
+        // isCapturing: the bracketed pair (0x12b664/0x12b674).
+        XCTAssertFalse(owner.isCapturing)
+        owner.isCapturing = true
+        XCTAssertTrue(owner.isCapturing)
+        XCTAssertEqual(owner.valueWillKeys, ["isCapturing"],
+                       "the setter brackets the store with the isCapturing pair (0x5e7640)")
+        XCTAssertEqual(owner.valueDidKeys, ["isCapturing"])
+        // setObserving: the guard + the demand (0x11f6d0).
+        owner.setObserving(true)
+        XCTAssertTrue(owner.isObserving)
+        XCTAssertEqual(owner.observingRegistrationCalls, 1)
+        owner.setObserving(true)
+        XCTAssertEqual(owner.observingRegistrationCalls, 1,
+                       "the same-value guard is the no-op")
+        owner.setObserving(false)
+        XCTAssertEqual(owner.observingRegistrationCalls, 2)
+        // cloudID: the format (0x12bacc).
+        owner.databaseRowID = 42
+        owner.dateCreated = Date(timeIntervalSince1970: 100)
+        XCTAssertEqual(owner.cloudID(), "42100.000000",
+                       "the format concatenates the document uuid, the rowid and the creation time (0x5e7660)")
+        // collectionAnalyticsReporter: the lazy demand (0x1287bc).
+        XCTAssertNil(owner.collectionAnalyticsReporter())
+        XCTAssertEqual(owner.analyticsReporterBuildCalls, 1)
+        XCTAssertNil(owner.collectionAnalyticsReporter())
+        XCTAssertEqual(owner.analyticsReporterBuildCalls, 2,
+                       "the nil build never caches")
+        // savingBlock: the snapshots + the demand (0x11ed20).
+        XCTAssertNil(owner.savingBlock())
+        XCTAssertEqual(owner.savingBlockCalls, 1)
+        // projectForChildrenCollections: the project tail
+        // (0x12a0f8).
+        XCTAssertNil(owner.projectForChildrenCollections(),
+                     "the base tails to project - nil without a document")
+        XCTAssertEqual(owner.projectFetchCalls, 1)
+        // setParent: the transitions (0x12ab10).
+        let child = RecordingMOCollection(uuid: UUID().uuidString, context: nil)
+        let newParent = RecordingMOCollection(uuid: UUID().uuidString, context: nil)
+        child.parent = owner
+        owner.includesChildren = true
+        child.setParent(newParent)
+        XCTAssertTrue(child.parent === newParent,
+                      "the dance lands the new parent")
+        child.setParent(newParent)
+        XCTAssertTrue(child.parent === newParent,
+                      "the same-parent guard is the no-op")
+        child.setParent(nil)
+        XCTAssertNil(child.parent,
+                     "the nil transition takes the plain store path")
+        // imagePropertiesCache: the lazy build + the invalidation
+        // rebuild (0x12348c/0x1236e8).
+        XCTAssertTrue(owner.imagePropertiesCache().isEmpty)
+        XCTAssertEqual(owner.imageInCollectionPropertiesCalls, 1,
+                       "the lazy build fetches the property rows")
+        owner.invalidateImagePropertiesCache()
+        XCTAssertFalse(owner.imagePropertiesCacheBuilt,
+                       "the invalidation clears the built flag - the next read rebuilds")
+        _ = owner.imagePropertiesCache()
+        XCTAssertEqual(owner.imageInCollectionPropertiesCalls, 2,
+                       "the rebuild re-fetches")
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol

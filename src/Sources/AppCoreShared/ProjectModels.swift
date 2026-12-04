@@ -1025,8 +1025,11 @@ public class MOProjectCollection: ProjectCollectionBase {
     /// computed one).
     ///
     /// Measured projectForChildrenCollections (0x1606fc): a bare ret -
-    /// the receiver answers itself.
-    public var projectForChildrenCollections: MOProjectCollection { self }
+    /// the receiver answers itself (the override of the base's
+    /// [self project] tail 0x12a0f8).
+    public override func projectForChildrenCollections() -> BaseObject? {
+        self
+    }
 
     // MARK: - The stored-state tail
 
