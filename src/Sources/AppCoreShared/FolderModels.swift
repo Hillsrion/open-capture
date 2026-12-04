@@ -2489,6 +2489,104 @@ public class MOCollection: CollectionBase {
                 variant, forKey: key, oldValue: oldValue, newValue: newValue)
         }
     }
+
+    // MARK: - The KVO to-one overrides (milestone 63:
+    // 0x129010/0x1292e0)
+
+    /// The _willChangeSelectedVariants ivar (the offset slot
+    /// 0x66c0ac) stand-in - the re-entrancy guard of the
+    /// selectedVariants will-change intercept.
+    public var willChangeSelectedVariants = false
+
+    /// The _nextPrimaryVariant ivar (the offset slot 0x66c0b0)
+    /// stand-in - the deferred primary the did-change restore
+    /// spends.
+    public var nextPrimaryVariant: BaseObject?
+
+    /// The recorded undo-registration demand of the
+    /// selectedVariants will-change intercept (0x1290b4..0x1292d8):
+    /// the [[self undoManager] isUndoing]/[isRedoing] gates, the
+    /// main-thread assert (MOCollection.m:2203), the
+    /// prepareWithInvocationTarget:self +
+    /// setValue_arrayWithUndoKeys:[[self selectedVariants]
+    /// arrayWithUndoKeysForArray:] andRegisterUndoForKey:
+    /// @"selectedVariants"(0x5e7120) onObjectWithUndoKey:[self
+    /// undoKey], the action-name lookup (the global dictionary
+    /// 0x68e098) + setActionName: - the undo machinery is
+    /// unported; the demand records.
+    public internal(set) var selectedVariantsUndoCalls = 0
+
+    /// Measured -[MOCollection willChangeValueForKey:]
+    /// (0x129010): the @"selectedVariants" intercept - the
+    /// _willChangeSelectedVariants byte and a non-nil
+    /// _nextPrimaryVariant return WITHOUT the super; the
+    /// [undoManager isUndoing]/[isRedoing] gates return too (the
+    /// port's unported undo machinery answers not-undoing, the
+    /// dance records the demand); the intercept NEVER reaches the
+    /// super. Any other key takes the plain super.
+    override public func willChangeValue(forKey key: String) {
+        guard key == "selectedVariants" else {
+            super.willChangeValue(forKey: key)
+            return
+        }
+        if willChangeSelectedVariants { return }
+        if nextPrimaryVariant != nil { return }
+        selectedVariantsUndoCalls += 1
+    }
+
+    /// The _project ivar stand-in - the measured _setProject: (the
+    /// stub 0x43d5e0) the @"project" did-branch walks per child.
+    public internal(set) var projectStore: BaseObject?
+    public func _setProject(_ project: BaseObject?) {
+        projectStore = project
+    }
+
+    /// Measured -[MOCollection didChangeValueForKey:]
+    /// (0x1292e0): the @"selectedVariants" branch - the
+    /// _willChangeSelectedVariants byte returns without the super
+    /// and without the tail; the main-thread assert
+    /// (MOCollection.m:2227); a non-nil _nextPrimaryVariant takes
+    /// [self _setPrimaryVariant:] while the nil case asks
+    /// [[self resultingVariants] isVariantSelected:[self
+    /// primaryVariant]] and falls back to [variants
+    /// firstSelectedVariant] when the primary is NOT selected; the
+    /// tail: the _selectedVariantsChanged byte = 1 (the offset
+    /// slot 0x66c07c), [self setPreviouslySelectedCount:0], the
+    /// super, then the [self includesChildContents] ->
+    /// makePersistable. The @"project" branch: [self
+    /// projectForChildrenCollections] then [child
+    /// _setProject:project] per child, then the super. Any other
+    /// key takes the plain super.
+    override public func didChangeValue(forKey key: String) {
+        if key == "selectedVariants" {
+            if willChangeSelectedVariants { return }
+            if let next = nextPrimaryVariant {
+                _setPrimaryVariant(next)
+            } else {
+                let variants =
+                    resultingVariants() as? CollectionContentVariantsWithSelection
+                if !(variants?.isVariantSelected(primaryVariant) ?? false) {
+                    _setPrimaryVariant(variants?.firstSelectedVariant())
+                }
+            }
+            selectedVariantsChanged = true
+            previouslySelectedCount = NSNumber(value: 0)
+            super.didChangeValue(forKey: key)
+            if includesChildContents {
+                makePersistable()
+            }
+            return
+        }
+        if key == "project" {
+            let project = projectForChildrenCollections()
+            for child in children {
+                (child as? MOCollection)?._setProject(project)
+            }
+            super.didChangeValue(forKey: key)
+            return
+        }
+        super.didChangeValue(forKey: key)
+    }
 }
 
 /// The measured primary-variant notification names (the CFString

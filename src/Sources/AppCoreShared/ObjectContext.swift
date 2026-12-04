@@ -34,6 +34,13 @@ public class ObjectContext: NSObject { public override init() { super.init() }
         modelQueue.sync { deletedObjects.contains(object) }
     }
 
+    /// A read-only query over the modified set (the port-side
+    /// observation of BaseObject's didChangeValue forwarding - the
+    /// m63 KVO override tests ride it).
+    public func isModified(_ object: BaseObject) -> Bool {
+        modelQueue.sync { modifiedObjects.contains(object) }
+    }
+
     public func addToDeleted(_ object: BaseObject) {
         performOnModelQueue {
             self.deletedObjects.insert(object)

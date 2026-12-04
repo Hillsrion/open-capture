@@ -2884,6 +2884,88 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertEqual(parentCollection.metadataStatistics().adjustCountCalls.count, 2,
                        "the gated parent recursion carries the full change")
     }
+
+    // MARK: - The KVO to-one overrides (milestone 63:
+    // 0x129010/0x1292e0)
+
+    func testTheKVOValueForKeyOverrides() {
+        let context = ObjectContext()
+        let owner = KVOSuperRecordingCollection(uuid: UUID().uuidString, context: context)
+
+        // willChangeValueForKey (0x129010): the selectedVariants
+        // intercept - the guards and the undo demand (the intercept
+        // never reaches the super; the will side has no observable
+        // below, the asm documents it).
+        owner.willChangeValue(forKey: "selectedVariants")
+        XCTAssertEqual(owner.selectedVariantsUndoCalls, 1,
+                       "the intercept records the undo-snapshot demand")
+        owner.willChangeSelectedVariants = true
+        owner.willChangeValue(forKey: "selectedVariants")
+        XCTAssertEqual(owner.selectedVariantsUndoCalls, 1,
+                       "the _willChangeSelectedVariants guard returns")
+        owner.willChangeSelectedVariants = false
+        owner.nextPrimaryVariant = FixtureContentVariant(rowid: 340, index: 0)
+        owner.willChangeValue(forKey: "selectedVariants")
+        XCTAssertEqual(owner.selectedVariantsUndoCalls, 1,
+                       "a pending _nextPrimaryVariant guards the dance")
+        owner.nextPrimaryVariant = nil
+
+        // didChangeValueForKey (0x1292e0): the guard byte path
+        // never reaches the super (the context stays clean).
+        owner.willChangeSelectedVariants = true
+        owner.didChangeValue(forKey: "selectedVariants")
+        XCTAssertFalse(context.isModified(owner),
+                       "the guard path never reaches the super")
+        XCTAssertFalse(owner.selectedVariantsChanged,
+                       "the guard path skips the tail")
+        owner.willChangeSelectedVariants = false
+        // The restore: the pending _nextPrimaryVariant spends
+        // through the m55 raw store; the tail runs and the super
+        // marks the context.
+        let built = makeTwoLinkContent(owner: owner, selected: [300])
+        owner.content = built.content
+        let variantA1 = built.imageA.itemVariants[0] as! FixtureContentVariant
+        let variantA2 = built.imageA.itemVariants[1] as! FixtureContentVariant
+        owner.nextPrimaryVariant = variantA2
+        owner.didChangeValue(forKey: "selectedVariants")
+        XCTAssertTrue(owner.primaryVariant === variantA2,
+                      "the deferred primary lands through _setPrimaryVariant:")
+        XCTAssertTrue(owner.selectedVariantsChanged,
+                      "the tail sets the 0x66c07c byte")
+        XCTAssertEqual(owner.previouslySelectedCount, NSNumber(value: 0),
+                       "setPreviouslySelectedCount:0 clears the count")
+        XCTAssertTrue(context.isModified(owner),
+                      "the selectedVariants did tail reaches the super")
+        // The not-selected fallback: a primary outside the
+        // selection falls back to the first selected variant.
+        owner.nextPrimaryVariant = nil
+        let variantB1 = built.imageB.itemVariants[0] as! FixtureContentVariant
+        owner._setPrimaryVariant(variantB1)
+        owner.selectedVariantsChanged = false
+        owner.didChangeValue(forKey: "selectedVariants")
+        XCTAssertTrue(owner.primaryVariant === variantA1,
+                      "the not-selected primary falls back to the first selected variant")
+        XCTAssertTrue(owner.selectedVariantsChanged)
+        // The includesChildContents tail: makePersistable.
+        owner.addStates(0x40)
+        owner.includesChildren = true
+        owner.didChangeValue(forKey: "selectedVariants")
+        XCTAssertFalse(owner.checkStates(0x40),
+                       "the aggregating collection makes itself persistable")
+
+        // The @"project" branch (0x129404): the children walk with
+        // the posed project, then the super.
+        let child = KVOSuperRecordingCollection(uuid: UUID().uuidString, context: nil)
+        owner.children.append(child)
+        let project = FixtureContentLink(rowid: 350)
+        owner.posedProject = project
+        owner.didChangeValue(forKey: "project")
+        XCTAssertTrue(child.projectStore === project,
+                      "each child takes _setProject: with the children project")
+        // Any other key takes the plain super.
+        owner.didChangeValue(forKey: "name")
+        XCTAssertTrue(context.isModified(owner))
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol
@@ -3068,5 +3150,17 @@ private final class FixtureImageProperties: BaseObject, ImagePropertiesBuilding 
     }
     init() {
         super.init(managedObjectContext: nil)
+    }
+}
+
+/// The m63 KVO fixture: the posed project serves the @"project"
+/// did-branch walk (the super forwarding is observed through the
+/// context's modified set - BaseObject's didChangeValue side
+/// effect).
+private final class KVOSuperRecordingCollection: LinkSearchOwnerCollection {
+    /// The posed project the @"project" did-branch walks.
+    var posedProject: BaseObject?
+    override public func projectForChildrenCollections() -> BaseObject? {
+        posedProject
     }
 }
