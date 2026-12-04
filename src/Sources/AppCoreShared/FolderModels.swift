@@ -209,13 +209,69 @@ public class MOCollection: CollectionBase {
     }
 
     /// Measured MOCollection setSelectedVariants:withPrimaryVariant:
-    /// (0x125fd0): the main-thread assert, then the per-variant
-    /// selection build (the countByEnumeratingWithState walk over the
-    /// variants) - the selection machinery rides the content items;
-    /// the port records the demand.
+    /// (0x125fd0): the main-thread assert (the NSExceptionHandler
+    /// handleFailureInMethod pass, MOCollection.m:1665); the
+    /// per-variant walk - each variant's image takes [self
+    /// linkForImage:] (0x122dc0), a found link's image with
+    /// isImageCollapsed: (0x123aa8) expands through setImage:
+    /// collapsed:NO (0x123af4) - the link machinery is unported,
+    /// the demand records per image-bearing variant; the new
+    /// primary is the ARGUMENT when [variants containsObject:]
+    /// answers, else the array's firstObject; the
+    /// willChangeValueForKey:@"selectedVariants" bracket
+    /// (0x5e7120), the CONDITIONAL @"primaryVariant" bracket
+    /// (0x5da800, only when the old primary differs), the context
+    /// lock + disableChangeNotifications (the m50-era pair - the
+    /// demand records), the REAL selection replace ([[self
+    /// resultingVariants] setSelectedVariants:]), the raw
+    /// _setPrimaryVariant: store, the _selectedVariantsChanged
+    /// byte (the offset slot 0x66c07c), the enable pairs, the did
+    /// brackets in the reverse order.
     public internal(set) var setSelectedVariantsCalls = 0
+    public internal(set) var setSelectedVariantsLinkWalkCalls = 0
+    public internal(set) var setSelectedVariantsContextLockCalls = 0
     public func setSelectedVariants(_ variants: [Any], withPrimaryVariant primary: Any?) {
         setSelectedVariantsCalls += 1
+        for variant in variants {
+            guard (variant as? CollectionContentItemBuilding)?.itemImage != nil else {
+                continue
+            }
+            // [self linkForImage:] and the collapsed-restore ride
+            // the unported link family; the demand records the
+            // walk.
+            setSelectedVariantsLinkWalkCalls += 1
+        }
+        let newPrimary: BaseObject?
+        if let primary = primary as? BaseObject,
+           variants.contains(where: { ($0 as? BaseObject) === primary })
+        {
+            newPrimary = primary
+        } else {
+            newPrimary = variants.first as? BaseObject
+        }
+        willChangeValue(forKey: "selectedVariants")
+        let oldPrimary = primaryVariant
+        let primaryChanged = oldPrimary !== newPrimary
+        if primaryChanged {
+            willChangeValue(forKey: "primaryVariant")
+        }
+        setSelectedVariantsContextLockCalls += 1
+        (resultingVariants() as? CollectionContentVariantsWithSelection)?
+            .setSelectedVariants(variants)
+        _setPrimaryVariant(newPrimary)
+        selectedVariantsChanged = true
+        if primaryChanged {
+            didChangeValue(forKey: "primaryVariant")
+        }
+        didChangeValue(forKey: "selectedVariants")
+    }
+
+    /// Measured MOCollection setSelectedVariants: (0x125da0): the
+    /// thin forward keeping the current primary - [self
+    /// setSelectedVariants:withPrimaryVariant:[self
+    /// primaryVariant]].
+    public func setSelectedVariants(_ variants: [Any]) {
+        setSelectedVariants(variants, withPrimaryVariant: primaryVariant)
     }
 
     /// Measured MOCollection addVariants: (0x121978): a
@@ -1294,6 +1350,223 @@ public class MOCollection: CollectionBase {
                 scheduleStateCheckCalls += 1
                 scheduleProxyCheckCalls += 1
             }
+        }
+    }
+
+    /// Measured -[MOCollection
+    /// indexOfNewPrimaryVariantAfterShift:by:withCurrentIndex:]
+    /// (0x12037c): fewer than TWO selected variants answers the
+    /// raw index math - currentIndex + the signed by (the sign
+    /// flips on the forward flag), bounds-checked against
+    /// [[self resultingVariants] count] (NSNotFound outside);
+    /// two or more ride the CIRCULAR WALK - the probe starts at
+    /// currentIndex + the signed delta and steps by the delta
+    /// while the NEXT probe stays inside [firstIndex, lastIndex]
+    /// of the selected indexes, the first SELECTED index answers;
+    /// a walk off either end wraps - FORWARD wraps to firstIndex,
+    /// BACKWARD to lastIndex.
+    public func indexOfNewPrimaryVariant(
+        afterShift forward: Bool, by: Int, withCurrentIndex currentIndex: Int
+    ) -> Int {
+        guard let variants = resultingVariants() as? CollectionContentVariantsWithSelection
+        else { return NSNotFound }
+        let delta = forward ? by : -by
+        if variants.countOfSelectedVariants() < 2 {
+            let newIndex = currentIndex + delta
+            if newIndex < 0 || newIndex >= variants.count() { return NSNotFound }
+            return newIndex
+        }
+        let selected = variants.selectedIndexes
+        guard let first = selected.first, let last = selected.last else { return NSNotFound }
+        func wrap() -> Int { return forward ? first : last }
+        var probe = currentIndex + delta
+        var next = probe + delta
+        if probe < first || probe > last { return wrap() }
+        while true {
+            if variants.isVariantAtIndexSelected(probe) { return probe }
+            if first > next { return wrap() }
+            probe += delta
+            next += delta
+            if probe > last { return wrap() }
+        }
+    }
+
+    /// Measured -[MOCollection
+    /// shiftPrimaryVariantForward:by:changeIt:alterSelection:
+    /// selectLastIfNeeded:] (0x120538): a ZERO by answers the
+    /// current primary; a missing primary answers nil; the
+    /// primary's indexOfVariant: - NSNotFound logs "!!!  The
+    /// primary variant should be in the resulting variants"
+    /// (0x5e73a0) and answers nil; an UNSELECTED primary logs
+    /// "!!!! The primary variant should always be selected"
+    /// (0x5e73c0) and continues; the index math rides
+    /// indexOfNewPrimaryVariantAfterShift:by:withCurrentIndex:;
+    /// NSNotFound with MORE than one selected answers nil, with
+    /// selectLastIfNeeded and at most one selected the FAR END
+    /// in the shift direction answers (forward the LAST index,
+    /// backward index 0); changeIt NO answers variantAtIndex:
+    /// untouched; changeIt YES takes the measured
+    /// setPrimaryVariant: law, then - an UNSELECTED new index, OR
+    /// alterSelection - deselects the OLD primary's index; the
+    /// answer is the fresh primary.
+    public internal(set) var shiftPrimaryNotInResultingLogCalls = 0
+    public internal(set) var shiftPrimaryUnselectedLogCalls = 0
+    @discardableResult
+    public func shiftPrimaryVariantForward(
+        _ forward: Bool, by: Int, changeIt: Bool, alterSelection: Bool,
+        selectLastIfNeeded: Bool
+    ) -> BaseObject? {
+        guard by != 0 else { return primaryVariant }
+        guard let primary = primaryVariant else { return nil }
+        guard let variants = resultingVariants() as? CollectionContentVariantsWithSelection
+        else { return nil }
+        let currentIndex = variants.indexOfVariant(primary)
+        guard currentIndex != NSNotFound else {
+            shiftPrimaryNotInResultingLogCalls += 1
+            return nil
+        }
+        if !variants.isVariantAtIndexSelected(currentIndex) {
+            shiftPrimaryUnselectedLogCalls += 1
+        }
+        var newIndex = indexOfNewPrimaryVariant(
+            afterShift: forward, by: by, withCurrentIndex: currentIndex)
+        if newIndex == NSNotFound {
+            guard selectLastIfNeeded, variants.countOfSelectedVariants() <= 1 else {
+                return nil
+            }
+            newIndex = forward ? variants.count() - 1 : 0
+        }
+        guard changeIt else {
+            return variants.variant(at: newIndex)
+        }
+        let wasSelected = variants.isVariantAtIndexSelected(newIndex)
+        setPrimaryVariant(variants.variant(at: newIndex))
+        if !wasSelected || alterSelection {
+            variants.deselectVariant(at: currentIndex)
+        }
+        return primaryVariant
+    }
+
+    /// Measured -[MOCollection
+    /// shiftPrimaryVariantForward:by:changeIt:alterSelection:]
+    /// (0x1207a4): the four-argument tail - selectLastIfNeeded NO.
+    @discardableResult
+    public func shiftPrimaryVariantForward(
+        _ forward: Bool, by: Int, changeIt: Bool, alterSelection: Bool
+    ) -> BaseObject? {
+        shiftPrimaryVariantForward(
+            forward, by: by, changeIt: changeIt, alterSelection: alterSelection,
+            selectLastIfNeeded: false)
+    }
+
+    /// Measured -[MOCollection
+    /// nextPrimaryVariantExcludingIndexes:
+    /// isNextPrimaryVariantSelected:] (0x1207ac): the
+    /// out-parameter starts YES; an EMPTY excluding set - or one
+    /// NOT containing the primary's indexOfVariant: - answers
+    /// the current primary; the candidates start as the selected
+    /// indexes minus the excluding set; an EMPTY candidate set
+    /// falls back to the full [0, count) range minus the
+    /// excluding set with the out-parameter NO; the walk prefers
+    /// the SAME IMAGE - the first candidate index AFTER the
+    /// primary's answers when its image equals [[self
+    /// primaryVariant] image], else the first BEFORE checks the
+    /// same way (a match answers, no forward answers the
+    /// backward one UNCHECKED, a non-matching pair answers the
+    /// FORWARD one, none answers nil).
+    @discardableResult
+    public func nextPrimaryVariant(
+        excludingIndexes: IndexSet, isNextPrimaryVariantSelected: inout Bool
+    ) -> BaseObject? {
+        isNextPrimaryVariantSelected = true
+        guard !excludingIndexes.isEmpty else { return primaryVariant }
+        guard let variants = resultingVariants() as? CollectionContentVariantsWithSelection
+        else { return primaryVariant }
+        let primary = primaryVariant
+        let primaryIndex = variants.indexOfVariant(primary)
+        guard primaryIndex != NSNotFound, excludingIndexes.contains(primaryIndex) else {
+            return primaryVariant
+        }
+        var candidates = variants.selectedIndexes
+        candidates.subtract(excludingIndexes)
+        if candidates.isEmpty {
+            isNextPrimaryVariantSelected = false
+            candidates = IndexSet(integersIn: 0..<variants.count())
+            candidates.subtract(excludingIndexes)
+        }
+        let primaryImage = (primary as? CollectionContentItemBuilding)?.itemImage
+        if let forwardIndex = candidates.integerGreaterThan(primaryIndex) {
+            let forwardVariant = variants.variant(at: forwardIndex)
+            let forwardImage = (forwardVariant as? CollectionContentItemBuilding)?.itemImage
+            if forwardImage === primaryImage { return forwardVariant }
+            if let backwardIndex = candidates.integerLessThan(primaryIndex) {
+                let backwardVariant = variants.variant(at: backwardIndex)
+                let backwardImage =
+                    (backwardVariant as? CollectionContentItemBuilding)?.itemImage
+                if backwardImage === primaryImage { return backwardVariant }
+            }
+            return forwardVariant
+        }
+        guard let backwardIndex = candidates.integerLessThan(primaryIndex) else {
+            return nil
+        }
+        return variants.variant(at: backwardIndex)
+    }
+
+    /// Measured -[MOCollection
+    /// changeSelectionToNextSuitableVariants:] (0x120ab4): the
+    /// argument SET from the array (NSMutableSet setWithArray:,
+    /// the Foundation bind 0x6699e0), the selected set the same
+    /// way; a DISJOINT pair returns before any work; the
+    /// survivors - [selectedVariants po_filter:] with the
+    /// not-contains block (0x120de0, the captured argument set)
+    /// - the po_filter category is unported, the demand records
+    /// with the filter computed inline; an EQUAL pair builds the
+    /// excluding set from the ready-made selectedIndexes, else
+    /// the argument variants' indexOfVariant: walk (NSNotFound
+    /// skips); the next primary rides
+    /// nextPrimaryVariantExcludingIndexes: (the out-parameter
+    /// NULL); NON-EMPTY survivors take
+    /// setSelectedVariants:withPrimaryVariant:, an EMPTY set with
+    /// a found next takes setSelectedVariants: with the
+    /// single-object array, without one the same call with the
+    /// EMPTY array (the Foundation bind 0x5b6ec8).
+    public internal(set) var poFilterCalls = 0
+    public func changeSelectionToNextSuitableVariants(_ variants: [Any]) {
+        guard let selected = selectedVariants() else { return }
+        let argumentIds = Set(
+            variants.compactMap { ($0 as? BaseObject).map(ObjectIdentifier.init) })
+        let selectedIds = Set(
+            selected.compactMap { ($0 as? BaseObject).map(ObjectIdentifier.init) })
+        guard !selectedIds.isDisjoint(with: argumentIds) else { return }
+        poFilterCalls += 1
+        let survivors = selected.filter {
+            ($0 as? BaseObject).map(ObjectIdentifier.init).map { !argumentIds.contains($0) }
+                ?? true
+        }
+        guard let variantsAccessor =
+            resultingVariants() as? CollectionContentVariantsWithSelection
+        else { return }
+        let excluding: IndexSet
+        if argumentIds == selectedIds {
+            excluding = variantsAccessor.selectedIndexes
+        } else {
+            var collected = IndexSet()
+            for variant in variants {
+                let idx = variantsAccessor.indexOfVariant(variant as? BaseObject)
+                if idx != NSNotFound { collected.insert(idx) }
+            }
+            excluding = collected
+        }
+        var nextSelected = true
+        let next = nextPrimaryVariant(
+            excludingIndexes: excluding, isNextPrimaryVariantSelected: &nextSelected)
+        if !survivors.isEmpty {
+            setSelectedVariants(survivors, withPrimaryVariant: next)
+        } else if let next = next {
+            setSelectedVariants([next])
+        } else {
+            setSelectedVariants([])
         }
     }
 }

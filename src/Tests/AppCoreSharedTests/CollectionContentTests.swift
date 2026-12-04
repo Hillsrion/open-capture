@@ -1952,6 +1952,233 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertNil(owner.primaryPath,
                      "the release clears the ivar (0x121960)")
     }
+
+    func testThePrimaryVariantShiftFamily() {
+        let owner = RecordingMOCollection(uuid: UUID().uuidString, context: nil)
+        owner.isVariantBased = true
+        let built = makeTwoLinkContent(owner: owner, selected: [300, 310, 320])
+        owner.content = built.content
+        let accessor = built.content.filteredVariantsAccessor!
+        let variantA1 = built.imageA.itemVariants[0] as! FixtureContentVariant
+        let variantA2 = built.imageA.itemVariants[1] as! FixtureContentVariant
+        let variantB1 = built.imageB.itemVariants[0] as! FixtureContentVariant
+        variantA1.itemImage = built.imageA
+        variantA2.itemImage = built.imageA
+        variantB1.itemImage = built.imageB
+
+        // indexOfNewPrimaryVariantAfterShift: the raw path with
+        // fewer than two selected (0x1204bc).
+        accessor.setSelectedVariants([variantA1])
+        XCTAssertEqual(
+            owner.indexOfNewPrimaryVariant(afterShift: true, by: 1, withCurrentIndex: 0), 1,
+            "the single-selection path answers the raw index math")
+        XCTAssertEqual(
+            owner.indexOfNewPrimaryVariant(afterShift: false, by: 1, withCurrentIndex: 1), 0,
+            "the backward sign flip answers the raw index math")
+        XCTAssertEqual(
+            owner.indexOfNewPrimaryVariant(afterShift: true, by: 2, withCurrentIndex: 1),
+            NSNotFound, "an index past the count answers NSNotFound")
+        XCTAssertEqual(
+            owner.indexOfNewPrimaryVariant(afterShift: false, by: 1, withCurrentIndex: 0),
+            NSNotFound, "a negative index answers NSNotFound")
+
+        // The circular walk (0x120468) over the selected {0, 2}.
+        accessor.setSelectedVariants([variantA1, variantB1])
+        XCTAssertEqual(
+            owner.indexOfNewPrimaryVariant(afterShift: true, by: 1, withCurrentIndex: 0), 2,
+            "the walk skips the unselected index 1")
+        XCTAssertEqual(
+            owner.indexOfNewPrimaryVariant(afterShift: true, by: 1, withCurrentIndex: 2), 0,
+            "forward past the last wraps to the FIRST selected index")
+        XCTAssertEqual(
+            owner.indexOfNewPrimaryVariant(afterShift: false, by: 1, withCurrentIndex: 0), 2,
+            "backward past the first wraps to the LAST selected index")
+        XCTAssertEqual(
+            owner.indexOfNewPrimaryVariant(afterShift: true, by: 2, withCurrentIndex: 0), 2,
+            "a two-step forward lands on the selected index 2")
+
+        // shiftPrimaryVariantForward: the missing-primary and the
+        // zero-by gates (0x120558/0x120588).
+        XCTAssertNil(
+            owner.shiftPrimaryVariantForward(
+                true, by: 1, changeIt: true, alterSelection: true, selectLastIfNeeded: true),
+            "a missing primary answers nil")
+        owner._setPrimaryVariant(variantA1)
+        XCTAssertTrue(
+            owner.shiftPrimaryVariantForward(
+                true, by: 0, changeIt: true, alterSelection: true, selectLastIfNeeded: true)
+                === variantA1,
+            "a zero by answers the current primary")
+        // The not-in-resulting log (0x5e73a0).
+        let stranger = FixtureContentVariant(rowid: 999, index: 0)
+        owner._setPrimaryVariant(stranger)
+        XCTAssertNil(
+            owner.shiftPrimaryVariantForward(true, by: 1, changeIt: false, alterSelection: false),
+            "a primary outside the resulting variants answers nil")
+        XCTAssertEqual(owner.shiftPrimaryNotInResultingLogCalls, 1)
+
+        // The unselected-primary log (0x5e73c0) and the
+        // selectLastIfNeeded far-end law (0x120674).
+        owner._setPrimaryVariant(variantA1)
+        accessor.setSelectedVariants([variantA2])
+        XCTAssertNil(
+            owner.shiftPrimaryVariantForward(
+                true, by: 5, changeIt: false, alterSelection: false, selectLastIfNeeded: false),
+            "without selectLastIfNeeded the missing index answers nil")
+        XCTAssertTrue(
+            owner.shiftPrimaryVariantForward(
+                true, by: 5, changeIt: false, alterSelection: false, selectLastIfNeeded: true)
+                === variantB1,
+            "the forward far end answers the LAST variant")
+        XCTAssertEqual(
+            owner.shiftPrimaryUnselectedLogCalls, 2,
+            "the unselected primary logs and continues (once per call)")
+        XCTAssertTrue(
+            owner.shiftPrimaryVariantForward(
+                false, by: 5, changeIt: false, alterSelection: false, selectLastIfNeeded: true)
+                === variantA1,
+            "the backward far end answers the FIRST variant (index 0)")
+
+        // changeIt NO answers untouched (0x120784).
+        owner._setPrimaryVariant(variantA1)
+        accessor.setSelectedVariants([variantA1, variantA2])
+        XCTAssertTrue(
+            owner.shiftPrimaryVariantForward(true, by: 1, changeIt: false, alterSelection: true)
+                === variantA2,
+            "the walk answers the variant at the new index")
+        XCTAssertTrue(owner.primaryVariant === variantA1,
+                      "changeIt NO leaves the primary alone")
+
+        // changeIt YES with alterSelection: the fresh primary and
+        // the OLD index deselected (0x1206b4).
+        owner._setPrimaryVariant(variantA1)
+        let resortBefore = owner.primaryVariantResortCalls
+        XCTAssertTrue(
+            owner.shiftPrimaryVariantForward(true, by: 1, changeIt: true, alterSelection: true)
+                === variantA2,
+            "the fresh primary answers")
+        XCTAssertTrue(owner.primaryVariant === variantA2)
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integer: 1),
+                       "alterSelection deselects the old index")
+        XCTAssertEqual(owner.primaryVariantResortCalls, resortBefore + 1,
+                       "the change rides the measured setPrimaryVariant: law")
+
+        // A selected target with !alterSelection keeps the pair.
+        owner._setPrimaryVariant(variantA1)
+        accessor.setSelectedVariants([variantA1, variantA2])
+        _ = owner.shiftPrimaryVariantForward(true, by: 1, changeIt: true, alterSelection: false)
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet([0, 1]),
+                       "a selected target with !alterSelection keeps the old index selected")
+
+        // nextPrimaryVariantExcludingIndexes (0x1207ac).
+        var flag = true
+        owner._setPrimaryVariant(variantA1)
+        XCTAssertTrue(
+            owner.nextPrimaryVariant(
+                excludingIndexes: IndexSet(), isNextPrimaryVariantSelected: &flag)
+                === variantA1,
+            "an empty excluding set answers the current primary")
+        XCTAssertTrue(flag)
+        XCTAssertTrue(
+            owner.nextPrimaryVariant(
+                excludingIndexes: IndexSet(integer: 2), isNextPrimaryVariantSelected: &flag)
+                === variantA1,
+            "an excluding set without the primary answers the current primary")
+        accessor.setSelectedVariants([variantA1, variantA2, variantB1])
+        XCTAssertTrue(
+            owner.nextPrimaryVariant(
+                excludingIndexes: IndexSet(integer: 0), isNextPrimaryVariantSelected: &flag)
+                === variantA2,
+            "the forward candidate with the matching image answers")
+        owner._setPrimaryVariant(variantA2)
+        XCTAssertTrue(
+            owner.nextPrimaryVariant(
+                excludingIndexes: IndexSet(integer: 1), isNextPrimaryVariantSelected: &flag)
+                === variantA1,
+            "the backward candidate wins on the image match (imageA)")
+        XCTAssertTrue(flag, "the selected-minus-excluded candidates keep the flag YES")
+        // The full-range fallback (0x1208a0): every selected index
+        // excluded.
+        accessor.setSelectedVariants([variantA1])
+        owner._setPrimaryVariant(variantA1)
+        flag = true
+        XCTAssertTrue(
+            owner.nextPrimaryVariant(
+                excludingIndexes: IndexSet(integer: 0), isNextPrimaryVariantSelected: &flag)
+                === variantA2,
+            "the fallback walks the full range minus the excluding set")
+        XCTAssertFalse(flag, "the fallback answers the out-parameter NO")
+        // No candidate at all.
+        flag = true
+        XCTAssertNil(
+            owner.nextPrimaryVariant(
+                excludingIndexes: IndexSet(integersIn: 0..<3),
+                isNextPrimaryVariantSelected: &flag),
+            "an empty candidate set answers nil")
+        XCTAssertFalse(flag)
+        // No forward candidate: the backward answers unchecked
+        // (the cbz at 0x120a0c).
+        accessor.setSelectedVariants([variantA1, variantA2])
+        owner._setPrimaryVariant(variantB1)
+        flag = true
+        XCTAssertTrue(
+            owner.nextPrimaryVariant(
+                excludingIndexes: IndexSet(integer: 2), isNextPrimaryVariantSelected: &flag)
+                === variantA2,
+            "without a forward candidate the backward answers without the image check")
+
+        // changeSelectionToNextSuitableVariants (0x120ab4): the
+        // disjoint gate.
+        owner._setPrimaryVariant(variantA1)
+        accessor.setSelectedVariants([variantA1])
+        let poBefore = owner.poFilterCalls
+        let setBefore = owner.setSelectedVariantsCalls
+        owner.changeSelectionToNextSuitableVariants([variantB1])
+        XCTAssertEqual(owner.poFilterCalls, poBefore,
+                       "a disjoint argument never reaches the filter")
+        XCTAssertEqual(owner.setSelectedVariantsCalls, setBefore)
+
+        // The partial replace: the survivors + the next primary.
+        accessor.setSelectedVariants([variantA1, variantA2])
+        owner._setPrimaryVariant(variantA1)
+        owner.valueWillKeys.removeAll()
+        owner.valueDidKeys.removeAll()
+        owner.changeSelectionToNextSuitableVariants([variantA1])
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integer: 1),
+                       "the survivor becomes the selection")
+        XCTAssertTrue(owner.primaryVariant === variantA2,
+                      "the next primary rides the withPrimaryVariant pair")
+        XCTAssertEqual(owner.setSelectedVariantsCalls, setBefore + 1)
+        XCTAssertEqual(owner.valueWillKeys,
+                       ["selectedVariants", "primaryVariant", "selectedVariants"],
+                       "the explicit brackets wrap the content's own pair")
+        XCTAssertEqual(owner.valueDidKeys,
+                       ["selectedVariants", "primaryVariant", "selectedVariants"])
+        XCTAssertEqual(owner.setSelectedVariantsLinkWalkCalls, 1,
+                       "the image-bearing survivor records the link-walk demand")
+
+        // The whole-selection replace: the fallback candidate and
+        // the single-object forward.
+        accessor.setSelectedVariants([variantA1, variantA2])
+        owner._setPrimaryVariant(variantA1)
+        owner.changeSelectionToNextSuitableVariants([variantA1, variantA2])
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integer: 2),
+                       "the whole selection replaces with the fallback candidate")
+        XCTAssertTrue(owner.primaryVariant === variantB1,
+                      "the thin forward's firstObject becomes the primary")
+        XCTAssertTrue(owner.selectedVariantsChanged,
+                      "the replace sets the measured byte (the offset slot 0x66c07c)")
+
+        // The nil-next tail: everything excluded answers the empty
+        // replace (the bind 0x5b6ec8).
+        accessor.setSelectedVariants([variantA1, variantA2])
+        owner._setPrimaryVariant(variantA1)
+        owner.changeSelectionToNextSuitableVariants([variantA1, variantA2, variantB1])
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(),
+                       "the empty next takes the empty replace")
+        XCTAssertNil(owner.primaryVariant,
+                     "the empty array's firstObject stores nil")
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol
