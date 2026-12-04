@@ -2179,6 +2179,160 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertNil(owner.primaryVariant,
                      "the empty array's firstObject stores nil")
     }
+
+    func testTheCapturePresentationFamily() {
+        MOCollection.resetCaptureSettingsForTesting()
+        defer {
+            MOCollection.resetCaptureSettingsForTesting()
+            UserDefaults.standard.removeObject(forKey: "HotFolderMode")
+            UserDefaults.standard.removeObject(forKey: "autoSelectsNewCapture")
+            UserDefaults.standard.removeObject(forKey: "autoPauseNewCaptureSelection")
+        }
+
+        // The settings class cluster (0x1217f4..0x121954).
+        XCTAssertFalse(MOCollection.hotFolderMode)
+        MOCollection.setHotFolderMode(true)
+        XCTAssertTrue(MOCollection.hotFolderMode)
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: "HotFolderMode"),
+                      "the setter writes the defaults (the key 0x5e71a0)")
+        XCTAssertEqual(MOCollection.autoSelectsNewCapture, 0,
+                       "the globals start statically zero (0x121954)")
+        XCTAssertEqual(MOCollection.autoSelectPauseGeneration, 0)
+
+        // The pause expiry (0x1217a4): the generation bump clears.
+        let owner = RecordingMOCollection(uuid: UUID().uuidString, context: nil)
+        owner.isAutoSelectPaused = true
+        XCTAssertTrue(owner.isAutoSelectPaused)
+        MOCollection.setAutoSelectsNewCapture(1)
+        XCTAssertEqual(MOCollection.autoSelectPauseGeneration, 1,
+                       "the mode change bumps the generation (0x68e0c0)")
+        XCTAssertFalse(owner.isAutoSelectPaused,
+                       "the stale stamp expires the pause byte")
+        // The pausing value skips the unpausing bump (the tbnz at
+        // 0x121858).
+        let generationBefore = MOCollection.autoSelectPauseGeneration
+        MOCollection.setAutoPauseNewCaptureSelection(true)
+        XCTAssertEqual(MOCollection.autoSelectPauseGeneration, generationBefore,
+                       "a pausing value never bumps the generation")
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: "autoPauseNewCaptureSelection"),
+                      "the public setter writes the defaults (0x5e71e0)")
+        MOCollection.setAutoPauseNewCaptureSelection(false)
+        XCTAssertEqual(MOCollection.autoSelectPauseGeneration, generationBefore + 1,
+                       "the unpausing bumps")
+        MOCollection.toggleAutoPauseNewCaptureSelection()
+        XCTAssertTrue(MOCollection.autoPauseNewCaptureSelection,
+                      "the toggle flips through the public setter (0x1218cc)")
+
+        // The fixture: a session-selected owner (the
+        // isSelectedCollection chain 0x11f2f4).
+        let captureOwner = RecordingMOCollection(uuid: UUID().uuidString, context: nil)
+        captureOwner.isVariantBased = true
+        let session = SessionBase(documentUUID: UUID().uuidString, type: 0, context: nil)
+        session.selectedCollection = captureOwner
+        captureOwner.owningDocument = session
+        let built = makeTwoLinkContent(owner: captureOwner, selected: [])
+        captureOwner.content = built.content
+        let accessor = built.content.filteredVariantsAccessor!
+        let variantA1 = built.imageA.itemVariants[0] as! FixtureContentVariant
+        let variantA2 = built.imageA.itemVariants[1] as! FixtureContentVariant
+        let variantB1 = built.imageB.itemVariants[0] as! FixtureContentVariant
+        variantA1.itemImage = built.imageA
+        variantA2.itemImage = built.imageA
+        variantB1.itemImage = built.imageB
+        variantA1.itemVariantUUID = "uuid-300"
+        variantA2.itemVariantUUID = "uuid-310"
+        variantB1.itemVariantUUID = "uuid-320"
+        built.imageA.itemPath = "/capture/a"
+        built.imageB.itemPath = "/capture/b"
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet())
+
+        // The gate: NOT the selected collection (0x120e3c).
+        session.selectedCollection = nil
+        captureOwner.possiblyGenerateProxyAndAutoSelect(image: built.imageA, isNewCapture: false)
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(),
+                       "the unselected collection never auto-selects")
+        XCTAssertEqual(captureOwner.primaryVariantSetCalls, 0)
+        XCTAssertEqual(captureOwner.proxyGenerationDemandCalls, 0)
+
+        // The gate: the paused collection (the stamp warms first -
+        // the expiry law re-stamps on read).
+        session.selectedCollection = captureOwner
+        _ = captureOwner.isAutoSelectPaused
+        captureOwner.isAutoSelectPaused = true
+        captureOwner.possiblyGenerateProxyAndAutoSelect(image: built.imageA, isNewCapture: false)
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(),
+                       "the paused collection skips the auto-select")
+        captureOwner.isAutoSelectPaused = false
+
+        // The gate: the uncontained first variant.
+        let strangerImage = FixtureContentImage(rowid: 203)
+        strangerImage.itemVariants = [FixtureContentVariant(rowid: 340, index: 0)]
+        captureOwner.possiblyGenerateProxyAndAutoSelect(image: strangerImage, isNewCapture: false)
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(),
+                       "an image whose first variant is not contained skips")
+
+        // MODE 1 (0x120f58): the immediate select.
+        captureOwner.possiblyGenerateProxyAndAutoSelect(image: built.imageA, isNewCapture: false)
+        XCTAssertEqual(captureOwner.primaryPath, "/capture/a",
+                       "the image's path takes setPrimaryPath:")
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet([0, 1]),
+                       "the image's variants become the whole selection")
+        XCTAssertNil(captureOwner.primaryVariant,
+                     "the unselected-pick dance never stores the raw primary")
+        XCTAssertTrue(captureOwner.lastAutoSelectedImage === built.imageA,
+                      "the image stores into the _lastAutoSelectedImage ivar (0x66c090)")
+        XCTAssertEqual(captureOwner.proxyGenerationDemandCalls, 0,
+                       "a non-new capture never runs the proxy machinery")
+
+        // MODE 2 (0x121000): the deferred build + the proxy demand.
+        MOCollection.setAutoSelectsNewCapture(2)
+        captureOwner.possiblyGenerateProxyAndAutoSelect(image: built.imageB, isNewCapture: true)
+        XCTAssertEqual(captureOwner.proxyGenerationDemandCalls, 1,
+                       "a new capture runs the proxy-generation demand")
+        XCTAssertEqual(captureOwner.deferredAutoSelectImages?.count, 1,
+                       "mode 2 defers the image into the array ivar (0x66c098)")
+        XCTAssertTrue(captureOwner.deferredAutoSelectImages?.first === built.imageB)
+
+        // setPrimaryVariantAndProceedWithNextWhenReadyCapture:
+        // (0x1215d8): the pair, the front pop, the UUID-matched
+        // next, the document wait.
+        captureOwner.deferredAutoSelectImages = [built.imageA, built.imageB]
+        captureOwner.deferredAutoSelectUUIDs = ["uuid-320"]
+        captureOwner.setPrimaryVariantAndProceedWithNextWhenReadyCapture(built.imageA)
+        XCTAssertEqual(captureOwner.primaryPath, "/capture/a")
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet([0, 1]))
+        XCTAssertTrue(captureOwner.primaryVariant === variantA1,
+                      "the pair stores the pick (the m56 law)")
+        XCTAssertEqual(captureOwner.deferredAutoSelectImages?.count, 1,
+                       "the deferred front popped")
+        XCTAssertTrue(captureOwner.deferredAutoSelectImages?.first === built.imageB)
+        XCTAssertFalse(captureOwner.deferredAutoSelectUUIDs.contains("uuid-320"),
+                       "the consumed UUID removes from the set (0x66c09c)")
+        XCTAssertEqual(captureOwner.capturePresentationWaitCalls, 1,
+                       "the single selected image takes the document wait (the count == 1)")
+
+        // The direct recursion: the next image's variants span TWO
+        // images -> selectedImages count 2 -> waitForBitmapRendering
+        // NO -> the proceed recurses (0x1214c8).
+        let crossImage = FixtureContentImage(rowid: 204)
+        crossImage.itemVariants = [variantA1, variantB1]
+        crossImage.itemPick = variantA1
+        crossImage.itemPath = "/capture/x"
+        captureOwner.deferredAutoSelectImages = [crossImage, built.imageB]
+        captureOwner.deferredAutoSelectUUIDs = ["uuid-320"]
+        captureOwner.setPrimaryVariantAndProceedWithNextWhenReadyCapture(crossImage)
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integer: 2),
+                       "the recursion lands the next image's pair")
+        XCTAssertEqual(captureOwner.primaryPath, "/capture/b",
+                       "the recursed pair takes the next image's path")
+        XCTAssertTrue(captureOwner.primaryVariant === variantB1)
+        XCTAssertEqual(captureOwner.deferredAutoSelectImages?.count, 0,
+                       "the recursion drains the deferred queue")
+        XCTAssertEqual(captureOwner.capturePresentationWaitCalls, 1,
+                       "the two-image selection takes the DIRECT path (no new wait)")
+        XCTAssertEqual(captureOwner.setSelectedVariantsCalls, 3,
+                       "the three pair calls (the first proceed + the two recursion legs)")
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol
@@ -2199,6 +2353,9 @@ private final class FixtureContentImage: BaseObject, CollectionContentItemBuildi
     var itemVariants: [CollectionContentItemBuilding] = []
     /// The measured pick (0x45a840) the remove family rides.
     var itemPick: CollectionContentItemBuilding?
+    /// The path surface the capture laws feed to setPrimaryPath:
+    /// (0x459f00).
+    var itemPath: String?
     init(rowid: UInt64) {
         self.rowid = rowid
         super.init(managedObjectContext: nil)
@@ -2211,6 +2368,9 @@ private final class FixtureContentVariant: BaseObject, CollectionContentItemBuil
     var itemIndex: Int
     /// The owning image the compare prune rides ([variant image]).
     var itemImage: CollectionContentItemBuilding?
+    /// The UUID surface the deferred capture bookkeeping keys on
+    /// (0x472a60).
+    var itemVariantUUID: String?
     /// The KVC surface the delegation tests ride (the @objc
     /// exposure makes it key-value coding compliant).
     @objc public var rating: Int = 0

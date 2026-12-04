@@ -95,6 +95,14 @@ public protocol CollectionContentItemBuilding: AnyObject {
 
     /// Measured isImageCollapsed: (0x452780).
     func itemIsImageCollapsed(_ image: CollectionContentItemBuilding) -> Bool
+
+    /// Measured path (0x459f00) - the image's path; the capture
+    /// laws feed it to setPrimaryPath:.
+    var itemPath: String? { get }
+
+    /// Measured variantUUID (0x472a60) - the variant's UUID; the
+    /// deferred capture bookkeeping keys on the pick's UUID.
+    var itemVariantUUID: String? { get }
 }
 
 public extension CollectionContentItemBuilding {
@@ -106,6 +114,12 @@ public extension CollectionContentItemBuilding {
     /// remove family locates the link through it.
     var itemPick: CollectionContentItemBuilding? { nil }
     func itemIsImageCollapsed(_ image: CollectionContentItemBuilding) -> Bool { false }
+    /// Measured path (0x459f00) - the image's path; the capture
+    /// laws feed it to setPrimaryPath: (the m55 setter).
+    var itemPath: String? { nil }
+    /// Measured variantUUID (0x472a60) - the variant's UUID; the
+    /// deferred capture bookkeeping keys on the pick's UUID.
+    var itemVariantUUID: String? { nil }
 }
 
 /// Measured __Collection_Content_Base__ (class 0x671ba8): the

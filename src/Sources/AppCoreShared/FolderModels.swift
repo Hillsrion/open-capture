@@ -653,9 +653,89 @@ public class MOCollection: CollectionBase {
     }
 
     /// Measured -[MOCollection isAutoSelectPaused] (0x1217a4) /
-    /// setIsAutoSelectPaused: (0x1217e4): the raw ivar accessor
-    /// pair - an 18-line getter with no selector, a stored Bool.
-    public var isAutoSelectPaused = false
+    /// setIsAutoSelectPaused: (0x1217e4): the pause BYTE (the ivar
+    /// slot 0x66c094) EXPIRES - the getter compares the
+    /// generation-stamp ivar (the int slot 0x66c0a0) against the
+    /// class's pause-generation counter (the global 0x68e0c0 - every
+    /// unpausing and every auto-select-mode change bumps it); a
+    /// stale stamp clears the byte and re-stamps; the setter is the
+    /// plain byte store.
+    private var _isAutoSelectPaused = false
+    private var _autoSelectPauseGenerationStamp = 0
+    public var isAutoSelectPaused: Bool {
+        get {
+            if _autoSelectPauseGenerationStamp != MOCollection.autoSelectPauseGeneration {
+                _autoSelectPauseGenerationStamp = MOCollection.autoSelectPauseGeneration
+                _isAutoSelectPaused = false
+            }
+            return _isAutoSelectPaused
+        }
+        set { _isAutoSelectPaused = newValue }
+    }
+
+    /// The hotFolderMode global byte (0x68e0a0) + the setter's
+    /// UserDefaults write ("HotFolderMode", the CFString 0x5e71a0)
+    /// - the class pair 0x1217f4/0x121800. The globals are
+    /// statically zero-initialized (no load-time defaults read).
+    private static var _hotFolderMode = false
+    public class var hotFolderMode: Bool { _hotFolderMode }
+    public class func setHotFolderMode(_ value: Bool) {
+        _hotFolderMode = value
+        UserDefaults.standard.set(value, forKey: "HotFolderMode")
+    }
+
+    /// The autoSelectsNewCapture MODE global (the int 0x68e0a4): 0
+    /// off, 1 the immediate select, 2 the deferred when-ready - the
+    /// class pair 0x12194c/0x1218ec; the setter writes the
+    /// UserDefaults ("autoSelectsNewCapture", 0x5e71c0) and bumps
+    /// the pause generation (the 0x68e0c0 counter - the mode change
+    /// expires every paused collection).
+    private static var _autoSelectsNewCapture = 0
+    public class var autoSelectsNewCapture: Int { _autoSelectsNewCapture }
+    public class func setAutoSelectsNewCapture(_ value: Int) {
+        _autoSelectsNewCapture = value
+        UserDefaults.standard.set(value, forKey: "autoSelectsNewCapture")
+        _autoSelectPauseGeneration += 1
+    }
+
+    /// The autoPauseNewCaptureSelection global byte (0x68e0a8) -
+    /// the class family 0x1218e0/0x1218cc/0x12186c/0x12184c: the
+    /// raw setter bumps the pause generation ONLY when unpausing
+    /// (the tbnz at 0x121858 skips the bump for a pausing value);
+    /// the public setter writes the UserDefaults
+    /// ("autoPauseNewCaptureSelection", 0x5e71e0) FIRST, then the
+    /// raw store; the toggle answers 1 & ~theByte (the bic at
+    /// 0x1218d8) through the public setter.
+    private static var _autoPauseNewCaptureSelection = false
+    public class var autoPauseNewCaptureSelection: Bool {
+        _autoPauseNewCaptureSelection
+    }
+    public class func _setAutoPauseNewCaptureSelection(_ value: Bool) {
+        _autoPauseNewCaptureSelection = value
+        if !value { _autoSelectPauseGeneration += 1 }
+    }
+    public class func setAutoPauseNewCaptureSelection(_ value: Bool) {
+        UserDefaults.standard.set(value, forKey: "autoPauseNewCaptureSelection")
+        _setAutoPauseNewCaptureSelection(value)
+    }
+    public class func toggleAutoPauseNewCaptureSelection() {
+        setAutoPauseNewCaptureSelection(!autoPauseNewCaptureSelection)
+    }
+
+    /// The pause-generation counter (the global 0x68e0c0).
+    private static var _autoSelectPauseGeneration = 0
+    public class var autoSelectPauseGeneration: Int { _autoSelectPauseGeneration }
+
+    /// The capture settings are CLASS state - the pause
+    /// generation survives individual fixtures and expires every
+    /// stored pause; the test suites reset the cluster to keep the
+    /// stored-pause laws measurable.
+    public class func resetCaptureSettingsForTesting() {
+        _autoSelectPauseGeneration = 0
+        _hotFolderMode = false
+        _autoSelectsNewCapture = 0
+        _autoPauseNewCaptureSelection = false
+    }
 
     /// Measured -[MOCollection collapseAllImages] (0x123e38): the
     /// enumeration over [self imageLinks] (the content's link
@@ -1568,6 +1648,130 @@ public class MOCollection: CollectionBase {
         } else {
             setSelectedVariants([])
         }
+    }
+
+    /// Measured MOCollection selectedImages (0x126e8c): the chain
+    /// [[self resultingVariants] selectedImages] - the m35 chain
+    /// family's last unported member.
+    public func selectedImages() -> [BaseObject]? {
+        (resultingVariants() as? CollectionContentVariantsWithSelection)?
+            .selectedImages().map { $0 }
+    }
+
+    /// The deferred auto-select array (the ivar slot 0x66c098)
+    /// and the pick-UUID set (the ivar slot 0x66c09c): MODE 2 of
+    /// the capture auto-select builds both as fresh mutables; the
+    /// unported async completion (the block 0x1211c0) drains them.
+    public var deferredAutoSelectImages: [BaseObject]?
+    public var deferredAutoSelectUUIDs: Set<String> = []
+
+    /// Measured -[MOCollection
+    /// possiblyGenerateProxyAndAutoSelectImage:isNewCapture:]
+    /// (0x120e00): the auto-select gate - a SELECTED collection
+    /// whose resulting variants CONTAIN the image's first variant,
+    /// with the auto-select NOT paused and the
+    /// autoSelectsNewCapture mode NON-ZERO; a NEW capture runs
+    /// the proxy-generation machinery first (the lazy static queue
+    /// - the globals 0x68e0b0/0x68e0b8, the block chain
+    /// 0x1210a0/0x121108/0x1211c0 over the proxy cache's
+    /// checkOrCreateProxyForImage:cache: - unported, the demand
+    /// records); MODE 1 performs the immediate select - the image
+    /// weak-stores into the _lastAutoSelectedImage ivar (the slot
+    /// 0x66c090), setPrimaryPath: takes the image's path,
+    /// setPrimaryVariant: takes the image's pick (the m55 law),
+    /// then [[self resultingVariants] setSelectedVariants:] takes
+    /// the image's variants (the whole image becomes the
+    /// selection); MODE 2 defers - the image appends to the
+    /// deferred array.
+    public internal(set) var proxyGenerationDemandCalls = 0
+    public func possiblyGenerateProxyAndAutoSelect(
+        image: BaseObject?, isNewCapture: Bool
+    ) {
+        let imageItem = image as? CollectionContentItemBuilding
+        var shouldAutoSelect = false
+        if isSelectedCollection,
+           let firstVariant = imageItem?.itemVariants.first,
+           let variants = resultingVariants() as? CollectionContentVariantsWithSelection,
+           variants.containsVariant(firstVariant as? BaseObject),
+           !isAutoSelectPaused,
+           MOCollection.autoSelectsNewCapture != 0
+        {
+            shouldAutoSelect = true
+        }
+        if isNewCapture {
+            proxyGenerationDemandCalls += 1
+        }
+        guard shouldAutoSelect else { return }
+        switch MOCollection.autoSelectsNewCapture {
+        case 1:
+            lastAutoSelectedImage = image
+            setPrimaryPath(imageItem?.itemPath)
+            setPrimaryVariant(imageItem?.itemPick as? BaseObject)
+            (resultingVariants() as? CollectionContentVariantsWithSelection)?
+                .setSelectedVariants(imageItem?.itemVariants ?? [])
+        case 2:
+            if deferredAutoSelectImages == nil {
+                deferredAutoSelectImages = []
+            }
+            if let image = image {
+                deferredAutoSelectImages?.append(image)
+            }
+        default:
+            break
+        }
+    }
+
+    /// Measured -[MOCollection
+    /// beginWhenReadyCapturePresentation:waitForBitmapRendering:]
+    /// (0x121400): waitForBitmapRendering NO takes the direct
+    /// proceed; YES registers the completion with the document
+    /// ([[self document] didReceiveCapturedImage:
+    /// withCompletionBlock:] - the block 0x121514 weak-loads self,
+    /// re-dispatches to the main thread off-main, then proceeds;
+    /// the document render-wait machinery is unported - the
+    /// demand records).
+    public internal(set) var capturePresentationWaitCalls = 0
+    public func beginWhenReadyCapturePresentation(
+        _ image: BaseObject?, waitForBitmapRendering: Bool
+    ) {
+        guard waitForBitmapRendering else {
+            setPrimaryVariantAndProceedWithNextWhenReadyCapture(image)
+            return
+        }
+        capturePresentationWaitCalls += 1
+    }
+
+    /// Measured -[MOCollection
+    /// setPrimaryVariantAndProceedWithNextWhenReadyCapture:]
+    /// (0x1215d8): setPrimaryPath: with the image's path, then the
+    /// selection pair with the image's variants and the pick (the
+    /// m56 law); when the image IS the FRONT of the deferred array,
+    /// it pops (removeObjectAtIndex:0) and the NEXT front's pick
+    /// UUID - when the UUID set contains it, the entry removes and
+    /// the next image takes
+    /// beginWhenReadyCapturePresentation: with
+    /// waitForBitmapRendering YES only when exactly one image is
+    /// selected ([[self selectedImages] count == 1]) - the direct
+    /// path recurses down the deferred queue.
+    public func setPrimaryVariantAndProceedWithNextWhenReadyCapture(_ image: BaseObject?) {
+        let imageItem = image as? CollectionContentItemBuilding
+        setPrimaryPath(imageItem?.itemPath)
+        setSelectedVariants(
+            imageItem?.itemVariants ?? [],
+            withPrimaryVariant: imageItem?.itemPick as? BaseObject)
+        guard let image = image,
+              deferredAutoSelectImages?.first === image
+        else { return }
+        deferredAutoSelectImages?.removeFirst()
+        guard let next = deferredAutoSelectImages?.first else { return }
+        let nextPick =
+            (next as? CollectionContentItemBuilding)?.itemPick as? BaseObject
+        guard let nextUUID = (nextPick as? CollectionContentItemBuilding)?.itemVariantUUID,
+              deferredAutoSelectUUIDs.contains(nextUUID)
+        else { return }
+        deferredAutoSelectUUIDs.remove(nextUUID)
+        beginWhenReadyCapturePresentation(
+            next, waitForBitmapRendering: selectedImages()?.count == 1)
     }
 }
 
