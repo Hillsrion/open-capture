@@ -612,9 +612,10 @@ final class CollectionContentTests: XCTestCase {
                        "the three full-range removal brackets fire")
         XCTAssertEqual(owner.atDidKeys,
                        ["resultingVariants", "unfilteredVariants", "imageLinks"])
-        XCTAssertEqual(owner.valueWillKeys, ["selectedVariants"],
-                       "the non-empty selection issues the change bracket before the wipe")
-        XCTAssertEqual(owner.valueDidKeys, ["selectedVariants"])
+        XCTAssertEqual(owner.valueWillKeys, ["selectedVariants", "compareVariants"],
+                       "the non-empty selection issues the change bracket before the wipe, "
+                            + "then the compare reset brackets (the measured setCompareVariants: ride, 0x13735c)")
+        XCTAssertEqual(owner.valueDidKeys, ["selectedVariants", "compareVariants"])
         // The empty-content early return (0x13709c).
         let emptyOwner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
         let empty = CollectionContent(links: [], selectedVariantsRowIDs: [],
@@ -1349,6 +1350,88 @@ final class CollectionContentTests: XCTestCase {
         accessor.deselectAll()
         XCTAssertEqual(accessor.selectedIndexes, IndexSet(),
                        "deselectAll feeds the empty class-method index set (0x13e784)")
+    }
+
+    // MARK: - The selection query and compare families (milestone 48)
+
+    func testTheSelectionQueryFamily() {
+        let built = makeTwoLinkContent()
+        let accessor = built.content.filteredVariantsAccessor!
+        let variantB1 = built.imageB.itemVariants[0] as! FixtureContentVariant
+        accessor.selectVariants(at: IndexSet([0, 2]))
+        XCTAssertTrue(accessor.isVariantAtIndexSelected(0),
+                      "the raw containsIndex tail-jump (0x13eea0)")
+        XCTAssertFalse(accessor.isVariantAtIndexSelected(1))
+        XCTAssertTrue(accessor.isVariantSelected(variantB1),
+                      "isVariantSelected rides indexOfVariant: (0x13eeb0)")
+        XCTAssertFalse(accessor.isVariantSelected(FixtureContentVariant(rowid: 999, index: 0)))
+        XCTAssertFalse(accessor.isVariantSelected(nil),
+                       "the NSNotFound path answers false")
+        XCTAssertEqual((accessor.firstSelectedVariant() as? FixtureContentVariant)?.rowid, 300,
+                       "firstSelectedVariant rides variantAtIndex: at firstIndex (0x13eef4)")
+        XCTAssertEqual((accessor.lastSelectedVariant() as? FixtureContentVariant)?.rowid, 320,
+                       "lastSelectedVariant at lastIndex (0x13ef60)")
+        XCTAssertEqual(accessor.countOfSelectedVariants(), 2,
+                       "the selection count (0x13efcc)")
+        XCTAssertEqual(accessor.selectedIndexesInternal(), accessor.selectedIndexes,
+                       "the raw ivar getter pair are identical (0x13f008/0x13f018)")
+        accessor.deselectAll()
+        XCTAssertNil(accessor.firstSelectedVariant(),
+                     "the empty selection answers nil")
+        XCTAssertNil(accessor.lastSelectedVariant())
+        XCTAssertEqual(accessor.countOfSelectedVariants(), 0)
+    }
+
+    func testTheCompareFamilyAndSelectedImages() {
+        let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner)
+        let accessor = built.content.filteredVariantsAccessor!
+        let variantA1 = built.imageA.itemVariants[0] as! FixtureContentVariant
+        let variantA2 = built.imageA.itemVariants[1] as! FixtureContentVariant
+        let variantB1 = built.imageB.itemVariants[0] as! FixtureContentVariant
+        accessor.setCompareVariants([variantA1, variantB1])
+        XCTAssertEqual(accessor.compareFeatureDemandCalls, 1,
+                       "the multi-compare feature demand records (0x44cda0)")
+        XCTAssertEqual(accessor.compareVariantsList.count, 2,
+                       "the benign-present feature keeps the two-member list (0x13f728)")
+        XCTAssertEqual(owner.valueWillKeys, ["compareVariants"],
+                       "the compare will bracket fires (0x139b3c)")
+        XCTAssertEqual(owner.valueDidKeys, ["compareVariants"])
+        owner.valueWillKeys.removeAll()
+        owner.valueDidKeys.removeAll()
+        accessor.setCompareVariants([variantA1, variantB1])
+        XCTAssertTrue(owner.valueWillKeys.isEmpty,
+                      "the isEqualToArray no-op never brackets")
+        XCTAssertEqual(
+            accessor.compareVariants().compactMap { ($0 as? FixtureContentVariant)?.rowid },
+            [300, 320],
+            "compareVariants answers the list (0x13f62c)")
+        XCTAssertEqual(accessor.compareVariantsIndexes(), IndexSet([0, 2]),
+                       "the DERIVED collect over the list (0x13f168)")
+        accessor.setCompareVariantsIndexes(IndexSet(integer: 1))
+        XCTAssertEqual(
+            accessor.compareVariantsList.compactMap { ($0 as? FixtureContentVariant)?.rowid },
+            [310],
+            "the index-set setter CONVERTS over variantsAtIndexes: (0x13f298)")
+        accessor.setCompareVariantsWithRowIDs([Int64(bitPattern: UInt64(300))])
+        XCTAssertEqual(
+            accessor.compareVariantsList.compactMap { ($0 as? FixtureContentVariant)?.rowid },
+            [300],
+            "the rowID collect rides the base indexOfRowID: (0x13f9d4)")
+        accessor.images = [built.imageA as BaseObject, built.imageB as BaseObject]
+        accessor.selectAll()
+        XCTAssertEqual(accessor.selectedImages().count, 2,
+                       "a selection EQUAL to the count answers [self images] (0x13fb30)")
+        accessor.selectVariants(at: IndexSet(integer: 1))
+        XCTAssertEqual(accessor.selectedImages().count, 2,
+                       "the union keeps the full selection - the counts-equal full surface answers")
+        accessor.deselectAll()
+        accessor.selectVariants(at: IndexSet(integer: 1))
+        XCTAssertEqual(accessor.selectedImages(), [built.imageA as BaseObject],
+                       "the sparse selection rides imagesForVariantsAtIndexes:map: (the dedup)")
+        accessor.setSelectedVariants([variantA2, FixtureContentVariant(rowid: 997, index: 0)])
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integer: 1),
+                       "setSelectedVariants collects then rides setSelectedIndexes: (0x13f4d8)")
     }
 }
 

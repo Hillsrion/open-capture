@@ -1468,7 +1468,7 @@ public class MOProjectCollection: ProjectCollectionBase {
         }
         if let rv3 = resultingVariants() as? CollectionContentVariantsWithSelection,
            let rv4 = resultingVariants() as? CollectionContentVariantsWithSelection {
-            setCompareVariantsRowIDs(rv3.rowIDs(at: rv4.compareVariantsIndexes))
+            setCompareVariantsRowIDs(rv3.rowIDs(at: rv4.compareVariantsIndexes()))
         }
         checkPrimaryAndCompareVariantsCalls += 1
         setContentOwnerProxy(savedProxy)

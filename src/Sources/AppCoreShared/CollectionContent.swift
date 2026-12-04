@@ -706,28 +706,140 @@ public class CollectionContentVariants: CollectionContentBase {
 /// index machinery rides the same item store the port records.
 public class CollectionContentVariantsWithSelection: CollectionContentVariants {
     /// The selected-variant index set (selectedIndexes 0x13f018 /
-    /// selectedIndexesInternal 0x13f008).
+    /// selectedIndexesInternal 0x13f008 - the measured pair are the
+    /// SAME raw-ivar getter).
     public internal(set) var selectedIndexes: IndexSet = []
 
-    /// The compare-variant index set (compareVariantsIndexes 0x13f168).
-    public internal(set) var compareVariantsIndexes: IndexSet = []
-
-    /// Measured selectedVariants (0x13f38c): the variants at the
-    /// selected indexes.
-    public func selectedVariants() -> [Any] {
-        selectedIndexes.compactMap { variants.indices.contains($0) ? variants[$0] : nil }
-    }
-
-    /// The compare-variants hand-off the designated init's tail
-    /// issues (setCompareVariants: 0x462be0 over the collected
-    /// array, 0x133934). The full selector law (0x13f728) lands
-    /// with the selection family; the port stores the list and
-    /// records the demand.
+    /// The measured _compareVariants ivar store (the offset-0x1c0
+    /// slot): the compare LIST is the store - the compare INDEXES
+    /// DERIVE (compareVariantsIndexes 0x13f168 builds the fresh set
+    /// per call).
     public internal(set) var compareVariantsList: [BaseObject] = []
     public internal(set) var setCompareVariantsCalls = 0
+
+    /// The CapabilitiesManager multi-compare feature demand
+    /// ([[CapabilitiesManager shared] hasFeature:0x67657243], the
+    /// classref 0x669848 + selrefs 0x46c9a0/0x44cda0): the manager
+    /// is unported - the demand records and the benign default
+    /// answers PRESENT (a multi-compare list survives).
+    public internal(set) var compareFeatureDemandCalls = 0
+    private var compareFeaturePresent: Bool {
+        compareFeatureDemandCalls += 1
+        return true
+    }
+
+    /// Measured selectedVariants (0x13f38c): the LAST-INDEX range
+    /// raise over the selection (the bounds family, the cstring
+    /// 0x4cd79f), then [self variantsAtIndexes:[self
+    /// selectedIndexes]] - the m46 type-2 ride.
+    public func selectedVariants() -> [Any] {
+        if let last = selectedIndexes.last, last >= count() {
+            raiseBounds(
+                "-[__Collection_Content_Variants_With_Selection__ selectedVariants]",
+                indexes: selectedIndexes, count: count())
+        }
+        return variants(at: selectedIndexes)
+    }
+
+    /// Measured setSelectedVariants: (0x13f4d8): the collect loop
+    /// (per object indexOfVariant:, NSNotFound skips) into the
+    /// fresh mutable index set, then the forward to
+    /// setSelectedIndexes:.
+    public func setSelectedVariants(_ variants: [Any]) {
+        var collected = IndexSet()
+        for variant in variants {
+            let idx = indexOfVariant(variant as? BaseObject)
+            if idx != NSNotFound {
+                collected.insert(idx)
+            }
+        }
+        setSelectedIndexes(collected)
+    }
+
+    /// Measured compareVariants (0x13f62c): a compare list of TWO
+    /// OR MORE without the multi-compare feature collapses to the
+    /// FIRST OBJECT ONLY (the firstObject single-element array);
+    /// else the raw list.
+    public func compareVariants() -> [Any] {
+        if compareVariantsList.count >= 2 && !compareFeaturePresent {
+            return Array(compareVariantsList.prefix(1))
+        }
+        return compareVariantsList.map { $0 }
+    }
+
+    /// Measured setCompareVariants: (0x13f728): a list of TWO OR
+    /// MORE without the multi-compare feature COLLAPSES to the
+    /// first object (arrayWithObjects:count:1); the isEqualToArray:
+    /// NO-OP (an identical list never brackets); else the
+    /// content's compareVariantsWillChange, the store, the
+    /// compareVariantsDidChange.
     public func setCompareVariants(_ variants: [BaseObject]) {
         setCompareVariantsCalls += 1
-        compareVariantsList = variants
+        var effective = variants
+        if variants.count >= 2 && !compareFeaturePresent {
+            effective = Array(variants.prefix(1))
+        }
+        if compareVariantsList == effective { return }
+        content.compareVariantsWillChange()
+        compareVariantsList = effective
+        content.compareVariantsDidChange()
+    }
+
+    /// Measured compareVariantsIndexes (0x13f168): the DERIVED
+    /// getter - the collect loop over [self compareVariants] (per
+    /// object indexOfVariant:, NSNotFound skips) into the fresh
+    /// mutable index set.
+    public func compareVariantsIndexes() -> IndexSet {
+        var collected = IndexSet()
+        for variant in compareVariantsList {
+            let idx = indexOfVariant(variant)
+            if idx != NSNotFound {
+                collected.insert(idx)
+            }
+        }
+        return collected
+    }
+
+    /// Measured setCompareVariantsIndexes: (0x13f298): the
+    /// LAST-INDEX range raise, then the index set CONVERTS to the
+    /// object list over variantsAtIndexes: and rides
+    /// setCompareVariants:.
+    public func setCompareVariantsIndexes(_ indexes: IndexSet) {
+        if let last = indexes.last, last >= count() {
+            raiseBounds(
+                "-[__Collection_Content_Variants_With_Selection__ setCompareVariantsIndexes:]",
+                indexes: indexes, count: count())
+            return
+        }
+        setCompareVariants(variants(at: indexes))
+    }
+
+    /// Measured setCompareVariantsWithRowIDs: (0x13f9d4): the fast
+    /// enumeration over the rowID array (per NSNumber
+    /// unsignedLongLongValue -> the base indexOfRowID:, NSNotFound
+    /// skips) into the fresh index set, then the forward to
+    /// setCompareVariantsIndexes:.
+    public func setCompareVariantsWithRowIDs(_ rowIDs: [Int64]) {
+        var collected = IndexSet()
+        for rowID in rowIDs {
+            let idx = indexOfRowID(UInt64(bitPattern: rowID))
+            if idx != NSNotFound {
+                collected.insert(idx)
+            }
+        }
+        setCompareVariantsIndexes(collected)
+    }
+
+    /// Measured selectedImages (0x13fb30): the selection count
+    /// EQUALS the accessor count -> [self images] (the full
+    /// surface); the SPARSE selection -> [[self content]
+    /// imagesForVariantsAtIndexes:[self selectedIndexes]
+    /// map:[self map]] (the type-1 dedup).
+    public func selectedImages() -> [BaseObject] {
+        if selectedIndexes.count == count() {
+            return images
+        }
+        return content.imagesForVariants(atIndexes: selectedIndexes, map: map)
     }
 
     /// Measured shiftIndexesStartingAtIndex:by: over the internal
@@ -820,10 +932,8 @@ public class CollectionContentVariantsWithSelection: CollectionContentVariants {
     }
 
     /// The compare-variants surface the MOCollection compareVariants
-    /// chain rides: the variants at the compare indexes.
-    public func compareVariants() -> [Any] {
-        compareVariantsIndexes.compactMap { variants.indices.contains($0) ? variants[$0] : nil }
-    }
+    /// chain rides: the measured list getter with the feature gate
+    /// (0x13f62c, ported above).
 
     /// The rowID snapshot surface the initContent walk rides
     /// ([rv rowIDsAtIndexes:], 0x45f5a0): the rowIDs of the variants
@@ -1027,6 +1137,50 @@ public class CollectionContentVariantsWithSelection: CollectionContentVariants {
         content.selectedVariantsWillChange()
         selectedIndexes = indexes
         content.selectedVariantsDidChange()
+    }
+
+    // MARK: - The selection query family (milestone 48: 0x13eea0..0x13f008)
+
+    /// Measured isVariantAtIndexSelected: (0x13eea0): the single
+    /// tail-jump - [_selectedIndexes containsIndex:].
+    public func isVariantAtIndexSelected(_ index: Int) -> Bool {
+        selectedIndexes.contains(index)
+    }
+
+    /// Measured isVariantSelected: (0x13eeb0): the indexOfVariant:
+    /// answer; NSNotFound answers false; else the tail-jump to
+    /// isVariantAtIndexSelected:.
+    public func isVariantSelected(_ variant: BaseObject?) -> Bool {
+        let idx = indexOfVariant(variant)
+        guard idx != NSNotFound else { return false }
+        return isVariantAtIndexSelected(idx)
+    }
+
+    /// Measured firstSelectedVariant (0x13eef4): [selectedIndexes
+    /// firstIndex]; NSNotFound answers nil; else variantAtIndex:.
+    public func firstSelectedVariant() -> BaseObject? {
+        guard let first = selectedIndexes.first else { return nil }
+        return variant(at: first)
+    }
+
+    /// Measured lastSelectedVariant (0x13ef60): [selectedIndexes
+    /// lastIndex]; NSNotFound answers nil; else variantAtIndex:.
+    public func lastSelectedVariant() -> BaseObject? {
+        guard let last = selectedIndexes.last else { return nil }
+        return variant(at: last)
+    }
+
+    /// Measured countOfSelectedVariants (0x13efcc): the retained
+    /// selection's count.
+    public func countOfSelectedVariants() -> Int {
+        selectedIndexes.count
+    }
+
+    /// Measured selectedIndexesInternal (0x13f008): the raw ivar
+    /// return - the SAME getter as selectedIndexes (0x13f018, the
+    /// identical ldrsw/ldr/objc_retain tail pair).
+    public func selectedIndexesInternal() -> IndexSet {
+        selectedIndexes
     }
 }
 
