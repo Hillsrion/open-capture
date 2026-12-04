@@ -848,6 +848,186 @@ public class CollectionContentVariantsWithSelection: CollectionContentVariants {
         }
         selectedIndexes = indexes
     }
+
+    // MARK: - The select/deselect family (milestone 47: 0x13dfe0..0x13f168)
+
+    /// The measured range-raise laws: the original raises
+    /// NSRangeException with the NSArray bounds messages ("%s index
+    /// %ld beyond bounds for empty array" 0x5d4e80 / "%s index %ld
+    /// beyond bounds [0..%lu]" 0x5d4ea0 over the method cstring
+    /// 0x4cd62d; the index-set flavors 0x5d4f00/0x5d4f20 over
+    /// 0x4cd6bf/0x4cd70c) - the port documents the trap with the
+    /// measured message.
+    private func raiseBounds(_ method: String, index: Int, count: Int) {
+        if count == 0 {
+            assertionFailure(
+                "\(method) index \(index) beyond bounds for empty array")
+        } else {
+            assertionFailure(
+                "\(method) index \(index) beyond bounds [0..\(count - 1)]")
+        }
+    }
+
+    private func raiseBounds(_ method: String, indexes: IndexSet, count: Int) {
+        if count == 0 {
+            assertionFailure(
+                "\(method) indexes \(indexes) beyond bounds for empty array")
+        } else {
+            assertionFailure(
+                "\(method) indexes \(indexes) beyond bounds [0..\(count - 1)]")
+        }
+    }
+
+    /// Measured selectVariantAtIndex: (0x13dfe0): the range raise
+    /// (index >= [self count]), then the ALREADY-SELECTED no-op,
+    /// then the indexSetWithIndex: forward to
+    /// selectVariantsAtIndexes:.
+    public func selectVariant(at index: Int) {
+        if index >= count() {
+            raiseBounds(
+                "-[__Collection_Content_Variants_With_Selection__ selectVariantAtIndex:]",
+                index: index, count: count())
+            return
+        }
+        if selectedIndexes.contains(index) { return }
+        selectVariants(at: IndexSet(integer: index))
+    }
+
+    /// Measured selectVariantsAtIndexes: (0x13e0f0): an EMPTY
+    /// at-indexes returns before any bracket; else the content's
+    /// selectedVariantsWillChange, the in-place addIndexes: over
+    /// the _selectedIndexes ivar, then selectedVariantsDidChange.
+    public func selectVariants(at indexes: IndexSet) {
+        guard !indexes.isEmpty else { return }
+        content.selectedVariantsWillChange()
+        selectedIndexes.formUnion(indexes)
+        content.selectedVariantsDidChange()
+    }
+
+    /// Measured deselectVariantAtIndex: (0x13e170): the range raise,
+    /// then the NOT-CONTAINED no-op (the mirror of the select), then
+    /// the indexSetWithIndex: forward to
+    /// deselectVariantsAtIndexes:.
+    public func deselectVariant(at index: Int) {
+        if index >= count() {
+            raiseBounds(
+                "-[__Collection_Content_Variants_With_Selection__ deselectVariantAtIndex:]",
+                index: index, count: count())
+            return
+        }
+        if !selectedIndexes.contains(index) { return }
+        deselectVariants(at: IndexSet(integer: index))
+    }
+
+    /// Measured deselectVariantsAtIndexes: (0x13e280): an EMPTY
+    /// at-indexes returns before any work; the whole-set LAST-INDEX
+    /// range raise ([atIndexes lastIndex] >= [self count]); else
+    /// the will bracket, the in-place removeIndexes:, the did
+    /// bracket.
+    public func deselectVariants(at indexes: IndexSet) {
+        guard !indexes.isEmpty else { return }
+        if let last = indexes.last, last >= count() {
+            raiseBounds(
+                "-[__Collection_Content_Variants_With_Selection__ deselectVariantsAtIndexes:]",
+                indexes: indexes, count: count())
+            return
+        }
+        content.selectedVariantsWillChange()
+        selectedIndexes.subtract(indexes)
+        content.selectedVariantsDidChange()
+    }
+
+    /// Measured selectVariant: (0x13e398): the indexOfVariant:
+    /// answer; NSNotFound returns; else the tail-jump to
+    /// selectVariantAtIndex:.
+    public func selectVariant(_ variant: BaseObject?) {
+        let idx = indexOfVariant(variant)
+        guard idx != NSNotFound else { return }
+        selectVariant(at: idx)
+    }
+
+    /// Measured selectVariants: (0x13e3d8): the fast enumeration
+    /// collects every object's indexOfVariant: answer (NSNotFound
+    /// skips) into a fresh mutable index set, then the forward to
+    /// selectVariantsAtIndexes:.
+    public func selectVariants(_ variants: [Any]) {
+        var collected = IndexSet()
+        for variant in variants {
+            let idx = indexOfVariant(variant as? BaseObject)
+            if idx != NSNotFound {
+                collected.insert(idx)
+            }
+        }
+        selectVariants(at: collected)
+    }
+
+    /// Measured deselectVariant: (0x13e52c): the EMPTY-SELECTION
+    /// early-out (a nothing-selected content has nothing to
+    /// deselect), then the indexOfVariant: answer (NSNotFound
+    /// returns), then the forward to deselectVariantAtIndex:.
+    public func deselectVariant(_ variant: BaseObject?) {
+        guard !selectedIndexes.isEmpty else { return }
+        let idx = indexOfVariant(variant)
+        guard idx != NSNotFound else { return }
+        deselectVariant(at: idx)
+    }
+
+    /// Measured deselectVariants: (0x13e5ac): the same
+    /// EMPTY-SELECTION early-out, then the collect loop, then the
+    /// forward to deselectVariantsAtIndexes:.
+    public func deselectVariants(_ variants: [Any]) {
+        guard !selectedIndexes.isEmpty else { return }
+        var collected = IndexSet()
+        for variant in variants {
+            let idx = indexOfVariant(variant as? BaseObject)
+            if idx != NSNotFound {
+                collected.insert(idx)
+            }
+        }
+        deselectVariants(at: collected)
+    }
+
+    /// Measured selectAll (0x13e730): the fresh
+    /// indexSetWithIndexesInRange:{0, count} feeds
+    /// setSelectedIndexes:.
+    public func selectAll() {
+        setSelectedIndexes(IndexSet(integersIn: 0..<count()))
+    }
+
+    /// Measured deselectAll (0x13e784): the empty class-method index
+    /// set feeds setSelectedIndexes:.
+    public func deselectAll() {
+        setSelectedIndexes(IndexSet())
+    }
+
+    /// Measured invertSelection (0x13e7c8): the full-range index set
+    /// MINUS the current selection (removeIndexes: over the
+    /// retained copy); the CURRENT selection deselects FIRST, then
+    /// the complement selects.
+    public func invertSelection() {
+        var complement = IndexSet(integersIn: 0..<count())
+        complement.subtract(selectedIndexes)
+        deselectVariants(at: selectedIndexes)
+        selectVariants(at: complement)
+    }
+
+    /// Measured setSelectedIndexes: (0x13f028): the whole-set
+    /// LAST-INDEX range raise, then the isEqualToIndexSet: NO-OP
+    /// (an identical selection never brackets), else the will
+    /// bracket, the in-place removeAllIndexes + addIndexes:, the
+    /// did bracket.
+    public func setSelectedIndexes(_ indexes: IndexSet) {
+        if let last = indexes.last, last >= count() {
+            raiseBounds(
+                "-[__Collection_Content_Variants_With_Selection__ setSelectedIndexes:]",
+                indexes: indexes, count: count())
+            return
+        }
+        if selectedIndexes == indexes { return }
+        content.selectedVariantsWillChange()
+        selectedIndexes = indexes
+        content.selectedVariantsDidChange()
+    }
 }
 
 /// Measured CollectionContent (class 0x671ae0, superclass NSObject):
@@ -2598,14 +2778,27 @@ public class CollectionContent: NSObject {
         }
     }
 
-    /// Measured selectedVariantsWillChange (0x1399c4) /
-    /// selectedVariantsDidChange (0x139a00): the
+    /// Measured selectedVariantsWillChange (0x1399c4): the
     /// ownerSelectedVariantsKey notification.
     public func selectedVariantsWillChange() {
         ownerWillChangeValue(forKey: ownerSelectedVariantsKey)
     }
 
+    /// Measured selectedVariantsDidChange (0x139a00): the
+    /// RANGE-CONSISTENCY RAISE first - an EMPTY filtered selection
+    /// skips the check; a non-empty selection whose LAST INDEX
+    /// reaches past the filtered accessor's count raises
+    /// NSRangeException ("%s indexes %@ beyond bounds [0..%lu]"
+    /// 0x5d4f20 over the method cstring 0x4cd299); the surviving
+    /// path issues the ownerSelectedVariantsKey notification.
     public func selectedVariantsDidChange() {
+        if let last = filteredVariantsAccessor.selectedIndexes.last,
+           last >= filteredVariantsAccessor.count() {
+            assertionFailure(
+                "-[CollectionContent selectedVariantsDidChange] indexes "
+                    + "\(filteredVariantsAccessor.selectedIndexes) beyond bounds [0.."
+                    + "\(filteredVariantsAccessor.count() - 1)]")
+        }
         ownerDidChangeValue(forKey: ownerSelectedVariantsKey)
     }
 

@@ -62,6 +62,10 @@ final class CollectionContentTests: XCTestCase {
         let variant = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
         variant.databaseRowID = 7
         content.filteredVariantsAccessor?.variants = [variant]
+        // The measured selectedVariantsDidChange range assert
+        // (0x139a00) demands a coherent selection surface - seed
+        // the filtered index set alongside the carried variants.
+        content.filteredVariantsAccessor?.indexes = IndexSet(integer: 0)
         content.setSelectedVariantsWithRowIDs([7])
         XCTAssertEqual(content.filteredVariantsAccessor?.selectedIndexes,
                        IndexSet(integer: 0),
@@ -1251,6 +1255,100 @@ final class CollectionContentTests: XCTestCase {
                      "the count guard answers nil (the cbz at 0x13d7e0)")
         XCTAssertNil(empty.content.unfilteredVariantsAccessor?.lastVariant(),
                      "the same count guard on the last")
+    }
+
+    // MARK: - The select/deselect family (milestone 47: 0x13dfe0..0x13f168)
+
+    func testTheSingularSelectDeselectLawAndItsNoOps() {
+        let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner)
+        let accessor = built.content.filteredVariantsAccessor!
+        accessor.selectVariant(at: 1)
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integer: 1),
+                       "the singular select lands (the addIndexes ride, 0x13e0f0)")
+        XCTAssertEqual(owner.valueWillKeys, ["selectedVariants"],
+                       "the content's selectedVariantsWillChange brackets the owner (0x1399c4)")
+        XCTAssertEqual(owner.valueDidKeys, ["selectedVariants"],
+                       "the content's selectedVariantsDidChange closes (0x139a00)")
+        owner.valueWillKeys.removeAll()
+        owner.valueDidKeys.removeAll()
+        accessor.selectVariant(at: 1)
+        XCTAssertTrue(owner.valueWillKeys.isEmpty && owner.valueDidKeys.isEmpty,
+                      "the already-selected no-op never brackets (the containsIndex return)")
+        accessor.deselectVariant(at: 1)
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(),
+                       "the singular deselect removes (the removeIndexes ride, 0x13e280)")
+        XCTAssertEqual(owner.valueWillKeys, ["selectedVariants"])
+        owner.valueWillKeys.removeAll()
+        owner.valueDidKeys.removeAll()
+        accessor.deselectVariant(at: 1)
+        XCTAssertTrue(owner.valueWillKeys.isEmpty && owner.valueDidKeys.isEmpty,
+                      "the not-contained deselect no-op never brackets")
+        accessor.selectVariants(at: IndexSet())
+        accessor.deselectVariants(at: IndexSet())
+        XCTAssertTrue(owner.valueWillKeys.isEmpty,
+                      "the empty plural never brackets (the count guards)")
+    }
+
+    func testThePluralSelectDeselectAndTheSetterNoOp() {
+        let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner)
+        let accessor = built.content.filteredVariantsAccessor!
+        accessor.selectVariants(at: IndexSet([0, 2]))
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet([0, 2]),
+                       "the plural select unions the at-indexes")
+        owner.valueWillKeys.removeAll()
+        owner.valueDidKeys.removeAll()
+        accessor.setSelectedIndexes(IndexSet([0, 2]))
+        XCTAssertTrue(owner.valueWillKeys.isEmpty && owner.valueDidKeys.isEmpty,
+                      "an identical setSelectedIndexes never brackets (isEqualToIndexSet:, 0x13f0f0)")
+        accessor.setSelectedIndexes(IndexSet(integer: 1))
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integer: 1),
+                       "the setter REPLACES the selection (removeAllIndexes + addIndexes)")
+        XCTAssertEqual(owner.valueWillKeys, ["selectedVariants"])
+        accessor.deselectVariants(at: IndexSet(integer: 1))
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(),
+                       "the plural deselect removes the members")
+    }
+
+    func testTheObjectLevelFamilyAndTheBulkSurfaces() {
+        let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner)
+        let accessor = built.content.filteredVariantsAccessor!
+        let variantA1 = built.imageA.itemVariants[0] as! FixtureContentVariant
+        let variantA2 = built.imageA.itemVariants[1] as! FixtureContentVariant
+        let variantB1 = built.imageB.itemVariants[0] as! FixtureContentVariant
+        accessor.selectVariant(variantA2)
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integer: 1),
+                       "selectVariant: rides indexOfVariant: (0x13e398)")
+        accessor.selectVariant(FixtureContentVariant(rowid: 999, index: 0))
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integer: 1),
+                       "the NSNotFound object returns bare")
+        accessor.selectVariants([variantA1, variantB1, FixtureContentVariant(rowid: 998, index: 0)])
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integersIn: 0..<3),
+                       "the collect loop skips the NSNotFound stranger (0x13e3d8)")
+        accessor.deselectVariants([variantA1, variantB1])
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integer: 1),
+                       "the deselect collect removes the found members (0x13e5ac)")
+        accessor.deselectVariant(variantA2)
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet())
+        owner.valueWillKeys.removeAll()
+        owner.valueDidKeys.removeAll()
+        accessor.deselectVariant(variantA2)
+        accessor.deselectVariants([variantA1])
+        XCTAssertTrue(owner.valueWillKeys.isEmpty && owner.valueDidKeys.isEmpty,
+                      "the EMPTY-SELECTION early-out answers before any work (0x13e560/0x13e600)")
+        accessor.selectVariants([variantA1, variantB1])
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet([0, 2]))
+        accessor.invertSelection()
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integer: 1),
+                       "invertSelection deselects the current then selects the complement (0x13e7c8)")
+        accessor.selectAll()
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integersIn: 0..<3),
+                       "selectAll feeds the full range to setSelectedIndexes: (0x13e730)")
+        accessor.deselectAll()
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(),
+                       "deselectAll feeds the empty class-method index set (0x13e784)")
     }
 }
 
