@@ -3062,6 +3062,99 @@ public class MOCollection: CollectionBase {
             }
         }
     }
+
+    // MARK: - The KVO observer callback (milestone 67: 0x126384)
+
+    /// The three observer-context static markers (the file-static
+    /// void* globals 0x67f520/0x67f528/0x67f530 the unported
+    /// registration sides pass and this callback compares).
+    public static let searchCriteriaObserverContext =
+        UnsafeMutableRawPointer(bitPattern: 0x67F520)!
+    public static let imageCheckObserverContext =
+        UnsafeMutableRawPointer(bitPattern: 0x67F528)!
+    public static let statisticsObserverContext =
+        UnsafeMutableRawPointer(bitPattern: 0x67F530)!
+
+    /// The collection's aliveness stand-in (the measured [self
+    /// isAlive] gate of the statistics branch, the CoreObject
+    /// surface 0x451ac0).
+    public var isAlive = true
+
+    /// The recorded setSearchCriteria: demand of the
+    /// search-criteria branch: the unported [[self searchManager]
+    /// searchCriteriaFilterGroupsAsXMLString] (0x460420) feeds
+    /// [self setSearchCriteria:] (0x469c80) - the smart-family
+    /// setter is unported, the demand records.
+    public internal(set) var searchCriteriaSetCalls = 0
+
+    /// The recorded setFilterCriteria: demand: the unported
+    /// [[self searchManager]
+    /// activeFilterToolFilterGroupsAsXMLString] (0x43da80) feeds
+    /// [self setFilterCriteria:] (0x4641c0).
+    public internal(set) var filterCriteriaSetCalls = 0
+
+    /// The recorded serializedStatistics fetch demand of the
+    /// statistics branch's dispatch block (0x12660c):
+    /// [[self metadataStatistics] serializedStatistics]
+    /// (0x461260) is unported machinery.
+    public internal(set) var serializedStatisticsFetchCalls = 0
+
+    /// The recorded setCollectionSearchStats: demand (0x462ae0) -
+    /// the statistics sink is unported.
+    public internal(set) var collectionSearchStatsSetCalls = 0
+
+    /// Measured -[MOCollection
+    /// observeValueForKeyPath:ofObject:change:context:]
+    /// (0x126384): the three context-keyed branches. The
+    /// SEARCH-CRITERIA context (the static 0x67f520): the two
+    /// criteria setter demands, then the change dictionary's
+    /// NSKeyValueChangeOldKey/NewKey pair (the Foundation globals
+    /// 0x5b62d0/0x5b62c0) - an EQUAL pair skips, a different pair
+    /// takes the @"filter" bracket (the CFString 0x5e7520) around
+    /// [self refilter] (0x45d2c0); the tail: [self
+    /// includesChildContents] -> [self makePersistable]. The
+    /// STATISTICS context (0x67f530): the [self isAlive] gate,
+    /// then the dispatch_async block on the global queue - the
+    /// queue machinery renders synchronously (the m62 convention),
+    /// the block re-checks isAlive and records the
+    /// serializedStatistics fetch into
+    /// setCollectionSearchStats:. The IMAGE-CHECK context
+    /// (0x67f528): [self checkImages] (0x442fa0). Any other
+    /// context takes the plain super.
+    override public func observeValue(
+        forKeyPath keyPath: String?, of object: Any?,
+        change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?
+    ) {
+        if context == Self.searchCriteriaObserverContext {
+            _ = searchManager()
+            _ = searchManager()
+            searchCriteriaSetCalls += 1
+            filterCriteriaSetCalls += 1
+            let oldValue = change?[.oldKey] as? NSObject
+            let newValue = change?[.newKey] as? NSObject
+            // The measured [old isEqual:new] is a msgSend: a NIL
+            // old receiver answers NO (the refilter runs) and a
+            // nil new argument answers NO too - only a non-nil old
+            // that isEqual the new skips.
+            let oldIsEqual = oldValue.map { $0.isEqual(newValue) } ?? false
+            if !oldIsEqual {
+                willChangeValue(forKey: "filter")
+                refilter()
+                didChangeValue(forKey: "filter")
+            }
+            if includesChildContents {
+                makePersistable()
+            }
+        } else if context == Self.statisticsObserverContext {
+            guard isAlive else { return }
+            serializedStatisticsFetchCalls += 1
+            collectionSearchStatsSetCalls += 1
+        } else if context == Self.imageCheckObserverContext {
+            checkImages()
+        } else {
+            super.observeValue(forKeyPath: keyPath, of: object, change: change, context: context)
+        }
+    }
 }
 
 /// The measured primary-variant notification names (the CFString

@@ -3376,6 +3376,78 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertFalse(image.isCloudOnly,
                        "the process collection flag runs the walk (0x122330)")
     }
+
+    // MARK: - The KVO observer callback (milestone 67: 0x126384)
+
+    func testTheKVOObserverCallbackBranches() {
+        let owner = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: nil)
+        let built = makeTwoLinkContent(owner: owner)
+        owner.content = built.content
+        built.content.unfilteredVariantsAccessor?.images = [
+            built.imageA as BaseObject, built.imageB as BaseObject,
+        ]
+
+        // The image-check context (0x1265d0): checkImages.
+        owner.observeValue(
+            forKeyPath: nil, of: nil, change: nil,
+            context: MOCollection.imageCheckObserverContext)
+        XCTAssertEqual(owner.scheduleStateCheckCalls, 2,
+                       "the image-check context rides checkImages (0x442fa0)")
+
+        // The search-criteria context (0x126434): the setter
+        // demands, then the old/new isEqual gate.
+        owner.observeValue(
+            forKeyPath: nil, of: nil, change: [.oldKey: "x", .newKey: "x"],
+            context: MOCollection.searchCriteriaObserverContext)
+        XCTAssertEqual(owner.searchCriteriaSetCalls, 1,
+                       "the search-criteria setter demand records (0x469c80)")
+        XCTAssertEqual(owner.filterCriteriaSetCalls, 1,
+                       "the filter-criteria setter demand records (0x4641c0)")
+        XCTAssertEqual(owner.protectedUndoDemandCalls, 0,
+                       "an EQUAL old/new pair never refilters")
+        // A DIFFERENT pair takes the @"filter" bracket + refilter.
+        owner.observeValue(
+            forKeyPath: nil, of: nil, change: [.oldKey: "x", .newKey: "y"],
+            context: MOCollection.searchCriteriaObserverContext)
+        XCTAssertEqual(owner.protectedUndoDemandCalls, 1,
+                       "a DIFFERENT pair takes the filter bracket + refilter (0x45d2c0)")
+        // A NIL change dictionary: the msgSend-to-nil isEqual
+        // answers NO - the refilter runs.
+        owner.observeValue(
+            forKeyPath: nil, of: nil, change: nil,
+            context: MOCollection.searchCriteriaObserverContext)
+        XCTAssertEqual(owner.protectedUndoDemandCalls, 2,
+                       "a nil old answers isEqual: NO - the refilter runs")
+        // The includesChildContents tail: makePersistable.
+        owner.addStates(0x40)
+        owner.includesChildren = true
+        owner.observeValue(
+            forKeyPath: nil, of: nil, change: [.oldKey: "x", .newKey: "x"],
+            context: MOCollection.searchCriteriaObserverContext)
+        XCTAssertFalse(owner.checkStates(0x40),
+                       "the aggregating collection makes itself persistable")
+        XCTAssertEqual(owner.searchCriteriaSetCalls, 4)
+
+        // The statistics context (0x126558): the isAlive gate + the demands.
+        owner.observeValue(
+            forKeyPath: nil, of: nil, change: nil,
+            context: MOCollection.statisticsObserverContext)
+        XCTAssertEqual(owner.serializedStatisticsFetchCalls, 1,
+                       "the statistics block records the serializedStatistics fetch")
+        XCTAssertEqual(owner.collectionSearchStatsSetCalls, 1,
+                       "the statistics sink demand records (0x462ae0)")
+        owner.isAlive = false
+        owner.observeValue(
+            forKeyPath: nil, of: nil, change: nil,
+            context: MOCollection.statisticsObserverContext)
+        XCTAssertEqual(owner.serializedStatisticsFetchCalls, 1,
+                       "a dead collection never records the statistics demands")
+
+        // Any other context takes the plain super - NSObject's
+        // unhandled-observer raise (the measured msgSendSuper2 at
+        // 0x12642c rides the same law); the tests never cross
+        // raises, the branch falls through by construction.
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol
