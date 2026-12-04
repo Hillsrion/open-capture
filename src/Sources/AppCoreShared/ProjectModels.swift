@@ -889,8 +889,9 @@ public class MOProjectCollection: ProjectCollectionBase {
     /// self IS the document content's root collection; NO for an
     /// MOProjectCollection child; otherwise the child's whole
     /// subtree must be allowed - each of [child children] recursively
-    /// answers allowsChild: and any NO denies.
-    public func allowsChild(_ child: CollectionBase?) -> Bool {
+    /// answers allowsChild: and any NO denies. The measured base
+    /// (MOCollection 0x12a8c8) answers the constant NO.
+    public override func allowsChild(_ child: CollectionBase?) -> Bool {
         guard let child = child else { return false }
         if child is MOCatalogFolderCollection { return false }
         let root: AnyObject? =
@@ -903,8 +904,9 @@ public class MOProjectCollection: ProjectCollectionBase {
     /// Measured allowsChildrenOfClass: (0x15b430): NO for
     /// MOCatalogFolderCollection; a parentless (root) collection
     /// allows everything else; NO for MOProjectCollection; otherwise
-    /// defer up the parent chain.
-    public func allowsChildrenOfClass(_ cls: AnyClass) -> Bool {
+    /// defer up the parent chain. The measured base (MOCollection
+    /// 0x12a8c0) answers the constant NO.
+    public override func allowsChildrenOfClass(_ cls: AnyClass) -> Bool {
         if cls == MOCatalogFolderCollection.self { return false }
         guard let parent = parent else { return true }
         if cls == MOProjectCollection.self { return false }

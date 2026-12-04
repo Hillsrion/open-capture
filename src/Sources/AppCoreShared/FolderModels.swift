@@ -151,6 +151,165 @@ public class MOCollection: CollectionBase {
     /// constant NO.
     public var includesChildContents: Bool { false }
 
+    /// Measured -[MOCollection allowsChildrenOfClass:] (0x12a8c0):
+    /// the constant NO - the MOProjectCollection override
+    /// (0x15b430) narrows it.
+    public func allowsChildrenOfClass(_ cls: AnyClass) -> Bool {
+        false
+    }
+
+    /// Measured -[MOCollection allowsChild:] (0x12a8c8): the
+    /// constant NO - the MOProjectCollection override (0x15b284)
+    /// narrows it.
+    public func allowsChild(_ child: CollectionBase?) -> Bool {
+        false
+    }
+
+    /// Measured -[MOCollection childrenOfClass:] (0x12a8d0): the
+    /// walk over [self children] (the count re-read each
+    /// iteration, 0x12a98c) appending the [child
+    /// isMemberOfClass:] EXACT-class matches (the NSMutableArray
+    /// array at 0x12a8f4); the single-threaded port renders the
+    /// equivalent filter.
+    public func childrenOfClass(_ cls: AnyClass) -> [CollectionBase] {
+        children.filter { $0.isMember(of: cls) }
+    }
+
+    /// Measured -[MOCollection collectionNamed:class:] (0x12aefc):
+    /// the walk over [self childrenOfClass:] comparing [[child
+    /// valueForKey:@"name"] (the CFString 0x5d1f40)
+    /// isEqualToString:name] - the FIRST match answers (the
+    /// enumeration breaks at 0x12b010); a NIL name column never
+    /// matches (the msgSend to nil answers NO), and a nil search
+    /// name equally never matches (the isEqualToString: nil
+    /// argument).
+    public func collectionNamed(_ name: String?, class cls: AnyClass) -> CollectionBase? {
+        for child in childrenOfClass(cls) {
+            if let childName = child.name, let name, childName == name {
+                return child
+            }
+        }
+        return nil
+    }
+
+    /// Measured -[MOCollection isNameTaken:class:] (0x12b06c): the
+    /// tail - [self collectionNamed:name class:] != nil.
+    public func isNameTaken(_ name: String?, class cls: AnyClass) -> Bool {
+        collectionNamed(name, class: cls) != nil
+    }
+
+    /// Measured -[MOCollection uniquifyCollectionName:class:]
+    /// (0x12b0a0): a free name answers UNCHANGED (the cbz at
+    /// 0x12b0fc); a taken one reformats the ORIGINAL name with the
+    /// "%@ %d" counter walk (the CFString 0x5e7600, the counter
+    /// starting at 1 - "Name 1", "Name 2"...) until [self
+    /// collectionNamed:candidate class:] answers nil.
+    public func uniquifyCollectionName(_ name: String, class cls: AnyClass) -> String {
+        guard collectionNamed(name, class: cls) != nil else { return name }
+        var counter = 1
+        var candidate = String(format: "%@ %d", name, counter)
+        while collectionNamed(candidate, class: cls) != nil {
+            counter += 1
+            candidate = String(format: "%@ %d", name, counter)
+        }
+        return candidate
+    }
+
+    // MARK: - The collection-creation class factories
+    // (0x12b190/0x12b320)
+
+    /// The recorded +entityName demand (the CoreObject class
+    /// surface 0x212538, the msgSend stub 0x449260): the CD
+    /// entity-name machinery is unported - the stand-in answers
+    /// the class name, the demand records.
+    public static var entityNameFetchCalls = 0
+    public class var entityName: String {
+        entityNameFetchCalls += 1
+        return "MOCollection"
+    }
+
+    /// The creation stand-in of the measured factory's
+    /// insertNewObjectForEntityNamed:asTransient: (0x451560): the
+    /// CD insert machinery is unported; the injectable closure
+    /// answers the class's instance (the default nil, the tests
+    /// pose it).
+    public static var insertNewObjectForEntityNamedAsTransient:
+        (String, Bool, ObjectContext?) -> MOCollection? = { _, _, _ in nil }
+
+    /// The recorded setUuid: demand of the uuid-carrying factory:
+    /// the port's CollectionBase.uuid is a let (the immutable
+    /// stand-in) - the measured [newObject setUuid:] (0x46bac0)
+    /// cannot render, the demand records.
+    public static var setUuidDemandCalls = 0
+
+    /// Measured +[MOCollection collectionWithName:parent:
+    /// transient:index:] (0x12b190): the NIL-NAME assert (the
+    /// NSExceptionHandler handleFailureInMethod pass,
+    /// MOCollection.m line 2627); the unique name - [parent
+    /// uniquifyCollectionName:name class:[self class]]; the
+    /// creation - [[parent managedObjectContext]
+    /// insertNewObjectForEntityNamed:[self entityName]
+    /// asTransient:transient] (the stand-in closure); [newObject
+    /// setName:uniqueName] and [[parent children]
+    /// insertObject:newObject atIndex:] (the out-of-range raise,
+    /// the port's assertionFailure). A nil parent answers nil all
+    /// the way down (the msgSend-to-nil chain).
+    @discardableResult
+    public static func collection(
+        named name: String?, parent: MOCollection?, transient: Bool, index: Int
+    ) -> MOCollection? {
+        guard let name else {
+            assertionFailure(
+                "the nil-name assert (MOCollection.m:2627, the handleFailureInMethod pass)")
+            return nil
+        }
+        guard let parent else { return nil }
+        let uniqueName = parent.uniquifyCollectionName(name, class: self)
+        let context = parent.managedObjectContext
+        let newObject = insertNewObjectForEntityNamedAsTransient(entityName, transient, context)
+        if let newObject {
+            newObject.name = uniqueName
+            guard index >= 0, index <= parent.children.count else {
+                assertionFailure(
+                    "the out-of-range insertion index (insertObject:atIndex:)")
+                return newObject
+            }
+            parent.children.insert(newObject, at: index)
+        }
+        return newObject
+    }
+
+    /// Measured +[MOCollection collectionWithName:parent:
+    /// transient:index:uuid:] (0x12b320): the same law with the
+    /// NIL-NAME assert at MOCollection.m line 2647 and the
+    /// [newObject setUuid:uuid] (0x46bac0) between the name store
+    /// and the children insertion.
+    @discardableResult
+    public static func collection(
+        named name: String?, parent: MOCollection?, transient: Bool, index: Int, uuid: String?
+    ) -> MOCollection? {
+        guard let name else {
+            assertionFailure(
+                "the nil-name assert (MOCollection.m:2647, the handleFailureInMethod pass)")
+            return nil
+        }
+        guard let parent else { return nil }
+        let uniqueName = parent.uniquifyCollectionName(name, class: self)
+        let context = parent.managedObjectContext
+        let newObject = insertNewObjectForEntityNamedAsTransient(entityName, transient, context)
+        if let newObject {
+            newObject.name = uniqueName
+            setUuidDemandCalls += 1
+            guard index >= 0, index <= parent.children.count else {
+                assertionFailure(
+                    "the out-of-range insertion index (insertObject:atIndex:)")
+                return newObject
+            }
+            parent.children.insert(newObject, at: index)
+        }
+        return newObject
+    }
+
     /// The _cachedVariantCount ivar (ivar slot 0x66c0e4) stand-in -
     /// the plain ivar getter 0x12bd24.
     public internal(set) var cachedVariantCount: NSNumber?

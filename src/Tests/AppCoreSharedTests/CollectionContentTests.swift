@@ -3161,6 +3161,112 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertNil(childA.projectStore)
         XCTAssertNil(childB.projectStore)
     }
+
+    // MARK: - The child-gate and name-uniquifying family
+    // (milestone 65: 0x12a8c0..0x12b320)
+
+    func testTheChildGatesAndTheNameUniquifyingFamily() {
+        let owner = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: nil)
+
+        // The base constants (0x12a8c0/0x12a8c8).
+        XCTAssertFalse(owner.allowsChildrenOfClass(MOCollection.self),
+                       "the base gate answers the constant NO")
+        XCTAssertFalse(owner.allowsChild(nil),
+                       "the base child gate answers the constant NO")
+
+        // childrenOfClass: (0x12a8d0): the EXACT-class filter over
+        // the children (isMemberOfClass:).
+        let plainA = MOCollection(uuid: UUID().uuidString, context: nil)
+        let plainB = MOCollection(uuid: UUID().uuidString, context: nil)
+        let temp = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        let fixtureChild = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: nil)
+        owner.children = [plainA, temp, fixtureChild, plainB]
+        XCTAssertEqual(owner.childrenOfClass(MOCollection.self).count, 2,
+                       "the exact-class walk keeps the two plain collections")
+        XCTAssertTrue(owner.childrenOfClass(MOCollection.self)[0] === plainA)
+        XCTAssertTrue(owner.childrenOfClass(MOCollection.self)[1] === plainB)
+        XCTAssertTrue(owner.childrenOfClass(MOTempFolderCollection.self)[0] === temp)
+        XCTAssertTrue(owner.childrenOfClass(LinkSearchOwnerCollection.self)[0] === fixtureChild,
+                      "a fixture subclass matches its own class")
+
+        // collectionNamed:class: (0x12aefc): the class-filtered
+        // name walk.
+        plainA.name = "Project"
+        fixtureChild.name = "Project"
+        XCTAssertTrue(owner.collectionNamed("Project", class: MOCollection.self) === plainA,
+                      "the first exact-class match answers")
+        XCTAssertTrue(
+            owner.collectionNamed("Project", class: LinkSearchOwnerCollection.self)
+                === fixtureChild,
+            "the class argument filters before the name compare")
+        XCTAssertNil(owner.collectionNamed("Missing", class: MOCollection.self))
+        XCTAssertNil(owner.collectionNamed(nil, class: MOTempFolderCollection.self),
+                      "a nil search name never matches (0x12afd0)")
+        temp.name = nil
+        XCTAssertNil(owner.collectionNamed(nil, class: MOTempFolderCollection.self),
+                     "a nil name column never matches a nil search name")
+
+        // isNameTaken:class: (0x12b06c): the nil-check tail.
+        XCTAssertTrue(owner.isNameTaken("Project", class: MOCollection.self))
+        XCTAssertFalse(owner.isNameTaken("Missing", class: MOCollection.self))
+
+        // uniquifyCollectionName:class: (0x12b0a0): the free name
+        // answers unchanged, the taken one walks the counter.
+        XCTAssertEqual(owner.uniquifyCollectionName("Fresh", class: MOCollection.self), "Fresh",
+                       "a free name answers unchanged (the cbz at 0x12b0fc)")
+        XCTAssertEqual(owner.uniquifyCollectionName("Project", class: MOCollection.self),
+                       "Project 1",
+                       "the taken name reformats with the counter")
+        plainB.name = "Project 1"
+        XCTAssertEqual(owner.uniquifyCollectionName("Project", class: MOCollection.self),
+                       "Project 2",
+                       "the walk keeps the ORIGINAL name and bumps the counter")
+
+        // The class factory (0x12b190): the uniquify ride, the
+        // setName and the children insertion.
+        let createdParent = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: nil)
+        let namedChild = MOCollection(uuid: UUID().uuidString, context: nil)
+        namedChild.name = "Alpha"
+        createdParent.children = [namedChild]
+        let entityFetchesBefore = MOCollection.entityNameFetchCalls
+        // The default creation stand-in answers nil (the CD insert
+        // machinery is unported).
+        XCTAssertNil(
+            MOCollection.collection(named: "Alpha", parent: createdParent, transient: false, index: 1),
+            "the default creation stand-in answers nil")
+        XCTAssertEqual(createdParent.children.count, 1,
+                       "a nil creation never inserts")
+        MOCollection.insertNewObjectForEntityNamedAsTransient = { _, _, context in
+            MOCollection(uuid: UUID().uuidString, context: context)
+        }
+        defer {
+            MOCollection.insertNewObjectForEntityNamedAsTransient = { _, _, _ in nil }
+        }
+        let created = MOCollection.collection(
+            named: "Alpha", parent: createdParent, transient: false, index: 0)
+        XCTAssertEqual(created?.name, "Alpha 1",
+                       "the factory rides the uniquify law (0x12b254)")
+        XCTAssertEqual(createdParent.children.count, 2)
+        XCTAssertTrue(createdParent.children.first === created,
+                      "the insertion lands at the index (0x12b2e8)")
+        XCTAssertGreaterThan(MOCollection.entityNameFetchCalls, entityFetchesBefore,
+                             "the entityName class surface records the fetch")
+
+        // The uuid twin (0x12b320): the setUuid demand.
+        let setUuidBefore = MOCollection.setUuidDemandCalls
+        let created2 = MOCollection.collection(
+            named: "Beta", parent: createdParent, transient: true, index: 1, uuid: "uuid-x")
+        XCTAssertEqual(created2?.name, "Beta")
+        XCTAssertEqual(MOCollection.setUuidDemandCalls, setUuidBefore + 1,
+                       "the uuid twin records the setUuid: demand")
+        XCTAssertEqual(createdParent.children.count, 3)
+        XCTAssertTrue(createdParent.children[1] === created2)
+
+        // A nil parent answers nil all the way down.
+        XCTAssertNil(
+            MOCollection.collection(named: "X", parent: nil, transient: false, index: 0),
+            "a nil parent answers nil (the msgSend-to-nil chain)")
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol
