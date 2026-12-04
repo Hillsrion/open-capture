@@ -2621,6 +2621,79 @@ final class CollectionContentTests: XCTestCase {
                        "the restore registers the expand action name")
         XCTAssertEqual(walkBuilt.content.imageLinksAccessor!.expandImageLinkCalls, 1)
     }
+
+    // MARK: - The resort/leftover family (milestone 60: the resort
+    // base 0x125780, the invalid pair 0x126ed0/0x126f18,
+    // directlyContainedVariantLinks 0x12711c,
+    // removeAllImageProperties 0x12757c)
+
+    func testTheResortAndLeftoverFamily() {
+        // resort (0x125780) - the base law moved from the m15 folder
+        // placement: the gate reads the owning document and its
+        // closed flag.
+        let owner = RecordingMOCollection(uuid: UUID().uuidString, context: nil)
+        owner.resort()
+        XCTAssertEqual(owner.contentResortCalls, 0,
+                       "a collection without an owning document never resorts")
+        owner.owningDocument = NSObject()
+        owner.resort()
+        XCTAssertEqual(owner.contentResortCalls, 1,
+                       "the immediate path records the content resort")
+        XCTAssertNotNil(owner.lastResortTime,
+                        "the immediate path stamps the resort time")
+        owner.resort()
+        XCTAssertEqual(owner.contentResortCalls, 1,
+                       "the 0.5s throttle holds the second call")
+        XCTAssertNotNil(owner.pendingResortTimer,
+                        "the throttled call schedules the debounce timer")
+        owner.pendingResortTimer?.invalidate()
+        owner.pendingResortTimer = nil
+        owner.owningDocumentWasClosed = true
+        owner.lastResortTime = nil
+        owner.resort()
+        XCTAssertEqual(owner.contentResortCalls, 1,
+                       "a closed owning document stops the resort (documentWasClosed)")
+        owner.owningDocumentWasClosed = false
+
+        // removeAllImageProperties (0x12757c): the two-phase walk -
+        // only the rows whose collection == self delete; the tail
+        // invalidates the cache (the m53 law).
+        let propsOwner = PropertiesOwnerCollection(uuid: UUID().uuidString, context: nil)
+        let other = PropertiesOwnerCollection(uuid: UUID().uuidString, context: nil)
+        let ownProps = FixtureImageProperties()
+        ownProps.propertiesCollection = propsOwner
+        let foreignProps = FixtureImageProperties()
+        foreignProps.propertiesCollection = other
+        propsOwner.posedPropertyRows = [ownProps, foreignProps]
+        propsOwner.rawImagePropertiesCache = [201: ownProps]
+        propsOwner.imagePropertiesCacheBuilt = true
+        propsOwner.removeAllImageProperties()
+        XCTAssertEqual(ownProps.propertiesDeleteCalls, 1,
+                       "the own row deletes (deleteFromManagedObjectContext)")
+        XCTAssertEqual(foreignProps.propertiesDeleteCalls, 0,
+                       "a foreign row survives the collection filter")
+        XCTAssertEqual(propsOwner.removeAllImagePropertiesCalls, 1)
+        XCTAssertEqual(propsOwner.invalidateCacheCalls, 1,
+                       "the tail invalidates the cache")
+
+        // directlyContainedVariantLinks (0x12711c): the walk over
+        // the content variants' collectionLinks keeps the links
+        // whose collection == self.
+        let linkOwner = PropertiesOwnerCollection(uuid: UUID().uuidString, context: nil)
+        linkOwner.rowid = 9101
+        let built = makeTwoLinkContent(owner: linkOwner)
+        linkOwner.content = built.content
+        let variantA1 = built.imageA.itemVariants[0] as! FixtureContentVariant
+        let ownLink = FixtureContentLink(rowid: 105)
+        ownLink.itemCollection = linkOwner
+        let foreignLink = FixtureContentLink(rowid: 106)
+        foreignLink.itemCollection = other
+        variantA1.itemCollectionLinks = [ownLink, foreignLink]
+        let contained = linkOwner.directlyContainedVariantLinks()
+        XCTAssertEqual(contained.count, 1)
+        XCTAssertTrue(contained.first === ownLink,
+                      "the variant link whose collection == self appends (0x12724c)")
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol
@@ -2770,6 +2843,13 @@ private class LinkSearchOwnerCollection: MOCollection,
 private final class PropertiesOwnerCollection: LinkSearchOwnerCollection {
     var invalidateCacheCalls = 0
     var insertedProps: [FixtureImageProperties] = []
+    /// The m60 removeAllImageProperties fixture: the property rows
+    /// the m53 fetch stand-in answers.
+    var posedPropertyRows: [BaseObject] = []
+    override func imageInCollectionProperties() -> [BaseObject] {
+        _ = super.imageInCollectionProperties()
+        return posedPropertyRows
+    }
     override func insertNewImageProperties() -> BaseObject? {
         _ = super.insertNewImageProperties()
         let props = FixtureImageProperties()

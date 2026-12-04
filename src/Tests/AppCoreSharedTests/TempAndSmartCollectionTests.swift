@@ -304,7 +304,7 @@ final class TempAndSmartCollectionTests: XCTestCase {
                        "the super pass-through closes (selref 0x6595d0)")
         XCTAssertEqual(smart.setSmartCollectionAsContentOwnerProxyCalls, 1,
                        "the project takes the collection as the content-owner proxy (0x162f04)")
-        XCTAssertEqual(smart.contentResortCalls, 1)
+        XCTAssertEqual(smart.didBecomeSelectedContentResortCalls, 1)
         XCTAssertEqual(smart.refilterCalls, 1)
         XCTAssertEqual(smart.restoreVariantRowIDsCalls, 1)
         XCTAssertEqual(smart.checkPrimaryAndCompareVariantsCalls, 1,
@@ -315,7 +315,7 @@ final class TempAndSmartCollectionTests: XCTestCase {
         XCTAssertEqual(smart.didBecomeSelectedCollectionCalls, 2)
         XCTAssertEqual(smart.setSmartCollectionAsContentOwnerProxyCalls, 1,
                        "a detached collection skips the proxy (the 0x162ee8 tbnz)")
-        XCTAssertEqual(smart.contentResortCalls, 1)
+        XCTAssertEqual(smart.didBecomeSelectedContentResortCalls, 1)
         XCTAssertEqual(smart.restoreVariantRowIDsCalls, 1)
     }
 

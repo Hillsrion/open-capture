@@ -230,12 +230,12 @@ final class MOProjectCollectionTests: XCTestCase {
         XCTAssertEqual(project.content, stored)
         XCTAssertTrue(project.contentResetPending,
                       "a non-nil proxy skips the reset flow")
-        XCTAssertEqual(project.contentResortCalls, 0)
+        XCTAssertEqual(project.contentResetResortCalls, 0)
         project.setContentOwnerProxy(nil)
         XCTAssertEqual(project.content, stored)
         XCTAssertFalse(project.contentResetPending,
                        "the pending flag clears in the reset flow (0x15d924)")
-        XCTAssertEqual(project.contentResortCalls, 1,
+        XCTAssertEqual(project.contentResetResortCalls, 1,
                        "[content resort] records (0x45ee40)")
         XCTAssertEqual(project.contentRefilterCalls, 1,
                        "[content refilter] records (0x45d2c0)")

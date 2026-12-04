@@ -922,8 +922,10 @@ public class MOProjectCollection: ProjectCollectionBase {
     public internal(set) var initContentCalls = 0
 
     /// The recorded content-reset flow demands (the pending-resort
-    /// branch of the content getter).
-    public internal(set) var contentResortCalls = 0
+    /// branch of the content getter; the resort renamed from
+    /// contentResortCalls when the m60 base resort law took the
+    /// name).
+    public internal(set) var contentResetResortCalls = 0
     public internal(set) var contentRefilterCalls = 0
     public internal(set) var contentSetSelectedVariantsCalls = 0
 
@@ -949,7 +951,7 @@ public class MOProjectCollection: ProjectCollectionBase {
             guard let stored = rawProjectContent else { return nil }
             if contentResetPending, contentOwnerProxy == nil {
                 contentResetPending = false
-                contentResortCalls += 1
+                contentResetResortCalls += 1
                 contentRefilterCalls += 1
                 contentSetSelectedVariantsCalls += 1
                 // The real content methods run when the content is a

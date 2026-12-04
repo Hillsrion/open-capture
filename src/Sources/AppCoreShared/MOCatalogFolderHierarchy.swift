@@ -145,10 +145,6 @@ public class MOCatalogFolderCollection: MOFolderCollection {
     /// observable side effects.
     public internal(set) var prepareForChangingManualSortIndexesCalls = 0
     public internal(set) var updateImageInCollectionPropertiesWithManualSortIndexesCalls = 0
-    /// The measured resort demand on the content object
-    /// ([[self content] resort, 0x125940) - the content row is
-    /// unported, so the resort lands as a recorded call.
-    public internal(set) var contentResortCalls = 0
     /// The measured invalidateMetadataStatistics demand (the measured
     /// [[self metadataStatistics] invalidateStatistics], 0x27b230).
     public internal(set) var invalidateMetadataStatisticsCalls = 0
@@ -268,11 +264,6 @@ public class MOCatalogFolderCollection: MOFolderCollection {
         memberVariantUUIDs.removeAll()
         directlyContainedImages.removeAll()
     }
-
-    /// The measured removeAllImageProperties tail (0x45d840's method):
-    /// the port has no property surface beyond the membership model,
-    /// so the clear rides the link reset above.
-    private func removeAllImageProperties() {}
 
     /// Measured MOFolderCollection compare: (0x142140): a
     /// case-insensitive comparison of the two absolute paths (a nil
@@ -501,40 +492,10 @@ public class MOCatalogFolderCollection: MOFolderCollection {
         updateImageInCollectionPropertiesWithManualSortIndexesCalls += 1
     }
 
-    /// Measured -[MOCollection resort] (0x125780): a collection
-    /// without an owning document (or with a closed one -
-    /// documentWasClosed, unported here) does nothing; with a resort
-    /// already pending the timer does the work. Otherwise the last
-    /// resort time gates the call: when less than 0.5s passed
-    /// ([now laterDate:[lastResortTime dateByAddingTimeInterval:0.5]]
-    /// differs from now), resort schedules an NSTimer 0.5s out
-    /// (scheduledTimerWithTimeInterval:0.5 repeats:NO block:, stored
-    /// through setPendingResortTimer:) - the block (0x1259a8) clears
-    /// the pending timer and re-resorts with a weak self. The
-    /// immediate path resorts the content ([[self content] resort,
-    /// 0x125940; the content row is unported, recorded as
-    /// contentResortCalls) and stamps [NSDate now] through
-    /// setLastResortTime:.
-    public func resort() {
-        guard document != nil else { return }
-        let now = Date()
-        if pendingResortTimer != nil { return }
-        if let last = lastResortTime {
-            let threshold = max(now, last.addingTimeInterval(0.5))
-            if threshold != now {
-                pendingResortTimer = Timer.scheduledTimer(
-                    withTimeInterval: 0.5, repeats: false
-                ) { [weak self] _ in
-                    guard let self = self else { return }
-                    self.pendingResortTimer = nil
-                    self.resort()
-                }
-                return
-            }
-        }
-        contentResortCalls += 1
-        lastResortTime = now
-    }
+    /// Measured -[MOCollection resort] (0x125780) moved to the
+    /// MOCollection base in milestone 60 - the folder inherits it
+    /// (the measured gate reads [self document]; the folder tests
+    /// ride the owningDocument the catalog poses at creation).
 
     /// Measured -[MOCollection manuallySortCollection:] (0x124868):
     /// asserts the collection sorts manually ("Collection must be in

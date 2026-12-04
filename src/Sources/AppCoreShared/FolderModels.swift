@@ -2157,6 +2157,117 @@ public class MOCollection: CollectionBase {
         collapseUndoRegistrationCalls += 1
         collapseUndoActionNames.append(collapsed ? "Collapse Stack" : "Expand Stack")
     }
+
+    // MARK: - The resort family (milestone 60: the 0x125780 base
+    // MOVE from the m15 folder port)
+
+    /// The measured [[self content] resort] demand (0x125940) - the
+    /// content row's resort lands as the recorded call (the m15-era
+    /// rendering, moved from the folder placement).
+    public internal(set) var contentResortCalls = 0
+
+    /// Measured -[MOCollection resort] (0x125780): a collection
+    /// without an owning document (or with a closed one - the
+    /// [doc documentWasClosed] check, 0x448680) does nothing; with
+    /// a resort already pending the timer does the work. Otherwise
+    /// the last resort time gates the call: when less than 0.5s
+    /// passed ([now laterDate:[lastResortTime
+    /// dateByAddingTimeInterval:0.5]] differs from now), resort
+    /// schedules an NSTimer 0.5s out
+    /// (scheduledTimerWithTimeInterval:0.5 repeats:NO block:,
+    /// stored through setPendingResortTimer:) - the block (0x1259a8)
+    /// clears the pending timer and re-resorts with a weak self.
+    /// The immediate path resorts the content ([[self content]
+    /// resort, 0x125940 - recorded as contentResortCalls) and
+    /// stamps [NSDate now] through setLastResortTime:. The m15
+    /// port had placed this IMP on the catalog-folder subclass
+    /// with the folder's `catalog` document gate - the measured law
+    /// is the MOCollection base reading [self document] (0x448560 -
+    /// the port's owningDocument), moved here.
+    public func resort() {
+        guard owningDocument != nil, !owningDocumentWasClosed else { return }
+        let now = Date()
+        if pendingResortTimer != nil { return }
+        if let last = lastResortTime {
+            let threshold = max(now, last.addingTimeInterval(0.5))
+            if threshold != now {
+                pendingResortTimer = Timer.scheduledTimer(
+                    withTimeInterval: 0.5, repeats: false
+                ) { [weak self] _ in
+                    guard let self = self else { return }
+                    self.pendingResortTimer = nil
+                    self.resort()
+                }
+                return
+            }
+        }
+        contentResortCalls += 1
+        lastResortTime = now
+    }
+
+    // MARK: - The link/property leftovers (milestone 60:
+    // 0x126ed0..0x12775c)
+
+    /// Measured -[MOCollection invalidImageInCollectionLinks]
+    /// (0x126ed0): the NSException raise (the name "EXT", the
+    /// reason format "%s is invalid. Do NOT use!" - the CFString
+    /// 0x5e7560 - with the selector cstring) - the abstract-method
+    /// guard; the port raises the assertion.
+    public func invalidImageInCollectionLinks() -> [BaseObject] {
+        assertionFailure(
+            "-[MOCollection invalidImageInCollectionLinks] is invalid. Do NOT use!"
+        )
+        return []
+    }
+
+    /// Measured -[MOCollection invalidVariantInCollectionLinks]
+    /// (0x126f18): the same EXT raise for the variant side.
+    public func invalidVariantInCollectionLinks() -> [BaseObject] {
+        assertionFailure(
+            "-[MOCollection invalidVariantInCollectionLinks] is invalid. Do NOT use!"
+        )
+        return []
+    }
+
+    /// Measured -[MOCollection directlyContainedVariantLinks]
+    /// (0x12711c): the fresh NSMutableArray walk over [self
+    /// variants] - each variant's collectionLinks, every link
+    /// whose [link collection] == self (the pointer compare)
+    /// appends.
+    public func directlyContainedVariantLinks() -> [BaseObject] {
+        var result: [BaseObject] = []
+        for variant in variants() ?? [] {
+            for link in (variant as? CollectionContentItemBuilding)?.itemCollectionLinks ?? [] {
+                if let linkCollection = link.itemCollection,
+                    (linkCollection as AnyObject) === (self as AnyObject),
+                    let baseLink = link as? BaseObject
+                {
+                    result.append(baseLink)
+                }
+            }
+        }
+        return result
+    }
+
+    /// Measured -[MOCollection removeAllImageProperties]
+    /// (0x12757c): the two-phase walk over [self
+    /// imageInCollectionProperties] - the rows whose [property
+    /// collection] == self collect first (the mutation-safe
+    /// enumeration), then each collected row takes [property
+    /// deleteFromManagedObjectContext]; the tail is [self
+    /// invalidateImagePropertiesCache]. The m53-era delete cascade
+    /// recorded the call as a demand - the real law replaces it.
+    public internal(set) var removeAllImagePropertiesCalls = 0
+    public func removeAllImageProperties() {
+        removeAllImagePropertiesCalls += 1
+        let ownRows = imageInCollectionProperties().filter {
+            ($0 as? ImagePropertiesBuilding)?.propertiesCollection === self
+        }
+        for row in ownRows {
+            (row as? ImagePropertiesBuilding)?.propertiesDeleteFromManagedObjectContext()
+        }
+        invalidateImagePropertiesCache()
+    }
 }
 
 /// The measured primary-variant notification names (the CFString
@@ -2834,13 +2945,15 @@ public class MOSmartCollection: MOCollection {
     /// The records of the didBecomeSelectedCollection demands
     /// (0x162ecc): the project's
     /// setSmartCollectionAsContentOwnerProxy: (0x46a780), the
-    /// content resort ([[self content] resort], 0x45ee40) and the
+    /// content resort ([[self content] resort], 0x45ee40 - renamed
+    /// from contentResortCalls when the m60 base resort law took
+    /// the name) and the
     /// paired row-ID restores into resultingVariants
     /// (setSelectedVariantsWithRowIDs: 0x469fa0 /
     /// setCompareVariantsWithRowIDs: 0x462c40) - all ride the
     /// unported project/content machinery.
     public internal(set) var setSmartCollectionAsContentOwnerProxyCalls = 0
-    public internal(set) var contentResortCalls = 0
+    public internal(set) var didBecomeSelectedContentResortCalls = 0
     public internal(set) var restoreVariantRowIDsCalls = 0
     public internal(set) var countOfVariantsCalls = 0
 
@@ -2856,7 +2969,7 @@ public class MOSmartCollection: MOCollection {
     public override func didBecomeSelectedCollection() {
         if !isDetachedFromProject {
             setSmartCollectionAsContentOwnerProxyCalls += 1
-            contentResortCalls += 1
+            didBecomeSelectedContentResortCalls += 1
             refilterCalls += 1
             restoreVariantRowIDsCalls += 1
             if fetchedSelectedVariantRowIDs != nil {
@@ -3156,13 +3269,13 @@ public class MOSmartCollection: MOCollection {
 
     /// The records of the cascade demands (0x163770):
     /// setServedByCapturePilot: (0x46a0a0), setPrimaryVariant:
-    /// (0x468920), removeAllImageProperties (0x45d840),
+    /// (0x468920), removeAllImageProperties (the m60 base law
+    /// 0x12757c - the counter inherited from the base),
     /// invalidateUndoKeyBeforeDeletion (0x451980) and the project's
     /// undetachCollectionContentForSmartCollection: (0x470b40) -
-    /// the image-property/undo machinery is unported.
+    /// the undo machinery is unported.
     public internal(set) var servedByCapturePilotClearedCalls = 0
     public internal(set) var primaryVariantClearedCalls = 0
-    public internal(set) var removeAllImagePropertiesCalls = 0
     public internal(set) var invalidateUndoKeyBeforeDeletionCalls = 0
     public internal(set) var undetachCollectionContentCalls = 0
     /// The records of the list demands: insertNewImageLink
@@ -3204,7 +3317,7 @@ public class MOSmartCollection: MOCollection {
             (child as? MOCollection)?
                 .deleteFromManagedObjectContext(keepImageSettings: keepImageSettings)
         }
-        removeAllImagePropertiesCalls += 1
+        removeAllImageProperties()
         invalidateUndoKeyBeforeDeletionCalls += 1
         managedObjectContext?.addToDeleted(self)
     }
