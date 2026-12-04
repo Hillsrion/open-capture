@@ -77,6 +77,21 @@ public class SessionBase: BaseObject {
     /// a SessionBase - is the document-content surface in the port).
     public var selectedCollection: CollectionBase?
 
+    /// The measured documentContent's captureCollection (the
+    /// updateCloudSyncState: flag compares against it, 0x1222e4) -
+    /// the session's capture collection stand-in.
+    public var captureCollection: CollectionBase?
+
+    /// The measured documentContent's processCollection (the
+    /// updateCloudSyncState: flag compares against it, 0x12231c) -
+    /// the session's process collection stand-in.
+    public var processCollection: CollectionBase?
+
+    /// The measured documentContent's arrangedSessionFolderCollections
+    /// (the updateCloudSyncState: containment gate walks it,
+    /// 0x122388) - the session-folder collections stand-in.
+    @Published public var arrangedSessionFolderCollections: [CollectionBase] = []
+
     /// Measured -[MODocumentContent setSelectedCollection:]
     /// (0x140684): asserted on the main thread ("%s should be on the
     /// main thread." 0x5d3440, MODocumentContent.m:147); a NO-OP when

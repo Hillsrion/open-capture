@@ -2939,6 +2939,129 @@ public class MOCollection: CollectionBase {
         }
         super.didChange(change, valuesAt: indexes, forKey: key)
     }
+
+    // MARK: - The search/cloud-sync and queue family (milestone 66:
+    // 0x12a3b0/0x126684/0x11e33c/0x122234)
+
+    /// The _searchManager ivar (the offset slot 0x66c0b4) stand-in
+    /// - the lazy searchManager getter's cache.
+    public internal(set) var searchManagerObject: NSObject?
+
+    /// The recorded [SearchManager newSearchManager] demand (the
+    /// class 0x674bf0, the classref slot 0x66a3c0, the send
+    /// 0x457ca0): the SearchManager class is unported; the
+    /// injectable factory answers the manager (the default nil -
+    /// the metadataStatistics getter's nil-manager convention
+    /// rides the same machinery).
+    public static var newSearchManagerFactory: () -> NSObject? = { nil }
+    public internal(set) var newSearchManagerCalls = 0
+
+    /// The recorded loadFromXMLStringSearchCriteria:
+    /// FilterGroups:activeFilterToolFilterGroups: demand (0x455320)
+    /// - the fresh manager takes [self searchCriteria] (0x4603e0)
+    /// and [self filterCriteria] (0x44aa80); the criteria
+    /// accessors live on the unported smart-collection family;
+    /// the demand records.
+    public internal(set) var loadFromXMLSearchCriteriaCalls = 0
+
+    /// Measured -[MOCollection searchManager] (0x12a3b0): the lazy
+    /// getter - a cached _searchManager answers (the cbnz at
+    /// 0x12a3d4); the fresh [SearchManager newSearchManager]
+    /// store (0x12a3e8) precedes the load demand; the ivar
+    /// answers.
+    public func searchManager() -> NSObject? {
+        if let searchManagerObject = searchManagerObject {
+            return searchManagerObject
+        }
+        newSearchManagerCalls += 1
+        let manager = Self.newSearchManagerFactory()
+        searchManagerObject = manager
+        if manager != nil {
+            loadFromXMLSearchCriteriaCalls += 1
+        }
+        return manager
+    }
+
+    /// Measured -[MOCollection collectionSessionFolderFlag]
+    /// (0x126684): the four-bit mask over the owning project's
+    /// built-ins - the law re-reads [self project] per built-in
+    /// (four sends, 0x126698..0x12677c) and a match raises the
+    /// bit: the captureCollection == 1, the moveToCollection == 2,
+    /// the processCollection == 4, the trashCollection == 8.
+    public func collectionSessionFolderFlag() -> Int {
+        var flag = 0
+        if (project() as? MOProjectCollection)?.captureCollection === self {
+            flag |= 1
+        }
+        if (project() as? MOProjectCollection)?.moveToCollection === self {
+            flag |= 2
+        }
+        if (project() as? MOProjectCollection)?.processCollection === self {
+            flag |= 4
+        }
+        if (project() as? MOProjectCollection)?.trashCollection === self {
+            flag |= 8
+        }
+        return flag
+    }
+
+    /// Measured +[MOCollection imageCheckQueue] (0x11e33c): the
+    /// once-only lazy CLASS queue - the initialized-marker global
+    /// (0x68e080) guards, the dispatch_once block
+    /// (___31+[MOCollection imageCheckQueue]_block_invoke
+    /// 0x11e36c) builds the NSOperationQueue (the dyld-bound
+    /// classref 0x669ca8), stores it into the global 0x68e088,
+    /// names it @"imageCheckQueue" (the CFString 0x5e70e0), sets
+    /// the underlying queue (the global dispatch queue 0x5b67b0 -
+    /// the port leaves the default underlying queue, the stand-in
+    /// documented) and the max concurrent operation count 1.
+    public static let imageCheckQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "imageCheckQueue"
+        queue.maxConcurrentOperationCount = 1
+        return queue
+    }()
+
+    /// Measured -[MOCollection updateCloudSyncState:]
+    /// (0x122234): the links-array walk clearing each link's
+    /// image's cloud-only flag ([img setIsCloudOnly:NO],
+    /// 0x465c00). The gates: [[self documentContent] documentType]
+    /// != 0 returns (the session documents only, the cmp at
+    /// 0x122294); a MOCloudCollection-kind receiver returns (the
+    /// isKindOfClass: over the classref 0x669810 - the class is
+    /// unported, no port collection passes, the gate renders
+    /// vacuous); the flag - [[documentContent captureCollection]
+    /// == self] or [[documentContent selectedCollection] == self]
+    /// or [[documentContent processCollection] == self] or the
+    /// MOAlbumCollection-kind bit (the classref 0x6698f0 - the
+    /// class is unported, the bit answers false in the port); the
+    /// run needs the flag OR [[documentContent
+    /// arrangedSessionFolderCollections] containsObject:self] OR
+    /// [[documentContent arrangedUserFavouriteCollections]
+    /// containsObject:self] (the three-way gate at
+    /// 0x1223ac..0x1223b4). The port renders the documentContent
+    /// chain through the owning session (the SessionBase
+    /// stand-ins).
+    public func updateCloudSyncState(_ links: [BaseObject]) {
+        guard let document = owningDocument as? SessionBase else { return }
+        guard document.documentType == 0 else { return }
+        var flag =
+            document.captureCollection === self
+            || document.selectedCollection === self
+            || document.processCollection === self
+        if !flag {
+            let sessionFolderContains =
+                document.arrangedSessionFolderCollections.contains { $0 === self }
+            let userFavouriteContains =
+                document.arrangedUserFavouriteCollections.contains { $0 === self }
+            guard sessionFolderContains || userFavouriteContains else { return }
+        }
+        for link in links {
+            if let image = (link as? CollectionContentItemBuilding)?.itemImage as? ImageBase {
+                image.isCloudOnly = false
+            }
+        }
+    }
 }
 
 /// The measured primary-variant notification names (the CFString

@@ -3267,6 +3267,115 @@ final class CollectionContentTests: XCTestCase {
             MOCollection.collection(named: "X", parent: nil, transient: false, index: 0),
             "a nil parent answers nil (the msgSend-to-nil chain)")
     }
+
+    // MARK: - The search/cloud-sync and queue family (milestone 66:
+    // 0x12a3b0/0x126684/0x11e33c/0x122234)
+
+    func testTheSearchManagerLazyGetter() {
+        let owner = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: nil)
+        XCTAssertNil(owner.searchManager())
+        XCTAssertEqual(owner.newSearchManagerCalls, 1,
+                       "the fresh getter records the newSearchManager demand (0x457ca0)")
+        XCTAssertEqual(owner.loadFromXMLSearchCriteriaCalls, 0,
+                       "a nil manager never reaches the load demand")
+        XCTAssertNil(owner.searchManager())
+        XCTAssertEqual(owner.newSearchManagerCalls, 2,
+                       "the nil stand-in never caches - every call re-attempts")
+        MOCollection.newSearchManagerFactory = { NSObject() }
+        defer { MOCollection.newSearchManagerFactory = { nil } }
+        let posed = owner.searchManager()
+        XCTAssertEqual(owner.newSearchManagerCalls, 3)
+        XCTAssertEqual(owner.loadFromXMLSearchCriteriaCalls, 1,
+                       "a landed manager takes the load demand (0x455320)")
+        XCTAssertTrue(owner.searchManager() === posed,
+                      "the landed manager caches in the ivar (0x12a3e8)")
+        XCTAssertEqual(owner.newSearchManagerCalls, 3,
+                       "the cached path never re-attempts")
+    }
+
+    func testCollectionSessionFolderFlagMasksTheBuiltIns() {
+        let owner = ProjectPosingCollection(uuid: UUID().uuidString, context: nil)
+        let project = BuiltInPosingProjectCollection(uuid: UUID().uuidString, context: nil)
+        owner.posedProject = project
+        XCTAssertEqual(owner.collectionSessionFolderFlag(), 0,
+                       "a collection outside the built-ins answers zero")
+        project.posedCapture = owner
+        XCTAssertEqual(owner.collectionSessionFolderFlag(), 1,
+                       "the capture collection raises bit 0 (0x1266f8)")
+        project.posedMoveTo = owner
+        XCTAssertEqual(owner.collectionSessionFolderFlag(), 3,
+                       "the moveTo collection raises bit 1 (0x126708)")
+        project.posedProcess = owner
+        XCTAssertEqual(owner.collectionSessionFolderFlag(), 7,
+                       "the process collection raises bit 2 (0x126744)")
+        project.posedTrash = owner
+        XCTAssertEqual(owner.collectionSessionFolderFlag(), 15,
+                       "the trash collection raises bit 3 (0x126780)")
+    }
+
+    func testTheImageCheckQueueClassSurface() {
+        XCTAssertEqual(MOCollection.imageCheckQueue.name, "imageCheckQueue",
+                       "the dispatch_once block names the queue (0x5e70e0)")
+        XCTAssertEqual(MOCollection.imageCheckQueue.maxConcurrentOperationCount, 1,
+                       "the block sets the max concurrent operation count (0x467340)")
+        XCTAssertTrue(MOCollection.imageCheckQueue === MOCollection.imageCheckQueue,
+                     "the once-only global caches the queue")
+    }
+
+    func testUpdateCloudSyncStateClearsTheLinkImages() {
+        let owner = LinkSearchOwnerCollection(uuid: UUID().uuidString, context: nil)
+        let session = SessionBase(documentUUID: UUID().uuidString, type: 0, context: nil)
+        owner.owningDocument = session
+        let link = FixtureContentLink(rowid: 101)
+        let image = CloudOnlyImageFixture(
+            imageUUID: "uuid-img", path: "/cloud/a", context: nil)
+        image.isCloudOnly = true
+        link.itemImage = image
+
+        // The catalog-document gate: documentType != 0 returns.
+        session.documentType = 1
+        owner.updateCloudSyncState([link])
+        XCTAssertTrue(image.isCloudOnly,
+                      "a catalog document never runs the walk (0x122294)")
+        // The deny: nothing matches.
+        session.documentType = 0
+        owner.updateCloudSyncState([link])
+        XCTAssertTrue(image.isCloudOnly,
+                      "a collection outside every gate keeps the flag")
+        // The selected-collection flag path.
+        session.selectedCollection = owner
+        owner.updateCloudSyncState([link])
+        XCTAssertFalse(image.isCloudOnly,
+                       "the selected collection clears the link image's cloud-only flag (0x122428)")
+        // The session-folder containment gate.
+        image.isCloudOnly = true
+        session.selectedCollection = nil
+        session.arrangedSessionFolderCollections = [owner]
+        owner.updateCloudSyncState([link])
+        XCTAssertFalse(image.isCloudOnly,
+                       "the arranged session-folder containment runs the walk (0x122388)")
+        // The user-favourite containment gate.
+        image.isCloudOnly = true
+        session.arrangedSessionFolderCollections = []
+        session.arrangedUserFavouriteCollections = [owner]
+        owner.updateCloudSyncState([link])
+        XCTAssertFalse(image.isCloudOnly,
+                       "the arranged user-favourite containment runs the walk (0x122374)")
+        // The capture-collection flag path.
+        image.isCloudOnly = true
+        session.arrangedUserFavouriteCollections = []
+        session.captureCollection = owner
+        owner.updateCloudSyncState([link])
+        XCTAssertFalse(image.isCloudOnly,
+                       "the capture collection flag runs the walk (0x1222fc)")
+        // The process-collection flag path.
+        image.isCloudOnly = true
+        session.captureCollection = nil
+        session.processCollection = owner
+        owner.updateCloudSyncState([link])
+        XCTAssertFalse(image.isCloudOnly,
+                       "the process collection flag runs the walk (0x122330)")
+    }
 }
 
 /// The link fixture: a BaseObject adopting the item-building protocol
@@ -3473,5 +3582,35 @@ private final class ProjectPosingCollection: LinkSearchOwnerCollection {
     var posedProject: BaseObject?
     override public func project() -> BaseObject? {
         posedProject
+    }
+}
+
+/// The m66 built-in posing fixture: the four built-in getters answer
+/// the posed collections (the flag law reads them per bit).
+private final class BuiltInPosingProjectCollection: MOProjectCollection {
+    var posedCapture: CollectionBase?
+    var posedMoveTo: CollectionBase?
+    var posedProcess: CollectionBase?
+    var posedTrash: CollectionBase?
+    override public var captureCollection: MOCollection? {
+        posedCapture as? MOCollection
+    }
+    override public var moveToCollection: MOCollection? {
+        posedMoveTo as? MOCollection
+    }
+    override public var processCollection: MOCollection? {
+        posedProcess as? MOCollection
+    }
+    override public var trashCollection: MOCollection? {
+        posedTrash as? MOCollection
+    }
+}
+
+/// The m66 cloud-only image fixture: an ImageBase-backed link image
+/// carrying the cloud-only flag the updateCloudSyncState: walk clears.
+private final class CloudOnlyImageFixture: ImageBase, CollectionContentItemBuilding {
+    var rowid: UInt64 = 0
+    override init(imageUUID: String, path: String, context: ObjectContext?) {
+        super.init(imageUUID: imageUUID, path: path, context: context)
     }
 }
