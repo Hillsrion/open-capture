@@ -58,30 +58,31 @@ final class CollectionContentTests: XCTestCase {
 
     func testTheSelectionRestoreAndKeyNotifications() {
         let owner = NotificationRecorderCollection(uuid: UUID().uuidString, context: nil)
-        let content = makeContent(owner: owner)
-        let variant = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
-        variant.databaseRowID = 7
-        content.filteredVariantsAccessor?.variants = [variant]
-        // The measured selectedVariantsDidChange range assert
-        // (0x139a00) demands a coherent selection surface - seed
-        // the filtered index set alongside the carried variants.
-        content.filteredVariantsAccessor?.indexes = IndexSet(integer: 0)
-        content.setSelectedVariantsWithRowIDs([7])
-        XCTAssertEqual(content.filteredVariantsAccessor?.selectedIndexes,
-                       IndexSet(integer: 0),
+        let built = makeTwoLinkContent(owner: owner)
+        // The measured setSelectedVariantsWithRowIDs: (0x13f878)
+        // rides the BASE indexOfRowID: over the accessor's own
+        // index set - the real items resolve the rowID.
+        built.content.setSelectedVariantsWithRowIDs([Int64(bitPattern: 310)])
+        XCTAssertEqual(built.content.filteredVariantsAccessor?.selectedIndexes,
+                       IndexSet(integer: 1),
                        "the rowID set rebuilds the selected indexes (0x13f878)")
-        content.selectedVariantsWillChange()
-        content.selectedVariantsDidChange()
-        content.compareVariantsWillChange()
-        content.compareVariantsDidChange()
-        XCTAssertEqual(owner.valueWillKeys, ["selectedVariants", "compareVariants"],
+        XCTAssertEqual(owner.valueWillKeys, ["selectedVariants"],
+                       "the rebuild rides setSelectedIndexes: - the will bracket fired")
+        XCTAssertEqual(owner.valueDidKeys, ["selectedVariants"])
+        built.content.selectedVariantsWillChange()
+        built.content.selectedVariantsDidChange()
+        built.content.compareVariantsWillChange()
+        built.content.compareVariantsDidChange()
+        XCTAssertEqual(owner.valueWillKeys,
+                       ["selectedVariants", "selectedVariants", "compareVariants"],
                        "the selected/compare notifications ride the owner keys (0x1399c4/0x139b3c)")
-        XCTAssertEqual(owner.valueDidKeys, ["selectedVariants", "compareVariants"])
+        XCTAssertEqual(owner.valueDidKeys,
+                       ["selectedVariants", "selectedVariants", "compareVariants"])
         // The notifications gate on ownerChangeNotificationsEnabled
         // (the measured 0x1397fc law).
-        content.ownerChangeNotificationsEnabled = false
-        content.selectedVariantsWillChange()
-        XCTAssertEqual(owner.valueWillKeys.count, 2,
+        built.content.ownerChangeNotificationsEnabled = false
+        built.content.selectedVariantsWillChange()
+        XCTAssertEqual(owner.valueWillKeys.count, 3,
                        "a disabled gate swallows the notification")
     }
 
@@ -1432,6 +1433,48 @@ final class CollectionContentTests: XCTestCase {
         accessor.setSelectedVariants([variantA2, FixtureContentVariant(rowid: 997, index: 0)])
         XCTAssertEqual(accessor.selectedIndexes, IndexSet(integer: 1),
                        "setSelectedVariants collects then rides setSelectedIndexes: (0x13f4d8)")
+    }
+
+    // MARK: - The metadata select family (milestone 49: 0x13e874..0x13ecec)
+
+    func testTheMetadataSelectFamily() {
+        let built = makeTwoLinkContent()
+        let accessor = built.content.filteredVariantsAccessor!
+        let variantA1 = built.imageA.itemVariants[0] as! FixtureContentVariant
+        let variantA2 = built.imageA.itemVariants[1] as! FixtureContentVariant
+        let variantB1 = built.imageB.itemVariants[0] as! FixtureContentVariant
+        variantA1.rating = 3
+        variantA2.rating = 5
+        variantB1.rating = 3
+        variantA1.itemImage = built.imageA
+        variantA2.itemImage = built.imageA
+        variantB1.itemImage = built.imageB
+        accessor.selectByRating(5)
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integer: 1),
+                       "the rating compare selects the matching variant (0x13e9ec)")
+        accessor.selectByRating(3)
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet([0, 2]),
+                       "the plain-attribute KVC ride answers the real values")
+        accessor.selectByColorTag(0)
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integersIn: 0..<3),
+                       "the unported color-tag state answers nil - the 0-compare selects all (0x13e874)")
+        XCTAssertEqual(accessor.colorTagEvaluationCalls, 3,
+                       "the color-tag demand records per variant")
+        accessor.selectByColorTag(5)
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(),
+                       "a non-zero tag never matches the nil engine answer")
+        XCTAssertEqual(accessor.colorTagEvaluationCalls, 6,
+                       "the second call records again")
+        accessor.selectBySameVariantPosition(NSNumber(value: 0))
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet([0, 2]),
+                       "the image-variants position compare (0x13ecec)")
+        accessor.selectBySameVariantPosition(NSNumber(value: 1))
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(integer: 1),
+                       "the position-1 group answers")
+        accessor.selectBySameSequenceID("seq")
+        XCTAssertEqual(accessor.selectedIndexes, IndexSet(),
+                       "the unported sequence-ID chain answers nil - nothing matches (0x13eb64)")
+        XCTAssertEqual(accessor.sequenceIDEvaluationCalls, 3)
     }
 }
 

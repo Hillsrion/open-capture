@@ -945,18 +945,21 @@ public class CollectionContentVariantsWithSelection: CollectionContentVariants {
         }
     }
 
-    /// Measured setSelectedVariantsWithRowIDs: (0x13f878): the rowID
-    /// set maps to the variant indexes - the selection rebuilds from
-    /// the rowIDs.
+    /// Measured setSelectedVariantsWithRowIDs: (0x13f878): the
+    /// rowID fast enumeration (per NSNumber unsignedLongLongValue
+    /// -> the BASE indexOfRowID: over the accessor's own type and
+    /// index set, NSNotFound skips) into the fresh index set, then
+    /// the forward to setSelectedIndexes: - the m32 stand-in
+    /// scanned the carried variants array instead.
     public func setSelectedVariantsWithRowIDs(_ rowIDs: [Int64]) {
-        var indexes = IndexSet()
-        for (idx, variant) in variants.enumerated() {
-            if let rowID = (variant as? CollectionBase)?.databaseRowID,
-               rowIDs.contains(rowID) {
-                indexes.insert(idx)
+        var collected = IndexSet()
+        for rowID in rowIDs {
+            let idx = indexOfRowID(UInt64(bitPattern: rowID))
+            if idx != NSNotFound {
+                collected.insert(idx)
             }
         }
-        selectedIndexes = indexes
+        setSelectedIndexes(collected)
     }
 
     // MARK: - The select/deselect family (milestone 47: 0x13dfe0..0x13f168)
@@ -1181,6 +1184,109 @@ public class CollectionContentVariantsWithSelection: CollectionContentVariants {
     /// identical ldrsw/ldr/objc_retain tail pair).
     public func selectedIndexesInternal() -> IndexSet {
         selectedIndexes
+    }
+
+    // MARK: - The metadata select family (milestone 49: 0x13e874..0x13ecec)
+
+    /// The color-tag state evaluation demand
+    /// (MOVariant(State) color_tag_index 0xf1d40 over the
+    /// layerObjectForKey: state store 0x4545e0): the layer-object
+    /// machinery is unported - the demand records and nil answers,
+    /// so the integerValue compare sees 0 (a tag-0 argument
+    /// selects every variant, any other tag selects none).
+    public internal(set) var colorTagEvaluationCalls = 0
+
+    /// The sequence-ID state evaluation demand (MOImage(State)
+    /// multishot_sequenceid 0x69fdc over the immutableImage chain):
+    /// the chain is unported - the demand records and nil answers,
+    /// so the isEqualToString: compare never matches.
+    public internal(set) var sequenceIDEvaluationCalls = 0
+
+    /// Measured selectByColorTag: (0x13e874): the fresh index set
+    /// collects over [self allVariants] - per variant the
+    /// color-tag state value's integerValue compares with the tag
+    /// argument; the matches' indexOfVariant: answers join; the
+    /// collected set REPLACES the selection over
+    /// setSelectedIndexes:.
+    public func selectByColorTag(_ tagIndex: Int) {
+        var collected = IndexSet()
+        for variant in allVariants() {
+            colorTagEvaluationCalls += 1
+            if 0 == tagIndex {
+                let idx = indexOfVariant(variant as? BaseObject)
+                if idx != NSNotFound {
+                    collected.insert(idx)
+                }
+            }
+        }
+        setSelectedIndexes(collected)
+    }
+
+    /// Measured selectByRating: (0x13e9ec): the same collect loop
+    /// with the variant's RATING (the plain attribute - the
+    /// selector ride renders over the KVC get) integerValue
+    /// compared with the argument.
+    public func selectByRating(_ rating: Int) {
+        var collected = IndexSet()
+        for variant in allVariants() {
+            let value: Int
+            if let object = variant as? NSObject,
+               object.responds(to: NSSelectorFromString("rating")) {
+                value = (object.value(forKey: "rating") as? NSNumber)?.intValue ?? 0
+            } else {
+                value = 0
+            }
+            if value == rating {
+                let idx = indexOfVariant(variant as? BaseObject)
+                if idx != NSNotFound {
+                    collected.insert(idx)
+                }
+            }
+        }
+        setSelectedIndexes(collected)
+    }
+
+    /// Measured selectBySameSequenceID: (0x13eb64): the collect
+    /// loop with the variant's multishot_sequenceid compared
+    /// isEqualToString: against the string argument - the state
+    /// chain answers nil, so nothing joins.
+    public func selectBySameSequenceID(_ sequenceID: String) {
+        var collected = IndexSet()
+        for variant in allVariants() {
+            sequenceIDEvaluationCalls += 1
+            let sequenceValue: String? = nil
+            if sequenceValue == sequenceID {
+                let idx = indexOfVariant(variant as? BaseObject)
+                if idx != NSNotFound {
+                    collected.insert(idx)
+                }
+            }
+        }
+        setSelectedIndexes(collected)
+    }
+
+    /// Measured selectBySameVariantPosition: (0x13ecec): the
+    /// collect loop - per variant the IMAGE's variants list
+    /// answers the position ([image variants]
+    /// indexOfObject:variant), compared with the argument's
+    /// unsignedIntegerValue.
+    public func selectBySameVariantPosition(_ position: NSNumber) {
+        var collected = IndexSet()
+        let wanted = position.uintValue
+        for variant in allVariants() {
+            guard let item = variant as? CollectionContentItemBuilding else { continue }
+            guard let positionInImage =
+                item.itemImage?.itemVariants.firstIndex(where: { $0 === item }) else {
+                continue
+            }
+            if positionInImage == wanted {
+                let idx = indexOfVariant(variant as? BaseObject)
+                if idx != NSNotFound {
+                    collected.insert(idx)
+                }
+            }
+        }
+        setSelectedIndexes(collected)
     }
 }
 
