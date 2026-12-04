@@ -300,21 +300,6 @@ public class MOCatalogFolderCollection: MOFolderCollection {
         return mine.caseInsensitiveCompare(theirs)
     }
 
-    /// Measured MOCollection allDescendants (0x12a9cc): the recursive
-    /// flattening of the children tree - a pure computation whose only
-    /// call site in this family (_initializeFoldersHierarchy: 0x1ef470)
-    /// discards the result.
-    public func allDescendants() -> [CollectionBase] {
-        var result: [CollectionBase] = []
-        for child in children {
-            result.append(child)
-            if let folder = child as? MOCatalogFolderCollection {
-                result.append(contentsOf: folder.allDescendants())
-            }
-        }
-        return result
-    }
-
     /// Measured MOCollection removeVariants: (0x12775c) as this family
     /// calls it: the inverse of the membership adds - the variants'
     /// UUIDs leave the member set and an image whose variants are all
@@ -742,11 +727,12 @@ public class MOCatalogFolderCollection: MOFolderCollection {
     }
 
     /// Measured MOCollection(Protected) invalidateMetadataStatistics
-    /// (0x27b230): [[self metadataStatistics] invalidateStatistics].
-    /// The port has no metadata-statistics object - the invalidation
-    /// lands as a recorded call.
-    public func invalidateMetadataStatistics() {
+    /// (0x27b230): the m34-era stand-in kept the recorded call; the
+    /// base law now rides the stats object - the override keeps the
+    /// m34 record and forwards.
+    public override func invalidateMetadataStatistics() {
         invalidateMetadataStatisticsCalls += 1
+        super.invalidateMetadataStatistics()
     }
 
     /// Measured MOCatalogFolderCollection

@@ -344,24 +344,200 @@ public class MOCollection: CollectionBase {
         }
     }
 
-    /// The content-collection rowID fetch demand
-    /// (contentCollectionRowIDs 0x4449c0 - the stored to-many of the
-    /// contained collections) and the context's
-    /// imageLinksForCollectionRowIDs: (0x44e040): both unported -
-    /// the demands record and the empty array answers.
+    /// The content-collection rowID surface: the measured
+    /// contentCollectionRowIDs (0x27b6fc) is REAL - the fresh array
+    /// takes [self rowid] first, then (an includesChildContents
+    /// collection) every allDescendants rowid.
     public internal(set) var readPersistedImageLinksCalls = 0
-    public internal(set) var contentCollectionRowIDsDemandCalls = 0
 
     /// Measured -[MOCollection(Protected) readPersistedImageLinks]
     /// (0x27b888): [[self managedObjectContext]
     /// imageLinksForCollectionRowIDs:[self
     /// contentCollectionRowIDs]] - the context's persisted-link
-    /// fetch is unported; the demands record and the empty array
+    /// fetch is unported; the demand records and the empty array
     /// answers.
     public func readPersistedImageLinks() -> [BaseObject] {
         readPersistedImageLinksCalls += 1
-        contentCollectionRowIDsDemandCalls += 1
+        _ = contentCollectionRowIDs()
         return []
+    }
+
+    /// Measured -[MOCollection(Protected) readPersistedVariantLinks]
+    /// (0x27b8fc): the variant-links twin - [[self
+    /// managedObjectContext] variantLinksForCollectionRowIDs:[self
+    /// contentCollectionRowIDs]] (0x44e...-family): the fetch is
+    /// unported; the demand records and the empty array answers.
+    public internal(set) var protectedReadPersistedVariantLinksCalls = 0
+    public func readPersistedVariantLinks() -> [BaseObject] {
+        protectedReadPersistedVariantLinksCalls += 1
+        _ = contentCollectionRowIDs()
+        return []
+    }
+
+    /// Measured MOCollection allDescendants (0x12a9cc): the fresh
+    /// array; the enumeration over [self children] appends each
+    /// child then addObjectsFromArray:[child allDescendants] - the
+    /// RECURSIVE flattening over any child (the m34 port misplaced
+    /// it on the catalog-folder subclass with a folder cast; the
+    /// measured base law is the plain recursion).
+    public func allDescendants() -> [CollectionBase] {
+        var result: [CollectionBase] = []
+        for child in children {
+            result.append(child)
+            if let collection = child as? MOCollection {
+                result.append(contentsOf: collection.allDescendants())
+            }
+        }
+        return result
+    }
+
+    /// Measured -[MOCollection(Protected) contentCollectionRowIDs]
+    /// (0x27b6fc): the fresh array takes [self rowid] FIRST (the
+    /// numberWithUnsignedLongLong: wrap), then an
+    /// includesChildContents collection appends every
+    /// allDescendants member's rowid.
+    public func contentCollectionRowIDs() -> [UInt64] {
+        var rowids: [UInt64] = [UInt64(bitPattern: databaseRowID ?? 0)]
+        if includesChildContents {
+            for descendant in allDescendants() {
+                rowids.append(UInt64(bitPattern: descendant.databaseRowID ?? 0))
+            }
+        }
+        return rowids
+    }
+
+    /// Measured -[MOCollection(Protected) selectedVariantRowIDs]
+    /// (0x27b260): the compareVariantsRowIDs mirror over the
+    /// SELECTION - [[self resultingVariants]
+    /// rowIDsAtIndexes:[[self resultingVariants]
+    /// selectedIndexes]]; the MOSmartCollection override (0x162cb4's
+    /// selectedVariantRowIDs twin) stays the smart class's own
+    /// stored law.
+    public func selectedVariantRowIDs() -> [Int64] {
+        guard let variants = resultingVariants() as? CollectionContentVariantsWithSelection else {
+            return []
+        }
+        return variants.rowIDs(at: variants.selectedIndexes)
+            .map { Int64(bitPattern: $0) }
+    }
+
+    /// Measured -[MOCollection(Protected) refilter] (0x27afbc): the
+    /// undo-registration disable/enable wrapper around [[self
+    /// content] refilter] (the content's own 0x133a40 law).
+    public func refilter() {
+        protectedUndoDemandCalls += 1
+        (content as? CollectionContent)?.refilter()
+    }
+
+    /// The measured _metadataStatistics ivar (the lazy slot at
+    /// 0x12a474): the getter 0x12a458 allocs the stats object and
+    /// initWithSearchManager: caches it once.
+    public private(set) var metadataStatisticsObject: MetadataStatistics?
+    public func metadataStatistics() -> MetadataStatistics {
+        if let metadataStatisticsObject = metadataStatisticsObject {
+            return metadataStatisticsObject
+        }
+        // [self searchManager] (0x460440) rides the lazily-built
+        // manager machinery (newSearchManager 0x457ca0) - unported,
+        // nil answers.
+        let stats = MetadataStatistics(searchManager: nil)
+        metadataStatisticsObject = stats
+        return stats
+    }
+
+    /// Measured -[MOCollection(Protected) invalidateMetadataStatistics]
+    /// (0x27b230): [[self metadataStatistics] invalidateStatistics]
+    /// (0x451960 over the stats object).
+    public func invalidateMetadataStatistics() {
+        metadataStatistics().invalidateStatistics()
+    }
+
+    /// The computed-metadata refresh demand (the per-variant
+    /// [variant updateComputedMetadata] of the reload loop) and the
+    /// context's propertyCountsForVariantRowIDs: engine demand -
+    /// both unported; the demands record.
+    public internal(set) var updateComputedMetadataCalls = 0
+    public internal(set) var propertyCountsDemandCalls = 0
+
+    /// Measured -[MOCollection(Protected) reloadMetadataStatistics]
+    /// (0x27b030): the fast enumeration over [[self
+    /// unfilteredVariants] allVariants] issues per-variant
+    /// updateComputedMetadata; [self refilter]; [self
+    /// checkPrimaryAndCompareVariants]; the unfiltered rowIDs
+    /// (rowIDsAsIndexSet) feed the context's
+    /// propertyCountsForVariantRowIDs: (the engine unported - the
+    /// demand records and the empty dictionary answers);
+    /// [[self metadataStatistics]
+    /// reloadCountsFromPropertyCountsDictionary:theCounts].
+    public func reloadMetadataStatistics() {
+        for variant in (unfilteredVariants()?.allVariants() ?? []) {
+            _ = variant
+            updateComputedMetadataCalls += 1
+        }
+        refilter()
+        checkPrimaryAndCompareVariants()
+        propertyCountsDemandCalls += 1
+        metadataStatistics().reloadCountsFromPropertyCountsDictionary([:])
+    }
+
+    /// The entity-creation machinery demands of the protected
+    /// inserts ([[self managedObjectContext] entityName /
+    /// isTransient / insertNewObjectForEntityNamed): the
+    /// context machinery is unported; the demands record and nil
+    /// answers.
+    public internal(set) var protectedInsertNewImageLinkCalls = 0
+    public internal(set) var protectedInsertNewVariantLinkCalls = 0
+
+    /// Measured -[MOCollection(Protected) insertNewImageLink]
+    /// (0x27b378): the context's entity-name machinery creates the
+    /// transient link object - unported, nil answers.
+    public func insertNewImageLink() -> BaseObject? {
+        protectedInsertNewImageLinkCalls += 1
+        return nil
+    }
+
+    /// Measured -[MOCollection(Protected) insertNewVariantLink]
+    /// (0x27b3fc): the image-link twin - unported, nil answers.
+    public func insertNewVariantLink() -> BaseObject? {
+        protectedInsertNewVariantLinkCalls += 1
+        return nil
+    }
+}
+
+/// Measured MetadataStatistics (class 0x672490, the classref slot
+/// 0x66a3c8): the search-manager statistics object the collection's
+/// metadataStatistics ivar caches (the lazy getter 0x12a458). The
+/// full class family - the metadataQueue dispatch, the observer
+/// registration, the count adjustments (setVariantCount:forKey:value:
+/// 0x19a07c, adjustVariantCountBy: 0x19a2d8, incrementCountForKey
+/// 0x19a55c), the serialized-cache load - is unported; the port
+/// renders the three surfaces the collection rides with the demand
+/// records.
+public class MetadataStatistics: NSObject {
+    /// Measured initWithSearchManager: (0x19970c): a NIL manager
+    /// returns early (the cbz at 0x199730); the alloc pairs with
+    /// setSearchManager: (0x469cc0) and the observer registration.
+    public private(set) var searchManager: NSObject?
+
+    public init(searchManager: NSObject?) {
+        self.searchManager = searchManager
+        super.init()
+    }
+
+    /// Measured invalidateStatistics (0x199c88): the metadataQueue
+    /// dispatch block clears the counts - the queue machinery is
+    /// unported; the demand records.
+    public internal(set) var invalidateCalls = 0
+    public func invalidateStatistics() {
+        invalidateCalls += 1
+    }
+
+    /// Measured reloadCountsFromPropertyCountsDictionary:
+    /// (0x199a24): the counts reload over the dictionary - the
+    /// demand records.
+    public internal(set) var reloadCalls = 0
+    public func reloadCountsFromPropertyCountsDictionary(_ dictionary: [String: Any]) {
+        reloadCalls += 1
     }
 }
 
@@ -1370,7 +1546,7 @@ public class MOSmartCollection: MOCollection {
     /// asTransient:YES] (classref 0x6697f0) - a transient
     /// image-in-collection row insert. The row machinery is
     /// unported; the port records the demand and reports empty.
-    public func insertNewImageLink() -> BaseObject? {
+    public override func insertNewImageLink() -> BaseObject? {
         insertNewImageLinkCalls += 1
         return nil
     }

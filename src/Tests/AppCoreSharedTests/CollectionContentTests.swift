@@ -1513,7 +1513,64 @@ final class CollectionContentTests: XCTestCase {
         XCTAssertTrue(owner.readPersistedImageLinks().isEmpty,
                       "the persisted-link fetch answers empty (0x27b888)")
         XCTAssertEqual(owner.readPersistedImageLinksCalls, 1)
-        XCTAssertEqual(owner.contentCollectionRowIDsDemandCalls, 1)
+        XCTAssertEqual(owner.contentCollectionRowIDs(),
+                       [UInt64(bitPattern: owner.databaseRowID ?? 0)],
+                       "the rowID collect takes the own rowid (0x27b6fc)")
+    }
+
+    // MARK: - The Protected category part 2 (milestone 51: 0x27afbc..0x27b8fc)
+
+    func testTheProtectedCategorySecondHalf() {
+        let owner = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        owner.databaseRowID = 55
+        let built = makeTwoLinkContent(owner: owner)
+        owner.content = built.content
+        let accessor = built.content.filteredVariantsAccessor!
+        let child = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+        child.databaseRowID = 77
+        owner.children.append(child)
+        // selectedVariantRowIDs: the selection chain (the compare mirror).
+        accessor.selectVariants(at: IndexSet(integer: 1))
+        XCTAssertEqual(owner.selectedVariantRowIDs(), [Int64(bitPattern: 310)],
+                       "the selection rowIDs ride the inherited base law (0x27b260)")
+        // refilter: the undo wrapper around the content's refilter.
+        let refiltersBefore = built.content.refilterCalls
+        owner.refilter()
+        XCTAssertEqual(built.content.refilterCalls, refiltersBefore + 1,
+                       "the owner wrapper forwards to [[self content] refilter] (0x27afbc)")
+        XCTAssertEqual(owner.protectedUndoDemandCalls, 1)
+        // contentCollectionRowIDs: the own rowid first, the descendants
+        // only for an includesChildContents collection.
+        XCTAssertEqual(owner.contentCollectionRowIDs(), [55],
+                       "the plain collection answers its own rowid only (0x27b6fc)")
+        // reloadMetadataStatistics: the chain over the real surfaces.
+        owner.reloadMetadataStatistics()
+        XCTAssertEqual(owner.updateComputedMetadataCalls, 3,
+                       "the per-variant updateComputedMetadata demand records (0x27b030)")
+        XCTAssertEqual(built.content.refilterCalls, refiltersBefore + 2,
+                       "the reload chain refilters")
+        XCTAssertEqual(owner.protectedUndoDemandCalls, 3,
+                       "the refilter + the check rode inside the reload")
+        XCTAssertEqual(owner.propertyCountsDemandCalls, 1,
+                       "the context's propertyCounts engine demand records")
+        XCTAssertEqual(owner.metadataStatistics().reloadCalls, 1,
+                       "the stats object receives the counts reload")
+        XCTAssertTrue(owner.metadataStatistics() === owner.metadataStatistics(),
+                      "the stats object caches once (the lazy ivar 0x12a474)")
+        // invalidateMetadataStatistics: the stats invalidation.
+        owner.invalidateMetadataStatistics()
+        XCTAssertEqual(owner.metadataStatistics().invalidateCalls, 1,
+                       "the invalidation lands on the stats object (0x27b230)")
+        // readPersistedVariantLinks: the fetch twin.
+        XCTAssertTrue(owner.readPersistedVariantLinks().isEmpty,
+                      "the variant-links fetch answers empty (0x27b8fc)")
+        XCTAssertEqual(owner.protectedReadPersistedVariantLinksCalls, 1)
+        // The entity-creation pair: unported, nil answers.
+        XCTAssertNil(owner.insertNewImageLink(),
+                     "the entity machinery answers nil (0x27b378)")
+        XCTAssertEqual(owner.protectedInsertNewImageLinkCalls, 1)
+        XCTAssertNil(owner.insertNewVariantLink())
+        XCTAssertEqual(owner.protectedInsertNewVariantLinkCalls, 1)
     }
 }
 

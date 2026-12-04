@@ -1177,8 +1177,9 @@ public class MOProjectCollection: ProjectCollectionBase {
     /// managedObjectContext] variantLinksForUserProject:] - the
     /// context's variant-links query (unported, the demand records).
     public internal(set) var readPersistedVariantLinksCalls = 0
-    public func readPersistedVariantLinks() {
+    public override func readPersistedVariantLinks() -> [BaseObject] {
         readPersistedVariantLinksCalls += 1
+        return []
     }
 
     /// Measured insertNewVariantLink (0x15d200): [context
@@ -1187,8 +1188,9 @@ public class MOProjectCollection: ProjectCollectionBase {
     /// transient link returns. The insert machinery is unported; the
     /// demand records.
     public internal(set) var insertNewVariantLinkCalls = 0
-    public func insertNewVariantLink() {
+    public override func insertNewVariantLink() -> BaseObject? {
         insertNewVariantLinkCalls += 1
+        return nil
     }
 
     /// Measured insertNewImageLink (0x15c2d0): [context
@@ -1196,8 +1198,9 @@ public class MOProjectCollection: ProjectCollectionBase {
     /// entityName] (classref 0x6697f0) asTransient:YES] - the
     /// MOSmartCollection.insertNewImageLink twin (m29).
     public internal(set) var insertNewImageLinkCalls = 0
-    public func insertNewImageLink() {
+    public override func insertNewImageLink() -> BaseObject? {
         insertNewImageLinkCalls += 1
+        return nil
     }
 
     // MARK: - The proxy-forwarding filter family (0x15eec0/0x15ef64)
