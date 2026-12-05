@@ -22,6 +22,17 @@ extension String {
         return compare(prefix, options: [.anchored, .caseInsensitive], range: range)
             == .orderedSame
     }
+
+    /// Measured -[NSString(PathProperties) isDirectoryPath]
+    /// (0x1a6504): [[NSFileManager defaultManager]
+    /// fileExistsAtPath:self isDirectory:&isDir] && isDir - the
+    /// path exists on disk AND is a directory.
+    public var isDirectoryPath: Bool {
+        var isDirectory: ObjCBool = false
+        let exists = FileManager.default.fileExists(
+            atPath: self, isDirectory: &isDirectory)
+        return exists && isDirectory.boolValue
+    }
 }
 
 /// The original's PODirectoryInfo (AppCoreShared 0x1ecda0..0x1ece34): a

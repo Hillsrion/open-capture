@@ -378,4 +378,128 @@ final class MOSessionSurfaceTests: XCTestCase {
         XCTAssertTrue(bare.sessionRootCollection === built)
         XCTAssertEqual(built.name, "root")
     }
+
+    // MARK: - The addPaths family (milestone 75: 0x157e0..0x15f20)
+
+    /// A real on-disk directory (the isDirectoryPath filter reads
+    /// the file system, 0x1a6504).
+    private func makeDirectory(_ name: String) throws -> String {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("m75-\(name)-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: url, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: url)
+        }
+        return url.path
+    }
+
+    func testAddPathsToFavoritesFiltersAndInsertsTheFolderRows() throws {
+        let session = SessionBase(documentUUID: "ADD-FAV", type: 0, context: nil)
+        let directory = try makeDirectory("fav")
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("m75-file-\(UUID().uuidString)").path
+        FileManager.default.createFile(atPath: file, contents: Data("x".utf8))
+        addTeardownBlock {
+            try? FileManager.default.removeItem(atPath: file)
+        }
+
+        // The empty list answers nil BEFORE the undo window (0x15bf0).
+        XCTAssertNil(session.addPathsToFavorites([], at: -1, withSettings: nil))
+        // The filter: the directory passes, the file and the
+        // missing path drop out; a no-match run answers nil.
+        XCTAssertNil(session.addPathsToFavorites(
+            [file, "/missing/m75"], at: -1, withSettings: nil))
+
+        let created = try XCTUnwrap(session.addPathsToFavorites(
+            [directory, file, "/missing/m75"],
+            at: -1, withSettings: ["name": "My Fav"]))
+        XCTAssertEqual(created.count, 1,
+                       "only the on-disk directory survives the filter")
+        let row = try XCTUnwrap(created.first as? MOFolderCollection)
+        XCTAssertEqual(row.folderPath, directory,
+                       "the setValue:forKey:@\"folderPath\" store (0x5d3820)")
+        XCTAssertEqual(row.name, "My Fav",
+                       "the settings dictionary applies to the row")
+        XCTAssertTrue(session.isFavorite(directory),
+                      "the new row is findable through the favourite walk")
+        XCTAssertTrue(session.arrangedUserFavouriteCollections.contains {
+            $0 === row
+        }, "the append landed in the root's children")
+        XCTAssertTrue(session.undoManager.isUndoRegistrationEnabled,
+                       "the undo window closed (enableUndoRegistration 0x15bcc)")
+
+        // The dedup gate: the already-favorited path drops out.
+        XCTAssertNil(session.addPathsToFavorites(
+            [directory], at: -1, withSettings: nil),
+            "the @\"FolderCollection\" entity skips the favorited paths")
+    }
+
+    func testAddPathsToCachedFoldersBuildsTheTempRows() throws {
+        let session = SessionBase(documentUUID: "ADD-CACHE", type: 0, context: nil)
+        let directory = try makeDirectory("cached")
+        let created = try XCTUnwrap(session.addPathsToCachedFolders(
+            [directory], at: -1, withSettings: nil))
+        let row = try XCTUnwrap(created.first as? MOTempFolderCollection)
+        XCTAssertEqual(row.folderPath, directory)
+        XCTAssertTrue(session.arrangedUserCachedFolderCollections.contains {
+            $0 === row
+        }, "the @\"TempFolderCollection\" literal rows join the cached walk")
+    }
+
+    func testAddPathsToSessionFoldersInsertsUnderTheGivenParent() throws {
+        let session = SessionBase(documentUUID: "ADD-SF", type: 0, context: nil)
+        let root = session.ensureSessionRoot()
+        let parent = MOSessionFolderCollection(uuid: "sf-parent", context: nil)
+        root.children.append(parent)
+        let directory = try makeDirectory("session-folder")
+
+        let created = try XCTUnwrap(session.addPathsToSessionFolders(
+            [directory], at: -1, withSettings: nil, withParent: parent))
+        let row = try XCTUnwrap(created.first as? MOSessionFolderCollection)
+        XCTAssertTrue(parent.children.contains { $0 === row },
+                      "the row lands under the GIVEN parent, not the root")
+        XCTAssertFalse(root.children.contains { $0 === row })
+        XCTAssertTrue(session.isSessionFolderCollectionPath(directory),
+                      "the recursive walk finds the new row")
+        XCTAssertTrue(session.arrangedSessionFolderCollections.contains {
+            $0 === row
+        })
+
+        // The dedup gate: the already-session-foldered path drops out.
+        XCTAssertNil(session.addPathsToSessionFolders(
+            [directory], at: -1, withSettings: nil, withParent: parent),
+            "the @\"SessionFolderCollection\" entity skips the existing rows")
+    }
+
+    func testTheEngineIndexLawInsertsAtTheComputedPosition() throws {
+        let session = SessionBase(documentUUID: "ADD-IDX", type: 0, context: nil)
+        let existingPath = try makeDirectory("existing-fav")
+        let existing = MOFolderCollection(uuid: "existing", context: nil)
+        existing.folderPath = existingPath
+        session.ensureSessionRoot().children.append(existing)
+        let newPath = try makeDirectory("new-fav")
+
+        // at: 0 - the insert index is
+        // indexOfUserFavouriteCollectionAtPos(0): the FIRST exact
+        // MOFolderCollection child's position - the new row lands
+        // BEFORE the existing one (0x15ab4).
+        let created = try XCTUnwrap(session.addPathsToFavorites(
+            [newPath], at: 0, withSettings: nil))
+        let newRow = try XCTUnwrap(created.first)
+        XCTAssertEqual(
+            session.arrangedUserFavouriteCollections.map { $0.uuid },
+            [newRow.uuid, "existing"],
+            "the computed insert index puts the new row first")
+        // The position advances per inserted row (x25++ at 0x15ac8)
+        // - a second at: 0 run after the dedup filter... use a fresh
+        // path to observe the advance.
+        let thirdPath = try makeDirectory("third-fav")
+        let third = try XCTUnwrap(session.addPathsToFavorites(
+            [thirdPath], at: 1, withSettings: nil))
+        XCTAssertEqual(
+            session.arrangedUserFavouriteCollections.map { $0.uuid },
+            [newRow.uuid, third.first?.uuid, "existing"],
+            "the position advanced - at: 1 lands after the first inserted row")
+    }
 }

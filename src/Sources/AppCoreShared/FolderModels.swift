@@ -3529,7 +3529,16 @@ public class MetadataStatistics: NSObject {
 }
 
 public class MOFolderCollection: MOCollection {
-    
+
+    /// The measured entity name (the +[MOFolderCollection
+    /// entityName] msgSend 0x449260 through the classref 0x669948 -
+    /// the addPathsToFavorites wrapper passes it):
+    /// "FolderCollection".
+    public override class var entityName: String {
+        MOCollection.entityNameFetchCalls += 1
+        return "FolderCollection"
+    }
+
     public private(set) var images: [ImageBase] = []
     /// Session folder discovery creates durable image/variant rows; catalog browsing does not import.
     public var persistDiscoveredImages = false
@@ -3827,6 +3836,14 @@ public class MOFolderCollection: MOCollection {
 /// unported) so the subclass sits directly on MOFolderCollection.
 public class MOTempFolderCollection: MOFolderCollection {
 
+    /// The measured entity name ("TempFolderCollection" - the
+    /// addPathsToCachedFolders wrapper passes the LITERAL, the
+    /// entity the loader's type-0 rows share).
+    public override class var entityName: String {
+        MOCollection.entityNameFetchCalls += 1
+        return "TempFolderCollection"
+    }
+
     /// The setNeedsInitialSync: state awakeFromFetch sets (0x168694)
     /// - the folder's filesystem contents must be re-synced after a
     /// fetch from the store.
@@ -3912,7 +3929,16 @@ public class MOAlbumCollection: MOCollection {}
 /// parent SessionFolderCollectionBase 0x6749c0 : MOFolderCollection
 /// flattens away). The EXACT class the arranged-recursive walk
 /// gates (0x14e5c/0x15044) and the sessionFolder finds match.
-public class MOSessionFolderCollection: MOFolderCollection {}
+public class MOSessionFolderCollection: MOFolderCollection {
+    /// The measured entity name (the +[MOSessionFolderCollection
+    /// entityName] msgSend 0x449260 through the classref 0x669960 -
+    /// the addPathsToSessionFolders wrapper passes it):
+    /// "SessionFolderCollection".
+    public override class var entityName: String {
+        MOCollection.entityNameFetchCalls += 1
+        return "SessionFolderCollection"
+    }
+}
 
 public class MOSmartCollection: MOCollection {
 

@@ -724,6 +724,165 @@ public class SessionBase: BaseObject {
         favouriteCollectionWithPath(path) != nil
     }
 
+    // MARK: - The addPaths family (milestone 75: 0x157e0..0x15f20)
+
+    /// The creation stand-in of the measured
+    /// [context insertNewObjectForEntityNamed:] (0x451540): the CD
+    /// insert machinery is unported - the injectable closure answers
+    /// the row (the default builds the measured class by entity
+    /// name, the tests can pose it).
+    public static var insertCollectionForEntityNamed:
+        (String, ObjectContext?) -> MOCollection? = { entityName, context in
+            switch entityName {
+            case MOFolderCollection.entityName:
+                return MOFolderCollection(
+                    uuid: UUID().uuidString, context: context)
+            case MOSessionFolderCollection.entityName:
+                return MOSessionFolderCollection(
+                    uuid: UUID().uuidString, context: context)
+            case MOTempFolderCollection.entityName:
+                return MOTempFolderCollection(
+                    uuid: UUID().uuidString, context: context)
+            default:
+                return nil
+            }
+        }
+
+    /// Measured -[MOSession
+    /// addPathsToUserCollections:atIndex:withSettings:withParent:
+    /// entityName:] (0x157e0): the engine behind the whole addPaths
+    /// family. An EMPTY paths list answers nil BEFORE the undo
+    /// window opens. The window:
+    /// [[self undoManager] disableUndoRegistration] (0x1587c) runs
+    /// the whole mutation. The FILTER loop collects the paths that
+    /// [path isDirectoryPath] (the NSString(PathProperties)
+    /// fileExists+isDir law) AND pass the dedup gates - the
+    /// @"FolderCollection" entity skips the paths
+    /// [self isFavorite:], the @"SessionFolderCollection" entity
+    /// skips the [self isSessionFolderCollectionPath:] ones (the
+    /// constants 0x5d37e0/0x5d3800). Nothing collected - the
+    /// window closes and nil answers. The INSERT loop walks the
+    /// collected paths: [context
+    /// insertNewObjectForEntityNamed:entityName] (the stand-in
+    /// factory), [new setValue:path forKey:@"folderPath"]
+    /// (0x5d3820), the non-nil settings dictionary applies
+    /// setValuesForKeysWithDictionary:, then the position law - a
+    /// NEGATIVE index (the bit-63 marker) APPENDS to [parent
+    /// children], otherwise [self
+    /// indexOfUserFavouriteCollectionAtPos:position] computes the
+    /// insert index and the position advances per inserted row;
+    /// [new syncWithFSContents] (0x46f520) finishes each row. The
+    /// created rows collect into the answer array; the exception
+    /// path (the ObjC @try region) DELETES every created row
+    /// through [context deleteObject:] before re-raising - the
+    /// port's non-throwing sync surface renders the law as the
+    /// documented flattening. enableUndoRegistration (0x15bcc)
+    /// closes the window; the created array answers, nil when
+    /// nothing was created.
+    @discardableResult
+    public func addPathsToUserCollections(
+        _ paths: [String], at index: Int,
+        withSettings settings: [String: Any?]?,
+        withParent parent: CollectionBase,
+        entityName: String
+    ) -> [CollectionBase]? {
+        guard !paths.isEmpty else { return nil }
+        undoManager.disableUndoRegistration()
+        defer { undoManager.enableUndoRegistration() }
+        var directories: [String] = []
+        for path in paths {
+            guard path.isDirectoryPath else { continue }
+            if entityName == MOFolderCollection.entityName,
+               isFavorite(path) {
+                continue
+            }
+            if entityName == MOSessionFolderCollection.entityName,
+               isSessionFolderCollectionPath(path) {
+                continue
+            }
+            directories.append(path)
+        }
+        guard !directories.isEmpty else { return nil }
+        var created: [CollectionBase] = []
+        var position = index
+        for path in directories {
+            guard let new = Self.insertCollectionForEntityNamed(
+                entityName, managedObjectContext)
+            else { continue }
+            new.folderPath = path
+            if let settings {
+                // The setValuesForKeysWithDictionary: surface - the
+                // port applies the known keys (the CD-attribute KVC
+                // dictionary is the unported half).
+                if let name = settings["name"] as? String { new.name = name }
+            }
+            if position < 0 {
+                parent.children.append(new)
+            } else {
+                let insertIndex = indexOfUserFavouriteCollectionAtPos(position)
+                guard insertIndex >= 0, insertIndex <= parent.children.count else {
+                    assertionFailure(
+                        "the out-of-range insertion index (insertObject:atIndex:)")
+                    continue
+                }
+                parent.children.insert(new, at: insertIndex)
+                position += 1
+            }
+            (new as? MOFolderCollection)?.syncWithFSContents()
+            created.append(new)
+        }
+        return created.isEmpty ? nil : created
+    }
+
+    /// Measured -[MOSession addPathsToFavorites:atIndex:
+    /// withSettings:] (0x15cf0): the engine call with the ROOT
+    /// collection as the parent and [MOFolderCollection entityName]
+    /// (the classref 0x669948 -> @"FolderCollection") as the
+    /// entity.
+    @discardableResult
+    public func addPathsToFavorites(
+        _ paths: [String], at index: Int,
+        withSettings settings: [String: Any?]?
+    ) -> [CollectionBase]? {
+        addPathsToUserCollections(
+            paths, at: index, withSettings: settings,
+            withParent: ensureSessionRoot(),
+            entityName: MOFolderCollection.entityName)
+    }
+
+    /// Measured -[MOSession addPathsToCachedFolders:atIndex:
+    /// withSettings:] (0x15db4): the engine call with the ROOT
+    /// collection as the parent and the @"TempFolderCollection"
+    /// LITERAL (0x5d3840) as the entity - the literal, not the
+    /// class message.
+    @discardableResult
+    public func addPathsToCachedFolders(
+        _ paths: [String], at index: Int,
+        withSettings settings: [String: Any?]?
+    ) -> [CollectionBase]? {
+        addPathsToUserCollections(
+            paths, at: index, withSettings: settings,
+            withParent: ensureSessionRoot(),
+            entityName: "TempFolderCollection")
+    }
+
+    /// Measured -[MOSession addPathsToSessionFolders:atIndex:
+    /// withSettings:withParent:] (0x15e5c): the engine call with the
+    /// GIVEN parent and [MOSessionFolderCollection entityName]
+    /// (the classref 0x669960 -> @"SessionFolderCollection") as the
+    /// entity.
+    @discardableResult
+    public func addPathsToSessionFolders(
+        _ paths: [String], at index: Int,
+        withSettings settings: [String: Any?]?,
+        withParent parent: CollectionBase
+    ) -> [CollectionBase]? {
+        addPathsToUserCollections(
+            paths, at: index, withSettings: settings,
+            withParent: parent,
+            entityName: MOSessionFolderCollection.entityName)
+    }
+
     // MARK: - Collection Management
     
     @discardableResult
