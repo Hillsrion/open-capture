@@ -865,17 +865,106 @@ public class PlaceFilter: Filter {
         Filter.filter(withModelKey: filterClassModelKey() ?? "", criterion: placeString)
     }
 
-    ///
-    /// Measured -[PlaceFilter displayCriterion] (0x80eb0) - the
-    /// "|" split, the last-component leaf, and the
-    /// empty-leaf level-name table (level 0..3 = "(No Country)"
-    /// 0x5dc380 / "(No State)" 0x5dc360 / "(No City)" 0x5dc340 /
-    /// "(No Location)" 0x5dc320, the level-4 fallback "(--)"
-    /// 0x5dc3a0, localized through the main bundle) - and
-    /// -[PlaceFilter setCriterion:] (0x80ba0) - UNPORTED (m80).
-    /// Measured +_placeKeys (0x80b50): the lazily-built
-    /// constant key array (the block 0x80b80 storing the
-    /// NSConstantArray 0x601cb8) - UNPORTED (m80).
+    /// Measured +_placeKeys (0x80b50): the once-static (the
+    /// token 0x68dc48) holding the NSConstantArray 0x601cb8 -
+    /// the four place component keys.
+    private static let placeKeys: [String] = [
+        "image_country", "image_state", "image_city", "image_location",
+    ]
+
+    /// Measured +_placeKeys (0x80b50).
+    public class func placeKeysList() -> [String] {
+        placeKeys
+    }
+
+    /// Measured -[PlaceFilter setCriterion:] (0x80ba0): the hash
+    /// reset, the [NSNull null] singleton compare turning the
+    /// criterion into @"", the isEqualToString: skip, then the
+    /// "parentFilter" KVO pair bracketing the "|" split, the
+    /// trim of the components down to the _placeKeys count
+    /// (the criterion re-joined when the tail drops), the
+    /// parent build ([PlaceFilter placeFilterWithPlaceString:]
+    /// over the parent path - also built when the criterion has
+    /// the leading "|" so the parent carries the empty string),
+    /// the parent store at +0x38, the displayCriterion cache
+    /// CLEAR, and the "predicate" KVO pair bracketing the base
+    /// criterion store at +0x18 (the direct setProperty - NO
+    /// super setCriterion: call, unlike the DateFilter).
+    override public func setCriterion(_ value: Any?) {
+        hashCache = -1
+        var newCriterion: Any? = value
+        if let criterion = value, criterion is NSNull {
+            newCriterion = ""
+        }
+        if let current = criterion as? String,
+           let newString = newCriterion as? String,
+           current == newString {
+            return
+        }
+        willChangeValue(forKey: "parentFilter")
+        let components = (newCriterion as? String ?? "")
+            .components(separatedBy: "|")
+        var trimmed = components
+        if PlaceFilter.placeKeys.count < components.count {
+            trimmed = Array(components.prefix(PlaceFilter.placeKeys.count))
+            newCriterion = trimmed.joined(separator: "|")
+        }
+        let parentComponents = trimmed.dropLast()
+        let parentPath = parentComponents.joined(separator: "|")
+        let parent: Filter?
+        if !parentPath.isEmpty || (newCriterion as? String)?.hasPrefix("|") == true {
+            parent = PlaceFilter.placeFilter(withPlaceString: parentPath)
+        } else {
+            parent = nil
+        }
+        parentFilter = parent
+        displayCriterionCache = nil
+        didChangeValue(forKey: "parentFilter")
+        willChangeValue(forKey: "predicate")
+        criterion = newCriterion
+        didChangeValue(forKey: "predicate")
+    }
+
+    /// Measured -[PlaceFilter displayCriterion] (0x80eb0): the
+    /// +0x28 cache; otherwise the "|" split's last component
+    /// cached when non-empty; the empty leaf answers the level
+    /// name - the jump table 0x5bb580 by (the component count
+    /// minus one): 1 -> "(No Country)" (0x5dc380), 2 -> "(No
+    /// State)" (0x5dc360), 3 -> "(No City)" (0x5dc340), 4 ->
+    /// "(No Location)" (0x5dc320), localized through the main
+    /// bundle over the empty value, the "(--)" fallback
+    /// (0x5dc3a0) above the count 4 - each answer cached at
+    /// +0x28.
+    override public var displayCriterion: String {
+        if let cached = displayCriterionCache {
+            return cached
+        }
+        let components = (criterion as? String ?? "").components(separatedBy: "|")
+        let leaf = components.last ?? ""
+        if !leaf.isEmpty {
+            displayCriterionCache = leaf
+            return leaf
+        }
+        let answer: String
+        switch components.count - 1 {
+        case 1:
+            answer = Bundle.main.localizedString(
+                forKey: "(No Country)", value: "", table: nil)
+        case 2:
+            answer = Bundle.main.localizedString(
+                forKey: "(No State)", value: "", table: nil)
+        case 3:
+            answer = Bundle.main.localizedString(
+                forKey: "(No City)", value: "", table: nil)
+        case 4:
+            answer = Bundle.main.localizedString(
+                forKey: "(No Location)", value: "", table: nil)
+        default:
+            answer = "(--)"
+        }
+        displayCriterionCache = answer
+        return answer
+    }
 }
 
 /// Measured RatingFilter (the class struct 0x5fe0d8, the
@@ -1027,10 +1116,73 @@ public class KeywordFilter: Filter {
 /// classref slot 0x669f90 - the datatype-4 fallback of the
 /// dispatch): the boolean filter.
 public class BoolFilter: Filter {
-    /// Measured -[BoolFilter setFilterOperator:] (0x81728),
-    /// -[BoolFilter setCriterion:] (0x817b0) and
-    /// -[BoolFilter displayCriterion] (0x818b8) - UNPORTED
-    /// (m80).
+    /// Measured -[BoolFilter setFilterOperator:] (0x81728): the
+    /// displayCriterion cache clear and the hash reset (the
+    /// stp at 0x81744 stores -1 at +0x20 and nil at +0x28),
+    /// then the CLAMP - the ccmp/cset pair answers 12 for the
+    /// operators 12 and 0 and 13 for anything else; an
+    /// unchanged operator returns, otherwise the store at
+    /// +0x10 rides setCriterion: with [NSNumber numberWithInt:
+    /// (op == 12 || op == 0)] - the operator and the criterion
+    /// cross-toggle through the Bool setCriterion: law below.
+    override public func setFilterOperator(_ value: Int) {
+        hashCache = -1
+        displayCriterionCache = nil
+        let clamped = (value == 12 || value == 0) ? 12 : 13
+        if clamped == filterOperator {
+            return
+        }
+        filterOperator = clamped
+        setCriterion(NSNumber(value: (value == 12 || value == 0) ? 1 : 0))
+    }
+
+    /// Measured -[BoolFilter setCriterion:] (0x817b0): the hash
+    /// reset and the cache clear, the boolValue probe (the
+    /// respondsToSelector: send at 0x43b8e4 over the selref
+    /// 0x657b88 - a nil criterion or a non-responding object
+    /// answers NO), the [NSNumber numberWithBool:] wrap, the
+    /// isEqual: skip against the current criterion, then the
+    /// DIRECT operator store (value ? 12 : 13 - no recursion
+    /// through setFilterOperator:) and the SUPER
+    /// setCriterion: with the bool number (the msgSendSuper
+    /// over the Filter superref).
+    override public func setCriterion(_ value: Any?) {
+        hashCache = -1
+        displayCriterionCache = nil
+        var bool = false
+        if let object = value as AnyObject?,
+           object.responds(to: Selector("boolValue")) {
+            bool = object.boolValue ?? false
+        }
+        let number = NSNumber(value: bool)
+        if let numberObject = number as? NSObject,
+           let current = criterion as? NSObject,
+           numberObject.isEqual(current) {
+            return
+        }
+        filterOperator = bool ? 12 : 13
+        super.setCriterion(number)
+    }
+
+    /// Measured -[BoolFilter displayCriterion] (0x818b8): the
+    /// +0x28 cache; otherwise the localized "YES" (the key
+    /// 0x5dc4e0) when the criterion responds to boolValue and
+    /// answers non-zero, the localized "NO" (the key 0x5dc4c0)
+    /// otherwise - each answer cached at +0x28.
+    override public var displayCriterion: String {
+        if let cached = displayCriterionCache {
+            return cached
+        }
+        var bool = false
+        if let object = criterion as AnyObject?,
+           object.responds(to: Selector("boolValue")) {
+            bool = object.boolValue ?? false
+        }
+        let key = bool ? "YES" : "NO"
+        let answer = Bundle.main.localizedString(forKey: key, value: "", table: nil)
+        displayCriterionCache = answer
+        return answer
+    }
 }
 
 /// Measured FloatFilter (the class struct 0x5fe120, the
@@ -1154,6 +1306,19 @@ public class DimensionsFilter: Filter {
 /// Measured DateFilter (the class struct 0x5fe0b8, the
 /// classref slot 0x669fa0 - also the datatype-5 fallback of the
 /// dispatch): the date filter with its formatter machinery.
+// MARK: - DateFilter (m81, the measured 0x7f928..0x80814)
+
+/// Measured +[NSObject(Additions) cast:] (0x177528): the
+/// kindOf probe - `retain(argument)`, `[value
+/// isKindOfClass:self]`, the value answered when it matches
+/// and nil otherwise. The DateFilter setCriterion: rides
+/// `[NSDate cast:]` to accept or reject the converted value.
+extension NSObject {
+    public static func cast(_ value: Any?) -> Self? {
+        value as? Self
+    }
+}
+
 public class DateFilter: Filter {
     /// Measured +[DateFilter filterClassModelKey] (0x7f928):
     /// the CFString 0x5da860 "exp_date".
@@ -1161,17 +1326,290 @@ public class DateFilter: Filter {
         "exp_date"
     }
 
+    /// The measured once-statics: +dateFilterModelKeys
+    /// (0x7f934, the token 0x68dc08 holding the NSConstantArray
+    /// 0x601ca0), +dateFormatterForDateFilterType: (0x7fa14, the
+    /// array 0x68dc10 - three GMT formatters with the parse
+    /// formats "yyyy", "yyyy-MM" and "yyyy-MM-dd"),
+    /// +displayDateFormatterForDateFilterType: (0x7fc90, the
+    /// array 0x68dc30 - "yyyy", "MMMM" and "EEEE dd") and
+    /// +calendar (0x7fbe8, the Gregorian calendar with the GMT
+    /// zone).
+    private static let modelKeys: [String] = [
+        "exp_date", "_date_yearMonth", "_date_year",
+    ]
+    private static let gmtTimeZone = TimeZone(abbreviation: "GMT")!
+
+    private static let dateFormatters: [DateFormatter] = {
+        ["yyyy", "yyyy-MM", "yyyy-MM-dd"].map { format in
+            let formatter = DateFormatter()
+            formatter.timeZone = gmtTimeZone
+            formatter.dateFormat = format
+            return formatter
+        }
+    }()
+
+    private static let displayDateFormatters: [DateFormatter] = {
+        ["yyyy", "MMMM", "EEEE dd"].map { format in
+            let formatter = DateFormatter()
+            formatter.timeZone = gmtTimeZone
+            formatter.dateFormat = format
+            return formatter
+        }
+    }()
+
+    private static let filterCalendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = gmtTimeZone
+        return calendar
+    }()
+
+    /// Measured +dateFilterModelKeys (0x7f934).
+    public class func dateFilterModelKeys() -> [String] {
+        modelKeys
+    }
+
+    /// Measured +dateFormatterForDateFilterType: (0x7fa14):
+    /// the formatters array's indexed subscript.
+    public class func dateFormatterForDateFilterType(_ dateType: Int) -> DateFormatter {
+        dateFormatters[dateType]
+    }
+
+    /// Measured +displayDateFormatterForDateFilterType:
+    /// (0x7fc90).
+    public class func displayDateFormatterForDateFilterType(_ dateType: Int) -> DateFormatter {
+        displayDateFormatters[dateType]
+    }
+
+    /// Measured +calendar (0x7fbe8): the Gregorian GMT
+    /// calendar.
+    public class func calendar() -> Calendar {
+        filterCalendar
+    }
+
+    /// Measured +dateFilterWithDate:dateType: (0x7f97c): the
+    /// jump table 0x5bb568 maps the type onto the model key -
+    /// 0 -> "_date_year", 1 -> "_date_yearMonth", 2 ->
+    /// "exp_date"; anything above 2 answers nil (the nil model
+    /// key falls through the funnel to a nil filter). The
+    /// dispatch then runs setDateType:, setFilterOperator:0
+    /// and setCriterion: on the answered filter.
+    public class func dateFilter(withDate date: Date?, dateType: Int) -> DateFilter? {
+        let modelKey: String? = dateType <= 2
+            ? ["_date_year", "_date_yearMonth", "exp_date"][dateType]
+            : nil
+        let filter = Self.filter(withModelKey: modelKey ?? "") as? DateFilter
+        filter?.setDateType(dateType)
+        filter?.setFilterOperator(0)
+        filter?.setCriterion(date)
+        return filter
+    }
+
+    /// The measured own ivars: _dateType +0x40 and _endDate
+    /// +0x48 (the exclusive period end - the predicate's range
+    /// upper bound).
+    var dateType: Int = 0
+    var endDate: Date?
+
+    /// Measured -[DateFilter initWithFilterKey:] (0x7febc): the
+    /// filter key's model key picks the date type - the
+    /// isEqualToString: probes against "_date_yearMonth"
+    /// (0x5dc080 -> 1) and "_date_year" (0x5dc0a0 -> 0, the
+    /// csel at 0x7ff1c), anything else -> 2; then the
+    /// initWithFilterKey:dateType: funnel.
+    public required init?(filterKey: FilterKey?) {
+        let type: Int
+        switch filterKey?.modelKey {
+        case "_date_yearMonth": type = 1
+        case "_date_year": type = 0
+        default: type = 2
+        }
+        self.dateType = type
+        super.init(filterKey: filterKey)
+    }
+
     /// Measured -[DateFilter initWithFilterKey:dateType:]
-    /// (0x7fe64), -initWithFilterKey: (0x7febc),
-    /// -setDateType: (0x7ff54), -setCriterion: (0x7ff6c),
-    /// -serializedCriterion (0x80334), -displayCriterion
-    /// (0x80784), -dateType (0x80804), +dateFilterModelKeys
-    /// (0x7f934, the lazy key array),
-    /// +dateFilterWithDate:dateType: (0x7f97c),
-    /// +dateFormatterForDateFilterType: (0x7fa14),
-    /// +calendar (0x7fbe8) and
-    /// +displayDateFormatterForDateFilterType: (0x7fc90) with
-    /// their blocks - UNPORTED (m80).
+    /// (0x7fe64): the super initWithFilterKey: then
+    /// setDateType: when the super answered.
+    public convenience init?(filterKey: FilterKey?, dateType: Int) {
+        self.init(filterKey: filterKey)
+        self.setDateType(dateType)
+    }
+
+    /// Measured -[DateFilter setDateType:] (0x7ff54): the hash
+    /// reset FIRST, then the store at +0x40 - no KVO pair.
+    public func setDateType(_ value: Int) {
+        hashCache = -1
+        dateType = value
+    }
+
+    /// Measured -[DateFilter setCriterion:] (0x7ff6c): the hash
+    /// reset, the date conversion (an NSString through the
+    /// type's parse formatter, an NSNumber through
+    /// dateWithTimeIntervalSince1970:, anything else through
+    /// [NSDate cast:]; nil, the empty string and the constant
+    /// number 0 stay untouched), the period normalization on
+    /// the Gregorian GMT calendar (the template +1 unit and
+    /// the flags by dateType: 0 - year, 1 - year|month, 2 -
+    /// year|month|day; the components zeroed at hour, minute
+    /// and second, the day one-ized unless the type is 2, the
+    /// month one-ized when the type is 0), the skip when the
+    /// stored criterion POINTER-equals the normalized date,
+    /// the parentFilter KVO pair (only for the types above 0 -
+    /// the child rides dateFilterWithDate:dateType: with the
+    /// type 1 for the type 2 and 0 for the type 1), the
+    /// _endDate store, the super setCriterion: with the
+    /// NORMALIZED date, and the displayCriterion cache set
+    /// from the display formatter.
+    override public func setCriterion(_ value: Any?) {
+        hashCache = -1
+        let formatter = DateFilter.dateFormatterForDateFilterType(dateType)
+        var probe: Any? = value
+        let emptyMarker = (value as? String)?.isEmpty == true
+        let zeroMarker = (value as? NSNumber)?.compare(0) == .orderedSame
+        if value != nil && !emptyMarker && !zeroMarker {
+            if let string = value as? String {
+                probe = formatter.date(from: string)
+            } else if let number = value as? NSNumber {
+                probe = Date(timeIntervalSince1970: number.doubleValue)
+            }
+        }
+        let theDate = NSDate.cast(probe) as Date?
+
+        var normalized: Date?
+        var shifted: Date?
+        if let theDate = theDate {
+            var template = DateComponents()
+            var flags: Set<Calendar.Component> = []
+            switch dateType {
+            case 0:
+                template.year = 1
+                flags = [.year]
+            case 1:
+                template.month = 1
+                flags = [.year, .month]
+            case 2:
+                template.day = 1
+                flags = [.year, .month, .day]
+            default:
+                flags = [.year]
+            }
+            var components = DateFilter.filterCalendar.dateComponents(flags, from: theDate)
+            components.hour = 0
+            components.minute = 0
+            components.second = 0
+            if dateType != 2 {
+                components.day = 1
+            }
+            if dateType == 0 {
+                components.month = 1
+            }
+            normalized = DateFilter.filterCalendar.date(from: components)
+            if let normalized = normalized {
+                shifted = DateFilter.filterCalendar.date(
+                    byAdding: template, to: normalized)
+            }
+        }
+
+        if (criterion as? NSObject) === (normalized as NSDate?) {
+            return
+        }
+        if dateType != 0 {
+            willChangeValue(forKey: "parentFilter")
+            let parent: Filter? = normalized != nil
+                ? DateFilter.dateFilter(
+                    withDate: normalized, dateType: dateType == 2 ? 1 : 0)
+                : nil
+            parentFilter = parent
+            didChangeValue(forKey: "parentFilter")
+        }
+        endDate = shifted
+        super.setCriterion(normalized)
+        let displayFormatter = DateFilter.displayDateFormatterForDateFilterType(dateType)
+        if let normalized = normalized {
+            displayCriterionCache = displayFormatter.string(from: normalized)
+        } else {
+            displayCriterionCache = nil
+        }
+    }
+
+    /// Measured -[DateFilter serializedCriterion] (0x80334):
+    /// the type's parse formatter over the stored criterion,
+    /// the nil answer becoming the empty string.
+    override public var serializedCriterion: String {
+        let formatter = DateFilter.dateFormatterForDateFilterType(dateType)
+        if let date = criterion as? Date {
+            return formatter.string(from: date)
+        }
+        return ""
+    }
+
+    /// Measured -[DateFilter predicate] (0x803e0): the base
+    /// criterion (the normalized period START) and _endDate
+    /// (the exclusive END) feed the operator switch. A nil
+    /// criterion answers the null predicates for the operators
+    /// 0 and 1, nil for the rest. A present criterion: 0 -
+    /// "(exp_date >= %@) AND (exp_date < %@)", 1 - "(exp_date
+    /// < %@) OR (exp_date >= %@)", 2 - "exp_date >= %@" with
+    /// the start, 5 and 14 - "exp_date > %@" with the end, 4
+    /// and 15 - "exp_date < %@" with the start, 3 -
+    /// "exp_date < %@" with the end; the operators 6..12, 16,
+    /// 17 and 99 raise the measured handler failure (the
+    /// NSExceptionHandler currentHandler send, line 685/648 -
+    /// "DateFilter should not be working with this filter
+    /// operator : %@"); anything else answers nil.
+    public var predicate: NSPredicate? {
+        let start = criterion as? Date
+        let end = endDate
+        let filterOperator = self.filterOperator
+        guard let start = start, let end = end else {
+            switch filterOperator {
+            case 0:
+                return NSPredicate(format: "(exp_date == (null))")
+            case 1:
+                return NSPredicate(format: "(exp_date != (null))")
+            case 6...12, 16, 17, 99:
+                fatalError(
+                    "DateFilter should not be working with this filter operator : \(filterOperator)")
+            default:
+                return nil
+            }
+        }
+        switch filterOperator {
+        case 0:
+            return NSPredicate(
+                format: "(exp_date >= %@) AND (exp_date < %@)",
+                start as NSDate, end as NSDate)
+        case 1:
+            return NSPredicate(
+                format: "(exp_date < %@) OR (exp_date >= %@)",
+                start as NSDate, end as NSDate)
+        case 2:
+            return NSPredicate(format: "exp_date >= %@", start as NSDate)
+        case 6...12, 16, 17, 99:
+            fatalError(
+                "DateFilter should not be working with this filter operator : \(filterOperator)")
+        case 5, 14:
+            return NSPredicate(format: "exp_date > %@", end as NSDate)
+        case 4, 15:
+            return NSPredicate(format: "exp_date < %@", start as NSDate)
+        case 3:
+            return NSPredicate(format: "exp_date < %@", end as NSDate)
+        default:
+            return nil
+        }
+    }
+
+    /// Measured -[DateFilter displayCriterion] (0x80784): the
+    /// +0x28 cache when its length is above zero, otherwise
+    /// the localized "--" (the key 0x5d4620 over the empty
+    /// value).
+    override public var displayCriterion: String {
+        if let cached = displayCriterionCache, !cached.isEmpty {
+            return cached
+        }
+        return Bundle.main.localizedString(forKey: "--", value: "", table: nil)
+    }
 }
 
 /// Measured StringListFilter (the class struct 0x5fe140, the
