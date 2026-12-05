@@ -1324,6 +1324,110 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
         XCTAssertFalse(plain.isSessionFolderCollection)
     }
 
+    // MARK: - The catalog awake trio and the defaults-backed import
+    // family (milestone 72: 0x1ecf30..0x1ecf90, 0x1f04fc..0x1f0db0)
+
+    func testTheCatalogAwakeTrioStampsTheTypeAndSetsUpFolders() {
+        let catalog = MOCatalog(
+            documentUUID: "AWAKE-CAT", context: nil)
+        // The insert wake: the uuid re-stamp, the CATALOG type and
+        // the setupFolders tail (0x1ecf3c).
+        catalog.shouldSkipFolderUpdates = true
+        catalog.awakeFromInsertWithDocumentUUID("DOC-AWAKE", rootCollectionUUID: nil)
+        XCTAssertEqual(catalog.documentUUID, "DOC-AWAKE",
+                       "the given document uuid re-stamps (the super row build)")
+        XCTAssertEqual(catalog.documentType, 1,
+                       "the catalog type lands through setDocumentType: (0x463920)")
+        XCTAssertFalse(catalog.shouldSkipFolderUpdates,
+                       "the setupFolders tail cleared the skip flag (0x46c7e0)")
+        // The nil-uuid wake generates a fresh UUIDString.
+        catalog.awakeFromInsert()
+        XCTAssertNotEqual(catalog.documentUUID, "DOC-AWAKE",
+                       "a nil document uuid generates a UUIDString")
+        // The fetch wake: the setupFolders tail only (0x1ecf90).
+        catalog.shouldSkipFolderUpdates = true
+        catalog.awakeFromFetch()
+        XCTAssertFalse(catalog.shouldSkipFolderUpdates,
+                       "the fetch wake re-runs setupFolders")
+    }
+
+    func testTheCatalogImportFamilyReadsAndWritesTheCatalogDefaults() {
+        let defaults = UserDefaults.standard
+        let optionsKey = "IMPORT_COLLECTION_OPTIONS_CATALOG"
+        let backupTypeKey = "IMPORT_DESTINATION_BACKUP_TYPE_CATALOG"
+        let folderTypeKey = "IMPORT_DESTINATION_FOLDER_TYPE_CATALOG"
+        let capturePathKey = "IMPORT_DESTINATION_CAPTURE_PATH_CATALOG"
+        let tokensKey = "IMPORT_DESTINATION_SUBFOLDER_TOKENS_CATALOG"
+        let originalValues: [String: Any?] = [
+            optionsKey: defaults.object(forKey: optionsKey),
+            backupTypeKey: defaults.object(forKey: backupTypeKey),
+            folderTypeKey: defaults.object(forKey: folderTypeKey),
+            capturePathKey: defaults.object(forKey: capturePathKey),
+            tokensKey: defaults.object(forKey: tokensKey),
+        ]
+        defer {
+            for (key, value) in originalValues {
+                if let value = value as? NSObject {
+                    defaults.set(value, forKey: key)
+                } else {
+                    defaults.removeObject(forKey: key)
+                }
+            }
+        }
+        for (key, _) in originalValues {
+            defaults.removeObject(forKey: key)
+        }
+
+        // The int reads: a nil object answers 0 (the shortValue on
+        // nil), the raw AsNSNumber answers nil.
+        XCTAssertEqual(catalog.importCollectionOptions, 0,
+                       "the unset key answers 0 (0x1f04fc)")
+        XCTAssertNil(catalog.importCollectionOptionsAsNSNumber,
+                     "the raw defaults object is nil when unset")
+        XCTAssertEqual(catalog.importDestinationBackupType, 0)
+        XCTAssertEqual(catalog.importDestinationFolderType, 0)
+        XCTAssertNil(catalog.importDestinationCapturePath)
+
+        // The int store: the numberWithShort wrap round-trips.
+        catalog.setImportCollectionOptions(2)
+        XCTAssertEqual(catalog.importCollectionOptions, 2,
+                       "the KVO-bracketed store round-trips through the defaults")
+        XCTAssertEqual(catalog.importCollectionOptionsAsNSNumber, 2 as NSNumber)
+        catalog.setImportDestinationBackupType(1)
+        XCTAssertEqual(catalog.importDestinationBackupType, 1)
+        catalog.setImportDestinationFolderTypeAsNSNumber(2 as NSNumber)
+        XCTAssertEqual(catalog.importDestinationFolderType, 2,
+                       "the AsNSNumber setter forwards the shortValue (0x1f0980)")
+
+        // The string store: setObject: round-trips; nil REMOVES.
+        catalog.setImportDestinationCapturePath("/imp/capture")
+        XCTAssertEqual(catalog.importDestinationCapturePath, "/imp/capture")
+        catalog.setImportDestinationCapturePath(nil)
+        XCTAssertNil(catalog.importDestinationCapturePath,
+                     "a nil object removes the entry (setObject:nil)")
+
+        // The subfolder tokens: the seeded folder type answers the
+        // array; the folder types 3/4 answer the EMPTY ARRAY constant
+        // and the setter SKIPS the write (0x1f0d2c/0x1f0db0).
+        catalog.setImportDestinationSubfolderTokens(["Image Date"])
+        XCTAssertEqual(catalog.importDestinationSubfolderTokens, ["Image Date"])
+        catalog.setImportDestinationFolderType(3)
+        XCTAssertEqual(catalog.importDestinationSubfolderTokens, [],
+                       "the managed folder type answers the empty-array constant (__NSArray0)")
+        catalog.setImportDestinationSubfolderTokens(["Image Date"])
+        XCTAssertEqual(
+            defaults.stringArray(forKey: tokensKey), ["Image Date"],
+            "the 3/4 branch never overwrites the stored tokens (the write skips)")
+        XCTAssertEqual(catalog.importDestinationSubfolderTokens, [],
+                       "the read keeps answering the constant while the type is 3")
+        catalog.setImportDestinationFolderType(4)
+        XCTAssertEqual(catalog.importDestinationSubfolderTokens, [],
+                       "the type 4 answers the constant too")
+        catalog.setImportDestinationFolderType(0)
+        XCTAssertEqual(catalog.importDestinationSubfolderTokens, ["Image Date"],
+                       "the other types read the stored array")
+    }
+
     func testRecursivelyReinitializeContentRunsTheMeasuredTail() {
         let parent = catalog.addFolderAtPath("/a", transient: true)
         let child = catalog.addFolderAtPath("/a/b", transient: true)

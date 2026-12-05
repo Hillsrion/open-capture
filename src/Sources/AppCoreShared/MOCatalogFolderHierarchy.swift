@@ -518,6 +518,37 @@ public class MOCatalog: SessionBase {
         folderCollections.append(rootCollection)
     }
 
+    /// Measured -[MOCatalog awakeFromInsert] (0x1ecf30): the nil/nil
+    /// tail-jump to awakeFromInsertWithDocumentUUID:
+    /// rootCollectionUUID:.
+    public func awakeFromInsert() {
+        awakeFromInsertWithDocumentUUID(nil, rootCollectionUUID: nil)
+    }
+
+    /// Measured -[MOCatalog awakeFromInsertWithDocumentUUID:
+    /// rootCollectionUUID:] (0x1ecf3c): the SUPER call first (the
+    /// MODocumentContent row build 0x13fd40 - the root collection
+    /// insert + the @"root" name + the date stamps + the
+    /// documentUUID + commonAwake; the port's init renders that row
+    /// build at construction, so the awake re-render keeps the
+    /// constructed root and re-stamps the uuid), then
+    /// [self setDocumentType:1] (0x463920 - the CATALOG type) and
+    /// [self setupFolders] (0x46c7e0).
+    public func awakeFromInsertWithDocumentUUID(
+        _ documentUUID: String?, rootCollectionUUID: String?
+    ) {
+        self.documentUUID = documentUUID ?? UUID().uuidString
+        documentType = 1
+        setupFolders()
+    }
+
+    /// Measured -[MOCatalog awakeFromFetch] (0x1ecf90): the super
+    /// wake (the MODocumentContent awakeFromFetch 0x13fcec) then
+    /// [self setupFolders].
+    public func awakeFromFetch() {
+        setupFolders()
+    }
+
     /// Measured addImagesToFolder: (0x1ecff4): the folder's absolute path is
     /// looked up in the import cache and every cached image's variants join
     /// the collection.
@@ -1399,6 +1430,216 @@ public class MOCatalog: SessionBase {
         for volume in volumes {
             volume.recursivelyReinitializeContent()
         }
+    }
+
+    // MARK: - The import options/destinations family (milestone 72:
+    // 0x1f04fc..0x1f0db0 - the CATALOG'S defaults-backed overrides,
+    // the _CATALOG key family at the globals 0x5baca0..0x5bacf8)
+
+    private static let importCollectionOptionsKey = "IMPORT_COLLECTION_OPTIONS_CATALOG"
+    private static let importDestinationBackupTypeKey =
+        "IMPORT_DESTINATION_BACKUP_TYPE_CATALOG"
+    private static let importDestinationFolderTypeKey =
+        "IMPORT_DESTINATION_FOLDER_TYPE_CATALOG"
+    private static let importDestinationBackupCustomPathKey =
+        "IMPORT_DESTINATION_BACKUP_CUSTOM_PATH_CATALOG"
+    private static let importDestinationCapturePathKey =
+        "IMPORT_DESTINATION_CAPTURE_PATH_CATALOG"
+    private static let importDestinationCustomPathKey =
+        "IMPORT_DESTINATION_CUSTOM_PATH_CATALOG"
+    private static let importDestinationSessionPathKey =
+        "IMPORT_DESTINATION_SESSION_PATH_CATALOG"
+    private static let importDestinationSubfolderTokensKey =
+        "IMPORT_DESTINATION_SUBFOLDER_TOKENS_CATALOG"
+
+    /// Measured -[MOCatalog importCollectionOptions] (0x1f04fc):
+    /// [[[NSUserDefaults standardUserDefaults] objectForKey:KEY]
+    /// shortValue] - a nil object answers 0.
+    public var importCollectionOptions: Int {
+        Int((UserDefaults.standard.object(
+            forKey: Self.importCollectionOptionsKey) as? NSNumber)?.int16Value ?? 0)
+    }
+
+    /// Measured importCollectionOptionsAsNSNumber (0x1f056c): the
+    /// RAW defaults object (nil when unset).
+    public var importCollectionOptionsAsNSNumber: NSNumber? {
+        UserDefaults.standard.object(
+            forKey: Self.importCollectionOptionsKey) as? NSNumber
+    }
+
+    /// Measured setImportCollectionOptions: (0x1f05c4): the KVO
+    /// bracket on @"importCollectionOptions" (0x5d3860) around
+    /// [defaults setValue:[NSNumber numberWithShort:value]
+    /// forKey:KEY].
+    public func setImportCollectionOptions(_ value: Int) {
+        willChangeValue(forKey: "importCollectionOptions")
+        UserDefaults.standard.set(
+            NSNumber(value: Int16(truncatingIfNeeded: value)),
+            forKey: Self.importCollectionOptionsKey)
+        didChangeValue(forKey: "importCollectionOptions")
+    }
+
+    /// Measured setImportCollectionOptionsAsNSNumber:
+    /// (0x1f0660): [value shortValue] forwards to the int setter.
+    public func setImportCollectionOptionsAsNSNumber(_ value: NSNumber?) {
+        setImportCollectionOptions(Int(value?.int16Value ?? 0))
+    }
+
+    /// Measured importDestinationBackupType (0x1f068c): the
+    /// shortValue of the defaults object.
+    public var importDestinationBackupType: Int {
+        Int((UserDefaults.standard.object(
+            forKey: Self.importDestinationBackupTypeKey) as? NSNumber)?.int16Value ?? 0)
+    }
+
+    public var importDestinationBackupTypeAsNSNumber: NSNumber? {
+        UserDefaults.standard.object(
+            forKey: Self.importDestinationBackupTypeKey) as? NSNumber
+    }
+
+    public func setImportDestinationBackupType(_ value: Int) {
+        willChangeValue(forKey: "importDestinationBackupType")
+        UserDefaults.standard.set(
+            NSNumber(value: Int16(truncatingIfNeeded: value)),
+            forKey: Self.importDestinationBackupTypeKey)
+        didChangeValue(forKey: "importDestinationBackupType")
+    }
+
+    public func setImportDestinationBackupTypeAsNSNumber(_ value: NSNumber?) {
+        setImportDestinationBackupType(Int(value?.int16Value ?? 0))
+    }
+
+    /// Measured importDestinationFolderType (0x1f081c): the
+    /// shortValue of the defaults object.
+    public var importDestinationFolderType: Int {
+        Int((UserDefaults.standard.object(
+            forKey: Self.importDestinationFolderTypeKey) as? NSNumber)?.int16Value ?? 0)
+    }
+
+    public var importDestinationFolderTypeAsNSNumber: NSNumber? {
+        UserDefaults.standard.object(
+            forKey: Self.importDestinationFolderTypeKey) as? NSNumber
+    }
+
+    public func setImportDestinationFolderType(_ value: Int) {
+        willChangeValue(forKey: "importDestinationFolderType")
+        UserDefaults.standard.set(
+            NSNumber(value: Int16(truncatingIfNeeded: value)),
+            forKey: Self.importDestinationFolderTypeKey)
+        didChangeValue(forKey: "importDestinationFolderType")
+    }
+
+    public func setImportDestinationFolderTypeAsNSNumber(_ value: NSNumber?) {
+        setImportDestinationFolderType(Int(value?.int16Value ?? 0))
+    }
+
+    /// Measured importDestinationBackupCustomPath (0x1f09ac): the
+    /// [defaults stringForKey:] read.
+    public var importDestinationBackupCustomPath: String? {
+        UserDefaults.standard.string(
+            forKey: Self.importDestinationBackupCustomPathKey)
+    }
+
+    /// Measured setImportDestinationBackupCustomPath: (0x1f0a04):
+    /// the KVO bracket on @"importDestinationBackupCustomPath"
+    /// (0x5d38c0) around [defaults setObject:value forKey:KEY] - a
+    /// nil object REMOVES the entry.
+    public func setImportDestinationBackupCustomPath(_ value: String?) {
+        willChangeValue(forKey: "importDestinationBackupCustomPath")
+        if let value {
+            UserDefaults.standard.set(
+                value, forKey: Self.importDestinationBackupCustomPathKey)
+        } else {
+            UserDefaults.standard.removeObject(
+                forKey: Self.importDestinationBackupCustomPathKey)
+        }
+        didChangeValue(forKey: "importDestinationBackupCustomPath")
+    }
+
+    /// Measured importDestinationCapturePath (0x1f0a8c) / the
+    /// setter (0x1f0ae4): the stringForKey: read + the KVO bracket
+    /// around the setObject: store (0x5d38e0).
+    public var importDestinationCapturePath: String? {
+        UserDefaults.standard.string(forKey: Self.importDestinationCapturePathKey)
+    }
+
+    public func setImportDestinationCapturePath(_ value: String?) {
+        willChangeValue(forKey: "importDestinationCapturePath")
+        if let value {
+            UserDefaults.standard.set(
+                value, forKey: Self.importDestinationCapturePathKey)
+        } else {
+            UserDefaults.standard.removeObject(
+                forKey: Self.importDestinationCapturePathKey)
+        }
+        didChangeValue(forKey: "importDestinationCapturePath")
+    }
+
+    /// Measured importDestinationCustomPath (0x1f0b6c) / the
+    /// setter (0x1f0bc4): the same string pair (0x5d3900).
+    public var importDestinationCustomPath: String? {
+        UserDefaults.standard.string(forKey: Self.importDestinationCustomPathKey)
+    }
+
+    public func setImportDestinationCustomPath(_ value: String?) {
+        willChangeValue(forKey: "importDestinationCustomPath")
+        if let value {
+            UserDefaults.standard.set(
+                value, forKey: Self.importDestinationCustomPathKey)
+        } else {
+            UserDefaults.standard.removeObject(
+                forKey: Self.importDestinationCustomPathKey)
+        }
+        didChangeValue(forKey: "importDestinationCustomPath")
+    }
+
+    /// Measured importDestinationSessionPath (0x1f0c4c) / the
+    /// setter (0x1f0ca4): the same string pair (0x5d3920).
+    public var importDestinationSessionPath: String? {
+        UserDefaults.standard.string(forKey: Self.importDestinationSessionPathKey)
+    }
+
+    public func setImportDestinationSessionPath(_ value: String?) {
+        willChangeValue(forKey: "importDestinationSessionPath")
+        if let value {
+            UserDefaults.standard.set(
+                value, forKey: Self.importDestinationSessionPathKey)
+        } else {
+            UserDefaults.standard.removeObject(
+                forKey: Self.importDestinationSessionPathKey)
+        }
+        didChangeValue(forKey: "importDestinationSessionPath")
+    }
+
+    /// Measured importDestinationSubfolderTokens (0x1f0d2c): a
+    /// folder type of 3 OR 4 answers the EMPTY ARRAY CONSTANT (the
+    /// __NSArray0 bind at 0x5b6ec8 - the managed folder types take
+    /// no tokens); every other type reads
+    /// [defaults arrayForKey:KEY].
+    public var importDestinationSubfolderTokens: [String]? {
+        let folderType = importDestinationFolderType
+        if folderType == 3 || folderType == 4 { return [] }
+        return UserDefaults.standard.stringArray(
+            forKey: Self.importDestinationSubfolderTokensKey)
+    }
+
+    /// Measured setImportDestinationSubfolderTokens: (0x1f0db0):
+    /// the folder-type 3/4 branch SKIPS THE WRITE ENTIRELY (the
+    /// b.eq at 0x1f0e44); otherwise the KVO bracket on
+    /// @"importDestinationSubfolderTokens" (0x5d3940) around
+    /// [defaults setObject:tokens forKey:KEY].
+    public func setImportDestinationSubfolderTokens(_ tokens: [String]?) {
+        let folderType = importDestinationFolderType
+        if folderType == 3 || folderType == 4 { return }
+        willChangeValue(forKey: "importDestinationSubfolderTokens")
+        if let tokens {
+            UserDefaults.standard.set(
+                tokens, forKey: Self.importDestinationSubfolderTokensKey)
+        } else {
+            UserDefaults.standard.removeObject(
+                forKey: Self.importDestinationSubfolderTokensKey)
+        }
+        didChangeValue(forKey: "importDestinationSubfolderTokens")
     }
 
     /// The measured children lazy-load hook: the original's children

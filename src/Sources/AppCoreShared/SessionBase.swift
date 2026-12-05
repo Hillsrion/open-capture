@@ -7,7 +7,10 @@ import DataCore
 public class SessionBase: BaseObject {
     
     // MARK: - Properties (Core Identity)
-    public let documentUUID: String
+    /// The measured documentUUID (DocumentContentBase 0x7486c) /
+    /// setDocumentUUID: (0x748b0) - the row attribute is SETTABLE
+    /// (the m72 catalog awake re-stamps it).
+    public var documentUUID: String
     public var name: String?
     public var documentType: Int16 // 0 for Session, 1 for Catalog
     
