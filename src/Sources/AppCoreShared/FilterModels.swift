@@ -122,7 +122,7 @@ public class Filter: NSObject, NSCopying {
     /// Measured _displayCriterion (the ivar +0x28): the lazy
     /// displayCriterion cache; setCriterion: and
     /// setSerializedCriterion:'s tail clear it.
-    private var displayCriterionCache: String?
+    var displayCriterionCache: String?
 
     /// Measured active (the ivar +0x30, the property TB): starts
     /// NO (initWithFilterKey:'s strb), the trivial accessor pair
@@ -412,11 +412,11 @@ public class Filter: NSObject, NSCopying {
     }
 
     /// Measured +[Filter(ModelKey) filterClassModelKey] (0x7e2fc):
-    /// `mov x0, #0; ret` - the base class answers the model key
-    /// constant 0. The subclasses override this with their own
-    /// constants (the m78 dispatch).
-    public class func filterClassModelKey() -> Int {
-        0
+    /// `mov x0, #0; ret` - the base class answers a NIL model key
+    /// (the object-returning signature @16@0:8); every dispatchable
+    /// subclass overrides this with its constant (m78).
+    public class func filterClassModelKey() -> String? {
+        nil
     }
 
     /// Measured +[Filter(ModelKey) nullValueForFilterKey:]
@@ -466,15 +466,66 @@ public class Filter: NSObject, NSCopying {
     ]
 
     /// Measured +[Filter(ModelKey) filterClassForFilterKey:]
-    /// (0x7e304): the head takes [filterKey modelKey], checks
-    /// it isKindOfClass:NSString, then walks the ~13-class
-    /// dispatch chain mapping model keys to the subclasses
-    /// (DateFilter 0x7f928 ... ImportDuplicateCheckerFilter
-    /// 0x833d4). The chain is unported (m78); the base answers
-    /// the receiving class so the funnel below instantiates it.
+    /// (0x7e304): the head takes [filterKey modelKey], checks it
+    /// isKindOfClass:NSString, then fast-enumerates the measured
+    /// 17-class array (the arrayWithObjects:count: at 0x7e44c -
+    /// the classref order 0x669f28..0x669fa8: TextSearchFilter,
+    /// DisplayNameFilter, PlaceFilter, RatingFilter,
+    /// ColorTagFilter, KeywordFilter, ApertureFilter,
+    /// ShutterSpeedFilter, FocalLengthFilter, DimensionsFilter,
+    /// OrientationFilter, FlashCompensationFilter,
+    /// ExposureCompensationFilter, BoolFilter, EnumFilter,
+    /// DateFilter, StringListFilter) comparing each class's
+    /// filterClassModelKey with isEqualToString: - the first match
+    /// answers that class. A non-string model key, or no match,
+    /// falls to the datatype switch (0x7e514): datatype 4 answers
+    /// BoolFilter, 3 answers EnumFilter, 5 answers DateFilter, 6
+    /// answers StringListFilter, and any other datatype answers
+    /// the base Filter itself.
     public class func filterClassForFilterKey(_ filterKey: FilterKey?) -> Filter.Type {
-        self
+        if let modelKey = filterKey?.modelKey {
+            for filterClass in Filter.dispatchClasses {
+                if modelKey == filterClass.filterClassModelKey() {
+                    return filterClass
+                }
+            }
+        }
+        switch filterKey?.datatype ?? 0 {
+        case 4:
+            return BoolFilter.self
+        case 3:
+            return EnumFilter.self
+        case 5:
+            return DateFilter.self
+        case 6:
+            return StringListFilter.self
+        default:
+            return Filter.self
+        }
     }
+
+    /// The measured dispatch array (the arrayWithObjects:count:
+    /// send at 0x7e44c with the 17 classrefs in their measured
+    /// order).
+    private static let dispatchClasses: [Filter.Type] = [
+        TextSearchFilter.self,
+        DisplayNameFilter.self,
+        PlaceFilter.self,
+        RatingFilter.self,
+        ColorTagFilter.self,
+        KeywordFilter.self,
+        ApertureFilter.self,
+        ShutterSpeedFilter.self,
+        FocalLengthFilter.self,
+        DimensionsFilter.self,
+        OrientationFilter.self,
+        FlashCompensationFilter.self,
+        ExposureCompensationFilter.self,
+        BoolFilter.self,
+        EnumFilter.self,
+        DateFilter.self,
+        StringListFilter.self,
+    ]
 
     /// Measured +filterWithFilterKey: (0x7e6e0):
     /// `[[[self filterClassForFilterKey:key] alloc]
@@ -499,4 +550,365 @@ public class Filter: NSObject, NSCopying {
     /// filterPredicateOperator:criterion: (0x458500), and the
     /// parentFilter AND-composition
     /// ($andPredicateWithSubpredicates: 0x43fa40).
+}
+
+// MARK: - The measured filter subclasses (m78)
+
+/// Measured TextSearchFilter (the class struct 0x5fe0c0, the
+/// classref slot 0x669f28): the search-field filter.
+public class TextSearchFilter: Filter {
+    /// Measured +[TextSearchFilter filterClassModelKey]
+    /// (0x80828): the CFString 0x5dc2a0 "_textSearch".
+    public override class func filterClassModelKey() -> String? {
+        "_textSearch"
+    }
+
+    /// Measured -[TextSearchFilter defaultFilterOperator]
+    /// (0x80834): `mov w0, #6` - the search operator 6.
+    public override func defaultFilterOperator() -> Int {
+        6
+    }
+
+    /// Measured +textSearchFilterWithSearchString: (0x8083c) and
+    /// +textSearchFilterWithSerializedSearchString: (0x808bc):
+    /// the laws decoded - `[Filter filterWithModelKey:[self
+    /// filterClassModelKey] filterOperator:6 criterion:]` (and
+    /// the serializedCriterion variant) - UNPORTED (m79: the
+    /// funnels depend on [FilterKeys defaultKeys]).
+}
+
+/// Measured DisplayNameFilter (the class struct 0x5fe0c8, the
+/// classref slot 0x669f30).
+public class DisplayNameFilter: Filter {
+    /// Measured +[DisplayNameFilter filterClassModelKey]
+    /// (0x809a8): the CFString 0x5d1f20 "displayName".
+    public override class func filterClassModelKey() -> String? {
+        "displayName"
+    }
+
+    /// Measured -[DisplayNameFilter defaultFilterOperator]
+    /// (0x809b4): `mov w0, #6`.
+    public override func defaultFilterOperator() -> Int {
+        6
+    }
+}
+
+/// Measured PlaceFilter (the class struct 0x5fe0d0, the
+/// classref slot 0x669f38): the image-place hierarchy filter -
+/// the criterion is the "|"-separated place path.
+public class PlaceFilter: Filter {
+    /// Measured +[PlaceFilter filterClassModelKey] (0x80ac8):
+    /// the CFString 0x5dc2e0 "imagePlace".
+    public override class func filterClassModelKey() -> String? {
+        "imagePlace"
+    }
+
+    /// Measured -[PlaceFilter defaultFilterOperator] (0x80b98):
+    /// `mov w0, #0x10` - operator 16.
+    public override func defaultFilterOperator() -> Int {
+        16
+    }
+
+    /// Measured +placeFilterWithPlaceString: (0x80ad4): `[Filter
+    /// filterWithModelKey:[self filterClassModelKey]
+    /// criterion:placeString]` (the no-operator funnel) -
+    /// UNPORTED (m79: the funnels depend on [FilterKeys
+    /// defaultKeys]).
+    ///
+    /// Measured -[PlaceFilter displayCriterion] (0x80eb0) - the
+    /// "|" split, the last-component leaf, and the
+    /// empty-leaf level-name table (level 0..3 = "(No Country)"
+    /// 0x5dc380 / "(No State)" 0x5dc360 / "(No City)" 0x5dc340 /
+    /// "(No Location)" 0x5dc320, the level-4 fallback "(--)"
+    /// 0x5dc3a0, localized through the main bundle) - and
+    /// -[PlaceFilter setCriterion:] (0x80ba0) - UNPORTED (m80).
+    /// Measured +_placeKeys (0x80b50): the lazily-built
+    /// constant key array (the block 0x80b80 storing the
+    /// NSConstantArray 0x601cb8) - UNPORTED (m80).
+}
+
+/// Measured RatingFilter (the class struct 0x5fe0d8, the
+/// classref slot 0x669f40): the star-rating filter.
+public class RatingFilter: Filter {
+    /// Measured +[RatingFilter filterClassModelKey] (0x80fc8):
+    /// the CFString 0x5d97e0 "basic_rating".
+    public override class func filterClassModelKey() -> String? {
+        "basic_rating"
+    }
+
+    /// Measured +ratingFilterWithRating:operator: (0x80fd4):
+    /// `[Filter filterWithModelKey:[self filterClassModelKey]
+    /// filterOperator:op criterion:[NSNumber
+    /// numberWithUnsignedInteger:rating]]` - UNPORTED (m79: the
+    /// funnels depend on [FilterKeys defaultKeys]).
+    ///
+    /// Measured -[RatingFilter displayCriterion] (0x81064): the
+    /// cache gate, then the rating switch over [criterion
+    /// integerValue] - the star glyphs (the CFStrings
+    /// 0x5dc440/0x5dc420/0x5dc400/0x5dc3e0/0x5dc3c0 for ratings
+    /// 1..5, the two-byte glyph pair "\u{05}&" repeating), and
+    /// the out-of-range ratings (0 or above 5) display the
+    /// localized "None" (the CFString 0x5d8b40, value @"",
+    /// table nil).
+    override public var displayCriterion: String {
+        if let cached = displayCriterionCache {
+            return cached
+        }
+        let rating = (criterion as? NSNumber)?.intValue ?? 0
+        let stars: String
+        switch rating {
+        case 1:
+            stars = "\u{05}"
+        case 2:
+            stars = "\u{05}&"
+        case 3:
+            stars = "\u{05}&\u{05}"
+        case 4:
+            stars = "\u{05}&\u{05}&"
+        case 5:
+            stars = "\u{05}&\u{05}&\u{05}"
+        default:
+            stars = Bundle.main.localizedString(forKey: "None", value: "", table: nil)
+        }
+        displayCriterionCache = stars
+        return stars
+    }
+}
+
+/// Measured ColorTagFilter (the class struct 0x5fe0e0, the
+/// classref slot 0x669f48).
+public class ColorTagFilter: Filter {
+    /// Measured +[ColorTagFilter filterClassModelKey] (0x8118c):
+    /// the CFString 0x5d9800 "color_tag_index".
+    public override class func filterClassModelKey() -> String? {
+        "color_tag_index"
+    }
+
+    /// Measured +colorTagFilterWithTag:operator: (0x81198): the
+    /// same funnel law as the rating filter with the tag number
+    /// - UNPORTED (m79).
+    ///
+    /// Measured -[ColorTagFilter displayCriterion] (0x81228):
+    /// the shared manager's nameForColorTagId: over [criterion
+    /// integerValue], the empty name falling to the localized
+    /// "None" - UNPORTED (m80: the manager class rides the
+    /// color-tag cluster).
+}
+
+/// Measured KeywordFilter (the class struct 0x5fe0e8, the
+/// classref slot 0x669f50): the criterion is the "|"-separated
+/// keyword full name.
+public class KeywordFilter: Filter {
+    /// Measured +[KeywordFilter filterClassModelKey] (0x81328):
+    /// the CFString 0x5d9820 "content_keywords".
+    public override class func filterClassModelKey() -> String? {
+        "content_keywords"
+    }
+
+    /// Measured -[KeywordFilter defaultFilterOperator] (0x813b0):
+    /// `mov x0, #0` - operator 0.
+    public override func defaultFilterOperator() -> Int {
+        0
+    }
+
+    /// Measured +keywordFilterWithKeywordFullName: (0x81334):
+    /// the funnel - UNPORTED (m79).
+    ///
+    /// Measured -[KeywordFilter setCriterion:] (0x814dc) - the
+    /// parent-chain law decoded: the hash reset FIRST, the
+    /// nil/NSNull criterion becoming @"", the equal-skip on
+    /// isEqualToString:, then the "parentFilter" KVO pair
+    /// (the CFString 0x5dc180) bracketing the "|" split (the
+    /// separator slot 0x5bcc70 -> the CFString 0x5d8b00), the
+    /// leaf (lastObject) cached as the display criterion, the
+    /// parent path (the components minus the last, joined by
+    /// "|") recursively creating the parent
+    /// keywordFilterWithKeywordFullName: when non-empty, and the
+    /// "predicate" KVO pair bracketing the criterion store -
+    /// UNPORTED (m79: the recursive parent creation rides the
+    /// funnel).
+}
+
+/// Measured BoolFilter (the class struct 0x5fe0f0, the
+/// classref slot 0x669f90 - the datatype-4 fallback of the
+/// dispatch): the boolean filter.
+public class BoolFilter: Filter {
+    /// Measured -[BoolFilter setFilterOperator:] (0x81728),
+    /// -[BoolFilter setCriterion:] (0x817b0) and
+    /// -[BoolFilter displayCriterion] (0x818b8) - UNPORTED
+    /// (m80).
+}
+
+/// Measured FloatFilter (the class struct 0x5fe120, the
+/// superclass of the five EXIF float filters - NOT in the
+/// dispatch array; the abstract float base).
+public class FloatFilter: Filter {
+    /// Measured -[FloatFilter hash] (0x819a0 - the base hash
+    /// override with the epsilon law),
+    /// -[FloatFilter isEqual:] (0x81a60),
+    /// -[FloatFilter _epsilonForValue:] (0x81c28) and
+    /// -[FloatFilter predicate] (0x81c34) - UNPORTED (m80/m82).
+}
+
+/// Measured EnumFilter (the class struct 0x5fe128, the
+/// classref slot 0x669f98 - the datatype-3 fallback of the
+/// dispatch): the abstract enum base.
+public class EnumFilter: Filter {
+    /// Measured -[EnumFilter displayCriterion] (0x828c8) -
+    /// UNPORTED (m80).
+}
+
+/// Measured ApertureFilter (the class struct 0x5fe100): the
+/// FloatFilter subclass for the aperture value.
+public class ApertureFilter: FloatFilter {
+    /// Measured +[ApertureFilter filterClassModelKey]
+    /// (0x81fa8): the CFString 0x5dac00 "exp_aperture".
+    public override class func filterClassModelKey() -> String? {
+        "exp_aperture"
+    }
+
+    /// Measured -[ApertureFilter displayCriterion] (0x81fb4) -
+    /// UNPORTED (m80).
+}
+
+/// Measured ShutterSpeedFilter (the class struct 0x5fe108): the
+/// FloatFilter subclass for the shutter speed.
+public class ShutterSpeedFilter: FloatFilter {
+    /// Measured +[ShutterSpeedFilter filterClassModelKey]
+    /// (0x82030): the CFString 0x5dada0 "exp_shutterspeed"
+    /// (also one of the four nullValue override keys).
+    public override class func filterClassModelKey() -> String? {
+        "exp_shutterspeed"
+    }
+
+    /// Measured -[ShutterSpeedFilter displayCriterion]
+    /// (0x8203c) - UNPORTED (m80).
+}
+
+/// Measured FocalLengthFilter (the class struct 0x5fe110): the
+/// FloatFilter subclass for the focal length.
+public class FocalLengthFilter: FloatFilter {
+    /// Measured +[FocalLengthFilter filterClassModelKey]
+    /// (0x8258c): the CFString 0x5dad20 "exp_focallength".
+    public override class func filterClassModelKey() -> String? {
+        "exp_focallength"
+    }
+
+    /// Measured -[FocalLengthFilter displayCriterion]
+    /// (0x82598) - UNPORTED (m80).
+}
+
+/// Measured ExposureCompensationFilter (the class struct
+/// 0x5fe118): the FloatFilter subclass for the exposure
+/// compensation.
+public class ExposureCompensationFilter: FloatFilter {
+    /// Measured +[ExposureCompensationFilter
+    /// filterClassModelKey] (0x826a0): the CFString 0x5dc500
+    /// "exposurecompensation".
+    public override class func filterClassModelKey() -> String? {
+        "exposurecompensation"
+    }
+
+    /// Measured -[ExposureCompensationFilter displayCriterion]
+    /// (0x826ac) - UNPORTED (m80).
+}
+
+/// Measured FlashCompensationFilter (the class struct
+/// 0x5fe120, the classref slot 0x669f80): the FloatFilter
+/// subclass for the flash compensation.
+public class FlashCompensationFilter: FloatFilter {
+    /// Measured +[FlashCompensationFilter filterClassModelKey]
+    /// (0x827b4): the CFString 0x5dc520 "flashcompensation".
+    public override class func filterClassModelKey() -> String? {
+        "flashcompensation"
+    }
+
+    /// Measured -[FlashCompensationFilter displayCriterion]
+    /// (0x827c0) - UNPORTED (m80).
+}
+
+/// Measured OrientationFilter (the class struct 0x5fe130): the
+/// EnumFilter subclass for the image orientation.
+public class OrientationFilter: EnumFilter {
+    /// Measured +[OrientationFilter filterClassModelKey]
+    /// (0x82d1c): the CFString 0x5d9ca0 "orientation".
+    public override class func filterClassModelKey() -> String? {
+        "orientation"
+    }
+
+    /// Measured -[OrientationFilter setCriterion:] (0x82d28),
+    /// -[OrientationFilter compareFilter:] (0x82e3c),
+    /// -[OrientationFilter orientation] (0x82f04) and
+    /// -[OrientationFilter setOrientation:] (0x82f14) -
+    /// UNPORTED (m80).
+}
+
+/// Measured DimensionsFilter (the class struct 0x5fe138): the
+/// image-dimension filter.
+public class DimensionsFilter: Filter {
+    /// Measured +[DimensionsFilter filterClassModelKey]
+    /// (0x82f24): the CFString 0x5dc540 "exp_dimensions".
+    public override class func filterClassModelKey() -> String? {
+        "exp_dimensions"
+    }
+
+    /// Measured -[DimensionsFilter setCriterion:] (0x82f30),
+    /// -[DimensionsFilter compareFilter:] (0x8305c) and
+    /// -[DimensionsFilter area] (0x83124) - UNPORTED (m80).
+}
+
+/// Measured DateFilter (the class struct 0x5fe0b8, the
+/// classref slot 0x669fa0 - also the datatype-5 fallback of the
+/// dispatch): the date filter with its formatter machinery.
+public class DateFilter: Filter {
+    /// Measured +[DateFilter filterClassModelKey] (0x7f928):
+    /// the CFString 0x5da860 "exp_date".
+    public override class func filterClassModelKey() -> String? {
+        "exp_date"
+    }
+
+    /// Measured -[DateFilter initWithFilterKey:dateType:]
+    /// (0x7fe64), -initWithFilterKey: (0x7febc),
+    /// -setDateType: (0x7ff54), -setCriterion: (0x7ff6c),
+    /// -serializedCriterion (0x80334), -displayCriterion
+    /// (0x80784), -dateType (0x80804), +dateFilterModelKeys
+    /// (0x7f934, the lazy key array),
+    /// +dateFilterWithDate:dateType: (0x7f97c),
+    /// +dateFormatterForDateFilterType: (0x7fa14),
+    /// +calendar (0x7fbe8) and
+    /// +displayDateFormatterForDateFilterType: (0x7fc90) with
+    /// their blocks - UNPORTED (m80).
+}
+
+/// Measured StringListFilter (the class struct 0x5fe140, the
+/// classref slot 0x669fa8 - the datatype-6 fallback of the
+/// dispatch): the list-valued filter.
+public class StringListFilter: Filter {
+    /// StringListFilter carries NO filterClassModelKey override
+    /// (the metaclass method list is empty - the dispatch loop's
+    /// isEqualToString: against the base's nil key never
+    /// matches); the class routes only through the dispatch's
+    /// datatype-6 fallback.
+    ///
+    /// Measured -[StringListFilter predicate] (0x83134),
+    /// -displayCriterion (0x83250) and -serializedCriterion
+    /// (0x83344) - UNPORTED (m80/m82).
+}
+
+/// Measured ImportDuplicateCheckerFilter (the class struct
+/// 0x5fe140 range tail): NOT routed through the dispatch array
+/// (its model key never matches the loop - the import
+/// machinery creates it directly).
+public class ImportDuplicateCheckerFilter: Filter {
+    /// Measured +[ImportDuplicateCheckerFilter
+    /// filterClassModelKey] (0x833d4): the CFString 0x5dc5c0
+    /// "importDuplicateCheckState".
+    public override class func filterClassModelKey() -> String? {
+        "importDuplicateCheckState"
+    }
+
+    /// Measured -[ImportDuplicateCheckerFilter predicate]
+    /// (0x833e0 with its block 0x83444),
+    /// -setActive: (0x834f0) and -isEqual: (0x83524) -
+    /// UNPORTED (m80/m82).
 }

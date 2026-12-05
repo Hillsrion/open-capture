@@ -440,14 +440,14 @@ final class FilterTests: XCTestCase {
 
     // MARK: - the ModelKey class surface
 
-    func testFilterClassModelKeyAnswersZero() {
-        XCTAssertEqual(Filter.filterClassModelKey(), 0,
-                       "the mov x0, #0 at 0x7e2fc")
+    func testFilterClassModelKeyAnswersNil() {
+        XCTAssertNil(Filter.filterClassModelKey(),
+                     "the mov x0, #0 at 0x7e2fc answers a nil model key")
     }
 
-    func testFilterClassForFilterKeyAnswersTheBaseForNow() {
-        // The measured dispatch chain (0x7e304) is the m78
-        // surface; the base answers the receiving class.
+    func testFilterClassForFilterKeyFallsToTheDatatypeSwitch() {
+        // "iso" matches no subclass model key; the datatype
+        // switch answers the base for a non-3/4/5/6 datatype.
         XCTAssertEqual(
             ObjectIdentifier(Filter.filterClassForFilterKey(key("iso"))),
             ObjectIdentifier(Filter.self))
