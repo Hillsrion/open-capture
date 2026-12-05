@@ -1244,11 +1244,19 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
                        "the new collection becomes selected")
         XCTAssertEqual(first.willNoLongerBeSelectedCollectionCalls, 0)
         XCTAssertTrue(first.isSelectedCollection)
+        XCTAssertEqual(catalog.selectedCollectionTransitionDemands, 2,
+                       "the lock/disable pair before the will and the enable/unlock pair after the did")
+        XCTAssertEqual(catalog.selectedCollectionUndoRegistrationCalls, 1,
+                       "the undo registration records (0x140854)")
+        XCTAssertEqual(catalog.selectedCollectionActionNames, ["Collection Choice"],
+                       "the localized action name lands on the undo manager (0x5e7c40)")
 
         // A no-op: re-selecting the same collection runs nothing.
         catalog.setSelectedCollection(first)
         XCTAssertEqual(first.didBecomeSelectedCollectionCalls, 1)
         XCTAssertEqual(first.willNoLongerBeSelectedCollectionCalls, 0)
+        XCTAssertEqual(catalog.selectedCollectionUndoRegistrationCalls, 1,
+                       "the no-op never registers undo")
 
         catalog.setSelectedCollection(second)
         XCTAssertTrue(catalog.selectedCollection === second)
@@ -1259,11 +1267,18 @@ final class MOCatalogFolderHierarchyTests: XCTestCase {
         XCTAssertEqual(second.didBecomeSelectedCollectionCalls, 1)
         XCTAssertFalse(first.isSelectedCollection)
         XCTAssertTrue(second.isSelectedCollection)
+        XCTAssertEqual(catalog.selectedCollectionTransitionDemands, 4)
+        XCTAssertEqual(catalog.selectedCollectionUndoRegistrationCalls, 2)
+        XCTAssertEqual(
+            catalog.selectedCollectionActionNames,
+            ["Collection Choice", "Collection Choice"])
 
         // Nil-ing the selection still warns the old collection.
         catalog.setSelectedCollection(nil)
         XCTAssertNil(catalog.selectedCollection)
         XCTAssertEqual(second.willNoLongerBeSelectedCollectionCalls, 1)
+        XCTAssertEqual(catalog.selectedCollectionUndoRegistrationCalls, 3,
+                       "the nil transition registers undo too")
     }
 
     // MARK: - The MODocumentContent find-family (findOrMake 0x14138c,

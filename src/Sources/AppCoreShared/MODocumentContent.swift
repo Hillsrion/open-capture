@@ -306,8 +306,18 @@ public final class MODocumentContent: BaseObject {
             forName: MODocumentContent.objectContextWillSave,
             object: nil, queue: nil
         ) { [weak self] _ in
-            self?.objectContextWillSave()
-        }
+                self?.objectContextWillSave()
+            }
+    }
+
+    /// Measured -[MODocumentContent awakeFromFetch] (0x13fcec): the
+    /// [super awakeFromFetch] (the NSManagedObject wake - the
+    /// msgSendSuper over the classref 0x66af38/selref 0x6579b0)
+    /// then [self commonAwake] - the fetched row re-registers the
+    /// save observer like the inserted one. The port's BaseObject
+    /// has no super wake machinery - the commonAwake tail renders.
+    public func awakeFromFetch() {
+        commonAwake()
     }
 
     /// The recorded save-notification arrival.

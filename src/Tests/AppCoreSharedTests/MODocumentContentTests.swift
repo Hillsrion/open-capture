@@ -267,6 +267,18 @@ final class MODocumentContentTests: XCTestCase {
                     "an untouched row has no uuid")
     }
 
+    func testAwakeFromFetchRegistersTheSaveObserverLikeTheInsert() {
+        let content = MODocumentContent(managedObjectContext: nil)
+        content.awakeFromFetch()
+        // The fetched row re-registers the will-save observer through
+        // commonAwake - the super wake the port's BaseObject leaves
+        // implicit.
+        NotificationCenter.default.post(
+            name: MODocumentContent.objectContextWillSave, object: nil)
+        XCTAssertEqual(content.objectContextWillSaveCalls, 1,
+                       "the commonAwake tail of the fetch wake registered the observer")
+    }
+
     // MARK: - The import options/destinations stubs
     // (0x140994..0x140a14) and the includeSubfolderContents pair
 

@@ -97,24 +97,44 @@ public class SessionBase: BaseObject {
     /// main thread." 0x5d3440, MODocumentContent.m:147); a NO-OP when
     /// the new collection is already the selected one; otherwise a KVO
     /// bracket on @"selectedCollection" (0x5dbb40) around the
-    /// transition - the context's change notifications and the undo
-    /// registration are disabled first, the OLD collection receives
+    /// transition - the context takes the LOCK (0x43b98c) and the
+    /// notifications/undo registration disable first ([context
+    /// disableChangeNotifications] 0x448180 + [[self undoManager]
+    /// disableUndoRegistration] 0x448220), the OLD collection receives
     /// willNoLongerBeSelectedCollection, the store lands through the
     /// super accessor (selref 0x661e40), the NEW collection receives
-    /// didBecomeSelectedCollection, and the notifications/undo
-    /// registration come back before the didChange. The undo manager
-    /// then registers the change under the localized action name
-    /// "Collection Choice" (0x5e7c40). The port keeps the observable
-    /// law - the no-op, the KVO bracket and the will/did pair; the
-    /// undo manager and the notification disables are unported
-    /// machinery.
+    /// didBecomeSelectedCollection, and the enable pair
+    /// (enableUndoRegistration 0x448c80/enableChangeNotifications
+    /// 0x448bc0) + the UNLOCK (0x43b998) come back before the
+    /// didChange. The undo manager then registers the change
+    /// (prepareWithInvocationTarget:self +
+    /// setValueWithUndoKey:[old undoKey]
+    /// andRegisterUndoForKey:@"selectedCollection"
+    /// onObjectWithUndoKey:[self undoKey], 0x46bb60) under the
+    /// localized action name (@"Collection Choice", 0x5e7c40, the
+    /// mainBundle lookup value:"" -> [undoManager setActionName:]).
+    /// The receiver flattening: the measured MODocumentContent to-one
+    /// row (DocumentContentBase selectedCollection 0x77718) is this
+    /// class's stored property; the context LOCK pair and the undo
+    /// machinery are unported - the demands record.
+    public internal(set) var selectedCollectionTransitionDemands = 0
+    public internal(set) var selectedCollectionUndoRegistrationCalls = 0
+    public internal(set) var selectedCollectionActionNames: [String] = []
+
     public func setSelectedCollection(_ collection: CollectionBase?) {
+        if !Thread.isMainThread {
+            assertionFailure("%s should be on the main thread. (MODocumentContent.m:147)")
+        }
         guard selectedCollection !== collection else { return }
         willChangeValue(forKey: "selectedCollection")
+        selectedCollectionTransitionDemands += 1
         (selectedCollection as? MOFolderCollection)?.willNoLongerBeSelectedCollection()
         selectedCollection = collection
         (collection as? MOFolderCollection)?.didBecomeSelectedCollection()
+        selectedCollectionTransitionDemands += 1
         didChangeValue(forKey: "selectedCollection")
+        selectedCollectionUndoRegistrationCalls += 1
+        selectedCollectionActionNames.append("Collection Choice")
     }
     
     // MARK: - Initialization
