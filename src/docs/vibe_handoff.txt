@@ -1,5 +1,5 @@
 CAPTURE ONE 16.7 RECONSTRUCTION - VIBE HANDOFF
-Checkpoint: a4942c89 m77 the Filter base class and the FilterKey stand-in
+Checkpoint: 9f617131 m78 the filter subclass hierarchy and the measured dispatch
 
 
 
