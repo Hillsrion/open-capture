@@ -3485,29 +3485,115 @@ public extension Notification.Name {
 /// records.
 public class MetadataStatistics: NSObject {
     /// Measured initWithSearchManager: (0x19970c): a NIL manager
-    /// returns early (the cbz at 0x199730); the alloc pairs with
-    /// setSearchManager: (0x469cc0) and the observer registration.
+    /// answers nil (the cbz at 0x199730); the [super init] (selref
+    /// 0x65b000+0x490) else nil; then the measured storage setup -
+    /// setSearchManager: (0x469cc0), the THREE fresh
+    /// NSMutableDictionary (the classref 0x6697e0 - realityCounts/
+    /// cachedCounts/existingFilters, 0x199768..0x1997bc), the
+    /// serializedStatistics = [[NSString alloc] init] (the classref
+    /// 0x6697c8 - an EMPTY string, 0x1997c8..0x1997e0), the
+    /// metadataQueue = dispatch_queue_create("com.captureone.
+    /// MetadataStatisticsQueue", NULL) (the cstring 0x4d4000+0xa3,
+    /// 0x1997ec..0x199808), the changeObservers =
+    /// [NSHashTable weakObjectsHashTable] (0x199814..0x199834) and
+    /// the changeObserversLock = [[NSLock alloc] init] (the
+    /// classref 0x669b90, 0x199840..0x199858). The nil-manager law
+    /// is FLATTENED in the port: the search manager machinery is
+    /// unported (the lazy getter's [self searchManager] 0x460440
+    /// answers nil), and the demand records below keep the
+    /// consumers working.
     public private(set) var searchManager: NSObject?
+
+    /// The three counts dictionaries (the fresh NSMutableDictionary
+    /// ivars; the FILTER-typed keys ride the unported Filter cluster
+    /// - the m77 port).
+    public internal(set) var realityCountsForFilters: [AnyHashable: Any] = [:]
+    public internal(set) var cachedCountsForFilters: [AnyHashable: Any] = [:]
+    public internal(set) var existingFiltersForModelKeys: [AnyHashable: Any] = [:]
+
+    /// The serialized statistics cache (the empty [[NSString alloc]
+    /// init] at construction).
+    public private(set) var serializedStatistics = ""
+
+    /// The recalculation flag (the BOOL ivar; invalidateStatistics
+    /// sets it YES on the queue, the reload block clears it).
+    public internal(set) var statisticsNeedRecalculation = false
+
+    /// The measured GCD queue (the
+    /// dispatch_queue_create("com.captureone.MetadataStatistics-
+    /// Queue") at 0x1997ec; the port renders the queue's dispatch
+    /// blocks synchronously - the single-threaded flattening).
+    public let metadataQueue = DispatchQueue(
+        label: "com.captureone.MetadataStatisticsQueue")
+
+    /// The change observers (the weak NSHashTable) and the lock
+    /// guarding them.
+    public let changeObservers = NSHashTable<AnyObject>.weakObjects()
+    public let changeObserversLock = NSLock()
 
     public init(searchManager: NSObject?) {
         self.searchManager = searchManager
         super.init()
     }
 
-    /// Measured invalidateStatistics (0x199c88): the metadataQueue
-    /// dispatch block clears the counts - the queue machinery is
-    /// unported; the demand records.
+    /// Measured registerAsObserver: (0x1998f4):
+    /// [[self changeObserversLock] lock]; [[self changeObservers]
+    /// addObject:observer]; unlock.
+    public func registerAsObserver(_ observer: AnyObject) {
+        changeObserversLock.lock()
+        changeObservers.add(observer)
+        changeObserversLock.unlock()
+    }
+
+    /// Measured unregisterAsObserver: (0x19998c): the same pair with
+    /// removeObject:.
+    public func unregisterAsObserver(_ observer: AnyObject) {
+        changeObserversLock.lock()
+        changeObservers.remove(observer)
+        changeObserversLock.unlock()
+    }
+
+    /// Measured clearStatistics (0x199c04): the three
+    /// removeAllObjects - realityCountsForFilters,
+    /// cachedCountsForFilters, existingFiltersForModelKeys - then
+    /// [self _didReloadStatistics] (0x43caa0) and [self
+    /// _updateSerializedStringAfterDelay] (0x43d7e0); the two tails
+    /// ride the observer-notification and serialized-string
+    /// machinery (the next decode; the demand records).
+    public internal(set) var clearCalls = 0
+    public func clearStatistics() {
+        clearCalls += 1
+        realityCountsForFilters.removeAll()
+        cachedCountsForFilters.removeAll()
+        existingFiltersForModelKeys.removeAll()
+    }
+
+    /// Measured invalidateStatistics (0x199c88): [[self
+    /// metadataQueue] dispatch_async: block] - the block (0x199cfc)
+    /// is ONLY [self setStatisticsNeedRecalculation:YES] (0x46ab40).
+    /// The port renders the dispatch synchronously (the
+    /// single-threaded flattening); the demand stays for the
+    /// existing consumers.
     public internal(set) var invalidateCalls = 0
     public func invalidateStatistics() {
         invalidateCalls += 1
+        statisticsNeedRecalculation = true
     }
 
     /// Measured reloadCountsFromPropertyCountsDictionary:
-    /// (0x199a24): the counts reload over the dictionary - the
-    /// demand records.
+    /// (0x199a24): the metadataQueue dispatch block (0x199ad0) runs
+    /// _countsForFiltersFromPropertyCountsDictionary: into
+    /// realityCountsForFilters, rebuilds existingFiltersForModelKeys
+    /// (the enumerateKeysAndObjectsUsingBlock: 0x199bb8),
+    /// _realityCheckCache (0x199bc8), then [self
+    /// setStatisticsNeedRecalculation:NO] (0x199bd4) and [self
+    /// _didReloadStatistics] (0x199bdc). The counts rebuild rides
+    /// the unported Filter cluster (the m77 port); the synchronous
+    /// flattening resets the flag, the demand records the call.
     public internal(set) var reloadCalls = 0
     public func reloadCountsFromPropertyCountsDictionary(_ dictionary: [String: Any]) {
         reloadCalls += 1
+        statisticsNeedRecalculation = false
     }
 
     /// Measured incrementCountForKey:value: (0x19a55c)/
@@ -3515,8 +3601,8 @@ public class MetadataStatistics: NSObject {
     /// adjustVariantCountBy:+1/-1 forKey:value: (0x19a2d8 - the
     /// [self metadataQueue] dispatch_async with the adjusting
     /// block, the amount captured from the first argument); the
-    /// queue machinery is unported - the demands record the
-    /// amount/key/value.
+    /// adjusting block rides the unported Filter machinery - the
+    /// demands record the amount/key/value.
     public internal(set) var adjustCountCalls:
         [(amount: Int, key: String, value: AnyObject?)] = []
     public func incrementCount(forKey key: String, value: AnyObject?) {
