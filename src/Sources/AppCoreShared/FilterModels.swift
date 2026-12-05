@@ -134,7 +134,7 @@ public class FilterKey: NSObject {
     }
 
     /// The measured constant dictionary 0x604b60 (count 2).
-    private static let dbModelKeyOverrides: [String: String] = [
+    static let dbModelKeyOverrides: [String: String] = [
         "exposurecompensation": "exp_exposurecompensation",
         "flashcompensation": "exp_flashcompensation",
     ]
@@ -298,7 +298,7 @@ public class Filter: NSObject, NSCopying {
     /// Measured _hash (the ivar +0x32... the +0x20 cache): -1
     /// marks the cache invalid; the hash getter stores the
     /// combined value here.
-    private var hashCache: Int = -1
+    var hashCache: Int = -1
 
     /// Measured _displayCriterion (the ivar +0x28): the lazy
     /// displayCriterion cache; setCriterion: and
@@ -719,6 +719,60 @@ public class Filter: NSObject, NSCopying {
         return filterClass.init(filterKey: filterKey)
     }
 
+    /// Measured +filterWithModelKey: (0x7e734): the
+    /// `[FilterKeys defaultKeys]` singleton (the send 0x446a20)
+    /// answers the key through filterKeyForModelKey: (0x44ab80),
+    /// then the receiver's filterWithFilterKey: funnel (the
+    /// class-side dispatch - a subclass receiver instantiates
+    /// its own class through the dispatch chain).
+    public class func filter(withModelKey modelKey: String) -> Filter? {
+        let filterKey = FilterKeys.defaultKeys().filterKeyForModelKey(modelKey)
+        return Self.filter(withFilterKey: filterKey)
+    }
+
+    /// Measured +filterWithModelKey:serializedCriterion:
+    /// (0x7e7c8): the funnel, then setSerializedCriterion:
+    /// when the filter answers.
+    public class func filter(
+        withModelKey modelKey: String, serializedCriterion: String?
+    ) -> Filter? {
+        let filter = Self.filter(withModelKey: modelKey)
+        filter?.setSerializedCriterion(serializedCriterion)
+        return filter
+    }
+
+    /// Measured +filterWithModelKey:criterion: (0x7e830): the
+    /// funnel, then setCriterion: when the filter answers.
+    public class func filter(withModelKey modelKey: String, criterion: Any?) -> Filter? {
+        let filter = Self.filter(withModelKey: modelKey)
+        filter?.setCriterion(criterion)
+        return filter
+    }
+
+    /// Measured +filterWithModelKey:filterOperator:criterion:
+    /// (0x7e898): the funnel, then setFilterOperator: and
+    /// setCriterion:.
+    public class func filter(
+        withModelKey modelKey: String, filterOperator: Int, criterion: Any?
+    ) -> Filter? {
+        let filter = Self.filter(withModelKey: modelKey)
+        filter?.setFilterOperator(filterOperator)
+        filter?.setCriterion(criterion)
+        return filter
+    }
+
+    /// Measured +filterWithModelKey:filterOperator:
+    /// serializedCriterion: (0x7e910): the funnel, then
+    /// setFilterOperator: and setSerializedCriterion:.
+    public class func filter(
+        withModelKey modelKey: String, filterOperator: Int, serializedCriterion: String?
+    ) -> Filter? {
+        let filter = Self.filter(withModelKey: modelKey)
+        filter?.setFilterOperator(filterOperator)
+        filter?.setSerializedCriterion(serializedCriterion)
+        return filter
+    }
+
     /// Measured -predicate (0x7f44c, the readonly NSPredicate
     /// property): UNPORTED - the m78 surface. The measured shape:
     /// the class null value, the filterOperator switch (the
@@ -750,12 +804,26 @@ public class TextSearchFilter: Filter {
         6
     }
 
-    /// Measured +textSearchFilterWithSearchString: (0x8083c) and
-    /// +textSearchFilterWithSerializedSearchString: (0x808bc):
-    /// the laws decoded - `[Filter filterWithModelKey:[self
-    /// filterClassModelKey] filterOperator:6 criterion:]` (and
-    /// the serializedCriterion variant) - UNPORTED (m79: the
-    /// funnels depend on [FilterKeys defaultKeys]).
+    /// Measured +textSearchFilterWithSearchString: (0x8083c):
+    /// `[Filter filterWithModelKey:[self filterClassModelKey]
+    /// filterOperator:6 criterion:searchString]`.
+    public class func textSearchFilter(withSearchString searchString: String) -> Filter? {
+        Filter.filter(
+            withModelKey: filterClassModelKey() ?? "",
+            filterOperator: 6,
+            criterion: searchString)
+    }
+
+    /// Measured +textSearchFilterWithSerializedSearchString:
+    /// (0x808bc): the serializedCriterion funnel variant.
+    public class func textSearchFilter(
+        withSerializedSearchString serializedSearchString: String
+    ) -> Filter? {
+        Filter.filter(
+            withModelKey: filterClassModelKey() ?? "",
+            filterOperator: 6,
+            serializedCriterion: serializedSearchString)
+    }
 }
 
 /// Measured DisplayNameFilter (the class struct 0x5fe0c8, the
@@ -792,9 +860,11 @@ public class PlaceFilter: Filter {
 
     /// Measured +placeFilterWithPlaceString: (0x80ad4): `[Filter
     /// filterWithModelKey:[self filterClassModelKey]
-    /// criterion:placeString]` (the no-operator funnel) -
-    /// UNPORTED (m79: the funnels depend on [FilterKeys
-    /// defaultKeys]).
+    /// criterion:placeString]` (the no-operator funnel).
+    public class func placeFilter(withPlaceString placeString: String) -> Filter? {
+        Filter.filter(withModelKey: filterClassModelKey() ?? "", criterion: placeString)
+    }
+
     ///
     /// Measured -[PlaceFilter displayCriterion] (0x80eb0) - the
     /// "|" split, the last-component leaf, and the
@@ -820,8 +890,14 @@ public class RatingFilter: Filter {
     /// Measured +ratingFilterWithRating:operator: (0x80fd4):
     /// `[Filter filterWithModelKey:[self filterClassModelKey]
     /// filterOperator:op criterion:[NSNumber
-    /// numberWithUnsignedInteger:rating]]` - UNPORTED (m79: the
-    /// funnels depend on [FilterKeys defaultKeys]).
+    /// numberWithUnsignedInteger:rating]]`.
+    public class func ratingFilter(withRating rating: Int, operator filterOperator: Int) -> Filter? {
+        Filter.filter(
+            withModelKey: filterClassModelKey() ?? "",
+            filterOperator: filterOperator,
+            criterion: NSNumber(value: rating))
+    }
+
     ///
     /// Measured -[RatingFilter displayCriterion] (0x81064): the
     /// cache gate, then the rating switch over [criterion
@@ -866,8 +942,14 @@ public class ColorTagFilter: Filter {
     }
 
     /// Measured +colorTagFilterWithTag:operator: (0x81198): the
-    /// same funnel law as the rating filter with the tag number
-    /// - UNPORTED (m79).
+    /// same funnel law as the rating filter with the tag number.
+    public class func colorTagFilter(withTag tag: Int, operator filterOperator: Int) -> Filter? {
+        Filter.filter(
+            withModelKey: filterClassModelKey() ?? "",
+            filterOperator: filterOperator,
+            criterion: NSNumber(value: tag))
+    }
+
     ///
     /// Measured -[ColorTagFilter displayCriterion] (0x81228):
     /// the shared manager's nameForColorTagId: over [criterion
@@ -893,21 +975,52 @@ public class KeywordFilter: Filter {
     }
 
     /// Measured +keywordFilterWithKeywordFullName: (0x81334):
-    /// the funnel - UNPORTED (m79).
-    ///
-    /// Measured -[KeywordFilter setCriterion:] (0x814dc) - the
-    /// parent-chain law decoded: the hash reset FIRST, the
-    /// nil/NSNull criterion becoming @"", the equal-skip on
-    /// isEqualToString:, then the "parentFilter" KVO pair
-    /// (the CFString 0x5dc180) bracketing the "|" split (the
+    /// `[Filter filterWithModelKey:[self filterClassModelKey]
+    /// criterion:fullName]` (the no-operator funnel).
+    public class func keywordFilter(withKeywordFullName fullName: String) -> Filter? {
+        Filter.filter(withModelKey: filterClassModelKey() ?? "", criterion: fullName)
+    }
+
+    /// Measured -[KeywordFilter setCriterion:] (0x814dc): the
+    /// parent-chain law - the hash reset FIRST, the nil/NSNull
+    /// criterion becoming @"", the equal-skip on
+    /// isEqualToString:, then the "parentFilter" KVO pair (the
+    /// CFString 0x5dc180) bracketing the "|" split (the
     /// separator slot 0x5bcc70 -> the CFString 0x5d8b00), the
     /// leaf (lastObject) cached as the display criterion, the
     /// parent path (the components minus the last, joined by
-    /// "|") recursively creating the parent
-    /// keywordFilterWithKeywordFullName: when non-empty, and the
-    /// "predicate" KVO pair bracketing the criterion store -
-    /// UNPORTED (m79: the recursive parent creation rides the
-    /// funnel).
+    /// "|") recursively creating the parent through
+    /// keywordFilterWithKeywordFullName: when non-empty, the
+    /// parent stored at +0x38, and the "predicate" KVO pair
+    /// bracketing the criterion store.
+    override public func setCriterion(_ value: Any?) {
+        hashCache = -1
+        let newCriterion: Any?
+        if value == nil || value is NSNull {
+            newCriterion = ""
+        } else {
+            newCriterion = value
+        }
+        if let current = criterion as? String,
+           let newString = newCriterion as? String,
+           current == newString {
+            return
+        }
+        willChangeValue(forKey: "parentFilter")
+        let components = (newCriterion as? String ?? "").components(separatedBy: "|")
+        let leaf = components.last ?? ""
+        let parentComponents = components.dropLast()
+        let parentPath = parentComponents.joined(separator: "|")
+        let parent: Filter? = parentPath.isEmpty
+            ? nil
+            : KeywordFilter.keywordFilter(withKeywordFullName: parentPath)
+        parentFilter = parent
+        displayCriterionCache = leaf
+        didChangeValue(forKey: "parentFilter")
+        willChangeValue(forKey: "predicate")
+        criterion = newCriterion
+        didChangeValue(forKey: "predicate")
+    }
 }
 
 /// Measured BoolFilter (the class struct 0x5fe0f0, the
@@ -1092,4 +1205,379 @@ public class ImportDuplicateCheckerFilter: Filter {
     /// (0x833e0 with its block 0x83444),
     /// -setActive: (0x834f0) and -isEqual: (0x83524) -
     /// UNPORTED (m80/m82).
+}
+
+// MARK: - The measured FilterKeys registry (m80)
+
+/// Measured FilterKeys (the class struct 0x66fd30, the classref
+/// slot 0x669fb8): the shared filter-key registry. The measured
+/// ivar layout: the all-keys array +0x8, the group dictionary
+/// +0x10 (group name -> the key array), the model-key group
+/// dictionary +0x18 (group name -> the model-key array), the
+/// typed arrays +0x20 (stringKeys, the datatype-0 route),
+/// +0x28 (numericalKeys, the datatype-1 route), +0x30
+/// (booleanKeys, the datatype-3 route), +0x38 (dateKeys, the
+/// datatype-4 route), +0x40 (hierarchyKeys, the datatype-6
+/// route), +0x48 (listKeys, the datatype-5 route), the
+/// expressions dictionary +0x50, the model-key dictionary +0x58
+/// (filterKeyForModelKey:'s one-line subscript) and the
+/// setup-done byte +0x60.
+public final class FilterKeys: NSObject {
+    /// Measured +defaultKeys (0x8635c): the singleton in the
+    /// global slot 0x68dc80 - a non-nil slot answers, otherwise
+    /// the new instance stores into it.
+    private static let sharedInstance = FilterKeys()
+
+    public class func defaultKeys() -> FilterKeys {
+        FilterKeys.sharedInstance
+    }
+
+    /// Measured +defaultKeysContainsPropertyKey:inGroup:
+    /// (0x863a0): the modelKeysInGroup: membership probe.
+    public class func defaultKeysContainsPropertyKey(
+        _ propertyKey: String, inGroup group: String
+    ) -> Bool {
+        FilterKeys.defaultKeys().modelKeysInGroup(group)?.contains(propertyKey) ?? false
+    }
+
+    /// The measured storage (the init build at 0x8643c..0x865e8:
+    /// the fresh dictionaries and mutable arrays per slot).
+    var allKeysStorage: [FilterKey] = []
+    var groupsStorage: [String: [FilterKey]] = [:]
+    var modelKeyGroupsStorage: [String: [String]] = [:]
+    var stringKeysStorage: [FilterKey] = []
+    var numericalKeysStorage: [FilterKey] = []
+    var booleanKeysStorage: [FilterKey] = []
+    var dateKeysStorage: [FilterKey] = []
+    var hierarchyKeysStorage: [FilterKey] = []
+    var listKeysStorage: [FilterKey] = []
+    var expressionsStorage: [String: NSExpression] = [:]
+    var keysByModelKey: [String: FilterKey] = [:]
+    /// The measured setup-done byte (+0x60): _setupKeys guards
+    /// on it (the ldrb/tbnz at 0x8664c) - a second run returns.
+    var setupDone = false
+
+    /// Measured -init (0x8643c): the fresh storage, then
+    /// _setupKeys.
+    public override init() {
+        super.init()
+        _setupKeys()
+    }
+
+    /// Measured -_addKey: (0x882f8): the nil-groups forward.
+    func addKey(_ key: FilterKey) {
+        addKey(key, forGroups: nil)
+    }
+
+    /// Measured -_addKey:forGroups: (0x88300): the datatype
+    /// routing - the `sub x8, x0, #0x1` at 0x8836c indexes the
+    /// mask and the jump table by DATATYPE MINUS ONE: the mask
+    /// 0x7b at 0x88378 passes the datatypes 1, 2, 4, 5, 6 and 7
+    /// (and the `cmp x8, #0x6 / b.hi` caps the index at 6, so
+    /// anything above 7 falls out), the jump table 0x4a2ea0
+    /// maps them to the typed ivars - dt1 -> +0x20 stringKeys,
+    /// dt2 -> +0x28 numericalKeys, dt4 -> +0x30 booleanKeys,
+    /// dt5 -> +0x38 dateKeys, dt6 -> +0x48 listKeys and dt7 ->
+    /// +0x40 hierarchyKeys; the datatypes 3 (the enum keys) and
+    /// anything above 7 do NOT route. Then the group
+    /// registration (the two dictionaries - the group gains the
+    /// key and the model key), the all-keys append, the
+    /// NSExpression expressionForKeyPath: store and the
+    /// model-key dictionary store.
+    func addKey(_ key: FilterKey, forGroups groups: [String]?) {
+        let datatype = key.datatype
+        let index = datatype - 1
+        if index >= 0 && index <= 6 && (0x7b >> index) & 1 == 1 {
+            switch index {
+            case 0: stringKeysStorage.append(key)
+            case 1: numericalKeysStorage.append(key)
+            case 3: booleanKeysStorage.append(key)
+            case 4: dateKeysStorage.append(key)
+            case 5: listKeysStorage.append(key)
+            case 6: hierarchyKeysStorage.append(key)
+            default: break
+            }
+        }
+        if let groups = groups {
+            for group in groups {
+                if groupsStorage[group] == nil { groupsStorage[group] = [] }
+                groupsStorage[group]?.append(key)
+                if modelKeyGroupsStorage[group] == nil { modelKeyGroupsStorage[group] = [] }
+                modelKeyGroupsStorage[group]?.append(key.modelKey)
+            }
+        }
+        allKeysStorage.append(key)
+        expressionsStorage[key.modelKey] = NSExpression(forKeyPath: key.modelKey)
+        keysByModelKey[key.modelKey] = key
+    }
+
+    /// Measured -_setupKeys (0x8661c): the setup-done guard,
+    /// then the measured 89-key table - each entry the
+    /// filterKeyWithModelKey: funnel over the model key, the
+    /// datatype and the operators dictionary (the four custom
+    /// dictionaries measured: color_tag_index, content_keywords,
+    /// exp_shutterspeed, exp_aperture; every other key takes the
+    /// standard tables), then the _addKey:forGroups: with the
+    /// group constants. The shared group arrays the binary
+    /// builds at the head (0x86658..0x86730) flatten into the
+    /// per-entry group lists.
+    func _setupKeys() {
+        guard !setupDone else { return }
+        setupDone = true
+        var key: FilterKey
+        key = FilterKey(modelKey: "rowid", datatype: 2, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "imagePlace", datatype: 7, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "exp_dimensions", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "orientation", datatype: 3, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "_textSearch", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria"])
+        key = FilterKey(modelKey: "displayName", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "imageFileName", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "relativePath", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_VariantMetadataCacheExtra"])
+        key = FilterKey(modelKey: "macRoot", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_VariantMetadataCacheExtra"])
+        key = FilterKey(modelKey: "folderPath", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "isInsideCatalog", datatype: 4, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "isTrashed", datatype: 4, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "isCloud", datatype: 4, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "isCloudOnly", datatype: 4, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "isTransient", datatype: 4, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "isGeoTagged", datatype: 4, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "gpsLatitude", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_VariantMetadataCacheExtra"])
+        key = FilterKey(modelKey: "gpsLongitude", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_VariantMetadataCacheExtra"])
+        key = FilterKey(modelKey: "rawFileQuickHash", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "rawFileFullHash", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "rawMetadataModificationDate", datatype: 5, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "exp_date", datatype: 5, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "_date_yearMonth", datatype: 5, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria"])
+        key = FilterKey(modelKey: "_date_year", datatype: 5, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria"])
+        key = FilterKey(modelKey: "basic_rating", datatype: 2, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "color_tag_index", datatype: 2, operatorsByDisplay: [0: "is", 1: "is not"])
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "content_keywords", datatype: 7, operatorsByDisplay: [0: "equals", 1: "is not equal to", 6: "contains", 8: "does not contain"])
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "exp_format", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "exp_shutterspeed", datatype: 2, operatorsByDisplay: [0: "is", 4: "is faster than", 3: "is faster than or equal to", 5: "is slower than", 2: "is slower than or equal to"])
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "exp_aperture", datatype: 2, operatorsByDisplay: [0: "is", 4: "is wider than", 3: "is wider than or equal to", 5: "is narrower than", 2: "is narrower than or equal to"])
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "iso", datatype: 2, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "exp_focallength", datatype: 2, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "exp_whitebalance", datatype: 3, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "exp_flashmode", datatype: 3, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "flashcompensation", datatype: 2, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "exp_drivemode", datatype: 3, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "exp_exposureprog", datatype: 3, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "exp_exposuremode", datatype: 3, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "exposurecompensation", datatype: 2, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "exp_meteringmode", datatype: 3, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "isProcessed", datatype: 4, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "isModified", datatype: 4, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "camera_make", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "camera_model", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "camera_serial", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "camera_owner", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "camera_lens", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "contact_creator", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "contact_creatorstitle", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "contact_address", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "contact_city", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "contact_state_province", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "contact_postalcode", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "contact_country", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "contact_phones", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "contact_emails", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "contact_websites", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "content_headline", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "content_description", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "content_category", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "content_supplementalcategories", datatype: 6, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "content_subjectcode", datatype: 6, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "content_descriptionwriter", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "image_intellectualgenre", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "image_scene", datatype: 6, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "image_location", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "image_city", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "image_state", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "image_country", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "image_isocountrycode", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "status_title", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "status_jobidentifier", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "status_instructions", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "status_provider", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "status_source", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "status_copyrightnotice", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "status_usageterms", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "getty_personality", datatype: 6, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "getty_originalfilename", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "getty_parentmeid", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "multishot_sequenceid", datatype: 1, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "multishot_type", datatype: 3, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "multishot_count", datatype: 2, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "multishot_total", datatype: 2, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "width", datatype: 2, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "height", datatype: 2, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "file_size", datatype: 2, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "importDuplicateCheckState", datatype: 2, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_VariantMetadataCache"])
+        key = FilterKey(modelKey: "isAnnotated", datatype: 4, operators: nil)
+        addKey(key, forGroups: ["kFilterKeysGroup_SearchCriteria", "kFilterKeysGroup_MetadataStatistics", "kFilterKeysGroup_VariantMetadataCache"])
+    }
+
+    /// Measured -allKeys (0x885c8): the +0x8 array sorted with
+    /// filterKeyCompare:.
+    public var allKeys: [FilterKey] {
+        allKeysStorage.sorted { $0.filterKeyCompare($1) < 0 }
+    }
+
+    /// Measured -keysInGroup: (0x885d8): the +0x10 dictionary's
+    /// valueForKey: over the group, sorted with
+    /// filterKeyCompare: - an unregistered group answers NIL
+    /// (the sortedArrayUsingSelector: send on the nil
+    /// valueForKey: result).
+    public func keysInGroup(_ group: String) -> [FilterKey]? {
+        groupsStorage[group]?.sorted { $0.filterKeyCompare($1) < 0 }
+    }
+
+    /// Measured -modelKeysInGroup: (0x88628): the +0x18
+    /// dictionary's valueForKey: TAIL - the RAW registration
+    /// order array, no sort; an unregistered group answers nil.
+    public func modelKeysInGroup(_ group: String) -> [String]? {
+        modelKeyGroupsStorage[group]
+    }
+
+    /// Measured -stringKeys (0x88630): the +0x20 array sorted.
+    public var stringKeys: [FilterKey] {
+        stringKeysStorage.sorted { $0.filterKeyCompare($1) < 0 }
+    }
+
+    /// Measured -numericalKeys (0x88640): the +0x28 array
+    /// sorted.
+    public var numericalKeys: [FilterKey] {
+        numericalKeysStorage.sorted { $0.filterKeyCompare($1) < 0 }
+    }
+
+    /// Measured -booleanKeys (0x88650): the +0x30 array sorted.
+    public var booleanKeys: [FilterKey] {
+        booleanKeysStorage.sorted { $0.filterKeyCompare($1) < 0 }
+    }
+
+    /// Measured -dateKeys (0x88660): the +0x38 array sorted.
+    public var dateKeys: [FilterKey] {
+        dateKeysStorage.sorted { $0.filterKeyCompare($1) < 0 }
+    }
+
+    /// Measured -hierarchyKeys (0x88670): the +0x40 array
+    /// sorted.
+    public var hierarchyKeys: [FilterKey] {
+        hierarchyKeysStorage.sorted { $0.filterKeyCompare($1) < 0 }
+    }
+
+    /// Measured -listKeys (0x88680): the +0x48 array sorted.
+    public var listKeys: [FilterKey] {
+        listKeysStorage.sorted { $0.filterKeyCompare($1) < 0 }
+    }
+
+    /// Measured -expressionForKey: (0x88690): the +0x50
+    /// dictionary's keyed subscript.
+    public func expressionForKey(_ modelKey: String) -> NSExpression? {
+        expressionsStorage[modelKey]
+    }
+
+    /// Measured -filterKeyForModelKey: (0x88698): the +0x58
+    /// dictionary's keyed subscript - the one-line law.
+    public func filterKeyForModelKey(_ modelKey: String) -> FilterKey? {
+        keysByModelKey[modelKey]
+    }
+
+    /// Measured -filterKeyForDBModelKey: (0x886a0): the db model
+    /// key dictionary's allKeysForObject: reverse lookup (the
+    /// first answer wins, the db key itself the fallback), then
+    /// filterKeyForModelKey:.
+    public func filterKeyForDBModelKey(_ dbModelKey: String) -> FilterKey? {
+        let modelKey = FilterKey.dbModelKeyOverrides
+            .first { $0.value == dbModelKey }?.key ?? dbModelKey
+        return filterKeyForModelKey(modelKey)
+    }
 }
