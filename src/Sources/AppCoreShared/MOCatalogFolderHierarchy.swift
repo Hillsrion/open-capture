@@ -521,7 +521,7 @@ public class MOCatalog: SessionBase {
     /// Measured -[MOCatalog awakeFromInsert] (0x1ecf30): the nil/nil
     /// tail-jump to awakeFromInsertWithDocumentUUID:
     /// rootCollectionUUID:.
-    public func awakeFromInsert() {
+    public override func awakeFromInsert() {
         awakeFromInsertWithDocumentUUID(nil, rootCollectionUUID: nil)
     }
 
@@ -534,7 +534,7 @@ public class MOCatalog: SessionBase {
     /// constructed root and re-stamps the uuid), then
     /// [self setDocumentType:1] (0x463920 - the CATALOG type) and
     /// [self setupFolders] (0x46c7e0).
-    public func awakeFromInsertWithDocumentUUID(
+    public override func awakeFromInsertWithDocumentUUID(
         _ documentUUID: String?, rootCollectionUUID: String?
     ) {
         self.documentUUID = documentUUID ?? UUID().uuidString
@@ -1417,16 +1417,28 @@ public class MOCatalog: SessionBase {
         }
     }
 
-    /// The folders-include-subfolder-contents flag - the original's
-    /// Core Data attribute through MODocumentContent's setter.
-    public var foldersIncludeSubfolderContents = false
+    /// The folders-include-subfolder-contents row - the original's
+    /// Core Data attribute reached through MODocumentContent's
+    /// setter (the port's storage).
+    public private(set) var catalogFoldersIncludeSubfolderContents = false
+
+    /// The catalog's foldersIncludeSubfolderContents: the GETTER is
+    /// the INHERITED base alias law (MODocumentContent 0x140250 -
+    /// the session's unconditional-NO override 0x149fc does not
+    /// reach the catalog); the SETTER forwards to the measured
+    /// catalog setter (0x1ef834), the ObjC property's custom setter
+    /// - a store through the property runs the volume reinit.
+    public override var foldersIncludeSubfolderContents: Bool {
+        get { catalogFoldersIncludeSubfolderContents }
+        set { setFoldersIncludeSubfolderContents(newValue) }
+    }
 
     /// Measured setFoldersIncludeSubfolderContents: (0x1ef834): the
     /// superclass setter (objc_msgSendSuper2 into MODocumentContent -
     /// the port's stored property) then every volume's
     /// recursivelyReinitializeContent.
     public func setFoldersIncludeSubfolderContents(_ include: Bool) {
-        foldersIncludeSubfolderContents = include
+        catalogFoldersIncludeSubfolderContents = include
         for volume in volumes {
             volume.recursivelyReinitializeContent()
         }
@@ -1455,14 +1467,14 @@ public class MOCatalog: SessionBase {
     /// Measured -[MOCatalog importCollectionOptions] (0x1f04fc):
     /// [[[NSUserDefaults standardUserDefaults] objectForKey:KEY]
     /// shortValue] - a nil object answers 0.
-    public var importCollectionOptions: Int {
+    public override var importCollectionOptions: Int {
         Int((UserDefaults.standard.object(
             forKey: Self.importCollectionOptionsKey) as? NSNumber)?.int16Value ?? 0)
     }
 
     /// Measured importCollectionOptionsAsNSNumber (0x1f056c): the
     /// RAW defaults object (nil when unset).
-    public var importCollectionOptionsAsNSNumber: NSNumber? {
+    public override var importCollectionOptionsAsNSNumber: NSNumber? {
         UserDefaults.standard.object(
             forKey: Self.importCollectionOptionsKey) as? NSNumber
     }
@@ -1471,7 +1483,7 @@ public class MOCatalog: SessionBase {
     /// bracket on @"importCollectionOptions" (0x5d3860) around
     /// [defaults setValue:[NSNumber numberWithShort:value]
     /// forKey:KEY].
-    public func setImportCollectionOptions(_ value: Int) {
+    public override func setImportCollectionOptions(_ value: Int) {
         willChangeValue(forKey: "importCollectionOptions")
         UserDefaults.standard.set(
             NSNumber(value: Int16(truncatingIfNeeded: value)),
@@ -1481,23 +1493,23 @@ public class MOCatalog: SessionBase {
 
     /// Measured setImportCollectionOptionsAsNSNumber:
     /// (0x1f0660): [value shortValue] forwards to the int setter.
-    public func setImportCollectionOptionsAsNSNumber(_ value: NSNumber?) {
+    public override func setImportCollectionOptionsAsNSNumber(_ value: NSNumber?) {
         setImportCollectionOptions(Int(value?.int16Value ?? 0))
     }
 
     /// Measured importDestinationBackupType (0x1f068c): the
     /// shortValue of the defaults object.
-    public var importDestinationBackupType: Int {
+    public override var importDestinationBackupType: Int {
         Int((UserDefaults.standard.object(
             forKey: Self.importDestinationBackupTypeKey) as? NSNumber)?.int16Value ?? 0)
     }
 
-    public var importDestinationBackupTypeAsNSNumber: NSNumber? {
+    public override var importDestinationBackupTypeAsNSNumber: NSNumber? {
         UserDefaults.standard.object(
             forKey: Self.importDestinationBackupTypeKey) as? NSNumber
     }
 
-    public func setImportDestinationBackupType(_ value: Int) {
+    public override func setImportDestinationBackupType(_ value: Int) {
         willChangeValue(forKey: "importDestinationBackupType")
         UserDefaults.standard.set(
             NSNumber(value: Int16(truncatingIfNeeded: value)),
@@ -1505,23 +1517,23 @@ public class MOCatalog: SessionBase {
         didChangeValue(forKey: "importDestinationBackupType")
     }
 
-    public func setImportDestinationBackupTypeAsNSNumber(_ value: NSNumber?) {
+    public override func setImportDestinationBackupTypeAsNSNumber(_ value: NSNumber?) {
         setImportDestinationBackupType(Int(value?.int16Value ?? 0))
     }
 
     /// Measured importDestinationFolderType (0x1f081c): the
     /// shortValue of the defaults object.
-    public var importDestinationFolderType: Int {
+    public override var importDestinationFolderType: Int {
         Int((UserDefaults.standard.object(
             forKey: Self.importDestinationFolderTypeKey) as? NSNumber)?.int16Value ?? 0)
     }
 
-    public var importDestinationFolderTypeAsNSNumber: NSNumber? {
+    public override var importDestinationFolderTypeAsNSNumber: NSNumber? {
         UserDefaults.standard.object(
             forKey: Self.importDestinationFolderTypeKey) as? NSNumber
     }
 
-    public func setImportDestinationFolderType(_ value: Int) {
+    public override func setImportDestinationFolderType(_ value: Int) {
         willChangeValue(forKey: "importDestinationFolderType")
         UserDefaults.standard.set(
             NSNumber(value: Int16(truncatingIfNeeded: value)),
@@ -1529,13 +1541,13 @@ public class MOCatalog: SessionBase {
         didChangeValue(forKey: "importDestinationFolderType")
     }
 
-    public func setImportDestinationFolderTypeAsNSNumber(_ value: NSNumber?) {
+    public override func setImportDestinationFolderTypeAsNSNumber(_ value: NSNumber?) {
         setImportDestinationFolderType(Int(value?.int16Value ?? 0))
     }
 
     /// Measured importDestinationBackupCustomPath (0x1f09ac): the
     /// [defaults stringForKey:] read.
-    public var importDestinationBackupCustomPath: String? {
+    public override var importDestinationBackupCustomPath: String? {
         UserDefaults.standard.string(
             forKey: Self.importDestinationBackupCustomPathKey)
     }
@@ -1544,7 +1556,7 @@ public class MOCatalog: SessionBase {
     /// the KVO bracket on @"importDestinationBackupCustomPath"
     /// (0x5d38c0) around [defaults setObject:value forKey:KEY] - a
     /// nil object REMOVES the entry.
-    public func setImportDestinationBackupCustomPath(_ value: String?) {
+    public override func setImportDestinationBackupCustomPath(_ value: String?) {
         willChangeValue(forKey: "importDestinationBackupCustomPath")
         if let value {
             UserDefaults.standard.set(
@@ -1559,11 +1571,11 @@ public class MOCatalog: SessionBase {
     /// Measured importDestinationCapturePath (0x1f0a8c) / the
     /// setter (0x1f0ae4): the stringForKey: read + the KVO bracket
     /// around the setObject: store (0x5d38e0).
-    public var importDestinationCapturePath: String? {
+    public override var importDestinationCapturePath: String? {
         UserDefaults.standard.string(forKey: Self.importDestinationCapturePathKey)
     }
 
-    public func setImportDestinationCapturePath(_ value: String?) {
+    public override func setImportDestinationCapturePath(_ value: String?) {
         willChangeValue(forKey: "importDestinationCapturePath")
         if let value {
             UserDefaults.standard.set(
@@ -1577,11 +1589,11 @@ public class MOCatalog: SessionBase {
 
     /// Measured importDestinationCustomPath (0x1f0b6c) / the
     /// setter (0x1f0bc4): the same string pair (0x5d3900).
-    public var importDestinationCustomPath: String? {
+    public override var importDestinationCustomPath: String? {
         UserDefaults.standard.string(forKey: Self.importDestinationCustomPathKey)
     }
 
-    public func setImportDestinationCustomPath(_ value: String?) {
+    public override func setImportDestinationCustomPath(_ value: String?) {
         willChangeValue(forKey: "importDestinationCustomPath")
         if let value {
             UserDefaults.standard.set(
@@ -1595,11 +1607,11 @@ public class MOCatalog: SessionBase {
 
     /// Measured importDestinationSessionPath (0x1f0c4c) / the
     /// setter (0x1f0ca4): the same string pair (0x5d3920).
-    public var importDestinationSessionPath: String? {
+    public override var importDestinationSessionPath: String? {
         UserDefaults.standard.string(forKey: Self.importDestinationSessionPathKey)
     }
 
-    public func setImportDestinationSessionPath(_ value: String?) {
+    public override func setImportDestinationSessionPath(_ value: String?) {
         willChangeValue(forKey: "importDestinationSessionPath")
         if let value {
             UserDefaults.standard.set(
@@ -1616,7 +1628,7 @@ public class MOCatalog: SessionBase {
     /// __NSArray0 bind at 0x5b6ec8 - the managed folder types take
     /// no tokens); every other type reads
     /// [defaults arrayForKey:KEY].
-    public var importDestinationSubfolderTokens: [String]? {
+    public override var importDestinationSubfolderTokens: [String]? {
         let folderType = importDestinationFolderType
         if folderType == 3 || folderType == 4 { return [] }
         return UserDefaults.standard.stringArray(
@@ -1628,7 +1640,7 @@ public class MOCatalog: SessionBase {
     /// b.eq at 0x1f0e44); otherwise the KVO bracket on
     /// @"importDestinationSubfolderTokens" (0x5d3940) around
     /// [defaults setObject:tokens forKey:KEY].
-    public func setImportDestinationSubfolderTokens(_ tokens: [String]?) {
+    public override func setImportDestinationSubfolderTokens(_ tokens: [String]?) {
         let folderType = importDestinationFolderType
         if folderType == 3 || folderType == 4 { return }
         willChangeValue(forKey: "importDestinationSubfolderTokens")

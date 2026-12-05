@@ -161,7 +161,269 @@ public class SessionBase: BaseObject {
         self.readOnly = false
         super.init(managedObjectContext: context)
     }
-    
+
+    // MARK: - The session awake pair (milestone 73: 0x147b8..0x14858)
+
+    /// Measured -[MOSession awakeFromInsert] (0x147b8): the nil/nil
+    /// tail-jump to awakeFromInsertWithDocumentUUID:
+    /// rootCollectionUUID:.
+    public func awakeFromInsert() {
+        awakeFromInsertWithDocumentUUID(nil, rootCollectionUUID: nil)
+    }
+
+    /// Measured -[MOSession awakeFromInsertWithDocumentUUID:
+    /// rootCollectionUUID:] (0x1480c): the SUPER call (the
+    /// MODocumentContent row build 0x13fd40 - the arguments are
+    /// FORWARDED unchanged, so a given uuid re-stamps and a nil one
+    /// generates; the port renders the row build at init, the awake
+    /// re-render re-stamps) then [self setDocumentType:0] (0x463920 -
+    /// the SESSION type; no setupFolders tail, unlike the catalog).
+    public func awakeFromInsertWithDocumentUUID(
+        _ documentUUID: String?, rootCollectionUUID: String?
+    ) {
+        self.documentUUID = documentUUID ?? UUID().uuidString
+        documentType = 0
+    }
+
+    /// Measured -[MOSession foldersIncludeSubfolderContents]
+    /// (0x149fc): mov w0, #0; ret - the session unconditionally
+    /// answers NO, overriding the base document-content alias (the
+    /// getter only; the base setter 0x140254 stays inherited). The
+    /// catalog subclass restores the base alias law through its
+    /// override (MOCatalogFolderHierarchy).
+    public var foldersIncludeSubfolderContents: Bool { false }
+
+    /// Measured +[MOSession findCollectionWithPath:collections:]
+    /// (0x14864): the walk over `collections` answering the FIRST
+    /// collection whose folderPath OR absolutePath
+    /// isEqualToPathComponent: the given path (the folderPath match
+    /// short-circuits the absolutePath compare); nil when none
+    /// matches. A nil path never matches (the msgSend-to-nil law);
+    /// the absolutePath surface falls back to the folderPath when
+    /// the element is not a catalog folder collection.
+    public static func findCollectionWithPath(
+        _ path: String?, collections: [CollectionBase]
+    ) -> CollectionBase? {
+        guard let path else { return nil }
+        for collection in collections {
+            if collection.folderPath?.isEqualToPathComponent(path) == true {
+                return collection
+            }
+            let absolutePath =
+                (collection as? MOCatalogFolderCollection)?.absolutePath
+                ?? collection.folderPath
+            if absolutePath?.isEqualToPathComponent(path) == true {
+                return collection
+            }
+        }
+        return nil
+    }
+
+    // MARK: - The session import options/destinations family
+    // (milestone 73: 0x16104..0x1698c - the SESSION'S defaults-backed
+    // overrides, the _SESSION key family at the globals
+    // 0x5bac40..0x5bac98)
+
+    private static let importCollectionOptionsKey = "IMPORT_COLLECTION_OPTIONS_SESSION"
+    private static let importDestinationBackupTypeKey =
+        "IMPORT_DESTINATION_BACKUP_TYPE_SESSION"
+    private static let importDestinationFolderTypeKey =
+        "IMPORT_DESTINATION_FOLDER_TYPE_SESSION"
+    private static let importDestinationBackupCustomPathKey =
+        "IMPORT_DESTINATION_BACKUP_CUSTOM_PATH_SESSION"
+    private static let importDestinationCapturePathKey =
+        "IMPORT_DESTINATION_CAPTURE_PATH_SESSION"
+    private static let importDestinationCustomPathKey =
+        "IMPORT_DESTINATION_CUSTOM_PATH_SESSION"
+    private static let importDestinationSessionPathKey =
+        "IMPORT_DESTINATION_SESSION_PATH_SESSION"
+    private static let importDestinationSubfolderTokensKey =
+        "IMPORT_DESTINATION_SUBFOLDER_TOKENS_SESSION"
+
+    /// Measured -[MOSession importCollectionOptions] (0x16104):
+    /// [[[NSUserDefaults standardUserDefaults] objectForKey:KEY]
+    /// shortValue] - a nil object answers 0.
+    public var importCollectionOptions: Int {
+        Int((UserDefaults.standard.object(
+            forKey: Self.importCollectionOptionsKey) as? NSNumber)?.int16Value ?? 0)
+    }
+
+    /// Measured importCollectionOptionsAsNSNumber (0x16174): the
+    /// RAW defaults object (nil when unset).
+    public var importCollectionOptionsAsNSNumber: NSNumber? {
+        UserDefaults.standard.object(
+            forKey: Self.importCollectionOptionsKey) as? NSNumber
+    }
+
+    /// Measured setImportCollectionOptions: (0x161cc): the KVO
+    /// bracket on @"importCollectionOptions" (0x5d3860) around
+    /// [defaults setValue:[NSNumber numberWithShort:value]
+    /// forKey:KEY].
+    public func setImportCollectionOptions(_ value: Int) {
+        willChangeValue(forKey: "importCollectionOptions")
+        UserDefaults.standard.set(
+            NSNumber(value: Int16(truncatingIfNeeded: value)),
+            forKey: Self.importCollectionOptionsKey)
+        didChangeValue(forKey: "importCollectionOptions")
+    }
+
+    /// Measured setImportCollectionOptionsAsNSNumber: (0x16268):
+    /// [value shortValue] forwards to the int setter.
+    public func setImportCollectionOptionsAsNSNumber(_ value: NSNumber?) {
+        setImportCollectionOptions(Int(value?.int16Value ?? 0))
+    }
+
+    /// Measured importDestinationBackupType (0x16294): the
+    /// shortValue of the defaults object.
+    public var importDestinationBackupType: Int {
+        Int((UserDefaults.standard.object(
+            forKey: Self.importDestinationBackupTypeKey) as? NSNumber)?.int16Value ?? 0)
+    }
+
+    public var importDestinationBackupTypeAsNSNumber: NSNumber? {
+        UserDefaults.standard.object(
+            forKey: Self.importDestinationBackupTypeKey) as? NSNumber
+    }
+
+    public func setImportDestinationBackupType(_ value: Int) {
+        willChangeValue(forKey: "importDestinationBackupType")
+        UserDefaults.standard.set(
+            NSNumber(value: Int16(truncatingIfNeeded: value)),
+            forKey: Self.importDestinationBackupTypeKey)
+        didChangeValue(forKey: "importDestinationBackupType")
+    }
+
+    public func setImportDestinationBackupTypeAsNSNumber(_ value: NSNumber?) {
+        setImportDestinationBackupType(Int(value?.int16Value ?? 0))
+    }
+
+    /// Measured importDestinationFolderType (0x16424): the
+    /// shortValue of the defaults object.
+    public var importDestinationFolderType: Int {
+        Int((UserDefaults.standard.object(
+            forKey: Self.importDestinationFolderTypeKey) as? NSNumber)?.int16Value ?? 0)
+    }
+
+    public var importDestinationFolderTypeAsNSNumber: NSNumber? {
+        UserDefaults.standard.object(
+            forKey: Self.importDestinationFolderTypeKey) as? NSNumber
+    }
+
+    public func setImportDestinationFolderType(_ value: Int) {
+        willChangeValue(forKey: "importDestinationFolderType")
+        UserDefaults.standard.set(
+            NSNumber(value: Int16(truncatingIfNeeded: value)),
+            forKey: Self.importDestinationFolderTypeKey)
+        didChangeValue(forKey: "importDestinationFolderType")
+    }
+
+    public func setImportDestinationFolderTypeAsNSNumber(_ value: NSNumber?) {
+        setImportDestinationFolderType(Int(value?.int16Value ?? 0))
+    }
+
+    /// Measured importDestinationBackupCustomPath (0x165b4): the
+    /// [defaults stringForKey:] read.
+    public var importDestinationBackupCustomPath: String? {
+        UserDefaults.standard.string(
+            forKey: Self.importDestinationBackupCustomPathKey)
+    }
+
+    /// Measured setImportDestinationBackupCustomPath: (0x1660c):
+    /// the KVO bracket on @"importDestinationBackupCustomPath"
+    /// (0x5d38c0) around [defaults setObject:value forKey:KEY] - a
+    /// nil object REMOVES the entry.
+    public func setImportDestinationBackupCustomPath(_ value: String?) {
+        willChangeValue(forKey: "importDestinationBackupCustomPath")
+        if let value {
+            UserDefaults.standard.set(
+                value, forKey: Self.importDestinationBackupCustomPathKey)
+        } else {
+            UserDefaults.standard.removeObject(
+                forKey: Self.importDestinationBackupCustomPathKey)
+        }
+        didChangeValue(forKey: "importDestinationBackupCustomPath")
+    }
+
+    /// Measured importDestinationCapturePath (0x16694) / the
+    /// setter (0x166ec): the stringForKey: read + the KVO bracket
+    /// around the setObject: store (0x5d38e0).
+    public var importDestinationCapturePath: String? {
+        UserDefaults.standard.string(forKey: Self.importDestinationCapturePathKey)
+    }
+
+    public func setImportDestinationCapturePath(_ value: String?) {
+        willChangeValue(forKey: "importDestinationCapturePath")
+        if let value {
+            UserDefaults.standard.set(
+                value, forKey: Self.importDestinationCapturePathKey)
+        } else {
+            UserDefaults.standard.removeObject(
+                forKey: Self.importDestinationCapturePathKey)
+        }
+        didChangeValue(forKey: "importDestinationCapturePath")
+    }
+
+    /// Measured importDestinationCustomPath (0x16774) / the
+    /// setter (0x167cc): the same string pair (0x5d3900).
+    public var importDestinationCustomPath: String? {
+        UserDefaults.standard.string(forKey: Self.importDestinationCustomPathKey)
+    }
+
+    public func setImportDestinationCustomPath(_ value: String?) {
+        willChangeValue(forKey: "importDestinationCustomPath")
+        if let value {
+            UserDefaults.standard.set(
+                value, forKey: Self.importDestinationCustomPathKey)
+        } else {
+            UserDefaults.standard.removeObject(
+                forKey: Self.importDestinationCustomPathKey)
+        }
+        didChangeValue(forKey: "importDestinationCustomPath")
+    }
+
+    /// Measured importDestinationSessionPath (0x16854) / the
+    /// setter (0x168ac): the same string pair (0x5d3920).
+    public var importDestinationSessionPath: String? {
+        UserDefaults.standard.string(forKey: Self.importDestinationSessionPathKey)
+    }
+
+    public func setImportDestinationSessionPath(_ value: String?) {
+        willChangeValue(forKey: "importDestinationSessionPath")
+        if let value {
+            UserDefaults.standard.set(
+                value, forKey: Self.importDestinationSessionPathKey)
+        } else {
+            UserDefaults.standard.removeObject(
+                forKey: Self.importDestinationSessionPathKey)
+        }
+        didChangeValue(forKey: "importDestinationSessionPath")
+    }
+
+    /// Measured -[MOSession importDestinationSubfolderTokens]
+    /// (0x16934): the PLAIN [defaults arrayForKey:KEY] read - the
+    /// session has NO folder-type 3/4 branch and NO empty-array
+    /// constant, unlike the catalog override (0x1f0d2c).
+    public var importDestinationSubfolderTokens: [String]? {
+        UserDefaults.standard.stringArray(
+            forKey: Self.importDestinationSubfolderTokensKey)
+    }
+
+    /// Measured setImportDestinationSubfolderTokens: (0x1698c):
+    /// the KVO bracket on @"importDestinationSubfolderTokens"
+    /// (0x5d3940) around [defaults setObject:tokens forKey:KEY] -
+    /// NO skip branch.
+    public func setImportDestinationSubfolderTokens(_ tokens: [String]?) {
+        willChangeValue(forKey: "importDestinationSubfolderTokens")
+        if let tokens {
+            UserDefaults.standard.set(
+                tokens, forKey: Self.importDestinationSubfolderTokensKey)
+        } else {
+            UserDefaults.standard.removeObject(
+                forKey: Self.importDestinationSubfolderTokensKey)
+        }
+        didChangeValue(forKey: "importDestinationSubfolderTokens")
+    }
+
     // MARK: - Collection Management
     
     @discardableResult
