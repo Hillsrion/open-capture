@@ -773,18 +773,77 @@ public class Filter: NSObject, NSCopying {
         return filter
     }
 
-    /// Measured -predicate (0x7f44c, the readonly NSPredicate
-    /// property): UNPORTED - the m78 surface. The measured shape:
-    /// the class null value, the filterOperator switch (the
-    /// operators 0, 1, 16, 3, 4, 13 measured in the dispatch),
-    /// the helper sends $nullPredicateForNULLValue:
-    /// filterPredicateOperator:filterKey: (0x458520),
-    /// $predicateWithFilterKey:filterPredicateOperator:
-    /// caseAndDiacriticSensitive:criterion: (0x45aee0) and
-    /// $nullEqualityPredicateForNULLValue:filterKey:
-    /// filterPredicateOperator:criterion: (0x458500), and the
-    /// parentFilter AND-composition
-    /// ($andPredicateWithSubpredicates: 0x43fa40).
+    /// Measured -predicate (0x7f44c): the criterion, the
+    /// operator and the class-side null value
+    /// (`[[self class] nullValueForFilterKey:]`); the operator
+    /// gate - the operators 0, 1, 12, 16 and 17 load the
+    /// sensitive flag directly (the `mov w23, #1` at 0x7f524),
+    /// everything else answers (op == 13) through the cset at
+    /// 0x7f73c - so the flag covers {0, 1, 12, 13, 16, 17}.
+    /// The null-value compare (the pointer equality then
+    /// isEqual:) picks the branch: a NULL criterion with the
+    /// sensitive operators answers nullPredicateForNULLValue:,
+    /// the operators 2 and 3 answer the null equality pair,
+    /// the rest fall through to the plain builder; a present
+    /// criterion with the operators 3 and 4 answers the null
+    /// equality pair, everything else the plain builder with
+    /// the sensitive flag. The answer AND-composes the
+    /// parentFilter's predicate when both answer.
+    public var predicate: NSPredicate? {
+        let criterion = self.criterion
+        let op = filterOperator
+        let nullValue = type(of: self).nullValueForFilterKey(filterKey)
+        let sensitive = [0, 1, 12, 13, 16, 17].contains(op)
+        var isNullCriterion = false
+        if let criterionObject = criterion as? NSObject,
+           let nullObject = nullValue as? NSObject {
+            isNullCriterion = criterionObject.isEqual(nullObject)
+        } else {
+            isNullCriterion = criterion == nil && nullValue == nil
+        }
+        var result: NSPredicate?
+        if isNullCriterion {
+            if sensitive && op != 2 {
+                result = NSPredicate.nullPredicate(
+                    forNULLValue: nullValue,
+                    filterPredicateOperator: op,
+                    filterKey: filterKey)
+            } else if op == 2 || op == 3 {
+                result = NSPredicate.nullEqualityPredicate(
+                    forNULLValue: nullValue,
+                    filterKey: filterKey,
+                    filterPredicateOperator: op,
+                    criterion: criterion)
+            } else {
+                result = NSPredicate.predicate(
+                    withFilterKey: filterKey,
+                    filterPredicateOperator: op,
+                    caseAndDiacriticSensitive: false,
+                    criterion: criterion)
+            }
+        } else {
+            if op == 3 || op == 4 {
+                result = NSPredicate.nullEqualityPredicate(
+                    forNULLValue: nullValue,
+                    filterKey: filterKey,
+                    filterPredicateOperator: op,
+                    criterion: criterion)
+            } else {
+                result = NSPredicate.predicate(
+                    withFilterKey: filterKey,
+                    filterPredicateOperator: op,
+                    caseAndDiacriticSensitive: sensitive,
+                    criterion: criterion)
+            }
+        }
+        if let composedResult = result, let parent = parentFilter {
+            if let parentPredicate = parent.predicate {
+                result = NSCompoundPredicate(
+                    andPredicateWithSubpredicates: [parentPredicate, composedResult])
+            }
+        }
+        return result
+    }
 }
 
 // MARK: - The measured filter subclasses (m78)
@@ -840,6 +899,25 @@ public class DisplayNameFilter: Filter {
     public override func defaultFilterOperator() -> Int {
         6
     }
+    /// Measured -[DisplayNameFilter predicate] (0x809bc): a
+    /// non-empty criterion answers the plain key builder with
+    /// the sensitive flag OFF; an empty non-nil criterion
+    /// answers nil; a nil criterion answers the constant
+    /// "displayName == NULL" format (the CFString 0x5dc2c0).
+    override public var predicate: NSPredicate? {
+        if let string = criterion as? String, !string.isEmpty {
+            return NSPredicate.predicate(
+                withFilterKey: filterKey,
+                filterPredicateOperator: filterOperator,
+                caseAndDiacriticSensitive: false,
+                criterion: criterion)
+        }
+        if criterion != nil {
+            return nil
+        }
+        return NSPredicate(format: "displayName == NULL")
+    }
+
 }
 
 /// Measured PlaceFilter (the class struct 0x5fe0d0, the
@@ -965,6 +1043,26 @@ public class PlaceFilter: Filter {
         displayCriterionCache = answer
         return answer
     }
+    /// Measured -[PlaceFilter predicate] (0x80e08): a nil or
+    /// empty criterion answers the constant empty-place format
+    /// (the CFString 0x5dc300) - "(imagePlace == NULL) OR
+    /// (imagePlace.@count == 0) OR (imagePlace CONTAINS
+    /// '|||')"; anything else funnels through the model-key
+    /// builder over "imagePlace", the datatype 6 and the
+    /// sensitive flag ON.
+    override public var predicate: NSPredicate? {
+        if let string = criterion as? String, !string.isEmpty {
+            return NSPredicate.predicate(
+                withModelKey: "imagePlace",
+                dataType: 6,
+                filterPredicateOperator: filterOperator,
+                caseAndDiacriticSensitive: true,
+                criterion: criterion)
+        }
+        return NSPredicate(
+            format: "(imagePlace == NULL) OR (imagePlace.@count == 0) OR (imagePlace CONTAINS '|||')")
+    }
+
 }
 
 /// Measured RatingFilter (the class struct 0x5fe0d8, the
@@ -1110,6 +1208,35 @@ public class KeywordFilter: Filter {
         criterion = newCriterion
         didChangeValue(forKey: "predicate")
     }
+    /// Measured -[KeywordFilter predicate] (0x813b8): a
+    /// non-empty criterion funnels through the model-key
+    /// builder over the class model key, the datatype 6 and
+    /// the sensitive flag ON; the empty criterion picks the
+    /// operator switch - the operators 0, 6 and 16 answer the
+    /// constant empty-keywords format (the CFString 0x5dc460),
+    /// the operators 1 and 17 the "(content_keywords.@count >
+    /// 0)" format (0x5dc480), everything else the YES value
+    /// predicate.
+    override public var predicate: NSPredicate? {
+        if let string = criterion as? String, !string.isEmpty {
+            return NSPredicate.predicate(
+                withModelKey: KeywordFilter.filterClassModelKey() ?? "",
+                dataType: 6,
+                filterPredicateOperator: filterOperator,
+                caseAndDiacriticSensitive: true,
+                criterion: criterion)
+        }
+        switch filterOperator {
+        case 0, 6, 16:
+            return NSPredicate(
+                format: "(content_keywords == NULL) OR (content_keywords.@count == 0) OR (content_keywords.@count == 1 AND content_keywords CONTAINS '')")
+        case 1, 17:
+            return NSPredicate(format: "(content_keywords.@count > 0)")
+        default:
+            return NSPredicate(value: true)
+        }
+    }
+
 }
 
 /// Measured BoolFilter (the class struct 0x5fe0f0, the
@@ -1616,7 +1743,7 @@ public class DateFilter: Filter {
     /// NSExceptionHandler currentHandler send, line 685/648 -
     /// "DateFilter should not be working with this filter
     /// operator : %@"); anything else answers nil.
-    public var predicate: NSPredicate? {
+    override public var predicate: NSPredicate? {
         let start = criterion as? Date
         let end = endDate
         let filterOperator = self.filterOperator
@@ -2075,5 +2202,269 @@ public final class FilterKeys: NSObject {
         let modelKey = FilterKey.dbModelKeyOverrides
             .first { $0.value == dbModelKey }?.key ?? dbModelKey
         return filterKeyForModelKey(modelKey)
+    }
+}
+
+// MARK: - NSPredicate(Filter) - the measured category (m83, 0x1f4c3c..0x1f5f98)
+
+extension NSPredicate {
+    /// The vararg nil rendering: Foundation parses a nil %@
+    /// argument as the nil constant - the textual "nil"
+    /// substitution answers the same parse (the Swift argument
+    /// array cannot carry a nil through the CVarArg bridge).
+    private static func filterPredicate(
+        withFormat format: String, _ arguments: [Any?]
+    ) -> NSPredicate? {
+        var resolved = format
+        var values: [Any] = []
+        for argument in arguments {
+            if let argument = argument {
+                values.append(argument)
+            } else if let range = resolved.range(of: "%@") {
+                resolved.replaceSubrange(range, with: "nil")
+            }
+        }
+        return NSPredicate(format: resolved, argumentArray: values)
+    }
+
+    /// Measured +predicateWithFilterKey:filterPredicateOperator:
+    /// caseAndDiacriticSensitive:criterion: (0x1f4c3c): the
+    /// funnel through the key's model key and datatype.
+    public static func predicate(
+        withFilterKey filterKey: FilterKey?,
+        filterPredicateOperator: Int,
+        caseAndDiacriticSensitive: Bool,
+        criterion: Any?
+    ) -> NSPredicate? {
+        guard let filterKey = filterKey else { return nil }
+        return predicate(
+            withModelKey: filterKey.modelKey,
+            dataType: filterKey.datatype,
+            filterPredicateOperator: filterPredicateOperator,
+            caseAndDiacriticSensitive: caseAndDiacriticSensitive,
+            criterion: criterion)
+    }
+
+    /// Measured +predicateOperatorFromFilterOperator:
+    /// caseAndDiacriticSensitive: (0x1f5600): the jump table
+    /// 0x4a32b8 (the byte offsets scaled by 4) over the
+    /// operator strings - the operators 0, 1, 12 and 13 answer
+    /// "==", 2 ">=", 3 "<=", 4 and 15 "<", 5 and 14 ">", 6 and
+    /// 8 "CONTAINS" with the [cd] suffix unless the sensitive
+    /// flag is set, 7 answers nil, 9 "BEGINSWITH", 10
+    /// "ENDSWITH", 11 "BETWEEN", 16 and 17 "LIKE" with the same
+    /// suffix law.
+    public static func predicateOperator(
+        fromFilterOperator filterOperator: Int,
+        caseAndDiacriticSensitive: Bool
+    ) -> String? {
+        let suffix = caseAndDiacriticSensitive ? "" : "[cd]"
+        switch filterOperator {
+        case 0, 1, 12, 13: return "=="
+        case 2: return ">="
+        case 3: return "<="
+        case 4, 15: return "<"
+        case 5, 14: return ">"
+        case 6, 8: return "CONTAINS" + suffix
+        case 7: return nil
+        case 9: return "BEGINSWITH" + suffix
+        case 10: return "ENDSWITH" + suffix
+        case 11: return "BETWEEN"
+        case 16, 17: return "LIKE" + suffix
+        default: return nil
+        }
+    }
+
+    /// Measured +predicateWithModelKey:dataType:
+    /// filterPredicateOperator:caseAndDiacriticSensitive:
+    /// criterion: (0x1f4cf4): the datatype-keyed builder. The
+    /// negated set - the mask 0x22102 over the operators
+    /// {1, 8, 13, 17} (the bits 2^17 + 2^13 + 2^8 + 2^1) -
+    /// picks the NOT-prefixed format. The
+    /// datatypes 2 and 3 (numerical and enum): a criterion
+    /// responding to doubleValue builds "%K <op> %f" with the
+    /// double value, anything else the %@ fallback; the
+    /// datatypes 1 and 5 (string and date): the criterion
+    /// wrapped %@ then the backslash and asterisk escapes,
+    /// "%K <op> %@" - a nil criterion falls through with the
+    /// nil argument; the datatype 4 (boolean): the nil
+    /// criterion builds "%K == %@" over the hardcoded operator
+    /// 12, a non-responding criterion becomes the number
+    /// (op == 12 ? 1 : 0), a responding one flips the operator
+    /// to 12 or 13 by its boolValue, both "%K <op> %d"; the
+    /// datatypes 6 and 7 (string list and hierarchy): the
+    /// SUBQUERY format over the count, the LIKE operator (16)
+    /// escaping a string criterion's backslashes and
+    /// asterisks first, the negated set OR-composing the
+    /// "%K == NULL" fallback; the datatype 0 and anything
+    /// above 7 answer nil.
+    public static func predicate(
+        withModelKey modelKey: String,
+        dataType: Int,
+        filterPredicateOperator: Int,
+        caseAndDiacriticSensitive: Bool,
+        criterion: Any?
+    ) -> NSPredicate? {
+        let op = filterPredicateOperator
+        let negated = op < 18 && [1, 8, 13, 17].contains(op)
+        switch dataType {
+        case 2, 3:
+            if let object = criterion as? NSObject,
+               object.responds(to: Selector(("doubleValue"))) {
+                let doubleValue: Double
+                if let number = object as? NSNumber {
+                    doubleValue = number.doubleValue
+                } else if let string = object as? NSString {
+                    doubleValue = string.doubleValue
+                } else {
+                    doubleValue = 0
+                }
+                let operatorString = predicateOperator(
+                    fromFilterOperator: op,
+                    caseAndDiacriticSensitive: caseAndDiacriticSensitive)
+                let format = String(
+                    format: negated ? "NOT %%K %@ %%f" : "%%K %@ %%f",
+                    operatorString ?? "(null)")
+                return filterPredicate(
+                    withFormat: format, [modelKey, doubleValue])
+            }
+            let fallbackOperator = predicateOperator(
+                fromFilterOperator: op,
+                caseAndDiacriticSensitive: caseAndDiacriticSensitive)
+            let fallbackFormat = String(
+                format: negated ? "NOT %%K %@ %%@" : "%%K %@ %%@",
+                fallbackOperator ?? "(null)")
+            return filterPredicate(withFormat: fallbackFormat, [modelKey, criterion])
+        case 1, 5:
+            var escaped: String?
+            if let criterion = criterion {
+                escaped = String(describing: criterion)
+                    .replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: "*", with: "\\*")
+            }
+            let operatorString = predicateOperator(
+                fromFilterOperator: op,
+                caseAndDiacriticSensitive: caseAndDiacriticSensitive)
+            let format = String(
+                format: negated ? "NOT %%K %@ %%@" : "%%K %@ %%@",
+                operatorString ?? "(null)")
+            return filterPredicate(withFormat: format, [modelKey, escaped])
+        case 4:
+            guard let object = criterion as? NSObject else {
+                let operatorString = predicateOperator(
+                    fromFilterOperator: 12,
+                    caseAndDiacriticSensitive: caseAndDiacriticSensitive)
+                let format = String(format: "%%K %@ %%@", operatorString ?? "(null)")
+                return filterPredicate(withFormat: format, [modelKey, nil])
+            }
+            var effectiveOperator = op
+            var boolArgument = op == 12 ? 1 : 0
+            if object.responds(to: Selector(("boolValue"))) {
+                let boolValue: Bool
+                if let number = object as? NSNumber {
+                    boolValue = number.boolValue
+                } else if let string = object as? NSString {
+                    boolValue = string.boolValue
+                } else {
+                    boolValue = false
+                }
+                effectiveOperator = boolValue ? 12 : 13
+                boolArgument = boolValue ? 1 : 0
+            }
+            let operatorString = predicateOperator(
+                fromFilterOperator: effectiveOperator,
+                caseAndDiacriticSensitive: caseAndDiacriticSensitive)
+            let format = String(format: "%%K %@ %%d", operatorString ?? "(null)")
+            return filterPredicate(withFormat: format, [modelKey, boolArgument])
+        case 6, 7:
+            let operatorString = predicateOperator(
+                fromFilterOperator: op,
+                caseAndDiacriticSensitive: caseAndDiacriticSensitive)
+            let format = String(
+                format: negated
+                    ? "SUBQUERY(%%K, $x, $x %@ %%@).@count == 0"
+                    : "SUBQUERY(%%K, $x, $x %@ %%@).@count > 0",
+                operatorString ?? "(null)")
+            var listCriterion: Any? = criterion
+            if op == 16, let string = criterion as? String {
+                listCriterion = string
+                    .replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: "*", with: "\\*")
+            }
+            let subqueryPredicate = filterPredicate(
+                withFormat: format, [modelKey, listCriterion])
+            if negated, let subquery = subqueryPredicate {
+                let nullPredicate = filterPredicate(
+                    withFormat: "%K == NULL", [modelKey])
+                if let nullPredicate = nullPredicate {
+                    return NSCompoundPredicate(
+                        orPredicateWithSubpredicates: [subquery, nullPredicate])
+                }
+            }
+            return subqueryPredicate
+        default:
+            return nil
+        }
+    }
+
+    /// Measured +nullPredicateForNULLValue:
+    /// filterPredicateOperator:filterKey: (0x1f5424): the
+    /// nil-side predicate over the operator (the AND mask
+    /// 0x20032 - the operators 1, 4, 5 and 17 answer 1,
+    /// everything else 0) and the value-side predicate over
+    /// the adjusted operator (16 becomes 0, 17 becomes 1),
+    /// AND-composed for the mask operators and OR-composed
+    /// otherwise.
+    public static func nullPredicate(
+        forNULLValue value: Any?,
+        filterPredicateOperator: Int,
+        filterKey: FilterKey?
+    ) -> NSPredicate? {
+        let op = filterPredicateOperator
+        let andComposition = op <= 17 && [1, 4, 5, 17].contains(op)
+        let nilOperator = andComposition ? 1 : 0
+        let valueOperator = op == 16 ? 0 : (op == 17 ? 1 : op)
+        guard let nilSide = predicate(
+            withFilterKey: filterKey,
+            filterPredicateOperator: nilOperator,
+            caseAndDiacriticSensitive: false,
+            criterion: nil),
+            let valueSide = predicate(
+                withFilterKey: filterKey,
+                filterPredicateOperator: valueOperator,
+                caseAndDiacriticSensitive: false,
+                criterion: value)
+        else { return nil }
+        if andComposition {
+            return NSCompoundPredicate(
+                andPredicateWithSubpredicates: [nilSide, valueSide])
+        }
+        return NSCompoundPredicate(
+            orPredicateWithSubpredicates: [nilSide, valueSide])
+    }
+
+    /// Measured +nullEqualityPredicateForNULLValue:filterKey:
+    /// filterPredicateOperator:criterion: (0x1f52e8): the
+    /// operator-0 nil-side predicate OR-composed with the
+    /// operator's own criterion predicate.
+    public static func nullEqualityPredicate(
+        forNULLValue value: Any?,
+        filterKey: FilterKey?,
+        filterPredicateOperator: Int,
+        criterion: Any?
+    ) -> NSPredicate? {
+        guard let nilSide = predicate(
+            withFilterKey: filterKey,
+            filterPredicateOperator: 0,
+            caseAndDiacriticSensitive: false,
+            criterion: nil),
+            let valueSide = predicate(
+                withFilterKey: filterKey,
+                filterPredicateOperator: filterPredicateOperator,
+                caseAndDiacriticSensitive: false,
+                criterion: criterion)
+        else { return nil }
+        return NSCompoundPredicate(
+            orPredicateWithSubpredicates: [nilSide, valueSide])
     }
 }
