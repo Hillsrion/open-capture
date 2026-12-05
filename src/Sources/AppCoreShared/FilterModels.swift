@@ -1189,11 +1189,69 @@ public class BoolFilter: Filter {
 /// superclass of the five EXIF float filters - NOT in the
 /// dispatch array; the abstract float base).
 public class FloatFilter: Filter {
-    /// Measured -[FloatFilter hash] (0x819a0 - the base hash
-    /// override with the epsilon law),
-    /// -[FloatFilter isEqual:] (0x81a60),
-    /// -[FloatFilter _epsilonForValue:] (0x81c28) and
-    /// -[FloatFilter predicate] (0x81c34) - UNPORTED (m80/m82).
+    /// Measured -[FloatFilter hash] (0x819a0): the +0x20 cache
+    /// gate, then the *31 mix over the filter key's hash, the
+    /// DISPLAY criterion's hash and the parent filter's hash,
+    /// plus the operator and the measured salt 0xe10781 - the
+    /// hash rides the DISPLAY string, so the epsilon-close
+    /// values hash together.
+    override public var hash: Int {
+        if hashCache != -1 {
+            return hashCache
+        }
+        var value = (filterKey as NSObject?)?.hash ?? 0
+        value = displayCriterion.hash &+ value &* 31
+        let parentHash = (parentFilter as? NSObject)?.hash ?? 0
+        value = parentHash &+ value &* 31
+        value = filterOperator &+ value &* 31
+        value &+= 0xe10781
+        hashCache = value
+        return value
+    }
+
+    /// Measured -[FloatFilter isEqual:] (0x81a60): the hash
+    /// gate first, then the filter key equality, the operator
+    /// equality, the DISPLAY criterion equality (the
+    /// epsilon-insensitive compare - the raw criterion never
+    /// takes part), and the parent equality (both nil answer
+    /// YES, one nil answers NO).
+    override public func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? FloatFilter else {
+            return super.isEqual(object)
+        }
+        if hash != other.hash {
+            return false
+        }
+        guard let key = filterKey, other.filterKey != nil,
+              key.isEqual(other.filterKey) else { return false }
+        if filterOperator != other.filterOperator {
+            return false
+        }
+        if displayCriterion != other.displayCriterion {
+            return false
+        }
+        let parent = parentFilter
+        let otherParent = other.parentFilter
+        if parent == nil && otherParent == nil {
+            return true
+        }
+        if parent == nil || otherParent == nil {
+            return false
+        }
+        return parent!.isEqual(otherParent)
+    }
+
+    /// Measured -[FloatFilter _epsilonForValue:] (0x81c28):
+    /// the constant double 0.05 at 0x4a2e98 - the display
+    /// rounding step.
+    func epsilonForValue(_ value: Double) -> Double {
+        0.05
+    }
+
+    /// Measured -[FloatFilter predicate] (0x81c34) - the
+    /// epsilon-widened bounds over the m83 predicate helpers
+    /// ($nullPredicateForNULLValue:filterPredicateOperator:
+    /// filterKey: 0x458520) - UNPORTED (m83).
 }
 
 /// Measured EnumFilter (the class struct 0x5fe128, the
