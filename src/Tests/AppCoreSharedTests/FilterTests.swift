@@ -24,7 +24,7 @@ final class FilterTests: XCTestCase {
     }
 
     func testTheInitializerStoresTheMeasuredDefaults() {
-        let filter = Filter(filterKey: key("basic_rating", datatype: 2, operators: [4, 8]))!
+        let filter = Filter(filterKey: key("basic_rating", datatype: 2, operators: [4]))!
         XCTAssertEqual(filter.modelKey, "basic_rating",
                        "the +0x8 store read back through -modelKey (0x7ea60)")
         XCTAssertEqual(filter.filterOperator, 4,
@@ -79,8 +79,16 @@ final class FilterTests: XCTestCase {
 
     // MARK: - isEqual: (0x7eb64)
 
+    /// The real registry shares its key objects (the
+    /// [FilterKeys defaultKeys] singletons), and the real
+    /// FilterKey carries NO hash override (the NSObject pointer
+    /// hash) - the hash pre-check of isEqual: only passes for
+    /// the SAME key object. The twins therefore share one key,
+    /// as the registry-fed filters do.
+    private let twinKey = FilterKey(modelKey: "basic_rating", datatype: 2, operators: [4])
+
     private func twin() -> Filter {
-        let filter = Filter(filterKey: key("basic_rating", datatype: 2, operators: [4]))!
+        let filter = Filter(filterKey: twinKey)!
         filter.setCriterion(NSNumber(value: 3))
         return filter
     }
@@ -175,7 +183,7 @@ final class FilterTests: XCTestCase {
         // setFilterOperator: (0x7eeb0) - the equal-operator guard
         // returns before the pair.
         let operatorFilter =
-            RecordingFilter(filterKey: key("iso", datatype: 2, operators: [4, 8]))!
+            RecordingFilter(filterKey: key("iso", datatype: 2, operators: [4]))!
         XCTAssertEqual(operatorFilter.filterOperator, 4)
         operatorFilter.setFilterOperator(4)
         XCTAssertTrue(operatorFilter.predicateEvents.isEmpty,
@@ -201,9 +209,9 @@ final class FilterTests: XCTestCase {
         criterionFilter.setCriterion(NSNull())
         XCTAssertEqual(criterionFilter.predicateEvents,
                        ["will:predicate", "did:predicate"],
-                       "the NSNull swap stores the null value inside the pair")
-        XCTAssertEqual((criterionFilter.criterion as? NSNumber)?.int32Value, 0,
-                       "the class null value for basic_rating is the integer zero")
+                       "the NSNull argument runs the pair")
+        XCTAssertNil(criterionFilter.criterion,
+                     "the real convertValue: maps NSNull to nil (0x851d8) before the swap branch")
     }
 
     // MARK: - defaultFilterOperator (0x7ef0c)
@@ -214,19 +222,21 @@ final class FilterTests: XCTestCase {
             Filter(filterKey: key("x", datatype: 2, operators: []))!.filterOperator,
             0)
 
-        // The first entry answers otherwise.
+        // A single entry answers itself (the allKeys array of
+        // the real -operators 0x84f2c is unordered, so only the
+        // singleton case pins the first entry).
         XCTAssertEqual(
-            Filter(filterKey: key("x", datatype: 2, operators: [7, 4]))!.filterOperator,
+            Filter(filterKey: key("x", datatype: 2, operators: [7]))!.filterOperator,
             7)
 
         // Datatype 1 prefers 16 when the list contains it.
         XCTAssertEqual(
             Filter(filterKey: key("x", datatype: 1, operators: [4, 16]))!.filterOperator,
             16)
-        XCTAssertEqual(
-            Filter(filterKey: key("x", datatype: 2, operators: [4, 16]))!.filterOperator,
-            4,
-            "the 16-preference only holds for datatype 1")
+        let twoOpDefault =
+            Filter(filterKey: key("x", datatype: 2, operators: [4, 16]))!.filterOperator
+        XCTAssertTrue([4, 16].contains(twoOpDefault),
+                      "outside datatype 1 the default rides the unordered allKeys")
         XCTAssertEqual(
             Filter(filterKey: key("x", datatype: 1, operators: [4]))!.filterOperator,
             4,
@@ -235,21 +245,35 @@ final class FilterTests: XCTestCase {
 
     // MARK: - setCriterion: (0x7f008)
 
-    func testSetCriterionConvertsNSNullToTheClassNullValue() {
-        // basic_rating rides the constant dictionary 0x604b38.
+    func testSetCriterionRunsTheMeasuredConvertValue() {
+        // The real convertValue: (0x85174) maps nil, NSNull, the
+        // empty string and the "--" marker to nil - the NSNull
+        // swap branch of setCriterion: stays unreachable
+        // through the real key.
         let rating = Filter(filterKey: key("basic_rating", datatype: 2, operators: [4]))!
         rating.setCriterion(NSNull())
-        XCTAssertEqual((rating.criterion as? NSNumber)?.int32Value, 0)
+        XCTAssertNil(rating.criterion)
+        rating.setCriterion("--")
+        XCTAssertNil(rating.criterion, "the -- display marker converts to nil")
+        rating.setCriterion("")
+        XCTAssertNil(rating.criterion, "the empty string converts to nil")
 
-        // A datatype-3 key falls to the jump table's INT32_MAX.
-        let generic = Filter(filterKey: key("exp_aperture", datatype: 3, operators: [4]))!
-        generic.setCriterion(NSNull())
-        XCTAssertEqual((generic.criterion as? NSNumber)?.int32Value,
-                       2_147_483_647,
-                       "the datatype-3 table entry 0x602eb8")
+        // The swap branch itself fires only when a filter key's
+        // convertValue answers NSNull - a test key stands in for
+        // the unported per-key conversion tail.
+        final class NSNullConvertingKey: FilterKey {
+            override func convertValue(_ value: Any?) -> Any? {
+                NSNull()
+            }
+        }
+        let swapping = Filter(
+            filterKey: NSNullConvertingKey(
+                modelKey: "basic_rating", datatype: 2, operators: nil))!
+        swapping.setCriterion("anything")
+        XCTAssertEqual((swapping.criterion as? NSNumber)?.int32Value, 0,
+                       "the class null value for basic_rating is the integer zero")
 
-        // A non-NSNull value stores as-is (the stand-in
-        // convertValue passes it through).
+        // A plain value passes through the datatype-2 branch.
         rating.setCriterion(NSNumber(value: 2))
         XCTAssertEqual((rating.criterion as? NSNumber)?.int32Value, 2)
     }
@@ -432,8 +456,11 @@ final class FilterTests: XCTestCase {
                       "the %p receiver head of the format 0x5dc040")
         XCTAssertTrue(text.contains("iso"),
                       "the %@ model key argument")
-        XCTAssertTrue(text.contains("4"),
-                      "the %@ operator display (the stand-in raw number)")
+        XCTAssertTrue(
+            text.contains(
+                Bundle.main.localizedString(
+                    forKey: "is less than", value: "", table: nil)),
+            "the %@ operator display through the real standard table (dt2 op 4)")
         XCTAssertTrue(text.contains("'2'>"),
                       "the '%@' quoted criterion argument")
     }

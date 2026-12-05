@@ -17,76 +17,257 @@ import Foundation
 /// `+filterWithModelKey:` creation funnels (0x7e734..0x7e910)
 /// that depend on `[FilterKeys defaultKeys]`.
 
-/// The FilterKey stand-in the base Filter class sends to.
-///
-/// The real `FilterKey` (the class at 0x849c4, the ivar type
-/// T@"FilterKey") carries modelKey, datatype and operators (the
-/// measured real initializer -initWithModelKey:dataType:operators:
-/// at 0x84cec) and answers the sends the base class makes:
-/// modelKey (0x4572c0 selref), datatype (0x446240 selref),
-/// operators (0x459020 selref), convertValue: (0x444de0 selref)
-/// and displayValueForOperator: (0x448460 selref - the
-/// description call site 0x7ee20). The real implementations are
-/// unported (m79); this stand-in keeps the three stored
-/// properties the measured real initializer names, and flattens
-/// the two unmeasured sends: `convertValue(_:)` answers its
-/// value unchanged and `displayValueForOperator(_:)` answers the
-/// raw operator number (the real operator display table rides
-/// with the m79 registry).
-public final class FilterKey: NSObject {
-    /// The model key (the real -modelKey 0x84ea4 reads the
-    /// stored model key).
+/// Measured FilterKey (the class at 0x849c4, the metaclass
+/// +initialize at the same address): the library's filter-key
+/// object. The measured ivar layout: _modelKey +0x8 (the
+/// storeStrong at 0x84d54), _displayValue +0x10, _datatype
+/// +0x18 (the str x22 at 0x84d5c), the operators dictionary
+/// +0x20 (the dictionaryWithDictionary: at 0x84d80 - the real
+/// initializer stores an NSDictionary, not an array), the
+/// numericalID +0x28 and the technical byte +0x30 (the accessor
+/// pair 0x86310/0x86318).
+public class FilterKey: NSObject {
+    /// Measured -modelKey (0x84ea4): the +0x8 store.
     public let modelKey: String
 
-    /// The datatype (the real -initWithModelKey:dataType:operators:
-    /// 0x84cec stores it; the base class switches on it - the
-    /// setSerializedCriterion: bitmask 0xe2/0xc, the
-    /// defaultFilterOperator 16-preference, the nullValue table).
+    /// Measured -displayValue (0x84f0c): the +0x10 store, with
+    /// the nil fallback answering the model key (the cbz at
+    /// 0x84f14). The initializer computes it through
+    /// -_displayValueForModelKey: over the db model key; the
+    /// real per-key display-name table (0x85564, 0x4FC bytes)
+    /// is UNPORTED - the stand answers the db model key itself.
+    public let displayValue: String
+
+    /// Measured -datatype (0x84f24): the +0x18 store; the base
+    /// Filter switches on it (the setSerializedCriterion:
+    /// bitmask, the defaultFilterOperator 16-preference, the
+    /// nullValue table).
     public let datatype: Int
 
-    /// The operators (the real initializer's third stored
-    /// argument; the base class reads first/containsObject: 16).
-    public let operators: [Int]
+    /// Measured +0x20 (the dictionaryWithDictionary: store at
+    /// 0x84d80): the operators NSDictionary mapping each
+    /// operator number to its display string. The nil-operators
+    /// initializer branch (the cbz at 0x84d70) fills it from
+    /// _standardOperatorsForDataType: instead.
+    let operatorsByDisplay: [Int: String]
 
-    /// Measured stand-in for the real
-    /// -initWithModelKey:dataType:operators: (0x84cec): the three
-    /// stored arguments.
-    public init(modelKey: String, datatype: Int, operators: [Int]) {
+    /// Measured -numericalID (0x84f7c): the +0x28 store seeded
+    /// from +_generateUniqueID (0x84cd8) - the global counter
+    /// at 0x67edc0 incremented then answered.
+    public let numericalID: Int
+
+    /// Measured -technical (0x86310) / -setTechnical:
+    /// (0x86318): the +0x30 byte.
+    public internal(set) var technical = false
+
+    /// The measured global counter of +_generateUniqueID
+    /// (0x84cd8: the load/add/store over the slot 0x67edc0).
+    private static var uniqueIDCounter: Int = 0
+
+    /// Measured +_generateUniqueID (0x84cd8): increment then
+    /// answer.
+    class func generateUniqueID() -> Int {
+        FilterKey.uniqueIDCounter += 1
+        return FilterKey.uniqueIDCounter
+    }
+
+    /// Measured -initWithModelKey:dataType:operators:
+    /// (0x84cec): the model key stored at +0x8, the datatype at
+    /// +0x18, the numericalID from the counter, the operators
+    /// dictionary at +0x20 - the nil argument takes
+    /// _standardOperatorsForDataType: instead - and the display
+    /// value through the db model key mapping.
+    /// The Swift operators argument takes the operator list;
+    /// each entry builds the dictionary with the EMPTY display
+    /// string - the measured empty-string sentinel that
+    /// displayValueForOperator: falls through to the standard
+    /// tables on. The dictionary form below carries the real
+    /// display strings.
+    public init(modelKey: String, datatype: Int, operators: [Int]?) {
         self.modelKey = modelKey
         self.datatype = datatype
-        self.operators = operators
+        let byDisplay = (operators ?? []).reduce(into: [Int: String]()) { dict, op in
+            dict[op] = ""
+        }
+        self.operatorsByDisplay =
+            byDisplay.isEmpty && (operators == nil)
+            ? FilterKey.standardOperators(forDatatype: datatype)
+            : byDisplay
+        self.numericalID = FilterKey.generateUniqueID()
+        self.displayValue = FilterKey.dbModelKeyOverrides[modelKey] ?? modelKey
         super.init()
     }
 
-    /// Unported stand-in for the real -hash (the FilterKey class
-    /// 0x849c4 is unmeasured): the model key's hash.
-    override public var hash: Int {
-        modelKey.hashValue
+    /// The dictionary form of the measured initializer (the
+    /// real +0x20 store): the operator display strings ride
+    /// with the registry's key table.
+    public init(modelKey: String, datatype: Int, operatorsByDisplay: [Int: String]) {
+        self.modelKey = modelKey
+        self.datatype = datatype
+        self.operatorsByDisplay = operatorsByDisplay
+        self.numericalID = FilterKey.generateUniqueID()
+        self.displayValue = FilterKey.dbModelKeyOverrides[modelKey] ?? modelKey
+        super.init()
     }
 
-    /// Unported stand-in for the real -isEqual: (unmeasured): the
-    /// three stored properties compare.
+    /// Measured +filterKeyWithModelKey:dataType:operators:
+    /// (0x84e2c): the alloc/initWithModelKey: funnel.
+    public class func filterKey(
+        withModelKey modelKey: String, datatype: Int, operators: [Int: String]
+    ) -> FilterKey {
+        FilterKey(modelKey: modelKey, datatype: datatype, operatorsByDisplay: operators)
+    }
+
+    /// Measured -operators (0x84f2c): the +0x20 dictionary's
+    /// allKeys - the base Filter's count, containsObject: and
+    /// first-object reads ride on the unordered key array.
+    public var operators: [Int] {
+        Array(operatorsByDisplay.keys)
+    }
+
+    /// Measured -dbModelKey (0x84eac): the lazily-built constant
+    /// dictionary (the +initialize block 0x849ec storing the
+    /// NSConstantDictionary 0x604b60 - two entries) over the
+    /// model key fallback.
+    public var dbModelKey: String {
+        FilterKey.dbModelKeyOverrides[modelKey] ?? modelKey
+    }
+
+    /// The measured constant dictionary 0x604b60 (count 2).
+    private static let dbModelKeyOverrides: [String: String] = [
+        "exposurecompensation": "exp_exposurecompensation",
+        "flashcompensation": "exp_flashcompensation",
+    ]
+
+    /// Measured -isEqual: (0x850f0): the model key string
+    /// equality - the datatype and operators do NOT take part.
     override public func isEqual(_ object: Any?) -> Bool {
         guard let other = object as? FilterKey else { return false }
         return modelKey == other.modelKey
-            && datatype == other.datatype
-            && operators == other.operators
     }
 
-    /// Unported stand-in for the real -convertValue: (the send
-    /// site 0x7f040 in setCriterion:): the value passes through
-    /// unchanged.
+    /// Measured -displayValueForOperator: (0x84f84): the +0x20
+    /// dictionary's keyed subscript over the wrapped operator;
+    /// an EMPTY-STRING answer falls through to the standard
+    /// operators for the datatype (0x84fe4), an absent operator
+    /// answers nil.
+    public func displayValueForOperator(_ filterOperator: Int) -> String? {
+        var value = operatorsByDisplay[filterOperator]
+        if value == "" {
+            value = FilterKey.standardOperators(forDatatype: datatype)[filterOperator]
+        }
+        return value
+    }
+
+    /// Measured -_standardOperatorsForDataType: (0x85a60): the
+    /// per-datatype tables built fresh with the main bundle's
+    /// localizedStringForKey:value:@"" table:nil over the
+    /// measured display keys. Datatype 0 answers the empty
+    /// table; the datatypes above 3 share one table.
+    class func standardOperators(forDatatype datatype: Int) -> [Int: String] {
+        func localized(_ key: String) -> String {
+            Bundle.main.localizedString(forKey: key, value: "", table: nil)
+        }
+        switch datatype {
+        case 1:
+            return [
+                6: localized("contains"),
+                8: localized("does not contain"),
+                16: localized("equals"),
+                17: localized("is not equal to"),
+                9: localized("begins with"),
+                10: localized("ends with"),
+            ]
+        case 2:
+            return [
+                0: localized("equals"),
+                1: localized("is not equal to"),
+                2: localized("is greater than or equal to"),
+                3: localized("is less than or equal to"),
+                4: localized("is less than"),
+                5: localized("is greater than"),
+                12: localized("is true"),
+                13: localized("is false"),
+            ]
+        case 3:
+            return [
+                0: localized("equals"),
+                1: localized("is not equal to"),
+            ]
+        case 4, 5, 6, 7:
+            return [
+                0: localized("is on"),
+                1: localized("is not on"),
+                15: localized("is before"),
+                14: localized("is after"),
+                6: localized("contains"),
+                8: localized("does not contain"),
+                16: localized("equals"),
+                17: localized("is not equal to"),
+            ]
+        default:
+            return [:]
+        }
+    }
+
+    /// Measured -filterKeyCompare: (0x8506c): the displayValue
+    /// pair's localizedStandardCompare:.
+    public func filterKeyCompare(_ other: FilterKey) -> Int {
+        displayValue.localizedStandardCompare(other.displayValue).rawValue
+    }
+
+    /// Measured -convertValue: (0x85174): the nil and NSNull
+    /// arguments answer nil (the cbz at 0x851b4 and the NSNull
+    /// compare at 0x851d8); a string argument answers nil when
+    /// empty or the "--" marker (the CFString 0x5d4620); then
+    /// the datatype-keyed conversion - a string for datatype 4
+    /// becomes numberWithBool:boolValue (0x854d8), for datatype
+    /// 3 numberWithInteger:integerValue (0x8530c), for the
+    /// string datatypes the "%@" format (0x854a0, the CFString
+    /// 0x5d5da0); a number for datatype 5 becomes the
+    /// dateWithTimeIntervalSince1970: (0x852c8), for datatype 4
+    /// the bool number; anything else passes through. The
+    /// per-key conversion tail (0x85500+, the special keys like
+    /// getty_personality) is UNPORTED.
     public func convertValue(_ value: Any?) -> Any? {
-        value
+        guard let value = value else { return nil }
+        if value is NSNull {
+            return nil
+        }
+        if let string = value as? String {
+            if string.isEmpty { return nil }
+            if string == "--" { return nil }
+            switch datatype {
+            case 4:
+                return NSNumber(value: (string as NSString).boolValue)
+            case 3:
+                return NSNumber(value: (string as NSString).integerValue)
+            default:
+                return String(format: "%@", string)
+            }
+        }
+        if let number = value as? NSNumber {
+            switch datatype {
+            case 5:
+                return Date(timeIntervalSince1970: number.doubleValue)
+            case 4:
+                return NSNumber(value: number.boolValue)
+            default:
+                return value
+            }
+        }
+        return value
     }
 
-    /// Unported stand-in for the real -displayValueForOperator:
-    /// (the send site 0x7ee20 in description): the raw operator
-    /// number as its display string.
-    public func displayValueForOperator(_ filterOperator: Int) -> String {
-        String(filterOperator)
-    }
+    /// Measured +serializableKeysForModelKeysDictionary
+    /// (0x84a04 - the block 0x84a34 builds it from the db model
+    /// key dictionary), +serializableKeyForModelKey: (0x84ab0)
+    /// and +modelKeyForSerializableKey: (0x84bac - the
+    /// modelKeysForImgCoreKeys send over the ImgCore schema
+    /// class): UNPORTED - the ImgCore key mapping rides with
+    /// the m80 registry work.
 }
+
 
 /// Measured Filter (the class struct 0x5fe0b0, superclass
 /// NSObject, protocol NSCopying, instanceSize 64): the base
