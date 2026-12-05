@@ -77,7 +77,7 @@ final class CollectionOrderingTests: XCTestCase {
         let layerRows = try reader.fetchVariantLayerRows().map { NSDictionary(dictionary: $0) }
         let originalIndices = try indices()
         try session.sortUserCollectionsByName(in: target)
-        XCTAssertEqual(session.arrangedUserAlbumCollections.map(\.uuid), [target.uuid, other.uuid])
+        XCTAssertEqual(session.arrangedUserCollections.map(\.uuid), [target.uuid, other.uuid])
         XCTAssertEqual(group.children.map(\.uuid), [smart.uuid, album2.uuid, album10.uuid])
         XCTAssertEqual(other.children.map(\.uuid), [otherZulu.uuid, otherAlpha.uuid])
         XCTAssertTrue(target.children.first === group)
@@ -93,7 +93,7 @@ final class CollectionOrderingTests: XCTestCase {
         DataCoreManager.shared.closeDatabase()
         try DataCoreManager.shared.openDatabase(at: database)
         try session.synchronizeCollections(images: [])
-        let reopenedGroup = try XCTUnwrap(session.arrangedUserAlbumCollections.first?.children.first)
+        let reopenedGroup = try XCTUnwrap(session.arrangedUserCollections.first?.children.first)
         XCTAssertEqual(reopenedGroup.children.map(\.uuid), [smart.uuid, album2.uuid, album10.uuid])
         XCTAssertEqual(reopenedGroup.children.first?.smartCriteriaXML, criteria)
         XCTAssertFalse(try XCTUnwrap(reopenedGroup.children.first).isComplete)

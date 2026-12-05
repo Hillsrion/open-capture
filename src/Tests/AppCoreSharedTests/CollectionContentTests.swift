@@ -3721,20 +3721,28 @@ final class CollectionContentTests: XCTestCase {
         // The session-folder containment gate.
         image.isCloudOnly = true
         session.selectedCollection = nil
-        session.arrangedSessionFolderCollections = [owner]
-        owner.updateCloudSyncState([link])
+        // The tree is the source of truth: the session-folder gate
+        // needs an MOSessionFolderCollection child of the root.
+        let root = MOCollection(uuid: UUID().uuidString, context: nil)
+        session.sessionRootCollection = root
+        let sessionFolderOwner = MOSessionFolderCollection(uuid: UUID().uuidString, context: nil)
+        sessionFolderOwner.owningDocument = session
+        root.children.append(sessionFolderOwner)
+        sessionFolderOwner.updateCloudSyncState([link])
         XCTAssertFalse(image.isCloudOnly,
                        "the arranged session-folder containment runs the walk (0x122388)")
-        // The user-favourite containment gate.
+        // The user-favourite containment gate: the exact
+        // MOFolderCollection children.
         image.isCloudOnly = true
-        session.arrangedSessionFolderCollections = []
-        session.arrangedUserFavouriteCollections = [owner]
-        owner.updateCloudSyncState([link])
+        let favouriteOwner = MOFolderCollection(uuid: UUID().uuidString, context: nil)
+        favouriteOwner.owningDocument = session
+        root.children = [favouriteOwner]
+        favouriteOwner.updateCloudSyncState([link])
         XCTAssertFalse(image.isCloudOnly,
                        "the arranged user-favourite containment runs the walk (0x122374)")
         // The capture-collection flag path.
         image.isCloudOnly = true
-        session.arrangedUserFavouriteCollections = []
+        root.children = []
         session.captureCollection = owner
         owner.updateCloudSyncState([link])
         XCTAssertFalse(image.isCloudOnly,

@@ -186,4 +186,196 @@ final class MOSessionSurfaceTests: XCTestCase {
         XCTAssertEqual(session.importCollectionOptions, 5,
                        "the session family keeps the _SESSION keys")
     }
+
+    // MARK: - The tree-derived family (milestone 74: 0x14a04..0x16100)
+
+    /// The measured tree fixture: the root with one child of every
+    /// arranged family class.
+    private func makeSeededSession() -> (SessionBase, MOCollection) {
+        let session = SessionBase(documentUUID: "TREE", type: 0, context: nil)
+        let root = MOCollection(uuid: "tree-root", context: nil)
+        session.sessionRootCollection = root
+        let album = MOAlbumCollection(uuid: "album", context: nil)
+        let smart = MOSmartCollection(uuid: "smart", context: nil)
+        let favourite = MOFolderCollection(uuid: "favourite", context: nil)
+        let cached = MOTempFolderCollection(uuid: "cached", context: nil)
+        let sessionFolder = MOSessionFolderCollection(uuid: "sf", context: nil)
+        let plain = CollectionBase(uuid: "plain", context: nil)
+        root.children = [album, smart, favourite, cached, sessionFolder, plain]
+        return (session, root)
+    }
+
+    func testTheArrangedFamiliesDeriveFromTheTreeClasses() {
+        let (session, root) = makeSeededSession()
+        XCTAssertEqual(session.arrangedUserCollections.count, 6,
+                       "the raw children answer (0x160c0)")
+        XCTAssertTrue(session.arrangedUserAlbumCollections.map { $0.uuid }
+                        == ["album", "smart"],
+                       "albums = the exact MOAlbumCollection children then the exact MOSmartCollection ones (0x14c9c)")
+        XCTAssertTrue(session.arrangedUserFavouriteCollections.map { $0.uuid }
+                        == ["favourite"],
+                       "favourites = the exact MOFolderCollection children (0x14bc8)")
+        XCTAssertTrue(session.arrangedUserCachedFolderCollections.map { $0.uuid }
+                        == ["cached"],
+                       "cached folders = the exact MOTempFolderCollection children (0x14d64)")
+        XCTAssertTrue(session.arrangedSessionFolderCollections.map { $0.uuid }
+                        == ["sf"],
+                       "the recursive walk gates MOSessionFolderCollection (0x14dbc)")
+        // The EXACT-class law: a subclass child never matches the
+        // gates (isMemberOfClass, not isKindOfClass).
+        let catalogFolder = MOCatalogFolderCollection(uuid: "cf", context: nil)
+        let tempSubclassChild = MOTempFolderCollection(uuid: "temp2", context: nil)
+        root.children.append(catalogFolder)
+        root.children.append(tempSubclassChild)
+        // temp2 IS an exact MOTempFolderCollection - it joins.
+        XCTAssertEqual(session.arrangedUserCachedFolderCollections.count, 2)
+        XCTAssertFalse(session.arrangedUserFavouriteCollections.contains {
+            $0.uuid == "cf"
+        }, "the catalog folder subclass never reaches the favourites gate")
+    }
+
+    func testArrangedFixedCollectionsAnswersTheFourValueForKeys() {
+        let session = SessionBase(documentUUID: "F", type: 0, context: nil)
+        XCTAssertEqual(session.arrangedFixedCollections, [],
+                       "all four rows nil - the empty array (0x14a04)")
+        let capture = CollectionBase(uuid: "cap", context: nil)
+        let process = CollectionBase(uuid: "proc", context: nil)
+        session.captureCollection = capture
+        session.processCollection = process
+        XCTAssertTrue(session.arrangedFixedCollections.map { $0.uuid }
+                        == ["cap", "proc"],
+                       "the nil moveTo/trash entries are skipped, the order kept")
+        let moveTo = CollectionBase(uuid: "move", context: nil)
+        let trash = CollectionBase(uuid: "trash", context: nil)
+        session.moveToCollection = moveTo
+        session.trashCollection = trash
+        XCTAssertTrue(session.arrangedFixedCollections.map { $0.uuid }
+                        == ["cap", "move", "proc", "trash"],
+                       "capture, moveTo, process, trash - the valueForKey: order")
+    }
+
+    func testTheRecursiveSessionFolderWalkAddsParentsAndSkipsOtherClasses() {
+        let (session, root) = makeSeededSession()
+        let nested = MOSessionFolderCollection(uuid: "nested", context: nil)
+        let nestedPlain = MOAlbumCollection(uuid: "nested-album", context: nil)
+        let sessionFolder = try! XCTUnwrap(
+            root.children.first { $0.uuid == "sf" })
+        sessionFolder.children = [nested, nestedPlain]
+
+        XCTAssertEqual(session.arrangedSessionFolderCollections.map { $0.uuid },
+                       ["sf", "nested"],
+                       "the parent-add then the recursive child walk (0x14e5c)")
+        XCTAssertEqual(
+            session.arrangedSessionCollectionsOfParent(root).map { $0.uuid },
+            ["sf"],
+            "the non-recursive variant answers the DIRECT children only (0x15044)")
+        XCTAssertEqual(
+            session.arrangedSessionCollectionsOfParent(sessionFolder)
+                .map { $0.uuid },
+            ["nested"],
+            "the direct walk of the nested parent")
+    }
+
+    func testSortSessionCollectionsByRelativePathComparesComponents() {
+        let session = SessionBase(documentUUID: "SORT", type: 0, context: nil)
+        func folder(_ uuid: String, _ path: String?) -> CollectionBase {
+            let collection = MOSessionFolderCollection(uuid: uuid, context: nil)
+            collection.folderPath = path
+            return collection
+        }
+        let sorted = session.sortSessionCollectionsByRelativePath([
+            folder("b10", "Shoot/IMG 10"),
+            folder("b2", "Shoot/IMG 2"),
+            folder("a", "Shoot"),
+            folder("nil", nil),
+        ])
+        XCTAssertEqual(sorted.map { $0.uuid }, ["a", "b2", "b10", "nil"],
+                       "localizedStandardCompare is numeric (IMG 2 before IMG 10), "
+                           + "the shorter prefix first, the nil path LAST (0x151f4)")
+    }
+
+    func testTheSessionFindsRunTheClassMethodWalk() {
+        let (session, root) = makeSeededSession()
+        let capture = CollectionBase(uuid: "cap", context: nil)
+        let favourite = try! XCTUnwrap(
+            root.children.first { $0.uuid == "favourite" })
+        let cached = try! XCTUnwrap(
+            root.children.first { $0.uuid == "cached" })
+        let sessionFolder = try! XCTUnwrap(
+            root.children.first { $0.uuid == "sf" })
+        favourite.folderPath = "/favs"
+        cached.folderPath = "/cached"
+        sessionFolder.folderPath = "/sessions"
+        capture.folderPath = "/capture"
+        session.captureCollection = capture
+
+        // fixedCollectionWithPath / isFixedCollectionPath (0x14b18)
+        XCTAssertTrue(session.fixedCollectionWithPath("/capture") === capture)
+        XCTAssertTrue(session.isFixedCollectionPath("/capture"))
+        XCTAssertFalse(session.isFixedCollectionPath("/favs"),
+                       "the fixed find walks arrangedFixedCollections only")
+        // favouriteCollectionWithPath / isFavorite (0x14c20/0x15754)
+        XCTAssertTrue(session.favouriteCollectionWithPath("/favs") === favourite)
+        XCTAssertTrue(session.isFavorite("/favs"))
+        XCTAssertFalse(session.isFavorite("/capture"),
+                       "the favourites walk never sees the fixed rows")
+        // sessionFolderCollectionWithPath (0x153b4)
+        XCTAssertTrue(session.sessionFolderCollectionWithPath("/sessions")
+                        === sessionFolder)
+        XCTAssertTrue(session.isSessionFolderCollectionPath("/sessions"))
+        // the withParent variant (0x15464): the DIRECT children
+        XCTAssertTrue(session.sessionFolderCollectionWithPath(
+            "/sessions", withParent: root) === sessionFolder)
+        XCTAssertNil(session.sessionFolderCollectionWithPath(
+            "/sessions", withParent: favourite),
+            "a non-matching parent answers nil")
+        // cachedCollectionWithPath (0x15f20)
+        XCTAssertTrue(session.cachedCollectionWithPath("/cached") === cached)
+        XCTAssertNil(session.cachedCollectionWithPath("/favs"),
+                     "the cached walk sees only the temp children")
+    }
+
+    func testIndexOfUserCollectionCountsExactClassMatches() {
+        let (session, _) = makeSeededSession()
+        let secondAlbum = MOAlbumCollection(uuid: "album2", context: nil)
+        session.sessionRootCollection?.children.append(secondAlbum)
+        // The root children: album, smart, favourite, cached, sf,
+        // plain, album2.
+        XCTAssertEqual(session.indexOfUserCollectionWithClass(
+            MOAlbumCollection.self, atPos: 0), 0,
+            "the first exact album answers its arranged index (0x15628)")
+        XCTAssertEqual(session.indexOfUserCollectionWithClass(
+            MOAlbumCollection.self, atPos: 1), 6,
+            "the SECOND exact album - the plain CollectionBase and the other classes never count")
+        XCTAssertEqual(session.indexOfUserFavouriteCollectionAtPos(0), 2,
+                       "the favourite tail-jump (0x156e4)")
+        XCTAssertEqual(session.indexOfUserAlbumCollectionAtPos(0), 0,
+                       "the album tail-jump (0x1571c)")
+        XCTAssertEqual(session.indexOfUserCollectionWithClass(
+            MOSmartCollection.self, atPos: 5), 7,
+                       "an unmet position answers the COUNT - the append position")
+        let empty = SessionBase(documentUUID: "E", type: 0, context: nil)
+        XCTAssertEqual(empty.indexOfUserCollectionWithClass(
+            MOAlbumCollection.self, atPos: 0), 0,
+                       "the empty list answers 0")
+    }
+
+    func testTheAwakeBuildsTheRootRowAndKeepsItAcrossRewakes() {
+        let session = SessionBase(documentUUID: "ROOT", type: 0, context: nil)
+        session.awakeFromInsertWithDocumentUUID("DOC-R", rootCollectionUUID: "ROOT-UUID")
+        let root = session.sessionRootCollection
+        XCTAssertNotNil(root, "the insert wake renders the root row build (0x13fd40)")
+        XCTAssertEqual(root?.name, "root", "the row build stamps the @\"root\" name")
+        XCTAssertEqual(root?.uuid, "ROOT-UUID",
+                       "the forwarded rootCollectionUUID becomes the root's uuid")
+        session.awakeFromInsert()
+        XCTAssertTrue(session.sessionRootCollection === root,
+                      "the re-wake keeps the constructed root")
+        // The writers build the root on first touch (the root-row
+        // invariant).
+        let bare = SessionBase(documentUUID: "BARE", type: 0, context: nil)
+        let built = bare.ensureSessionRoot()
+        XCTAssertTrue(bare.sessionRootCollection === built)
+        XCTAssertEqual(built.name, "root")
+    }
 }

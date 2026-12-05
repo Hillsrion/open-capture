@@ -281,12 +281,12 @@ public struct LibraryToolView: View {
                     onDrop: handleDrop
                 )
                 
-                ForEach(session.arrangedUserCachedFolderCollections, id: \.self) { path in
+                ForEach(session.arrangedUserCachedFolderCollections, id: \.uuid) { cached in
                     SystemFolderNodeView(
-                        node: FileSystemNode(path: path), 
-                        session: session, 
-                        selectedPath: $selectedCollectionUUID, 
-                        dropActiveUUID: $dropActiveUUID, 
+                        node: FileSystemNode(path: cached.folderPath ?? ""),
+                        session: session,
+                        selectedPath: $selectedCollectionUUID,
+                        dropActiveUUID: $dropActiveUUID,
                         onDrop: handleDrop
                     )
                 }

@@ -70,11 +70,63 @@ public class SessionBase: BaseObject {
     public var captureNamingTokenBasedFormat: String?
     
     // MARK: - Relationships
-    public var arrangedFixedCollections: [CollectionBase] = []
-    @Published public var arrangedUserAlbumCollections: [CollectionBase] = []
-    @Published public var arrangedUserFavouriteCollections: [CollectionBase] = []
-    @Published public var recentImportsCollection: CollectionBase?
-    @Published public var arrangedUserCachedFolderCollections: [String] = []
+    /// The measured MODocumentContent's moveToCollection - the
+    /// arrangedFixedCollections valueForKey: key (0x5d3780), the
+    /// Selects folder's collection row.
+    public var moveToCollection: CollectionBase?
+
+    /// The measured MODocumentContent's trashCollection - the
+    /// arrangedFixedCollections valueForKey: key (0x5d37c0).
+    public var trashCollection: CollectionBase?
+
+    /// The session's root collection - the measured [self
+    /// rootCollection] row the whole MOSession arranged family
+    /// walks (the MODocumentContent row build 0x13fd40 inserts it
+    /// with the @"root" name; the port's flattened session renders
+    /// the row at the insert wake - MOCatalog subclasses keep their
+    /// own typed rootCollection row, the measured NAME is taken
+    /// there, so the session tree lives under this one).
+    public var sessionRootCollection: MOCollection?
+
+    /// Measured -[MOSession arrangedFixedCollections] (0x14a04):
+    /// a fresh array (capacity 4) of the four valueForKey: keys -
+    /// captureCollection (0x5d3760), moveToCollection (0x5d3780),
+    /// processCollection (0x5d37a0), trashCollection (0x5d37c0) -
+    /// each non-nil one appended in that order, the nil entries
+    /// skipped.
+    public var arrangedFixedCollections: [CollectionBase] {
+        [captureCollection, moveToCollection, processCollection,
+         trashCollection].compactMap { $0 }
+    }
+
+    /// Measured -[MOSession arrangedUserFavouriteCollections]
+    /// (0x14bc8): [[self rootCollection]
+    /// childrenOfClass:MOFolderCollection] - the EXACT-class
+    /// children (the measured 0x12a8d0 isMemberOfClass filter).
+    public var arrangedUserFavouriteCollections: [CollectionBase] {
+        sessionRootCollection?.childrenOfClass(MOFolderCollection.self) ?? []
+    }
+
+    /// Measured -[MOSession arrangedUserAlbumCollections] (0x14c9c):
+    /// [[self rootCollection] childrenOfClass:MOAlbumCollection]
+    /// (mutableCopy) then addObjectsFromArray: the
+    /// childrenOfClass:MOSmartCollection - albums and smart albums
+    /// concatenated in that order.
+    public var arrangedUserAlbumCollections: [CollectionBase] {
+        (sessionRootCollection?.childrenOfClass(MOAlbumCollection.self) ?? [])
+            + (sessionRootCollection?.childrenOfClass(MOSmartCollection.self) ?? [])
+    }
+
+    public var recentImportsCollection: CollectionBase?
+
+    /// Measured -[MOSession arrangedUserCachedFolderCollections]
+    /// (0x14d64): [[self rootCollection]
+    /// childrenOfClass:MOTempFolderCollection] - the EXACT-class
+    /// cached folder rows (the port's earlier stand-in kept raw
+    /// path strings; the measured surface answers collections).
+    public var arrangedUserCachedFolderCollections: [CollectionBase] {
+        sessionRootCollection?.childrenOfClass(MOTempFolderCollection.self) ?? []
+    }
     /// The measured documentContent's selectedCollection (MOCollection
     /// isSelectedCollection 0x11f2f4 compares against it; the catalog -
     /// a SessionBase - is the document-content surface in the port).
@@ -90,10 +142,30 @@ public class SessionBase: BaseObject {
     /// the session's process collection stand-in.
     public var processCollection: CollectionBase?
 
-    /// The measured documentContent's arrangedSessionFolderCollections
-    /// (the updateCloudSyncState: containment gate walks it,
-    /// 0x122388) - the session-folder collections stand-in.
-    @Published public var arrangedSessionFolderCollections: [CollectionBase] = []
+    /// Measured -[MOSession arrangedSessionFolderCollections]
+    /// (0x14dbc): [self
+    /// arrangedRecursiveSessionCollectionsOfParent:[self
+    /// rootCollection]] - the recursive walk (the
+    /// updateCloudSyncState: containment gate 0x122388 walks it).
+    public var arrangedSessionFolderCollections: [CollectionBase] {
+        guard let root = sessionRootCollection else { return [] }
+        return arrangedRecursiveSessionCollectionsOfParent(root)
+    }
+
+    /// Measured -[MOSession sortedArrangedSessionFolderCollections]
+    /// (0x14e0c): [self
+    /// sortedArrangedRecursiveSessionCollectionsOfParent:[self
+    /// rootCollection]].
+    public var sortedArrangedSessionFolderCollections: [CollectionBase] {
+        guard let root = sessionRootCollection else { return [] }
+        return sortedArrangedRecursiveSessionCollectionsOfParent(root)
+    }
+
+    /// Measured -[MOSession arrangedUserCollections] (0x160c0):
+    /// [[self rootCollection] children] - the root's RAW children.
+    public var arrangedUserCollections: [CollectionBase] {
+        sessionRootCollection?.children ?? []
+    }
 
     /// Measured -[MODocumentContent setSelectedCollection:]
     /// (0x140684): asserted on the main thread ("%s should be on the
@@ -173,16 +245,26 @@ public class SessionBase: BaseObject {
 
     /// Measured -[MOSession awakeFromInsertWithDocumentUUID:
     /// rootCollectionUUID:] (0x1480c): the SUPER call (the
-    /// MODocumentContent row build 0x13fd40 - the arguments are
-    /// FORWARDED unchanged, so a given uuid re-stamps and a nil one
-    /// generates; the port renders the row build at init, the awake
-    /// re-render re-stamps) then [self setDocumentType:0] (0x463920 -
+    /// MODocumentContent row build 0x13fd40 - the ROOT COLLECTION
+    /// INSERT with the @"root" name + the date stamps + the
+    /// arguments FORWARDED unchanged, so a given uuid re-stamps and
+    /// a nil one generates) then [self setDocumentType:0] (0x463920 -
     /// the SESSION type; no setupFolders tail, unlike the catalog).
+    /// The port renders the row build here (a constructed session
+    /// carries no tree until the insert wake; the root stays across
+    /// re-wakes like the catalog's constructed row).
     public func awakeFromInsertWithDocumentUUID(
         _ documentUUID: String?, rootCollectionUUID: String?
     ) {
         self.documentUUID = documentUUID ?? UUID().uuidString
         documentType = 0
+        if sessionRootCollection == nil {
+            let root = MOCollection(
+                uuid: rootCollectionUUID ?? UUID().uuidString,
+                context: managedObjectContext)
+            root.name = "root"
+            sessionRootCollection = root
+        }
     }
 
     /// Measured -[MOSession foldersIncludeSubfolderContents]
@@ -424,6 +506,224 @@ public class SessionBase: BaseObject {
         didChangeValue(forKey: "importDestinationSubfolderTokens")
     }
 
+    /// The root-row invariant: a live document always carries the
+    /// root collection (the MODocumentContent row build 0x13fd40
+    /// inserts it) - the port's writers build it on first touch the
+    /// way the awake does.
+    @discardableResult
+    public func ensureSessionRoot() -> MOCollection {
+        if let sessionRootCollection { return sessionRootCollection }
+        let root = MOCollection(uuid: UUID().uuidString, context: managedObjectContext)
+        root.name = "root"
+        sessionRootCollection = root
+        return root
+    }
+
+    // MARK: - The session tree family (milestone 74:
+    // 0x14b18..0x16100 - the arranged walks, the sort and the finds)
+
+    /// Measured -[MOSession
+    /// arrangedRecursiveSessionCollectionsOfParent:] (0x14e5c): a
+    /// fresh mutable array; the PARENT itself is added when it is
+    /// a MOSessionFolderCollection (the isKindOfClass: gate), then
+    /// every child that is one gets its own recursive walk
+    /// appended (the child lands through that walk's parent-add);
+    /// children of other classes are skipped entirely.
+    public func arrangedRecursiveSessionCollectionsOfParent(
+        _ parent: CollectionBase
+    ) -> [CollectionBase] {
+        var result: [CollectionBase] = []
+        if parent.isKind(of: MOSessionFolderCollection.self) {
+            result.append(parent)
+        }
+        for child in parent.children
+        where child.isKind(of: MOSessionFolderCollection.self) {
+            result.append(
+                contentsOf: arrangedRecursiveSessionCollectionsOfParent(child))
+        }
+        return result
+    }
+
+    /// Measured -[MOSession
+    /// sortedArrangedRecursiveSessionCollectionsOfParent:] (0x14ff4):
+    /// [self sortSessionCollectionsByRelativePath:[self
+    /// arrangedRecursiveSessionCollectionsOfParent:parent]].
+    public func sortedArrangedRecursiveSessionCollectionsOfParent(
+        _ parent: CollectionBase
+    ) -> [CollectionBase] {
+        sortSessionCollectionsByRelativePath(
+            arrangedRecursiveSessionCollectionsOfParent(parent))
+    }
+
+    /// Measured -[MOSession
+    /// arrangedSessionCollectionsOfParent:] (0x15044): the fresh
+    /// array of the parent's DIRECT MOSessionFolderCollection
+    /// children - no parent-add, no recursion.
+    public func arrangedSessionCollectionsOfParent(
+        _ parent: CollectionBase
+    ) -> [CollectionBase] {
+        parent.children.filter {
+            $0.isKind(of: MOSessionFolderCollection.self)
+        }
+    }
+
+    /// Measured -[MOSession
+    /// sortedArrangedSessionCollectionsOfParent:] (0x15194): the
+    /// sort over the non-recursive walk.
+    public func sortedArrangedSessionCollectionsOfParent(
+        _ parent: CollectionBase
+    ) -> [CollectionBase] {
+        sortSessionCollectionsByRelativePath(
+            arrangedSessionCollectionsOfParent(parent))
+    }
+
+    /// Measured -[MOSession
+    /// sortSessionCollectionsByRelativePath:] (0x151e4):
+    /// sortedArrayUsingComparator: with the block 0x151f4 - the
+    /// getRelativePath of both, nil paths LAST (a nil vs non-nil
+    /// answers +1, non-nil vs nil -1, both nil 0 - the csinv at
+    /// 0x15258), otherwise the pathComponents walked index-by-index
+    /// over the shorter count with localizedStandardCompare: (the
+    /// Finder-like numeric compare), the first non-zero result
+    /// answering; all common components equal - the shorter path
+    /// first (the count tail). The port reads the folderPath as the
+    /// relative-path surface (the measured getRelativePath 0x44c4a0
+    /// is not yet ported; the flattening note).
+    public func sortSessionCollectionsByRelativePath(
+        _ collections: [CollectionBase]
+    ) -> [CollectionBase] {
+        collections.sorted { first, second in
+            let firstPath = first.folderPath
+            let secondPath = second.folderPath
+            guard let firstPath, let secondPath else {
+                if firstPath == nil && secondPath == nil { return false }
+                // nil sorts LAST: a nil second moves down (first
+                // stays before it), a nil first moves after.
+                return secondPath == nil
+            }
+            let firstComponents =
+                (firstPath as NSString).pathComponents
+            let secondComponents =
+                (secondPath as NSString).pathComponents
+            let common = min(firstComponents.count, secondComponents.count)
+            for index in 0..<common {
+                let order = firstComponents[index].localizedStandardCompare(
+                    secondComponents[index])
+                if order != .orderedSame {
+                    return order == .orderedAscending
+                }
+            }
+            return firstComponents.count < secondComponents.count
+        }
+    }
+
+    /// Measured -[MOSession fixedCollectionWithPath:] (0x14b18):
+    /// the class-method find over arrangedFixedCollections.
+    public func fixedCollectionWithPath(_ path: String?) -> CollectionBase? {
+        Self.findCollectionWithPath(
+            path, collections: arrangedFixedCollections)
+    }
+
+    /// Measured -[MOSession isFixedCollectionPath:] (0x14b94):
+    /// the found collection is non-nil.
+    public func isFixedCollectionPath(_ path: String?) -> Bool {
+        fixedCollectionWithPath(path) != nil
+    }
+
+    /// Measured -[MOSession favouriteCollectionWithPath:] (0x14c20):
+    /// the class-method find over arrangedUserFavouriteCollections.
+    public func favouriteCollectionWithPath(
+        _ path: String?
+    ) -> CollectionBase? {
+        Self.findCollectionWithPath(
+            path, collections: arrangedUserFavouriteCollections)
+    }
+
+    /// Measured -[MOSession sessionFolderCollectionWithPath:]
+    /// (0x153b4): the class-method find over
+    /// arrangedSessionFolderCollections.
+    public func sessionFolderCollectionWithPath(
+        _ path: String?
+    ) -> CollectionBase? {
+        Self.findCollectionWithPath(
+            path, collections: arrangedSessionFolderCollections)
+    }
+
+    /// Measured -[MOSession isSessionFolderCollectionPath:]
+    /// (0x15430): the found collection is non-nil.
+    public func isSessionFolderCollectionPath(_ path: String?) -> Bool {
+        sessionFolderCollectionWithPath(path) != nil
+    }
+
+    /// Measured -[MOSession
+    /// sessionFolderCollectionWithPath:withParent:] (0x15464): the
+    /// DIRECT MOSessionFolderCollection children of the given
+    /// parent, then the class-method find over that fresh array.
+    public func sessionFolderCollectionWithPath(
+        _ path: String?, withParent parent: CollectionBase
+    ) -> CollectionBase? {
+        Self.findCollectionWithPath(
+            path, collections: arrangedSessionCollectionsOfParent(parent))
+    }
+
+    /// Measured -[MOSession
+    /// isSessionFolderCollectionPath:withParent:] (0x155f4).
+    public func isSessionFolderCollectionPath(
+        _ path: String?, withParent parent: CollectionBase
+    ) -> Bool {
+        sessionFolderCollectionWithPath(path, withParent: parent) != nil
+    }
+
+    /// Measured -[MOSession cachedCollectionWithPath:] (0x15f20):
+    /// the INLINE find walk over arrangedUserCachedFolderCollections
+    /// (the folderPath then absolutePath
+    /// isEqualToPathComponent: compare - the same law as the class
+    /// method, no call).
+    public func cachedCollectionWithPath(_ path: String?) -> CollectionBase? {
+        Self.findCollectionWithPath(
+            path, collections: arrangedUserCachedFolderCollections)
+    }
+
+    /// Measured -[MOSession indexOfUserCollectionWithClass:atPos:]
+    /// (0x15628): the walk over arrangedUserCollections counting
+    /// the [collection isMemberOfClass:cls] EXACT matches; the
+    /// (atPos+1)-th match's index answers; never reached - the
+    /// count (the append position); an empty list answers 0.
+    public func indexOfUserCollectionWithClass(
+        _ cls: AnyClass, atPos: Int
+    ) -> Int {
+        let userCollections = arrangedUserCollections
+        guard !userCollections.isEmpty else { return 0 }
+        var matches = -1
+        for (index, collection) in userCollections.enumerated() {
+            if collection.isMember(of: cls) {
+                matches += 1
+                if matches >= atPos {
+                    return index
+                }
+            }
+        }
+        return userCollections.count
+    }
+
+    /// Measured -[MOSession indexOfUserFavouriteCollectionAtPos:]
+    /// (0x156e4): the tail-jump with the MOFolderCollection class.
+    public func indexOfUserFavouriteCollectionAtPos(_ pos: Int) -> Int {
+        indexOfUserCollectionWithClass(MOFolderCollection.self, atPos: pos)
+    }
+
+    /// Measured -[MOSession indexOfUserAlbumCollectionAtPos:]
+    /// (0x1571c): the tail-jump with the MOAlbumCollection class.
+    public func indexOfUserAlbumCollectionAtPos(_ pos: Int) -> Int {
+        indexOfUserCollectionWithClass(MOAlbumCollection.self, atPos: pos)
+    }
+
+    /// Measured -[MOSession isFavorite:] (0x15754): the class-method
+    /// find over arrangedUserFavouriteCollections is non-nil.
+    public func isFavorite(_ path: String?) -> Bool {
+        favouriteCollectionWithPath(path) != nil
+    }
+
     // MARK: - Collection Management
     
     @discardableResult
@@ -435,10 +735,21 @@ public class SessionBase: BaseObject {
         let uuid = UUID().uuidString
         let collection: CollectionBase
         if type == 2 {
-            let smart = SmartAlbum(uuid: uuid, context: managedObjectContext)
+            // The measured smart-album row: MOSmartCollection (the
+            // entity-5 user collection; the SmartAlbum stand-in is
+            // retired - the tree gates match the measured classes).
+            let smart = MOSmartCollection(
+                uuid: uuid, context: managedObjectContext)
             smart.predicate = COFilterPredicate()
             smart.smartCriteriaXML = ""
+            smart.isSmartAlbum = true
             collection = smart
+        } else if type == 1 || type == 4 {
+            // The measured album rows: MOAlbumCollection - the
+            // entity-2 albums and the entity-1 group containers
+            // (the group-album flattening; the childrenOf gates and
+            // the library's album list both carry groups).
+            collection = MOAlbumCollection(uuid: uuid, context: managedObjectContext)
         } else {
             collection = CollectionBase(uuid: uuid, context: managedObjectContext)
         }
@@ -462,7 +773,12 @@ public class SessionBase: BaseObject {
             collection.parent = parent
             parent.children.append(collection)
         } else {
-            arrangedUserAlbumCollections.append(collection)
+            // The tree is the source of truth: a parentless user
+            // collection lands as a root child (the measured
+            // arranged* walks read the root's children; the
+            // root-row invariant builds the root on first touch).
+            ensureSessionRoot().children.append(collection)
+            objectWillChange.send()
         }
         isDirty = true
         return collection
@@ -515,20 +831,23 @@ public class SessionBase: BaseObject {
         // the document's undo history. The sort reproduces that window, so the
         // reordered tree and rows register no undo here either.
         undoManager.disableUndoRegistration()
-        arrangedUserAlbumCollections = reorder(arrangedUserAlbumCollections)
-        arrangedUserFavouriteCollections = reorder(arrangedUserFavouriteCollections)
+        // The tree is the source of truth: the reorder lands on the
+        // root's children (the arranged* walks read them).
+        sessionRootCollection?.children = reorder(sessionRootCollection?.children ?? [])
         undoManager.enableUndoRegistration()
+        objectWillChange.send()
         isDirty = true
     }
-    
+
     public func removeUserAlbum(uuid: String) throws {
         guard let collection = findUserCollection(uuid: uuid) else { return }
         try DataCoreManager.shared.writer().deleteUserCollection(uuid: uuid)
         if let parent = collection.parent {
             parent.children.removeAll { $0.uuid == uuid }
         } else {
-            arrangedUserAlbumCollections.removeAll { $0.uuid == uuid }
+            sessionRootCollection?.children.removeAll { $0.uuid == uuid }
         }
+        objectWillChange.send()
         isDirty = true
     }
 
@@ -540,9 +859,9 @@ public class SessionBase: BaseObject {
             }
             return nil
         }
-        return search(arrangedUserAlbumCollections)
+        return search(sessionRootCollection?.children ?? [])
     }
-    
+
     public func addUserFavourite(path: String) throws {
         let normalizedPath = URL(fileURLWithPath: path).standardizedFileURL.path
         if arrangedUserFavouriteCollections.contains(where: { $0.folderPath == normalizedPath }) { return }
@@ -551,15 +870,19 @@ public class SessionBase: BaseObject {
         let rowID = try DataCoreManager.shared.writer().createFolderFavorite(
             uuid: uuid, name: name, path: normalizedPath
         )
-        let newFav = CollectionBase(uuid: uuid, context: managedObjectContext)
+        // The measured favourite row: an exact MOFolderCollection
+        // (the childrenOfClass: gate of
+        // arrangedUserFavouriteCollections).
+        let newFav = MOFolderCollection(uuid: uuid, context: managedObjectContext)
         newFav.name = name
         newFav.folderPath = normalizedPath
         newFav.collectionType = 0
         newFav.databaseRowID = rowID
-        arrangedUserFavouriteCollections.append(newFav)
+        ensureSessionRoot().children.append(newFav)
+        objectWillChange.send()
         isDirty = true
     }
-    
+
     public func removeUserFavourite(uuid: String) throws {
         guard arrangedUserFavouriteCollections.contains(where: { $0.uuid == uuid }) else { return }
         try DataCoreManager.shared.writer().deleteUserCollection(uuid: uuid)
@@ -569,7 +892,8 @@ public class SessionBase: BaseObject {
         // (addPathsToFavorites:/addPathsToCachedFolders: at 0x15f64+) exposes no
         // reclaim path. Deleting favorite rows here leaves location rows alone,
         // which is also the safe behavior for references that survive.
-        arrangedUserFavouriteCollections.removeAll(where: { $0.uuid == uuid })
+        sessionRootCollection?.children.removeAll { $0.uuid == uuid }
+        objectWillChange.send()
         isDirty = true
     }
 
@@ -599,9 +923,11 @@ public class SessionBase: BaseObject {
             context: managedObjectContext,
             images: images
         )
-        arrangedUserAlbumCollections = graph.albums
-        arrangedUserFavouriteCollections = graph.favorites
+        // The tree is the source of truth and the sync is the DB
+        // reload: the fresh graph rows replace the root's children.
+        ensureSessionRoot().children = graph.albums + graph.favorites
         recentImportsCollection = graph.recentImports
+        objectWillChange.send()
     }
 
     public func synchronizeCollections() {

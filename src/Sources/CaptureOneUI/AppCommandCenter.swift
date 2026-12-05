@@ -529,7 +529,7 @@ public final class AppCommandCenter: ObservableObject {
                 notice = AppNotice(title: "Collection", message: "This collection uses criteria not yet supported by the reconstruction.")
                 return
             }
-            if let smart = collection as? SmartAlbum, smart.predicate == nil {
+            if let smart = collection as? MOSmartCollection, smart.predicate == nil {
                 notice = AppNotice(title: "Smart Album", message: "This album uses criteria not yet supported by the reconstruction.")
                 return
             }
@@ -654,7 +654,7 @@ public final class AppCommandCenter: ObservableObject {
     }
 
     private func containsSmartAlbum(_ collection: CollectionBase) -> Bool {
-        collection is SmartAlbum || collection.children.contains(where: containsSmartAlbum)
+        collection is MOSmartCollection || collection.children.contains(where: containsSmartAlbum)
     }
 
     public func handleToolbarAction(_ itemID: String) {
@@ -966,12 +966,15 @@ public final class AppCommandCenter: ObservableObject {
         }
         
         if autoFavorite {
+            // The measured favourite row: an exact MOFolderCollection
+            // landing as a root child (the tree is the source of truth).
             for folderName in evaluatedSubfolders.values {
-                let fav = CollectionBase(uuid: UUID().uuidString, context: ctx)
+                let fav = MOFolderCollection(uuid: UUID().uuidString, context: ctx)
                 fav.name = folderName
                 fav.folderPath = sessionRoot.appendingPathComponent(folderName).path
-                session.arrangedUserFavouriteCollections.append(fav)
+                session.sessionRootCollection?.children.append(fav)
             }
+            session.objectWillChange.send()
         }
         
         let recipeManager = OutputRecipeManager.shared

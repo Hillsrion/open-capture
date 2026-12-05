@@ -25,7 +25,7 @@ public struct SmartAlbumEditorView: View {
         self.session = session
         self.onDismiss = onDismiss
         self._name = State(initialValue: collection.name ?? "New Smart Album")
-        let predicate = (collection as? SmartAlbum)?.predicate
+        let predicate = (collection as? MOSmartCollection)?.predicate
         self.hasUnsupportedCriteria = predicate.flatMap(CaptureOneSmartCriteriaParser.xml(from:)) == nil
         let initialKind: CriterionKind
         if let exactRating = predicate?.minRating, predicate?.maxRating == exactRating,
@@ -128,7 +128,7 @@ public struct SmartAlbumEditorView: View {
         }
         collection.name = name
         collection.smartCriteriaXML = xml
-        (collection as? SmartAlbum)?.predicate = predicate
+        (collection as? MOSmartCollection)?.predicate = predicate
         AppCommandCenter.shared.refreshCollectionsFromDocument()
         session.isDirty = true
         onDismiss()

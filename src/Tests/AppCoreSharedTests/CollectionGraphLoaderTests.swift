@@ -177,7 +177,7 @@ final class CollectionGraphLoaderTests: XCTestCase {
         XCTAssertNil(CaptureOneSmartCriteriaParser.xml(from: COFilterPredicate(searchText: "portrait")))
     }
 
-    func testSmartAlbumUpdateWritesOriginalCriteriaColumn() throws {
+    func testMOSmartCollectionUpdateWritesOriginalCriteriaColumn() throws {
         let source = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -260,7 +260,7 @@ final class CollectionGraphLoaderTests: XCTestCase {
 
         XCTAssertEqual(graph.albums.map(\.name), ["Cinq étoiles", "Toutes les images"])
         XCTAssertTrue(graph.favorites.isEmpty)
-        let rated = try XCTUnwrap(graph.albums[0] as? SmartAlbum)
+        let rated = try XCTUnwrap(graph.albums[0] as? MOSmartCollection)
         XCTAssertEqual(rated.predicate?.minRating, 5)
         XCTAssertEqual(rated.predicate?.maxRating, 5)
         XCTAssertEqual(rated.itemCount, 0)
@@ -329,7 +329,7 @@ final class CollectionGraphLoaderTests: XCTestCase {
         let album = try session.addUserCollection(name: "Album", type: 1, parent: project)
         let smart = try session.addUserCollection(name: "Smart", type: 2, parent: project)
         let group = try session.addUserCollection(name: "Group", type: 4)
-        XCTAssertTrue(smart is SmartAlbum)
+        XCTAssertTrue(smart is MOSmartCollection)
         XCTAssertNotNil(project.databaseRowID)
         XCTAssertNotNil(album.databaseRowID)
         XCTAssertNotNil(group.databaseRowID)
@@ -345,8 +345,8 @@ final class CollectionGraphLoaderTests: XCTestCase {
         )
         XCTAssertEqual(graph.albums.map(\.name), ["Project", "Group"])
         XCTAssertEqual(graph.albums[0].children.map(\.name), ["Renamed", "Smart"])
-        XCTAssertTrue(graph.albums[0].children[1] is SmartAlbum)
-        XCTAssertEqual((graph.albums[0].children[1] as? SmartAlbum)?.smartCriteriaXML, "")
+        XCTAssertTrue(graph.albums[0].children[1] is MOSmartCollection)
+        XCTAssertEqual((graph.albums[0].children[1] as? MOSmartCollection)?.smartCriteriaXML, "")
 
         let writer = DataCoreManager.shared.writer()
         let imagePK = try writer.registerImportedImage(

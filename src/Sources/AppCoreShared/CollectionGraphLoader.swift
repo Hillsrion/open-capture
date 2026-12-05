@@ -62,11 +62,23 @@ public enum CollectionGraphLoader {
             let entity = row["Z_ENT"] as? Int ?? 0
             let collection: CollectionBase
             if entity == 5 {
-                let smart = SmartAlbum(uuid: uuid, context: context)
+                // The measured smart row: MOSmartCollection.
+                let smart = MOSmartCollection(uuid: uuid, context: context)
                 smart.smartCriteriaXML = row["ZSMARTCRITERIA"] as? String
                 smart.predicate = CaptureOneSmartCriteriaParser.predicate(from: smart.smartCriteriaXML)
+                smart.isSmartAlbum = true
                 smart.isComplete = smart.predicate != nil
                 collection = smart
+            } else if entity == 2 {
+                // The measured album row: MOAlbumCollection.
+                collection = MOAlbumCollection(uuid: uuid, context: context)
+                collection.isComplete = true
+            } else if entity == 3 || entity == 4 || entity == 8 || entity == 36 {
+                // The measured folder/favorite rows (the type-0
+                // entities): MOFolderCollection - the exact class
+                // the favourites gate matches.
+                collection = MOFolderCollection(uuid: uuid, context: context)
+                collection.isComplete = true
             } else {
                 collection = CollectionBase(uuid: uuid, context: context)
                 collection.isComplete = true
@@ -175,7 +187,7 @@ public enum CollectionGraphLoader {
     }
 
     public static func contains(_ image: ImageBase, in collection: CollectionBase) -> Bool {
-        if let smart = collection as? SmartAlbum {
+        if let smart = collection as? MOSmartCollection {
             return smart.predicate.map { matches(image, predicate: $0) } ?? false
         }
         if collection.memberImageUUIDs.contains(image.imageUUID)

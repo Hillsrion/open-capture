@@ -138,8 +138,13 @@ public final class FolderRenameManager {
         }
         (session.arrangedFixedCollections + session.arrangedUserAlbumCollections
             + session.arrangedUserFavouriteCollections + [session.recentImportsCollection].compactMap { $0 }).forEach(update)
-        session.arrangedUserCachedFolderCollections = session.arrangedUserCachedFolderCollections.map {
-            relocation.relocateStoredPath($0, relativeTo: root) ?? $0
+        // The cached folders are the measured MOTempFolderCollection
+        // rows now - the stored-path map became the tree walk.
+        for cached in session.arrangedUserCachedFolderCollections {
+            if let path = cached.folderPath,
+               let updated = relocation.relocateStoredPath(path, relativeTo: root) {
+                cached.folderPath = updated
+            }
         }
         var updatedImages = Set<ObjectIdentifier>()
         for image in images where updatedImages.insert(ObjectIdentifier(image)).inserted {

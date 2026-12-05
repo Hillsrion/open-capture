@@ -3899,6 +3899,21 @@ public class MOTempFolderCollection: MOFolderCollection {
 /// and the smartCriteria/name accessors, 0x244614..0x244a38) so the
 /// subclass sits directly on MOCollection, and ports the
 /// willNoLongerBeSelectedCollection override's shape.
+/// Measured MOAlbumCollection (the classref slot 0x6698f0 ->
+/// struct 0x671608 - the session tree's album rows; the measured
+/// parent AlbumCollectionBase 0x66d7b0 flattens away like
+/// FolderCollectionBase did). The EXACT class the MOSession
+/// childrenOfClass: gates match (the measured 0x12a8d0
+/// isMemberOfClass filter).
+public class MOAlbumCollection: MOCollection {}
+
+/// Measured MOSessionFolderCollection (the classref slot 0x669960 ->
+/// struct 0x672da0 - the session tree's folder rows; the measured
+/// parent SessionFolderCollectionBase 0x6749c0 : MOFolderCollection
+/// flattens away). The EXACT class the arranged-recursive walk
+/// gates (0x14e5c/0x15044) and the sessionFolder finds match.
+public class MOSessionFolderCollection: MOFolderCollection {}
+
 public class MOSmartCollection: MOCollection {
 
     /// The fetched row-ID caches (ivars
@@ -3946,6 +3961,21 @@ public class MOSmartCollection: MOCollection {
     /// the predicate the collection was created with, or the
     /// cloud-sync filter setupCloudSyncAllImagesFilter installs.
     public var initFilter: NSPredicate?
+
+    /// The port's parsed-criteria stand-in (the SmartAlbum surface
+    /// this class replaces): the COFilterPredicate the DB criteria
+    /// XML parses into. The measured row carries the criteria in
+    /// the store; the port keeps the parsed object alongside the
+    /// raw XML.
+    public var predicate: COFilterPredicate?
+
+    /// The port's DB fetch over the parsed predicate (the SmartAlbum
+    /// surface this class replaces).
+    public func fetchVariants() throws -> [String] {
+        guard let predicate else { return [] }
+        let reader = DatabaseReader(database: DataCoreManager.shared.db)
+        return try reader.fetchVariants(with: predicate)
+    }
 
     /// The document-type gate input of
     /// setupCloudSyncAllImagesFilter (0x162738): the measured body

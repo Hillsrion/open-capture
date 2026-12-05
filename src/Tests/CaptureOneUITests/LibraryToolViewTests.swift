@@ -389,20 +389,26 @@ final class LibraryToolViewTests: XCTestCase {
         let context = ObjectContext()
         let session = SessionBase(documentUUID: "test-session", type: 0, context: context)
         
-        // Add sample data to ensure it can consume that data.
-        let album = CollectionBase(uuid: "album-1", context: context)
+        // Add sample data to ensure it can consume that data - the
+        // measured tree classes under the session root (the m74
+        // computed arranged* laws).
+        let root = MOCollection(uuid: "ui-root", context: context)
+        session.sessionRootCollection = root
+        let album = MOAlbumCollection(uuid: "album-1", context: context)
         album.name = "My Test Album"
-        session.arrangedUserAlbumCollections.append(album)
-        
-        let smartAlbum = SmartAlbum(uuid: "smart-1", context: context)
+        root.children.append(album)
+
+        let smartAlbum = MOSmartCollection(uuid: "smart-1", context: context)
         smartAlbum.name = "5 Stars"
-        session.arrangedUserAlbumCollections.append(smartAlbum)
-        
-        session.arrangedUserCachedFolderCollections.append("/Users/test/Pictures")
-        
-        let favorite = CollectionBase(uuid: "favorite-1", context: context)
+        root.children.append(smartAlbum)
+
+        let cached = MOTempFolderCollection(uuid: "cached-1", context: context)
+        cached.folderPath = "/Users/test/Pictures"
+        root.children.append(cached)
+
+        let favorite = MOFolderCollection(uuid: "favorite-1", context: context)
         favorite.name = "Favorite Project"
-        session.arrangedUserFavouriteCollections.append(favorite)
+        root.children.append(favorite)
         
         let view = LibraryToolView(session: session)
         XCTAssertNotNil(view)
@@ -472,7 +478,7 @@ final class LibraryToolViewTests: XCTestCase {
         )
         try session.synchronizeCollections(images: images)
         let smart = try XCTUnwrap(session.arrangedUserAlbumCollections
-            .first { $0.name == "Cinq étoiles" } as? SmartAlbum)
+            .first { $0.name == "Cinq étoiles" } as? MOSmartCollection)
         let commands = AppCommandCenter.shared
         commands.configure(session: session, recipeManager: OutputRecipeManager.shared,
                            batchQueue: BatchQueue())
@@ -496,7 +502,7 @@ final class LibraryToolViewTests: XCTestCase {
 
         let colorSmart = try XCTUnwrap(try session.addUserCollection(
             name: "Green", type: 2
-        ) as? SmartAlbum)
+        ) as? MOSmartCollection)
         let green = COFilterPredicate(colorTags: [VariantBase.ColorTag.green.rawValue])
         let xml = try XCTUnwrap(CaptureOneSmartCriteriaParser.xml(from: green))
         try DataCoreManager.shared.writer().updateSmartAlbumCriteria(

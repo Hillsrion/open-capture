@@ -123,13 +123,16 @@ public class SessionFolderManager {
         if existingID == nil || (ensureFavorite && !session.arrangedUserFavouriteCollections.contains {
             $0.databaseRowID == rowID
         }) {
-            let favorite = CollectionBase(uuid: existingUUID ?? newUUID, context: session.managedObjectContext)
+            // The measured favourite row: an exact MOFolderCollection
+            // landing as a root child (the childrenOfClass: gate).
+            let favorite = MOFolderCollection(uuid: existingUUID ?? newUUID, context: session.managedObjectContext)
             favorite.name = url.lastPathComponent
             favorite.folderPath = path
             favorite.databaseRowID = rowID
             favorite.collectionType = 0
             favorite.isComplete = true
-            session.arrangedUserFavouriteCollections.append(favorite)
+            session.ensureSessionRoot().children.append(favorite)
+            session.objectWillChange.send()
         }
         switch type {
         case .capture: session.captureFolder = path

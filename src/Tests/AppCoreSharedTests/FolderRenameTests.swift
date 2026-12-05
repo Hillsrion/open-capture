@@ -56,7 +56,13 @@ final class FolderRenameTests: XCTestCase {
             """)
         image.mcImage?.settings["ZSIDECARPATH"] = "Capture/CaptureOne/Settings/frame.cos"
         session.importFolder = "Capture/Nested"
-        session.arrangedUserCachedFolderCollections = [capture.path, "Capture/Nested", "Capture-sibling"]
+        // The cached folders are the measured MOTempFolderCollection
+        // rows now - the tree children, not the stored path strings.
+        for path in [capture.path, "Capture/Nested", "Capture-sibling"] {
+            let cached = MOTempFolderCollection(uuid: UUID().uuidString, context: nil)
+            cached.folderPath = path
+            session.sessionRootCollection?.children.append(cached)
+        }
         let oldLocations = try DataCoreManager.shared.reader().fetchPathLocationRows().compactMap { $0["Z_PK"] as? Int }
         let moved = try FolderRenameManager.shared.rename(folder: capture, to: "  Shoot  ", in: session,
                                                          liveImages: images + [image])
@@ -74,7 +80,8 @@ final class FolderRenameTests: XCTestCase {
         XCTAssertEqual(session.arrangedUserFavouriteCollections.last?.folderPath, moved.appendingPathComponent("Nested").path)
         XCTAssertEqual(session.captureFolder, moved.path)
         XCTAssertEqual(session.importFolder, "Shoot/Nested")
-        XCTAssertEqual(session.arrangedUserCachedFolderCollections, [moved.path, "Shoot/Nested", "Capture-sibling"])
+        XCTAssertEqual(session.arrangedUserCachedFolderCollections.map { $0.folderPath },
+                       [moved.path, "Shoot/Nested", "Capture-sibling"])
         XCTAssertEqual(images.first { $0.imageUUID == "Capture-sibling/other.nef" }?.path,
                        root.appendingPathComponent("Capture-sibling/other.nef").path)
         XCTAssertEqual(try DataCoreManager.shared.reader().fetchPathLocationRows().compactMap { $0["Z_PK"] as? Int }, oldLocations)
