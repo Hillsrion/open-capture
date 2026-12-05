@@ -1375,10 +1375,62 @@ public class FloatFilter: Filter {
         0.05
     }
 
-    /// Measured -[FloatFilter predicate] (0x81c34) - the
-    /// epsilon-widened bounds over the m83 predicate helpers
-    /// ($nullPredicateForNULLValue:filterPredicateOperator:
-    /// filterKey: 0x458520) - UNPORTED (m83).
+    /// Measured -[FloatFilter predicate] (0x81c34): the
+    /// criterion's doubleValue; a ZERO value answers the null
+    /// predicate over the constant integer zero object
+    /// (0x602ea0) - the value's own operator rides
+    /// nullPredicateForNULLValue:filterKey:. A non-zero value
+    /// widens by the epsilon: the operators 3 and 5 build the
+    /// plain predicate over the UPPER bound (the value plus
+    /// the epsilon), the operators 2 and 4 over the LOWER
+    /// bound (the value minus the epsilon); every other
+    /// operator builds the PAIR - the lower predicate over the
+    /// operator 4 and the upper over the 5 for the operator 1,
+    /// the lower over the 2 and the upper over the 3 for the
+    /// rest - OR-composed for the operator 1 and AND-composed
+    /// otherwise (the initWithType: csel at 0x81f50).
+    override public var predicate: NSPredicate? {
+        let value = (criterion as? NSNumber)?.doubleValue ?? 0
+        if value == 0 {
+            return NSPredicate.nullPredicate(
+                forNULLValue: NSNumber(value: 0),
+                filterPredicateOperator: filterOperator,
+                filterKey: filterKey)
+        }
+        let epsilon = epsilonForValue(value)
+        let upper = value + epsilon
+        switch filterOperator {
+        case 3, 5:
+            return NSPredicate.predicate(
+                withFilterKey: filterKey,
+                filterPredicateOperator: filterOperator,
+                caseAndDiacriticSensitive: false,
+                criterion: NSNumber(value: upper))
+        case 2, 4:
+            return NSPredicate.predicate(
+                withFilterKey: filterKey,
+                filterPredicateOperator: filterOperator,
+                caseAndDiacriticSensitive: false,
+                criterion: NSNumber(value: value - epsilon))
+        default:
+            let lowerOperator = filterOperator == 1 ? 4 : 2
+            let upperOperator = filterOperator == 1 ? 5 : 3
+            guard let lowerPredicate = NSPredicate.predicate(
+                withFilterKey: filterKey,
+                filterPredicateOperator: lowerOperator,
+                caseAndDiacriticSensitive: false,
+                criterion: NSNumber(value: value - epsilon)),
+                let upperPredicate = NSPredicate.predicate(
+                    withFilterKey: filterKey,
+                    filterPredicateOperator: upperOperator,
+                    caseAndDiacriticSensitive: false,
+                    criterion: NSNumber(value: upper))
+            else { return nil }
+            let type: NSCompoundPredicate.LogicalType = filterOperator == 1 ? .or : .and
+            return NSCompoundPredicate(
+                type: type, subpredicates: [lowerPredicate, upperPredicate])
+        }
+    }
 }
 
 /// Measured EnumFilter (the class struct 0x5fe128, the
@@ -2466,5 +2518,19 @@ extension NSPredicate {
         else { return nil }
         return NSCompoundPredicate(
             orPredicateWithSubpredicates: [nilSide, valueSide])
+    }
+
+    /// Measured +stringCanBeInterpretedAsInteger: (0x1f5f98):
+    /// the inverted decimal digit character set (the
+    /// decimalDigitCharacterSet at 0x4465c0); a first
+    /// non-digit character (the rangeOfCharacterFromSet:
+    /// 0x45c4c0 against NSNotFound) answers NO, an all-digit
+    /// string answers whether it holds at least one character.
+    public static func stringCanBeInterpretedAsInteger(_ string: String?) -> Bool {
+        guard let string = string else { return false }
+        if string.rangeOfCharacter(from: CharacterSet.decimalDigits.inverted) != nil {
+            return false
+        }
+        return !string.isEmpty
     }
 }

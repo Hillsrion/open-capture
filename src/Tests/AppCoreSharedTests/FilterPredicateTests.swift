@@ -439,4 +439,88 @@ final class FilterPredicateTests: XCTestCase {
         XCTAssertTrue(yes!.evaluate(with: [:]),
                       "every other operator answers the YES value predicate")
     }
+
+    // MARK: - the Float predicate (0x81c34, the epsilon bounds)
+
+    private func makeFloatFilter(
+        _ value: Double, _ filterOperator: Int
+    ) -> FloatFilter? {
+        let key = FilterKeys.defaultKeys().filterKeyForModelKey("exp_aperture")
+        let filter = FloatFilter(filterKey: key)
+        filter?.setFilterOperator(filterOperator)
+        filter?.setCriterion(NSNumber(value: value))
+        return filter
+    }
+
+    func testTheFloatPredicateZeroValueRidesTheNullPredicate() {
+        let predicate = makeFloatFilter(0, 0)?.predicate
+        XCTAssertNotNil(predicate)
+        XCTAssertEqual(
+            (predicate as? NSCompoundPredicate)?.compoundPredicateType, .or)
+        XCTAssertTrue(predicate!.evaluate(with: [:]))
+        XCTAssertTrue(predicate!.evaluate(with: ["exp_aperture": 0]))
+        XCTAssertFalse(predicate!.evaluate(with: ["exp_aperture": 3]))
+    }
+
+    func testTheFloatPredicateEqualityAndsTheEpsilonRange() {
+        let predicate = makeFloatFilter(5.0, 0)?.predicate
+        XCTAssertEqual(
+            (predicate as? NSCompoundPredicate)?.compoundPredicateType, .and,
+            "the equality composes the widened pair with AND")
+        XCTAssertTrue(predicate!.evaluate(with: ["exp_aperture": 5.0]))
+        XCTAssertTrue(predicate!.evaluate(with: ["exp_aperture": 5.04]))
+        XCTAssertTrue(predicate!.evaluate(with: ["exp_aperture": 4.96]))
+        XCTAssertFalse(predicate!.evaluate(with: ["exp_aperture": 5.06]))
+        XCTAssertFalse(predicate!.evaluate(with: ["exp_aperture": 4.94]))
+    }
+
+    func testTheFloatPredicateNotEqualOrsTheOuterRange() {
+        let predicate = makeFloatFilter(5.0, 1)?.predicate
+        XCTAssertEqual(
+            (predicate as? NSCompoundPredicate)?.compoundPredicateType, .or,
+            "the operator 1 composes the widened pair with OR")
+        XCTAssertTrue(predicate!.evaluate(with: ["exp_aperture": 4.9]))
+        XCTAssertTrue(predicate!.evaluate(with: ["exp_aperture": 5.1]))
+        XCTAssertFalse(predicate!.evaluate(with: ["exp_aperture": 5.0]))
+    }
+
+    func testTheFloatPredicateUpperBoundOperators() {
+        let atMost = makeFloatFilter(5.0, 3)?.predicate
+        XCTAssertTrue(atMost!.evaluate(with: ["exp_aperture": 5.04]),
+                      "the operator 3 rides the upper bound 5.05")
+        XCTAssertFalse(atMost!.evaluate(with: ["exp_aperture": 5.06]))
+
+        let above = makeFloatFilter(5.0, 5)?.predicate
+        XCTAssertTrue(above!.evaluate(with: ["exp_aperture": 5.06]),
+                     "the operator 5 rides the upper bound 5.05")
+        XCTAssertFalse(above!.evaluate(with: ["exp_aperture": 5.0]))
+    }
+
+    func testTheFloatPredicateLowerBoundOperators() {
+        let atLeast = makeFloatFilter(5.0, 2)?.predicate
+        XCTAssertTrue(atLeast!.evaluate(with: ["exp_aperture": 4.96]),
+                      "the operator 2 rides the lower bound 4.95")
+        XCTAssertFalse(atLeast!.evaluate(with: ["exp_aperture": 4.94]))
+
+        let below = makeFloatFilter(5.0, 4)?.predicate
+        XCTAssertTrue(below!.evaluate(with: ["exp_aperture": 4.9]),
+                      "the operator 4 rides the lower bound 4.95")
+        XCTAssertFalse(below!.evaluate(with: ["exp_aperture": 5.0]))
+    }
+
+    // MARK: - the integer probe (0x1f5f98)
+
+    func testTheStringCanBeInterpretedAsInteger() {
+        XCTAssertTrue(NSPredicate.stringCanBeInterpretedAsInteger("123"))
+        XCTAssertTrue(NSPredicate.stringCanBeInterpretedAsInteger("0"))
+        XCTAssertFalse(NSPredicate.stringCanBeInterpretedAsInteger(""),
+                       "the empty string holds no character")
+        XCTAssertFalse(NSPredicate.stringCanBeInterpretedAsInteger("12a"),
+                       "a non-digit character answers NO")
+        XCTAssertFalse(NSPredicate.stringCanBeInterpretedAsInteger(" 1"),
+                       "the space is a non-digit character")
+        XCTAssertFalse(NSPredicate.stringCanBeInterpretedAsInteger("-1"),
+                       "the minus sign is a non-digit character")
+        XCTAssertFalse(NSPredicate.stringCanBeInterpretedAsInteger(nil))
+    }
 }
