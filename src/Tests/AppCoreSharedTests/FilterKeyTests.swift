@@ -88,7 +88,7 @@ final class FilterKeyTests: XCTestCase {
         XCTAssertEqual(FilterKey.displayValue(forModelKey: "commentsKeys"),
                        "Live Comments")
         XCTAssertNil(FilterKey.displayValue(forModelKey: "some_unknown_key"),
-                     "the undoActionNameDict stand answers nil for unknown keys")
+                     "the undoActionNameDict answers nil for unknown keys")
     }
 
     func testTheDisplayValueRidesTheTableThroughTheInitializer() {
@@ -100,12 +100,12 @@ final class FilterKeyTests: XCTestCase {
             "Any")
         XCTAssertEqual(
             FilterKey(modelKey: "iso", datatype: 2, operators: nil).displayValue,
-            "iso", "the nil fallback answers the model key")
+            "ISO", "the undoActionNameDict fallback answers the m89 real table (entry 139)")
         XCTAssertEqual(
             FilterKey(modelKey: "exposurecompensation", datatype: 2, operators: nil)
                 .displayValue,
-            "exposurecompensation",
-            "the db override rides the table, the nil fallback answers the model key")
+            "Exposure Compensation",
+            "the db override key exp_exposurecompensation rides the m89 real undoActionNameDict")
     }
 
     // MARK: - the standard-operator tables (0x85a60)
