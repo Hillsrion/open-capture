@@ -883,6 +883,16 @@ public class TextSearchFilter: Filter {
             filterOperator: 6,
             serializedCriterion: serializedSearchString)
     }
+
+    /// Measured -[TextSearchFilter predicate] (0x8093c): the
+    /// pure funnel - [NSPredicate
+    /// generalTextPredicateWithSearchString:[self criterion]
+    /// filterPredicateOperator:[self filterOperator]].
+    override public var predicate: NSPredicate? {
+        NSPredicate.generalTextPredicate(
+            withSearchString: criterion as? String,
+            filterPredicateOperator: filterOperator)
+    }
 }
 
 /// Measured DisplayNameFilter (the class struct 0x5fe0c8, the
@@ -1859,9 +1869,28 @@ public class StringListFilter: Filter {
     /// matches); the class routes only through the dispatch's
     /// datatype-6 fallback.
     ///
-    /// Measured -[StringListFilter predicate] (0x83134),
+    /// Measured -[StringListFilter predicate] (0x83134): the
+    /// criterion's LAST object drives the model-key builder at
+    /// the datatype 6 with the sensitive flag ON and the
+    /// filter's own operator; an empty or missing last object
+    /// answers the constant format 0x5dc580 - "(%@ == NULL) OR
+    /// (%@ == '')" - over the key's model key twice.
     /// -displayCriterion (0x83250) and -serializedCriterion
     /// (0x83344) - UNPORTED (m80/m82).
+    override public var predicate: NSPredicate? {
+        let lastObject = (criterion as? NSArray)?.lastObject
+        let modelKey = filterKey?.modelKey ?? ""
+        if let last = lastObject as? String, !last.isEmpty {
+            return NSPredicate.predicate(
+                withModelKey: modelKey,
+                dataType: 6,
+                filterPredicateOperator: filterOperator,
+                caseAndDiacriticSensitive: true,
+                criterion: last)
+        }
+        let format = String(format: "(%@ == NULL) OR (%@ == '')", modelKey, modelKey)
+        return NSPredicate(format: format)
+    }
 }
 
 /// Measured ImportDuplicateCheckerFilter (the class struct
@@ -1877,9 +1906,33 @@ public class ImportDuplicateCheckerFilter: Filter {
     }
 
     /// Measured -[ImportDuplicateCheckerFilter predicate]
-    /// (0x833e0 with its block 0x83444),
-    /// -setActive: (0x834f0) and -isEqual: (0x83524) -
-    /// UNPORTED (m80/m82).
+    /// (0x833e0 with its block 0x83444): the BLOCK predicate -
+    /// the evaluated object casts to NSDictionary (the
+    /// classref 0x6697a8), the class model key's value through
+    /// objectForKeyedSubscript:, a nil value answers NO, and
+    /// the answer is the unsigned range test
+    /// (integerValue - 1) < 2 - the states 1 and 2.
+    /// -setActive: (0x834f0) and -isEqual: (0x83524) - UNPORTED (m80/m82).
+    override public var predicate: NSPredicate? {
+        let modelKey = type(of: self).filterClassModelKey()
+        return NSPredicate { (evaluatedObject, _) in
+            guard let dictionary = NSDictionary.cast(evaluatedObject) else {
+                return false
+            }
+            guard let value = dictionary[modelKey ?? ""] else {
+                return false
+            }
+            let integerValue: Int
+            if let number = value as? NSNumber {
+                integerValue = number.intValue
+            } else if let string = value as? NSString {
+                integerValue = string.integerValue
+            } else {
+                integerValue = 0
+            }
+            return integerValue >= 1 && integerValue <= 2
+        }
+    }
 }
 
 // MARK: - The measured FilterKeys registry (m80)
@@ -2532,5 +2585,124 @@ extension NSPredicate {
             return false
         }
         return !string.isEmpty
+    }
+
+    /// Measured +generalTextPredicateWithSearchString:
+    /// filterPredicateOperator: (0x1f5730): the search engine.
+    /// A nil or empty search string answers nil. The NSScanner
+    /// walk (0x1f5da0..0x1f5eb0) splits the string on the
+    /// character set of the quote and the space (the CFString
+    /// 0x5f5880) with the quote pairing - the character 0x22
+    /// toggles the mode, an OPENING quote DISCARDS the token
+    /// scanned before it, a CLOSING quote keeps the quoted
+    /// phrase as one word (the scanString: 0x45ffa0), a space
+    /// token skips one delimiter character ahead; the words
+    /// accumulate in order. The composition (0x1f57e8..):
+    /// EVERY word builds its predicates over the string keys
+    /// MINUS the _textSearch key (the removeObject: 0x45dd80)
+    /// at the datatype 1, over the hierarchy keys at the
+    /// datatype 7 - both with the PASSED operator and the
+    /// insensitive flag - and, when the word parses as an
+    /// integer with a NON-ZERO integerValue, the
+    /// NSComparisonPredicate keyExpression == integerValue
+    /// pairs (the type 4, the direct modifier) over the
+    /// numerical keys through the registry's
+    /// expressionForKey:. EVERY predicate lands in ONE flat
+    /// array OR-composed (the orPredicateWithSubpredicates:
+    /// 0x459080); an empty array answers nil.
+    public static func generalTextPredicate(
+        withSearchString searchString: String?,
+        filterPredicateOperator: Int
+    ) -> NSPredicate? {
+        guard let searchString = searchString, !searchString.isEmpty else {
+            return nil
+        }
+        let delimiters: Set<Character> = ["\"", " "]
+        var words: [String] = []
+        var location = searchString.startIndex
+        var inQuote = false
+        while location < searchString.endIndex {
+            let token: String
+            let stop: String.Index
+            if inQuote {
+                if let found = searchString[location...].firstIndex(of: "\"") {
+                    stop = found
+                } else {
+                    stop = searchString.endIndex
+                }
+            } else {
+                if let found = searchString[location...].firstIndex(where: {
+                    delimiters.contains($0)
+                }) {
+                    stop = found
+                } else {
+                    stop = searchString.endIndex
+                }
+            }
+            token = String(searchString[location..<stop])
+            location = stop
+            if location < searchString.endIndex, searchString[location] == "\"",
+               let quoteEnd = searchString.index(location, offsetBy: 1, limitedBy: searchString.endIndex) {
+                inQuote.toggle()
+                location = quoteEnd
+                if !inQuote, !token.isEmpty {
+                    words.append(token)
+                }
+            } else {
+                if !token.isEmpty {
+                    words.append(token)
+                }
+                if location < searchString.endIndex,
+                   let next = searchString.index(location, offsetBy: 1, limitedBy: searchString.endIndex) {
+                    location = next
+                }
+            }
+        }
+        let registry = FilterKeys.defaultKeys()
+        var stringKeys = registry.stringKeys
+        if let textSearchKey = registry.filterKeyForModelKey("_textSearch") {
+            stringKeys.removeAll { $0 == textSearchKey }
+        }
+        var predicates: [NSPredicate] = []
+        for word in words {
+            for key in stringKeys {
+                if let predicate = predicate(
+                    withModelKey: key.modelKey,
+                    dataType: 1,
+                    filterPredicateOperator: filterPredicateOperator,
+                    caseAndDiacriticSensitive: false,
+                    criterion: word) {
+                    predicates.append(predicate)
+                }
+            }
+            for key in registry.hierarchyKeys {
+                if let predicate = predicate(
+                    withModelKey: key.modelKey,
+                    dataType: 7,
+                    filterPredicateOperator: filterPredicateOperator,
+                    caseAndDiacriticSensitive: false,
+                    criterion: word) {
+                    predicates.append(predicate)
+                }
+            }
+            if stringCanBeInterpretedAsInteger(word) {
+                let integerValue = (word as NSString).integerValue
+                if integerValue != 0 {
+                    for key in registry.numericalKeys {
+                        if let keyExpression = registry.expressionForKey(key.modelKey) {
+                            predicates.append(NSComparisonPredicate(
+                                leftExpression: keyExpression,
+                                rightExpression: NSExpression(
+                                    forConstantValue: NSNumber(value: integerValue)),
+                                modifier: .direct,
+                                type: .equalTo,
+                                options: []))
+                        }
+                    }
+                }
+            }
+        }
+        guard !predicates.isEmpty else { return nil }
+        return NSCompoundPredicate(orPredicateWithSubpredicates: predicates)
     }
 }

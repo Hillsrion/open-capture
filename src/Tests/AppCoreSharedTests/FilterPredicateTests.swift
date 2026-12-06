@@ -523,4 +523,114 @@ final class FilterPredicateTests: XCTestCase {
                        "the minus sign is a non-digit character")
         XCTAssertFalse(NSPredicate.stringCanBeInterpretedAsInteger(nil))
     }
+
+    // MARK: - the general text search (0x1f5730)
+
+    func testTheGeneralTextPredicateNilAndEmptyAnswerNil() {
+        XCTAssertNil(NSPredicate.generalTextPredicate(
+            withSearchString: nil, filterPredicateOperator: 6))
+        XCTAssertNil(NSPredicate.generalTextPredicate(
+            withSearchString: "", filterPredicateOperator: 6))
+        XCTAssertNil(NSPredicate.generalTextPredicate(
+            withSearchString: "  ", filterPredicateOperator: 6),
+            "a string of delimiters yields no words")
+    }
+
+    func testTheGeneralTextPredicateOrsEveryStringKey() {
+        let predicate = NSPredicate.generalTextPredicate(
+            withSearchString: "bob", filterPredicateOperator: 6)
+        XCTAssertNotNil(predicate)
+        XCTAssertEqual(
+            (predicate as? NSCompoundPredicate)?.compoundPredicateType, .or,
+            "one flat OR over every per-word predicate")
+        XCTAssertTrue(predicate!.evaluate(with: ["displayName": "bobby"]))
+        XCTAssertFalse(predicate!.evaluate(with: ["displayName": "robert"]))
+    }
+
+    func testTheGeneralTextPredicateRidesTheIntegerArms() {
+        let predicate = NSPredicate.generalTextPredicate(
+            withSearchString: "3", filterPredicateOperator: 6)
+        XCTAssertTrue(predicate!.evaluate(with: ["basic_rating": 3]),
+                      "the integer word builds the keyExpression == value arms")
+        XCTAssertFalse(predicate!.evaluate(with: ["basic_rating": 4]))
+    }
+
+    func testTheGeneralTextPredicateSkipsTheZeroInteger() {
+        let predicate = NSPredicate.generalTextPredicate(
+            withSearchString: "0", filterPredicateOperator: 6)
+        XCTAssertNotNil(predicate,
+                        "the string-key arms keep the predicate alive")
+        XCTAssertFalse(predicate!.evaluate(with: ["displayName": "x"]),
+                       "the integerValue 0 skips the numerical arms")
+    }
+
+    func testTheGeneralTextPredicateMatchesTheHierarchyKeys() {
+        let predicate = NSPredicate.generalTextPredicate(
+            withSearchString: "us", filterPredicateOperator: 6)
+        XCTAssertTrue(predicate!.evaluate(with: ["content_keywords": ["us"]]))
+    }
+
+    func testTheGeneralTextPredicateQuoteLaw() {
+        let predicate = NSPredicate.generalTextPredicate(
+            withSearchString: "a\"b c\"", filterPredicateOperator: 6)
+        XCTAssertFalse(predicate!.evaluate(with: ["displayName": "a"]),
+                       "the token touching the opening quote is discarded")
+        XCTAssertTrue(predicate!.evaluate(with: ["displayName": "b c"]),
+                      "the quoted phrase stays one word")
+    }
+
+    func testTheTextSearchPredicateIsTheFunnel() {
+        let filter = TextSearchFilter.textSearchFilter(withSearchString: "bob")
+        let predicate = filter?.predicate
+        XCTAssertNotNil(predicate)
+        XCTAssertTrue(predicate!.evaluate(with: ["displayName": "bobby"]))
+        XCTAssertFalse(predicate!.evaluate(with: ["displayName": "robert"]))
+    }
+
+    // MARK: - the StringList predicate (0x83134)
+
+    func testTheStringListPredicateRidesTheLastObject() {
+        let key = FilterKeys.defaultKeys().filterKeyForModelKey("image_scene")
+        let filter = StringListFilter(filterKey: key)
+        filter?.setFilterOperator(6)
+        filter?.setCriterion(["dog", "cat"] as NSArray)
+        let predicate = filter?.predicate
+        XCTAssertNotNil(predicate)
+        XCTAssertTrue(predicate!.evaluate(with: ["image_scene": ["cat"]]),
+                      "the LAST object drives the SUBQUERY")
+        XCTAssertFalse(predicate!.evaluate(with: ["image_scene": ["dog"]]),
+                       "the earlier objects do not match")
+    }
+
+    func testTheStringListPredicateEmptyLastAnswersTheConstantFormat() {
+        let key = FilterKeys.defaultKeys().filterKeyForModelKey("image_scene")
+        let filter = StringListFilter(filterKey: key)
+        filter?.setCriterion([] as [String])
+        let predicate = filter?.predicate
+        XCTAssertNotNil(predicate)
+        XCTAssertTrue(predicate!.evaluate(with: [:]),
+                      "the NULL arm matches the missing key")
+        XCTAssertTrue(predicate!.evaluate(with: ["image_scene": ""]),
+                      "the empty-string arm matches")
+        XCTAssertFalse(predicate!.evaluate(with: ["image_scene": "x"]))
+    }
+
+    // MARK: - the ImportDuplicate predicate (0x833e0, the block)
+
+    func testTheImportDuplicatePredicateBlockRange() {
+        let filter = ImportDuplicateCheckerFilter(filterKey: FilterKeys.defaultKeys()
+            .filterKeyForModelKey("importDuplicateCheckState"))
+        let predicate = filter?.predicate
+        XCTAssertNotNil(predicate)
+        XCTAssertTrue(predicate!.evaluate(with: ["importDuplicateCheckState": 1]),
+                     "the state 1 sits inside the unsigned range")
+        XCTAssertTrue(predicate!.evaluate(with: ["importDuplicateCheckState": 2]),
+                     "the state 2 sits inside the unsigned range")
+        XCTAssertFalse(predicate!.evaluate(with: ["importDuplicateCheckState": 0]))
+        XCTAssertFalse(predicate!.evaluate(with: ["importDuplicateCheckState": 3]))
+        XCTAssertFalse(predicate!.evaluate(with: [:]),
+                      "a nil value answers NO")
+        XCTAssertFalse(predicate!.evaluate(with: "a plain string"),
+                       "the non-dictionary object answers NO")
+    }
 }
