@@ -1223,12 +1223,38 @@ public class ColorTagFilter: Filter {
             criterion: NSNumber(value: tag))
     }
 
-    ///
-    /// Measured -[ColorTagFilter displayCriterion] (0x81228):
-    /// the shared manager's nameForColorTagId: over [criterion
-    /// integerValue], the empty name falling to the localized
-    /// "None" - UNPORTED (m80: the manager class rides the
-    /// color-tag cluster).
+    /// Measured -[ColorTagFilter displayCriterion] (0x81228): the
+    /// +0x28 cache first (the cbnz at 0x81240); otherwise the
+    /// shared provider's nameForColorTagId: over [[self criterion]
+    /// integerValue] (the classref 0x669fd8 + the $shared send),
+    /// a non-EMPTY answer caching itself and the empty one (a nil
+    /// provider included) caching the main bundle's
+    /// localizedStringForKey:@"None" (the CFString 0x5d8b40)
+    /// value:@"" (0x5d23a0) table:nil.
+    override public var displayCriterion: String {
+        if let cached = displayCriterionCache {
+            return cached
+        }
+        let tagId: Int
+        if let number = criterion as? NSNumber {
+            tagId = number.intValue
+        } else if let string = criterion as? NSString {
+            tagId = string.integerValue
+        } else {
+            tagId = 0
+        }
+        let name = ColorTaggingProvider.shared()?
+            .name(forColorTagId: tagId) ?? ""
+        let answer: String
+        if !name.isEmpty {
+            answer = name
+        } else {
+            answer = Bundle.main.localizedString(
+                forKey: "None", value: "", table: nil)
+        }
+        displayCriterionCache = answer
+        return answer
+    }
 }
 
 /// Measured KeywordFilter (the class struct 0x5fe0e8, the
