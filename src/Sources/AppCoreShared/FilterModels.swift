@@ -33,10 +33,47 @@ public class FilterKey: NSObject {
     /// Measured -displayValue (0x84f0c): the +0x10 store, with
     /// the nil fallback answering the model key (the cbz at
     /// 0x84f14). The initializer computes it through
-    /// -_displayValueForModelKey: over the db model key; the
-    /// real per-key display-name table (0x85564, 0x4FC bytes)
-    /// is UNPORTED - the stand answers the db model key itself.
+    /// -_displayValueForModelKey: over the db model key.
     public let displayValue: String
+
+    /// Measured -_displayValueForModelKey: (0x85564, the
+    /// 0x4FC-byte isEqualToString chain): the twenty-key
+    /// localized display table - each db model key answers the
+    /// main bundle's localizedStringForKey:value:"":table:nil
+    /// over its display key; the isProcessed branch rides the
+    /// COLocalization helper (the classref 0x669820, the
+    /// forwarder 0x1aa47c) - the port answers the same
+    /// main-bundle localization. Every other key falls through
+    /// to the MOVariant undoActionNameDict keyed subscript
+    /// (the 0x85a34 tail).
+    class func displayValue(forModelKey dbModelKey: String) -> String? {
+        func localized(_ key: String) -> String {
+            Bundle.main.localizedString(forKey: key, value: "", table: nil)
+        }
+        switch dbModelKey {
+        case "isProcessed": return localized("EXPORTED")
+        case "isAnnotated": return localized("Annotated")
+        case "orientation": return localized("Orientation")
+        case "hasCrop": return localized("Cropped")
+        case "isModified": return localized("Adjusted")
+        case "isMovie": return localized("Video")
+        case "isJPEG": return localized("JPEG file")
+        case "isPNG": return localized("PNG file")
+        case "isTIFF": return localized("TIFF file")
+        case "israwfile": return localized("RAW file")
+        case "exp_date": return localized("Date")
+        case "_date_yearMonth": return localized("Date - Month in Year")
+        case "_date_year": return localized("Date - Year")
+        case "imagePlace": return localized("Place")
+        case "displayName": return localized("Display Name")
+        case "width": return localized("Width")
+        case "height": return localized("Height")
+        case "_textSearch": return localized("Any")
+        case "isGeoTagged": return localized("Geotagged")
+        case "commentsKeys": return localized("Live Comments")
+        default: return MOVariant.undoActionNameDict()[dbModelKey]
+        }
+    }
 
     /// Measured -datatype (0x84f24): the +0x18 store; the base
     /// Filter switches on it (the setSerializedCriterion:
@@ -94,7 +131,8 @@ public class FilterKey: NSObject {
             ? FilterKey.standardOperators(forDatatype: datatype)
             : byDisplay
         self.numericalID = FilterKey.generateUniqueID()
-        self.displayValue = FilterKey.dbModelKeyOverrides[modelKey] ?? modelKey
+        self.displayValue = FilterKey.displayValue(
+            forModelKey: FilterKey.dbModelKeyOverrides[modelKey] ?? modelKey) ?? modelKey
         super.init()
     }
 
@@ -106,7 +144,8 @@ public class FilterKey: NSObject {
         self.datatype = datatype
         self.operatorsByDisplay = operatorsByDisplay
         self.numericalID = FilterKey.generateUniqueID()
-        self.displayValue = FilterKey.dbModelKeyOverrides[modelKey] ?? modelKey
+        self.displayValue = FilterKey.displayValue(
+            forModelKey: FilterKey.dbModelKeyOverrides[modelKey] ?? modelKey) ?? modelKey
         super.init()
     }
 
@@ -260,12 +299,49 @@ public class FilterKey: NSObject {
     }
 
     /// Measured +serializableKeysForModelKeysDictionary
-    /// (0x84a04 - the block 0x84a34 builds it from the db model
-    /// key dictionary), +serializableKeyForModelKey: (0x84ab0)
-    /// and +modelKeyForSerializableKey: (0x84bac - the
-    /// modelKeysForImgCoreKeys send over the ImgCore schema
-    /// class): UNPORTED - the ImgCore key mapping rides with
-    /// the m80 registry work.
+    /// (0x84a04): the once-static (the sentinel 0x68dc78, the
+    /// cache 0x68dc70) - the block 0x84a34 copies the
+    /// +initialize global (the constant dictionary 0x604b60,
+    /// the two db model key overrides) into a mutable
+    /// dictionary, adds the ANNOTATED entry for isAnnotated
+    /// (the CFStrings 0x5dc960/0x5dc980) and caches the copy.
+    static let serializableKeysDictionary: [String: String] = {
+        var dictionary = dbModelKeyOverrides
+        dictionary["isAnnotated"] = "ANNOTATED"
+        return dictionary
+    }()
+
+    /// Measured +serializableKeyForModelKey: (0x84ab0): the
+    /// serializable dictionary's mapped name over the model
+    /// key fallback, then the reverse lookup - the ImgCore keys
+    /// (the MOVariant(Defaults) table) whose model key equals
+    /// the mapped name, the FIRST one the answer; an empty
+    /// reverse list answers the mapped name itself.
+    public class func serializableKey(forModelKey modelKey: String) -> String {
+        let mapped = serializableKeysDictionary[modelKey] ?? modelKey
+        let reverse = MOVariant.modelKeysForImgCoreKeys()
+            .filter { $0.value == mapped }
+        return reverse.first?.key ?? mapped
+    }
+
+    /// Measured +modelKeyForSerializableKey: (0x84bac): the
+    /// ImgCore table's model key for the serializable key, the
+    /// legacy table's on a miss, the serializable key itself on
+    /// a second miss; then the REVERSE db lookup - the
+    /// serializable dictionary's model keys mapping to that
+    /// value, the FIRST one the answer; an empty reverse list
+    /// answers the value itself.
+    public class func modelKey(forSerializableKey serializableKey: String) -> String {
+        let imgCore = MOVariant.modelKeysForImgCoreKeys()
+        var value = imgCore[serializableKey]
+        if value == nil {
+            value = MOVariant.modelKeysForLegacyImgCoreKeys()[serializableKey]
+        }
+        let resolved = value ?? serializableKey
+        let reverse = serializableKeysDictionary
+            .filter { $0.value == resolved }
+        return reverse.first?.key ?? resolved
+    }
 }
 
 

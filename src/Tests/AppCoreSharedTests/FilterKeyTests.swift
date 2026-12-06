@@ -77,18 +77,35 @@ final class FilterKeyTests: XCTestCase {
             "the model key answers outside the dictionary")
     }
 
-    // MARK: - the display value stand
+    // MARK: - the display value table (m86: 0x85564)
 
-    func testTheDisplayValueStand() {
-        // The real -_displayValueForModelKey: (0x85564) is
-        // UNPORTED; the stand answers the db model key.
+    func testTheDisplayValueTable() {
+        XCTAssertEqual(FilterKey.displayValue(forModelKey: "isProcessed"), "EXPORTED",
+                       "the key answers itself when the localization table is absent")
+        XCTAssertEqual(FilterKey.displayValue(forModelKey: "isAnnotated"), "Annotated")
+        XCTAssertEqual(FilterKey.displayValue(forModelKey: "israwfile"), "RAW file")
+        XCTAssertEqual(FilterKey.displayValue(forModelKey: "_textSearch"), "Any")
+        XCTAssertEqual(FilterKey.displayValue(forModelKey: "commentsKeys"),
+                       "Live Comments")
+        XCTAssertNil(FilterKey.displayValue(forModelKey: "some_unknown_key"),
+                     "the undoActionNameDict stand answers nil for unknown keys")
+    }
+
+    func testTheDisplayValueRidesTheTableThroughTheInitializer() {
+        XCTAssertEqual(
+            FilterKey(modelKey: "isAnnotated", datatype: 4, operators: nil).displayValue,
+            "Annotated")
+        XCTAssertEqual(
+            FilterKey(modelKey: "_textSearch", datatype: 1, operators: nil).displayValue,
+            "Any")
         XCTAssertEqual(
             FilterKey(modelKey: "iso", datatype: 2, operators: nil).displayValue,
-            "iso")
+            "iso", "the nil fallback answers the model key")
         XCTAssertEqual(
             FilterKey(modelKey: "exposurecompensation", datatype: 2, operators: nil)
                 .displayValue,
-            "exp_exposurecompensation")
+            "exposurecompensation",
+            "the db override rides the table, the nil fallback answers the model key")
     }
 
     // MARK: - the standard-operator tables (0x85a60)
@@ -215,5 +232,58 @@ final class FilterKeyTests: XCTestCase {
         XCTAssertTrue(
             (numericKey.convertValue(array) as? NSArray) === array,
             "an unknown value type passes through")
+    }
+
+    // MARK: - the serializable key mapping (m86: 0x84a04 / 0x84ab0 / 0x84bac)
+
+    func testTheSerializableKeysDictionary() {
+        XCTAssertEqual(FilterKey.serializableKeysDictionary.count, 3,
+                       "the two db overrides plus the ANNOTATED entry")
+        XCTAssertEqual(FilterKey.serializableKeysDictionary["exposurecompensation"],
+                       "exp_exposurecompensation")
+        XCTAssertEqual(FilterKey.serializableKeysDictionary["flashcompensation"],
+                       "exp_flashcompensation")
+        XCTAssertEqual(FilterKey.serializableKeysDictionary["isAnnotated"],
+                       "ANNOTATED", "the block's setObject: 0x5dc960/0x5dc980")
+    }
+
+    func testTheSerializableKeyForModelKey() {
+        XCTAssertEqual(FilterKey.serializableKey(forModelKey: "iso"),
+                       "IB_I_ISO", "the reverse lookup over the ImgCore table")
+        XCTAssertEqual(FilterKey.serializableKey(forModelKey: "exposurecompensation"),
+                       "IB_S_EXP_EXPOSURECOMPENSATION",
+                       "the db override maps first, then the reverse lookup")
+        XCTAssertEqual(FilterKey.serializableKey(forModelKey: "isAnnotated"),
+                       "ANNOTATED", "an unmapped name answers the dictionary's value")
+        XCTAssertEqual(FilterKey.serializableKey(forModelKey: "unknown_key"),
+                       "unknown_key", "an unknown model key answers itself")
+    }
+
+    func testTheModelKeyForSerializableKey() {
+        XCTAssertEqual(FilterKey.modelKey(forSerializableKey: "IB_I_ISO"),
+                       "iso", "the ImgCore table's direct value")
+        XCTAssertEqual(FilterKey.modelKey(forSerializableKey: "IB_S_EXP_EXPOSURECOMPENSATION"),
+                       "exposurecompensation",
+                       "the reverse db lookup recovers the model key")
+        XCTAssertEqual(FilterKey.modelKey(forSerializableKey: "IB_S_BASIC_FILENAME"),
+                       "basic_filename", "the legacy table serves the miss")
+        XCTAssertEqual(FilterKey.modelKey(forSerializableKey: "ANNOTATED"),
+                       "isAnnotated", "the round trip over the dictionary")
+        XCTAssertEqual(FilterKey.modelKey(forSerializableKey: "unknown"),
+                       "unknown", "an unknown serializable key answers itself")
+    }
+
+    func testTheImgCoreTables() {
+        XCTAssertEqual(MOVariant.modelKeysForImgCoreKeys().count, 77,
+                       "the measured constant dictionary 0x604b88")
+        XCTAssertEqual(MOVariant.modelKeysForImgCoreKeys()["IB_S_BASIC_URGENCY"],
+                       "color_tag_index")
+        XCTAssertEqual(MOVariant.modelKeysForImgCoreKeys()["exp_aperture"],
+                       "IB_S_BASIC_CAPTION",
+                       "the tail's measured inversion")
+        XCTAssertEqual(MOVariant.modelKeysForLegacyImgCoreKeys().count, 14,
+                        "the measured constant dictionary 0x604bb0")
+        XCTAssertEqual(MOVariant.modelKeysForLegacyImgCoreKeys()["content_description"],
+                       "total", "the legacy tail's measured inversion")
     }
 }
