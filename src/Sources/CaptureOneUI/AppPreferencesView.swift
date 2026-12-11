@@ -1,4 +1,5 @@
 import SwiftUI
+import AppCoreShared
 
 public struct AppPreferencesView: View {
     @State private var selection: PreferencesSection = .general
@@ -82,6 +83,7 @@ private struct GeneralPreferencesPane: View {
     @ObservedObject private var commands = AppCommandCenter.shared
     @ObservedObject private var beforeAfterController = COBeforeAfterToolController.shared
     @AppStorage("COOpenMostRecentAtStartup") private var openMostRecent: Bool = true
+    @AppStorage(XMPManager.preferSidecarDefaultsKey) private var preferSidecarMetadata = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -94,6 +96,7 @@ private struct GeneralPreferencesPane: View {
             Toggle("Show Exposure Warning", isOn: $commands.showExposureWarning)
             Toggle("Show Focus Mask", isOn: $commands.showFocusMask)
             Toggle("Edit Selected Only", isOn: $commands.editSelectedOnly)
+            Toggle("Prefer XMP sidecar metadata", isOn: $preferSidecarMetadata)
 
             Spacer()
         }

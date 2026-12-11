@@ -1,5 +1,6 @@
 import SwiftUI
 import AppCoreShared
+import ImageCore
 
 /// Reconstructed Base Characteristics tool (UI-204).
 /// Manages ICC Profiles, Tone Curves, and Process Engines.
@@ -11,6 +12,9 @@ public struct BaseCharacteristicsToolView: View {
     }
     
     public var body: some View {
+        let cameraProfiles = CaptureOneCameraProfile.installedNames(
+            matching: controller.currentVariant?.defaultCameraProfileID ?? controller.iccProfile
+        )
         COToolSection("Base Characteristics", toolID: "BaseCharacteristics") {
             VStack(alignment: .leading, spacing: 10) {
                 // Mode Row (UI-202)
@@ -50,11 +54,11 @@ public struct BaseCharacteristicsToolView: View {
                     
                     HStack {
                         Menu {
-                            Section("Camera") {
-                                Button("Fujifilm X-T5 Generic") { controller.iccProfile = "Fujifilm X-T5 Generic" }
-                                Button("Fujifilm X-T5 ProStandard") { 
-                                    controller.iccProfile = "Fujifilm X-T5 ProStandard"
-                                    controller.isProStandard = true
+                            if !cameraProfiles.isEmpty {
+                                Section("Camera") {
+                                    ForEach(cameraProfiles, id: \.self) { profile in
+                                        Button((profile as NSString).deletingPathExtension) { controller.iccProfile = profile }
+                                    }
                                 }
                             }
                             Section("Standard") {

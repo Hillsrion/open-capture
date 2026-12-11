@@ -1,5 +1,6 @@
 import Foundation
 import ImageCore
+import DataCore
 
 /// Represents a single export operation in the queue.
 /// Based on _TtC12AppCoreShared8BatchJob metadata.
@@ -9,6 +10,8 @@ public class BatchJob: BaseObject, Identifiable {
     public let destinationPath: String
     public let processSettings: IC_ProcessSettings
     public let exportSettings: IC_ExportSettings
+    fileprivate let packsAsEIP: Bool
+    fileprivate let eipVariant: EIPVariantExport?
     
     public enum Status: Int {
         case pending = 0
@@ -48,6 +51,9 @@ public class BatchJob: BaseObject, Identifiable {
         self.destinationPath = destinationPath
         self.processSettings = processSettings
         self.exportSettings = exportSettings
+        let packsAsEIP = recipe.packAsEIP
+        self.packsAsEIP = packsAsEIP
+        self.eipVariant = packsAsEIP ? EIPVariantExport(variant: variant) : nil
         super.init(managedObjectContext: context)
     }
 
@@ -190,7 +196,7 @@ public class BatchQueue: ObservableObject {
             var result: Result<URL, Error>
             if job.aborted {
                 result = .failure(BatchQueueError.aborted)
-            } else if job.recipe.packAsEIP {
+            } else if job.packsAsEIP {
                 result = Result { try self.performEIPPacking(for: job) }
             } else if let imagePath = job.variant.image?.path {
                 result = Result {
@@ -229,23 +235,34 @@ public class BatchQueue: ObservableObject {
     
     @discardableResult
     private func performEIPPacking(for job: BatchJob) throws -> URL {
-        guard let imagePath = job.variant.image?.path else { throw BatchQueueError.missingSource }
-        
-        let rawURL = URL(fileURLWithPath: imagePath)
+        guard let image = job.variant.image else { throw BatchQueueError.missingSource }
+        let rawURL = URL(fileURLWithPath: image.path)
         let archiveURL = URL(fileURLWithPath: job.destinationPath)
-        let cosURL = rawURL.deletingPathExtension().appendingPathExtension("cos")
-        let settingsURL = FileManager.default.fileExists(atPath: cosURL.path) ? cosURL : nil
         let configuredICC = job.recipe.iccProfile
         let iccURL = FileManager.default.fileExists(atPath: configuredICC)
             ? URL(fileURLWithPath: configuredICC)
             : nil
 
-        try EIPManager.shared.packToEIP(
-            rawURL: rawURL,
-            settingsURL: settingsURL,
-            iccURL: iccURL,
-            outputURL: archiveURL
-        )
+        if let snapshot = job.eipVariant {
+            try snapshot.write(original: rawURL, to: archiveURL, iccURL: iccURL)
+        } else if rawURL.pathExtension.lowercased() == "eip" {
+            try EIPManager.shared.copyPackage(at: rawURL, to: archiveURL)
+        } else {
+            let data = DataCoreManager.shared
+            let requiresMask = job.variant.layers.contains { $0.maskUUID?.isEmpty == false }
+            let maskURL: URL?
+            if requiresMask, let databaseURL = data.documentURL {
+                maskURL = try PersistedMaskLoader.location(
+                    imageRow: image.mcImage?.settings ?? [:], originalURL: rawURL,
+                    databaseURL: databaseURL, documentType: data.documentType.map(Int.init), requiresMask: true
+                ).fileURL
+            } else {
+                maskURL = nil
+            }
+            try EIPManager.shared.packSource(
+                at: rawURL, outputURL: archiveURL, maskURL: maskURL, iccURL: iccURL, requiresMask: requiresMask
+            )
+        }
         return archiveURL
     }
 

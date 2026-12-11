@@ -8,6 +8,13 @@ public struct ICGeometryMapping {
     public let outputSize: CGSize
     public let cropPixelRect: CGRect
 
+    var mapsPixelAxes: Bool {
+        let tolerance: CGFloat = 0.000_001
+        let aligned = abs(sourceToRotated.b) < tolerance && abs(sourceToRotated.c) < tolerance
+        let transposed = abs(sourceToRotated.a) < tolerance && abs(sourceToRotated.d) < tolerance
+        return !appliesPerspective && (aligned || transposed)
+    }
+
     private let sourceToRotated: CGAffineTransform
     private let rotatedToSource: CGAffineTransform
     private let rotatedSize: CGSize
@@ -79,13 +86,12 @@ public struct ICGeometryMapping {
         )
 
         let normalizedCrop = Self.normalizedCrop(cropRect)
-        // Native integer crop edges can acquire tiny errors through normalized
-        // UI coordinates. Don't expand the crop by one pixel because of them.
-        func edge(_ value: CGFloat) -> CGFloat { orientation == nil ? value : Self.snap(value) }
-        let cropMinX = floor(edge(normalizedCrop.minX * corners.size.width))
-        let cropMinY = floor(edge((1 - normalizedCrop.maxY) * corners.size.height))
-        let cropMaxX = ceil(edge(normalizedCrop.maxX * corners.size.width))
-        let cropMaxY = ceil(edge((1 - normalizedCrop.minY) * corners.size.height))
+        // Both raw and developed files pass through normalized coordinates.
+        // Remove floating-point drift before rounding fractional edges outward.
+        let cropMinX = floor(Self.snap(normalizedCrop.minX * corners.size.width))
+        let cropMinY = floor(Self.snap((1 - normalizedCrop.maxY) * corners.size.height))
+        let cropMaxX = ceil(Self.snap(normalizedCrop.maxX * corners.size.width))
+        let cropMaxY = ceil(Self.snap((1 - normalizedCrop.minY) * corners.size.height))
         let pixelCrop = CGRect(
             x: cropMinX,
             y: cropMinY,

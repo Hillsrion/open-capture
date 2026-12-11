@@ -77,6 +77,22 @@ public class DatabaseReader {
         sqlite3_finalize(statement)
         return results
     }
+
+    /// Fetches the columns used by saved searches without loading image assets or edit layers.
+    public func fetchSmartAlbumVariantRows() throws -> [[String: Any]] {
+        let imageColumns = try fetchRows(query: "PRAGMA table_info(ZIMAGE);")
+        let iso = imageColumns.contains { ($0["name"] as? String) == "ZISO" } ? "I.ZISO" : "NULL"
+        return try fetchRows(query: """
+            SELECT V.ZVARIANTUUID, I.ZDISPLAYNAME, I.ZIMAGEFILENAME, \(iso) AS ZISO,
+                   M.ZBASIC_RATING, M.ZCOLOR_TAG_INDEX
+            FROM ZVARIANT V
+            JOIN ZIMAGE I ON I.Z_PK = V.ZIMAGE
+            LEFT JOIN ZVARIANTLAYER L ON L.Z_PK = V.ZDEFAULTLAYER
+            LEFT JOIN ZVARIANTMETADATA M ON M.Z_PK = L.ZMETADATA
+            WHERE COALESCE(I.ZISTRASHED, 0) = 0
+            ORDER BY I.ZINDEX, I.Z_PK, V.ZINDEX, V.Z_PK;
+            """)
+    }
     
     /// Reconstructed logic for fetching full variant settings from ZVARIANT.
     public func fetchVariantSettings(uuid: String) throws -> [String: Any] {
@@ -138,8 +154,19 @@ public class DatabaseReader {
         try fetchRows(query: "SELECT * FROM ZIMAGE ORDER BY ZINDEX, Z_PK;")
     }
 
+    package func fetchImageRow(id: Int) throws -> [String: Any]? {
+        try fetchRows(query: "SELECT * FROM ZIMAGE WHERE Z_PK = \(id) LIMIT 1;").first
+    }
+
     public func fetchVariantRows() throws -> [[String: Any]] {
         try fetchRows(query: "SELECT * FROM ZVARIANT ORDER BY ZIMAGE, ZINDEX, Z_PK;")
+    }
+
+    package func fetchVariantRows(imageUUID: String) throws -> [[String: Any]] {
+        try fetchRows(query: """
+            SELECT V.* FROM ZVARIANT V JOIN ZIMAGE I ON V.ZIMAGE = I.Z_PK
+            WHERE I.ZIMAGEUUID = ? ORDER BY V.ZINDEX, V.Z_PK;
+            """, textParameter: imageUUID)
     }
 
     public func fetchVariantRow(uuid: String) throws -> [String: Any] {

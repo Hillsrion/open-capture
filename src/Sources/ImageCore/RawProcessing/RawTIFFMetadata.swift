@@ -11,8 +11,14 @@ enum RawTIFFMetadata {
     enum Failure: Error { case malformed, resourceLimit }
 
     static func inspectDNG(at url: URL) throws -> DNGInfo {
-        let reader = try Reader(url: url)
-        defer { try? reader.handle.close() }
+        try inspectDNG(reader: Reader(url: url))
+    }
+
+    static func inspectDNG(in bytes: Data) throws -> DNGInfo {
+        try inspectDNG(reader: Reader(bytes: bytes))
+    }
+
+    private static func inspectDNG(reader: Reader) throws -> DNGInfo {
         let header = try reader.read(offset: 0, count: min(16, reader.fileSize))
         guard header.count >= 8,
               header.prefix(2) == Data([0x49, 0x49]) || header.prefix(2) == Data([0x4d, 0x4d]) else {
@@ -166,21 +172,32 @@ enum RawTIFFMetadata {
         }
     }
 
-    private final class Reader {
-        let handle: FileHandle
+    final class Reader {
+        let handle: FileHandle?
+        let bytes: Data?
         let fileSize: Int
         var littleEndian = true
         private var remaining = 2 * 1024 * 1024
 
         init(url: URL) throws {
-            handle = try FileHandle(forReadingFrom: url)
+            let handle = try FileHandle(forReadingFrom: url)
             let size = try handle.seekToEnd()
             guard size <= UInt64(Int.max) else {
                 try handle.close()
                 throw Failure.resourceLimit
             }
+            self.handle = handle
+            self.bytes = nil
             fileSize = Int(size)
         }
+
+        init(bytes: Data) {
+            handle = nil
+            self.bytes = bytes
+            fileSize = bytes.count
+        }
+
+        deinit { try? handle?.close() }
 
         func read(offset: UInt64, count: Int) throws -> Data {
             guard count >= 0, offset <= UInt64(fileSize), UInt64(count) <= UInt64(fileSize) - offset else {
@@ -188,6 +205,11 @@ enum RawTIFFMetadata {
             }
             guard count <= remaining else { throw Failure.resourceLimit }
             remaining -= count
+            if let bytes {
+                let start = Int(offset)
+                return bytes.subdata(in: start..<(start + count))
+            }
+            guard let handle else { throw Failure.malformed }
             try handle.seek(toOffset: offset)
             let data = try handle.read(upToCount: count) ?? Data()
             guard data.count == count else { throw Failure.malformed }

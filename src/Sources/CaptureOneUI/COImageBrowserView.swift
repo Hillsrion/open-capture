@@ -2,12 +2,6 @@ import SwiftUI
 import AppCoreShared
 import DataCore
 
-/// Compatibility class for managing browser data source.
-public class CImageBrowser: ObservableObject {
-    @Published public var dataSource: [ImageBase] = []
-    public init() {}
-}
-
 /// Reconstructed high-performance Multi-Mode Browser (WF-501).
 /// Matches Capture One 16.7.4 specifications for Grid, Filmstrip, and List modes.
 public struct COImageBrowserView: View {
@@ -31,55 +25,36 @@ public struct COImageBrowserView: View {
         self._selectedVariant = selectedVariant
     }
 
-    var filteredImages: [ImageBase] {
-        // Collect all primary variants from the browser's data source
-        let allVariants = browser.dataSource.compactMap { $0.primaryVariant }
-        
-        // Filter via SearchManager
-        let filteredVariants = searchManager.filter(allVariants)
-        
-        // Map back to images
-        let filteredVariantIDs = Set(filteredVariants.map { $0.variantUUID })
-        return browser.dataSource.filter { image in
-            guard let primary = image.primaryVariant else { return false }
-            return filteredVariantIDs.contains(primary.variantUUID)
-                && CollectionGraphLoader.matches(image, predicate: predicate)
+    var filteredItems: [BrowserItem] {
+        let items = browser.items
+        let filteredIDs = Set(searchManager.filter(items.map(\.variant)).map(\.variantUUID))
+        return items.filter { item in
+            filteredIDs.contains(item.id) && CollectionGraphLoader.matches(item.variant, in: item.image, predicate: predicate)
         }
     }
 
-    private var orderedImages: [ImageBase] {
-        let images = filteredImages
-        switch sortOrder {
-        case "rating":
-            return images.sorted {
-                let lhsRating = $0.primaryVariant?.rating ?? 0
-                let rhsRating = $1.primaryVariant?.rating ?? 0
-                if lhsRating != rhsRating { return lhsRating > rhsRating }
-                return $0.displayName.lowercased() < $1.displayName.lowercased()
+    private var orderedItems: [BrowserItem] {
+        filteredItems.sorted { lhs, rhs in
+            switch sortOrder {
+            case "rating" where lhs.variant.rating != rhs.variant.rating:
+                return lhs.variant.rating > rhs.variant.rating
+            case "colorTag" where lhs.variant.colorTag != rhs.variant.colorTag:
+                return lhs.variant.colorTag.rawValue > rhs.variant.colorTag.rawValue
+            case "date":
+                let left = lhs.image.captureDate ?? .distantPast
+                let right = rhs.image.captureDate ?? .distantPast
+                if left != right { return left > right }
+            default:
+                break
             }
-        case "colorTag":
-            return images.sorted {
-                let lhsTag = $0.primaryVariant?.colorTag.rawValue ?? 0
-                let rhsTag = $1.primaryVariant?.colorTag.rawValue ?? 0
-                if lhsTag != rhsTag { return lhsTag > rhsTag }
-                return $0.displayName.lowercased() < $1.displayName.lowercased()
-            }
-        case "date":
-            return images.sorted {
-                let lhsDate = $0.captureDate ?? .distantPast
-                let rhsDate = $1.captureDate ?? .distantPast
-                if lhsDate != rhsDate { return lhsDate > rhsDate }
-                return $0.displayName.lowercased() < $1.displayName.lowercased()
-            }
-        default:
-            return images.sorted { $0.displayName.lowercased() < $1.displayName.lowercased() }
+            return lhs.image.displayName.lowercased() < rhs.image.displayName.lowercased()
         }
     }
 
     private struct BrowserSection: Identifiable {
-        let id = UUID()
         let title: String
-        let images: [ImageBase]
+        let items: [BrowserItem]
+        var id: String { items.first?.id ?? title }
     }
 
     // TODO: Match Capture One browser grouping parity:
@@ -88,14 +63,12 @@ public struct COImageBrowserView: View {
     // - Similarity grouping should honor the original AI thresholds and group naming rules.
     private var groupedSections: [BrowserSection] {
         switch groupingMode {
-        case "date":
-            return groupByDate(images: orderedImages)
-        case "similarity":
-            return groupBySimilarity(images: orderedImages)
-        default:
-            return [BrowserSection(title: "", images: orderedImages)]
+        case "date": return groupByDate(items: orderedItems)
+        case "similarity": return groupBySimilarity(items: orderedItems, groups: groupingAI.groups)
+        default: return [BrowserSection(title: "", items: orderedItems)]
         }
     }
+
     public var body: some View {
         VStack(spacing: 0) {
             browserToolbar
@@ -108,7 +81,7 @@ public struct COImageBrowserView: View {
                 case 1: // Filmstrip
                     if groupingMode == "none" {
                         COBrowserFilmstripView(
-                            images: orderedImages,
+                            items: orderedItems,
                             selectedVariant: $selectedVariant,
                             interactor: interactor,
                             zoomStore: zoomStore
@@ -118,14 +91,14 @@ public struct COImageBrowserView: View {
                     }
                 case 2: // List
                     COBrowserListView(
-                        images: orderedImages,
+                        items: orderedItems,
                         selectedVariant: $selectedVariant,
                         interactor: interactor
                     )
                 default: // Grid
                     if groupingMode == "none" {
                         COBrowserGridView(
-                            images: orderedImages,
+                            items: orderedItems,
                             selectedVariant: $selectedVariant,
                             interactor: interactor,
                             zoomStore: zoomStore
@@ -141,7 +114,13 @@ public struct COImageBrowserView: View {
         }
         .background(CaptureOneTheme.Colors.browserBackground)
         .onAppear { refreshBrowserState() }
-        .onChange(of: browser.dataSource) { _ in refreshBrowserState() }
+        .onChange(of: browser.items) { _ in refreshBrowserState() }
+        .onChange(of: workspaceManager.activeWorkspace.chromeState.browserMode) { _ in refreshBrowserState() }
+        .onReceive(groupingAI.$groups) { groups in
+            if groupingMode == "similarity", workspaceManager.activeWorkspace.chromeState.browserMode != 2 {
+                setVisibleItems(groupBySimilarity(items: orderedItems, groups: groups).flatMap(\.items))
+            }
+        }
         .onChange(of: sortOrder) { _ in refreshBrowserState() }
         .onChange(of: groupingMode) { _ in refreshBrowserState() }
         .onReceive(searchManager.$criteria) { _ in refreshBrowserState() }
@@ -154,6 +133,11 @@ public struct COImageBrowserView: View {
         }
         .onChange(of: interactor.selectedVariants) { newSelection in
             commands.updateSelectedVariantsForExport(from: newSelection)
+        }
+        .onChange(of: selectedVariant?.variantUUID) { id in
+            guard let id, !interactor.selectedVariants.contains(id),
+                  let item = visibleItems.first(where: { $0.id == id }) else { return }
+            interactor.select(variant: item.variant, isMultiSelect: false, isRangeSelect: false)
         }
     }
     
@@ -279,12 +263,14 @@ public struct COImageBrowserView: View {
     }
     
     private var browserFooter: some View {
-        HStack {
-            if let selected = selectedVariant,
-               let index = orderedImages.firstIndex(where: { $0.primaryVariant?.variantUUID == selected.variantUUID }) {
-                Text("\(index + 1) of \(orderedImages.count)")
+        let items = visibleItems
+        return HStack {
+            if let selected = selectedVariant, let index = items.firstIndex(where: { $0.id == selected.variantUUID }) {
+                Text("\(index + 1) of \(items.count)")
+            } else if browser.content.showsVariants {
+                Text("\(items.count) variants")
             } else {
-                Text("\(orderedImages.count) images")
+                Text("\(items.count) images")
             }
             Spacer()
         }
@@ -296,46 +282,41 @@ public struct COImageBrowserView: View {
     }
 
     // MARK: - Helpers
+    private var visibleItems: [BrowserItem] {
+        if workspaceManager.activeWorkspace.chromeState.browserMode == 2 { return orderedItems }
+        return groupedSections.flatMap(\.items)
+    }
+
+    private func setVisibleItems(_ items: [BrowserItem]) {
+        browser.updatePresentationOrder(items)
+        interactor.updateVariants(items.map(\.variant))
+    }
+
     private func refreshBrowserState() {
-        interactor.updateDataSource(with: orderedImages)
-        if groupingMode == "similarity" {
-            let urls = orderedImages.map { URL(fileURLWithPath: $0.path) }
+        setVisibleItems(visibleItems)
+        if groupingMode == "similarity", workspaceManager.activeWorkspace.chromeState.browserMode != 2 {
+            var paths: Set<String> = []
+            let urls = orderedItems.compactMap { item in
+                paths.insert(item.image.path).inserted ? URL(fileURLWithPath: item.image.path) : nil
+            }
             groupingAI.performGrouping(urls: urls)
         } else {
             groupingAI.cancelGrouping()
         }
     }
 
-    private func groupByDate(images: [ImageBase]) -> [BrowserSection] {
+    private func groupByDate(items: [BrowserItem]) -> [BrowserSection] {
         let calendar = Calendar.current
-        var sections: [BrowserSection] = []
-        var buckets: [Date: [ImageBase]] = [:]
-        var order: [Date] = []
-        var undated: [ImageBase] = []
-
-        for image in images {
-            guard let date = image.captureDate else {
-                undated.append(image)
-                continue
-            }
-            let start = calendar.startOfDay(for: date)
-            if buckets[start] == nil {
-                buckets[start] = []
-                order.append(start)
-            }
-            buckets[start, default: []].append(image)
+        let buckets = Dictionary(grouping: items) { item in
+            item.image.captureDate.map { calendar.startOfDay(for: $0) }
         }
-
-        order.sort(by: >)
-        for day in order {
-            let title = dateGroupTitle(for: day, calendar: calendar)
-            sections.append(BrowserSection(title: title, images: buckets[day] ?? []))
+        let dates = buckets.keys.compactMap { $0 }.sorted(by: >)
+        var sections = dates.map { day in
+            BrowserSection(title: dateGroupTitle(for: day, calendar: calendar), items: buckets[day] ?? [])
         }
-
-        if !undated.isEmpty {
-            sections.append(BrowserSection(title: "Unknown Date", images: undated))
+        if let undated = buckets[nil] {
+            sections.append(BrowserSection(title: "Unknown Date", items: undated))
         }
-
         return sections
     }
 
@@ -348,16 +329,18 @@ public struct COImageBrowserView: View {
         return formatter.string(from: day)
     }
 
-    private func groupBySimilarity(images: [ImageBase]) -> [BrowserSection] {
-        guard !groupingAI.groups.isEmpty else {
-            return [BrowserSection(title: "Grouping…", images: images)]
+    private func groupBySimilarity(items: [BrowserItem], groups: [COImageGroupingAI.Group]) -> [BrowserSection] {
+        guard !groups.isEmpty else {
+            return [BrowserSection(title: "Grouping…", items: items)]
         }
-
-        let lookup = Dictionary(uniqueKeysWithValues: images.map { ($0.path, $0) })
-        return groupingAI.groups.map { group in
-            let mapped = group.urls.compactMap { lookup[$0.path] }
-            return BrowserSection(title: group.name, images: mapped)
+        var byPath = Dictionary(grouping: items, by: \.image.path)
+        var sections = groups.compactMap { group -> BrowserSection? in
+            let matches = group.urls.flatMap { byPath.removeValue(forKey: $0.path) ?? [] }
+            return matches.isEmpty ? nil : BrowserSection(title: group.name, items: matches)
         }
+        let remaining = items.filter { byPath[$0.image.path] != nil }
+        if !remaining.isEmpty { sections.append(BrowserSection(title: "", items: remaining)) }
+        return sections
     }
 
     private func groupedGridView(sections: [BrowserSection]) -> some View {
@@ -372,19 +355,19 @@ public struct COImageBrowserView: View {
                                 .padding(.horizontal, geometry.size.width > 300 ? 20 : 10)
                         }
                         LazyVGrid(columns: groupedColumns(for: geometry.size.width), spacing: 25) {
-                            ForEach(section.images, id: \.imageUUID) { image in
-                                let isSelected = interactor.selectedVariants.contains(image.primaryVariant?.variantUUID ?? "")
-                                let isPrimary = selectedVariant?.variantUUID == image.primaryVariant?.variantUUID
+                            ForEach(section.items) { item in
+                                let isSelected = interactor.selectedVariants.contains(item.id)
+                                let isPrimary = selectedVariant?.variantUUID == item.id
 
                                 COImageBrowserCell(
-                                    image: image,
+                                    item: item,
                                     interactor: interactor,
                                     isSelected: isSelected,
                                     isPrimary: isPrimary,
                                     size: CGFloat(zoomStore.thumbnailSize),
                                     showLabel: workspaceManager.activeWorkspace.chromeState.browserLabelsShown,
                                     useFullWidth: true,
-                                    onTap: { handleGroupedTap(on: image) }
+                                    onTap: { handleGroupedTap(on: item.variant) }
                                 )
                             }
                         }
@@ -407,22 +390,18 @@ public struct COImageBrowserView: View {
                     }
                     ScrollView(.horizontal, showsIndicators: true) {
                         HStack(spacing: 15) {
-                            ForEach(section.images, id: \.imageUUID) { image in
-                                let isSelected = interactor.selectedVariants.contains(image.primaryVariant?.variantUUID ?? "")
-                                let isPrimary = selectedVariant?.variantUUID == image.primaryVariant?.variantUUID
+                            ForEach(section.items) { item in
+                                let isSelected = interactor.selectedVariants.contains(item.id)
+                                let isPrimary = selectedVariant?.variantUUID == item.id
 
                                 COImageBrowserCell(
-                                    image: image,
+                                    item: item,
                                     interactor: interactor,
                                     isSelected: isSelected,
                                     isPrimary: isPrimary,
                                     size: CGFloat(zoomStore.thumbnailSize),
                                     showLabel: workspaceManager.activeWorkspace.chromeState.browserLabelsShown,
-                                    onTap: {
-                                        guard let variant = image.primaryVariant else { return }
-                                        interactor.select(variant: variant, isMultiSelect: false, isRangeSelect: false)
-                                        selectedVariant = variant
-                                    }
+                                    onTap: { handleGroupedTap(on: item.variant) }
                                 )
                             }
                         }
@@ -443,14 +422,8 @@ public struct COImageBrowserView: View {
         return Array(repeating: GridItem(.flexible(), spacing: spacing), count: count)
     }
 
-    private func handleGroupedTap(on image: ImageBase) {
-        guard let variant = image.primaryVariant else { return }
-        interactor.select(
-            variant: variant,
-            isMultiSelect: NSEvent.modifierFlags.contains(.command),
-            isRangeSelect: NSEvent.modifierFlags.contains(.shift)
-        )
-        selectedVariant = variant
+    private func handleGroupedTap(on variant: VariantBase) {
+        selectedVariant = interactor.selectFromBrowser(variant, current: selectedVariant)
     }
 }
 
@@ -483,7 +456,7 @@ func colorForTag(_ tag: VariantBase.ColorTag) -> Color {
 
 // MARK: - Grid View
 struct COBrowserGridView: View {
-    let images: [ImageBase]
+    let items: [BrowserItem]
     @Binding var selectedVariant: VariantBase?
     @ObservedObject var interactor: ImageBrowserInteractor
     @ObservedObject var zoomStore: ImageBrowserZoomLevelStore
@@ -504,19 +477,19 @@ struct COBrowserGridView: View {
         GeometryReader { geometry in
             ScrollView {
                 LazyVGrid(columns: columns(for: geometry.size.width), spacing: 25) {
-                    ForEach(images, id: \.imageUUID) { image in
-                        let isSelected = interactor.selectedVariants.contains(image.primaryVariant?.variantUUID ?? "")
-                        let isPrimary = selectedVariant?.variantUUID == image.primaryVariant?.variantUUID
+                    ForEach(items) { item in
+                        let isSelected = interactor.selectedVariants.contains(item.id)
+                        let isPrimary = selectedVariant?.variantUUID == item.id
                         
                         COImageBrowserCell(
-                            image: image,
+                            item: item,
                             interactor: interactor,
                             isSelected: isSelected,
                             isPrimary: isPrimary,
                             size: CGFloat(zoomStore.thumbnailSize),
                             showLabel: workspaceManager.activeWorkspace.chromeState.browserLabelsShown,
                             useFullWidth: true,
-                            onTap: { handleTap(on: image) }
+                            onTap: { handleTap(on: item.variant) }
                         )
                     }
                 }
@@ -525,18 +498,14 @@ struct COBrowserGridView: View {
         }
     }
     
-    private func handleTap(on image: ImageBase) {
-        guard let variant = image.primaryVariant else { return }
-        let isCmdPressed = NSEvent.modifierFlags.contains(.command)
-        let isShiftPressed = NSEvent.modifierFlags.contains(.shift)
-        interactor.select(variant: variant, isMultiSelect: isCmdPressed, isRangeSelect: isShiftPressed)
-        selectedVariant = variant
+    private func handleTap(on variant: VariantBase) {
+        selectedVariant = interactor.selectFromBrowser(variant, current: selectedVariant)
     }
 }
 
 // MARK: - Filmstrip View
 struct COBrowserFilmstripView: View {
-    let images: [ImageBase]
+    let items: [BrowserItem]
     @Binding var selectedVariant: VariantBase?
     @ObservedObject var interactor: ImageBrowserInteractor
     @ObservedObject var zoomStore: ImageBrowserZoomLevelStore
@@ -545,25 +514,19 @@ struct COBrowserFilmstripView: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: true) {
             HStack(spacing: 15) {
-                ForEach(images, id: \.imageUUID) { image in
-                    let isSelected = interactor.selectedVariants.contains(image.primaryVariant?.variantUUID ?? "")
-                    let isPrimary = selectedVariant?.variantUUID == image.primaryVariant?.variantUUID
+                ForEach(items) { item in
+                    let isSelected = interactor.selectedVariants.contains(item.id)
+                    let isPrimary = selectedVariant?.variantUUID == item.id
                     
                     COImageBrowserCell(
-                        image: image,
+                        item: item,
                         interactor: interactor,
                         isSelected: isSelected,
                         isPrimary: isPrimary,
                         size: CGFloat(zoomStore.thumbnailSize),
                         showLabel: workspaceManager.activeWorkspace.chromeState.browserLabelsShown,
                         onTap: {
-                            guard let variant = image.primaryVariant else { return }
-                            interactor.select(
-                                variant: variant,
-                                isMultiSelect: NSEvent.modifierFlags.contains(.command),
-                                isRangeSelect: NSEvent.modifierFlags.contains(.shift)
-                            )
-                            selectedVariant = variant
+                            selectedVariant = interactor.selectFromBrowser(item.variant, current: selectedVariant)
                         }
                     )
                 }
@@ -577,43 +540,37 @@ struct COBrowserFilmstripView: View {
 
 // MARK: - List View
 struct COBrowserListView: View {
-    let images: [ImageBase]
+    let items: [BrowserItem]
     @Binding var selectedVariant: VariantBase?
     @ObservedObject var interactor: ImageBrowserInteractor
     
     @State private var editingImageID: String? = nil
     @State private var editedName: String = ""
-    @State private var pickingColorImageID: String? = nil
+    @State private var pickingColorItemID: String? = nil
 
     var body: some View {
-        Table(images, selection: Binding(
-            get: {
-                Set(images.filter { image in
-                    image.variants.contains { interactor.selectedVariants.contains($0.variantUUID) }
-                }.map(\.imageUUID))
-            },
-            set: { selectedImages in
-                interactor.selectImages(selectedImages, from: images)
-                selectedVariant = images.first {
-                    selectedImages.contains($0.imageUUID)
-                }?.primaryVariant
+        Table(items, selection: Binding(
+            get: { interactor.selectedVariants },
+            set: { selectedIDs in
+                selectedVariant = interactor.selectItems(selectedIDs)
             }
         )) {
-            TableColumn("Name") { image in
+            TableColumn("Name") { item in
                 COBrowserListNameCell(
-                    image: image,
-                    images: images,
+                    image: item.image,
+                    variant: item.variant,
+                    variantNumber: item.variantNumber,
                     interactor: interactor,
-                    isEditing: editingImageID == image.imageUUID,
+                    isEditing: editingImageID == item.id,
                     editedName: $editedName,
-                    pickingColorImageID: $pickingColorImageID,
+                    pickingColorItemID: $pickingColorItemID,
                     onStartEditing: {
-                        editedName = image.displayName
-                        editingImageID = image.imageUUID
+                        editedName = item.image.displayName
+                        editingImageID = item.id
                     },
                     onCommitEditing: {
                         do {
-                            try image.renameFile(to: editedName)
+                            try item.image.renameFile(to: editedName)
                         } catch {
                             AppCommandCenter.shared.notice = AppNotice(
                                 title: "Rename Failed", message: error.localizedDescription
@@ -623,18 +580,18 @@ struct COBrowserListView: View {
                     }
                 )
             }
-            TableColumn("Rating") { image in
-                COBrowserListRatingCell(variant: image.primaryVariant)
+            TableColumn("Rating") { item in
+                COBrowserListRatingCell(variant: item.variant)
             }
-            TableColumn("Color") { image in
+            TableColumn("Color") { item in
                 COBrowserListColorCell(
-                    variant: image.primaryVariant,
-                    isPicking: pickingColorImageID == image.imageUUID,
-                    onTogglePicking: { pickingColorImageID = (pickingColorImageID == image.imageUUID ? nil : image.imageUUID) }
+                    variant: item.variant,
+                    isPicking: pickingColorItemID == item.id,
+                    onTogglePicking: { pickingColorItemID = pickingColorItemID == item.id ? nil : item.id }
                 )
             }
-            TableColumn("Type") { image in
-                Text(isRaw(image.path) ? "RAW" : "JPEG")
+            TableColumn("Type") { item in
+                Text(isRaw(item.image.path) ? "RAW" : "JPEG")
                     .font(.system(size: 10, design: .monospaced))
             }
         }
@@ -653,18 +610,19 @@ struct COBrowserListView: View {
 
 struct COBrowserListNameCell: View {
     @ObservedObject var image: ImageBase
-    let images: [ImageBase]
+    @ObservedObject var variant: VariantBase
+    let variantNumber: Int?
     @ObservedObject var interactor: ImageBrowserInteractor
     let isEditing: Bool
     @Binding var editedName: String
-    @Binding var pickingColorImageID: String?
+    @Binding var pickingColorItemID: String?
     let onStartEditing: () -> Void
     let onCommitEditing: () -> Void
     @State private var showingDeleteConfirmation = false
     @State private var pendingDeleteVariants: [VariantBase] = []
 
     private var actionVariants: [VariantBase] {
-        interactor.actionVariants(for: image, in: images)
+        interactor.actionVariants(for: variant)
     }
     
     var body: some View {
@@ -678,38 +636,33 @@ struct COBrowserListNameCell: View {
                     .onTapGesture(count: 2) { onStartEditing() }
             }
             
-            Spacer()
-            
-            if let variant = image.primaryVariant {
-                COBrowserColorSquareButton(variant: variant, pickingColorImageID: $pickingColorImageID, imageUUID: image.imageUUID)
+            if let variantNumber {
+                Text("#\(variantNumber)").foregroundStyle(.secondary)
             }
+            Spacer()
+            COBrowserColorSquareButton(variant: variant, pickingColorItemID: $pickingColorItemID, variantID: variant.variantUUID)
         }
         .onDrag {
-            if let variant = image.primaryVariant {
-                return NSItemProvider(object: variant.variantUUID as NSString)
-            }
-            return NSItemProvider()
+            NSItemProvider(object: variant.variantUUID as NSString)
         }
         .contextMenu {
             Button("Rename", action: onStartEditing)
-            if let variant = image.primaryVariant {
-                Divider()
-                // Undoable since the document-undo port: each trash/restore registers
-                // exactly one inverse group on the document's undo manager
-                // (CODocumentUndoManager, measured at POSessionImageDeletionController
-                // 0x22fabc/0x230c84), so one undo reverts the whole operation.
-                if image.isTrashed {
-                    Button("Restore from Trash") {
-                        AppCommandCenter.shared.restoreFromTrash(variant)
-                    }
-                    Button("Delete from Disk...", role: .destructive) {
-                        pendingDeleteVariants = actionVariants
-                        showingDeleteConfirmation = true
-                    }
-                } else {
-                    Button(actionVariants.count > 1 ? "Move \(actionVariants.count) to Trash" : "Move to Trash") {
-                        AppCommandCenter.shared.moveToTrash(actionVariants)
-                    }
+            Divider()
+            // Undoable since the document-undo port: each trash/restore registers
+            // exactly one inverse group on the document's undo manager
+            // (CODocumentUndoManager, measured at POSessionImageDeletionController
+            // 0x22fabc/0x230c84), so one undo reverts the whole operation.
+            if image.isTrashed {
+                Button("Restore from Trash") {
+                    AppCommandCenter.shared.restoreFromTrash(variant)
+                }
+                Button("Delete from Disk...", role: .destructive) {
+                    pendingDeleteVariants = actionVariants
+                    showingDeleteConfirmation = true
+                }
+            } else {
+                Button(actionVariants.count > 1 ? "Move \(actionVariants.count) to Trash" : "Move to Trash") {
+                    AppCommandCenter.shared.moveToTrash(actionVariants)
                 }
             }
         }
@@ -720,7 +673,8 @@ struct COBrowserListNameCell: View {
                 pendingDeleteVariants = []
             }
         } message: {
-            Text("This permanently deletes \(pendingDeleteVariants.count) original(s) and their adjacent sidecars.")
+            let originals = Set(pendingDeleteVariants.compactMap { $0.image?.imageUUID }).count
+            Text("This permanently deletes \(originals) original(s) and their adjacent sidecars.")
         }
     }
 }
@@ -784,19 +738,19 @@ struct COBrowserListColorCell: View {
 
 struct COBrowserColorSquareButton: View {
     @ObservedObject var variant: VariantBase
-    @Binding var pickingColorImageID: String?
-    let imageUUID: String
+    @Binding var pickingColorItemID: String?
+    let variantID: String
     
     var body: some View {
-        Button(action: { pickingColorImageID = imageUUID }) {
+        Button(action: { pickingColorItemID = variantID }) {
             colorSquare(for: variant.colorTag, size: 10)
                 .padding(4)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .popover(isPresented: Binding(
-            get: { pickingColorImageID == imageUUID },
-            set: { if !$0 { pickingColorImageID = nil } }
+            get: { pickingColorItemID == variantID },
+            set: { if !$0 { pickingColorItemID = nil } }
         )) {
             POColorTagPicker(selectedTag: Binding(
                 get: { variant.colorTag },
@@ -804,7 +758,7 @@ struct COBrowserColorSquareButton: View {
                     withAnimation {
                         variant.colorTag = newValue
                     }
-                    pickingColorImageID = nil 
+                    pickingColorItemID = nil
                 }
             ))
             .padding(8)
@@ -815,6 +769,8 @@ struct COBrowserColorSquareButton: View {
 /// Reconstructed high-fidelity Browser Cell (UI-005).
 public struct COImageBrowserCell: View {
     @ObservedObject var image: ImageBase
+    @ObservedObject var variant: VariantBase
+    let variantNumber: Int?
     @ObservedObject var interactor: ImageBrowserInteractor
     let isSelected: Bool
     let isPrimary: Bool
@@ -830,8 +786,22 @@ public struct COImageBrowserCell: View {
     @State private var showingDeleteConfirmation = false
     @State private var pendingDeleteVariants: [VariantBase] = []
 
+    init(item: BrowserItem, interactor: ImageBrowserInteractor, isSelected: Bool, isPrimary: Bool,
+         size: CGFloat, showLabel: Bool, useFullWidth: Bool = false, onTap: (() -> Void)? = nil) {
+        image = item.image
+        variant = item.variant
+        variantNumber = item.variantNumber
+        self.interactor = interactor
+        self.isSelected = isSelected
+        self.isPrimary = isPrimary
+        self.size = size
+        self.showLabel = showLabel
+        self.useFullWidth = useFullWidth
+        self.onTap = onTap
+    }
+
     private var actionVariants: [VariantBase] {
-        interactor.actionVariants(for: image, in: AppCommandCenter.shared.browser.dataSource)
+        interactor.actionVariants(for: variant)
     }
     
     public var body: some View {
@@ -859,11 +829,7 @@ public struct COImageBrowserCell: View {
                 }
                 
                 // 3. Overlays
-                if let variant = image.primaryVariant {
-                    BrowserOverlayView(variant: variant, image: image)
-                } else {
-                    BrowserOverlayView(variant: nil, image: image)
-                }
+                BrowserOverlayView(variant: variant, image: image)
                 
                 // 4. Focus peaking uses the same threshold and color as the Viewer.
                 if AppCommandCenter.shared.showFocusMask, let thumbnail {
@@ -874,32 +840,32 @@ public struct COImageBrowserCell: View {
             }
             .frame(maxWidth: useFullWidth ? .infinity : size)
             .aspectRatio(1.0, contentMode: .fit)
-            .onTapGesture { onTap?() } // Thumbnail area tap
-            .onDrag {
-                if let variant = image.primaryVariant {
-                    return NSItemProvider(object: variant.variantUUID as NSString)
+            .overlay(alignment: .topLeading) {
+                if let variantNumber {
+                    Text("#\(variantNumber)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(4)
+                        .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 4))
+                        .padding(6)
+                        .accessibilityLabel("Variant \(variantNumber)")
                 }
-                return NSItemProvider()
             }
+            .onTapGesture { onTap?() }
+            .onDrag { NSItemProvider(object: variant.variantUUID as NSString) }
             
             if showLabel {
-                if let variant = image.primaryVariant {
-                    COImageBrowserCellFooter(
-                        image: image,
-                        variant: variant,
-                        isPrimary: isPrimary,
-                        size: size,
-                        useFullWidth: useFullWidth,
-                        isEditingName: $isEditingName,
-                        editedName: $editedName,
-                        showingColorPicker: $showingColorPicker,
-                        onTap: onTap
-                    )
-                } else {
-                    Text(image.displayName)
-                        .font(.system(size: 10))
-                        .foregroundColor(.gray)
-                }
+                COImageBrowserCellFooter(
+                    image: image,
+                    variant: variant,
+                    isPrimary: isPrimary,
+                    size: size,
+                    useFullWidth: useFullWidth,
+                    isEditingName: $isEditingName,
+                    editedName: $editedName,
+                    showingColorPicker: $showingColorPicker,
+                    onTap: onTap
+                )
             }
         }
         .onAppear { loadThumbnail() }
@@ -914,20 +880,18 @@ public struct COImageBrowserCell: View {
                 commands.updateSelectedVariantsForBatchRename(actionVariants)
                 commands.presentBatchRename()
             }
-            if let variant = image.primaryVariant {
-                Divider()
-                if image.isTrashed {
-                    Button("Restore from Trash") {
-                        AppCommandCenter.shared.restoreFromTrash(variant)
-                    }
-                    Button("Delete from Disk...", role: .destructive) {
-                        pendingDeleteVariants = actionVariants
-                        showingDeleteConfirmation = true
-                    }
-                } else {
-                    Button(actionVariants.count > 1 ? "Move \(actionVariants.count) to Trash" : "Move to Trash") {
-                        AppCommandCenter.shared.moveToTrash(actionVariants)
-                    }
+            Divider()
+            if image.isTrashed {
+                Button("Restore from Trash") {
+                    AppCommandCenter.shared.restoreFromTrash(variant)
+                }
+                Button("Delete from Disk...", role: .destructive) {
+                    pendingDeleteVariants = actionVariants
+                    showingDeleteConfirmation = true
+                }
+            } else {
+                Button(actionVariants.count > 1 ? "Move \(actionVariants.count) to Trash" : "Move to Trash") {
+                    AppCommandCenter.shared.moveToTrash(actionVariants)
                 }
             }
             Divider()
@@ -942,7 +906,8 @@ public struct COImageBrowserCell: View {
                 pendingDeleteVariants = []
             }
         } message: {
-            Text("This permanently deletes \(pendingDeleteVariants.count) original(s) and their adjacent sidecars.")
+            let originals = Set(pendingDeleteVariants.compactMap { $0.image?.imageUUID }).count
+            Text("This permanently deletes \(originals) original(s) and their adjacent sidecars.")
         }
     }
     

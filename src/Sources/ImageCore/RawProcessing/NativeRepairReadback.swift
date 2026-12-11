@@ -48,8 +48,24 @@ enum NativeRepairReadback {
                 left = min(left, x); right = max(right, x + 1)
                 top = min(top, y); bottom = max(bottom, y + 1)
             }
-            guard right > left, bottom > top, (right - left) * (bottom - top) <= maximumPatchPixels else { return nil }
+            guard right > left, bottom > top else { return nil }
             return .init(left: left, top: top, width: right - left, height: bottom - top)
+        }
+
+        func occupiedRegions(in raster: NativeMaskArchive.Raster, side: Int) -> [Self] {
+            var regions: [Self] = []
+            for top in stride(from: top, to: bottom, by: side) {
+                let height = min(side, bottom - top)
+                for left in stride(from: left, to: right, by: side) {
+                    let width = min(side, right - left)
+                    let isPainted = (top..<(top + height)).contains { y in
+                        let start = y * raster.width + left
+                        return raster.pixels[start..<(start + width)].contains { $0 != 0 }
+                    }
+                    if isPainted { regions.append(.init(left: left, top: top, width: width, height: height)) }
+                }
+            }
+            return regions
         }
 
         func reflected(dx: Int32, dy: Int32, width: Int, height: Int) -> Self? {

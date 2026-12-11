@@ -97,6 +97,70 @@ final class NativeMultiLayerRepairTests: XCTestCase {
         XCTAssertGreaterThan(overlapDifferences, 0, "layer order must matter in the overlap")
     }
 
+    func testDistantRepairsCompositeWithoutReadingTheGap() throws {
+        let width = 3072, height = 2304
+        // The far dab straddles the patch boundary at x=2832.
+        let near = SIMD2(16, 16), far = SIMD2(2828, 2240)
+        let groups = [near, far]
+        var drawing = [UInt8](repeating: 0, count: width * height)
+        let side = NativeRepairStoredZone.tileSide
+        let tileColumns = width / (4 * side)
+        var tiles = [NativeRepairStoredZone.Tile?](repeating: nil, count: tileColumns * (height / (4 * side)))
+        var boxes: [SIMD4<Int32>] = []
+        for (ordinal, point) in groups.enumerated() {
+            let id = UInt16(NativeRepairStoredZone.idBase + ordinal)
+            let x = point.x, y = point.y
+            for row in y..<(y + 8) {
+                let start = row * width + x
+                drawing.replaceSubrange(start..<(start + 8), with: repeatElement(255, count: 8))
+            }
+            var cells = [NativeRepairStoredZone.Cell](repeating: .blank, count: side * side)
+            for row in (y / 4 % side)..<(y / 4 % side + 2) {
+                for column in (x / 4 % side)..<(x / 4 % side + 2) {
+                    cells[row * side + column] = .init(ids: .init(0, id, 0, 0),
+                        first: NativeRepairStoredZone.Cell.full, second: .zero)
+                }
+            }
+            tiles[(y / (4 * side)) * tileColumns + x / (4 * side)] = .init(columns: side, cells: cells)
+            boxes.append(.init(Int32(x), Int32(x + 8), Int32(y), Int32(y + 8)))
+        }
+        let raster = NativeMaskArchive.Raster(width: width, height: height, pixels: drawing)
+        let simple = try makeClone(coverage: raster, source: .init(x: 52, y: 20), destination: .init(x: 20, y: 20))
+        func arrow(from source: NativeCoverArrow.Point, to destination: NativeCoverArrow.Point) -> NativeCoverArrow {
+            .init(rawType: 1, sourceXBits: source.xBits, sourceYBits: source.yBits,
+                destinationXBits: destination.xBits, destinationYBits: destination.yBits, options: 16)
+        }
+        let metadata = NativeMaskArchive.CoverMetadata(maskIndex: 0, type: 1, arrowCount: 2, arrows: [
+            arrow(from: .init(x: 84, y: 20), to: .init(x: 20, y: 20)),
+            arrow(from: .init(x: 20, y: 20), to: .init(x: 2832, y: 2244))
+        ], hasZoneMap: true)
+        let weighted = try XCTUnwrap(NativeZonedRepairInput(cover: metadata, raster: raster,
+            map: .init(width: width, height: height, boxes: boxes, tiles: tiles)))
+        XCTAssertGreaterThan(weighted.drawingBox.area, NativeRepairReadback.maximumPatchPixels)
+
+        var image = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+        for (x, y, color) in [(48, 16, CIColor.green), (2860, 2240, .red), (80, 16, .blue)] {
+            image = CIImage(color: color).cropped(to: CGRect(x: x, y: height - y - 8, width: 8, height: 8))
+                .composited(over: image)
+        }
+        var settings = IC_ProcessSettings()
+        settings.localAdjustments[0].nativeRepair = .clone(simple)
+        settings.localAdjustments[15].nativeRepair = .zonedClone(weighted)
+        settings.localAdjustments[15].opacity = 0.5
+        let result = try XCTUnwrap(NativeCoverRenderOperation.apply(input: image, repairs: settings.nativeRepairLayers,
+            analysisSource: image))
+        func pixel(x: Int, y: Int) throws -> [Float] {
+            try XCTUnwrap(NativeRepairReadback.read(result, rawRect: .init(left: x, top: y, width: 1, height: 1),
+                width: width, height: height))
+        }
+        XCTAssertEqual(try pixel(x: 20, y: 20), [0, 0.5, 0.5, 1])
+        // The last layer samples the unpainted black source under the first
+        // layer's green destination, and blends it over the red destination.
+        XCTAssertEqual(try pixel(x: 2831, y: 2244), [0.5, 0, 0, 1])
+        XCTAssertEqual(try pixel(x: 2832, y: 2244), [0.5, 0, 0, 1])
+        XCTAssertEqual(try pixel(x: 1024, y: 1024), [0, 0, 0, 1])
+    }
+
     func testTwoNativeLayersRenderImmutableSourceAndOrderInViewerAndExport() throws {
         let url = try writeTexturedDNG()
         let engine = RawImageEngine.shared

@@ -117,6 +117,14 @@ public class SessionBase: BaseObject {
             + (sessionRootCollection?.childrenOfClass(MOSmartCollection.self) ?? [])
     }
 
+    /// Root entries shown by the library, including the project and group containers
+    /// that own nested albums. The tree order is also the persisted display order.
+    public var libraryUserCollections: [CollectionBase] {
+        (sessionRootCollection?.children ?? []).filter {
+            !($0 is MOFolderCollection) && (1...4).contains($0.collectionType)
+        }
+    }
+
     public var recentImportsCollection: CollectionBase?
 
     /// Measured -[MOSession arrangedUserCachedFolderCollections]
@@ -899,8 +907,7 @@ public class SessionBase: BaseObject {
             // retired - the tree gates match the measured classes).
             let smart = MOSmartCollection(
                 uuid: uuid, context: managedObjectContext)
-            smart.predicate = COFilterPredicate()
-            smart.smartCriteriaXML = ""
+            smart.loadAlbumCriteria(xml: "")
             smart.isSmartAlbum = true
             collection = smart
         } else if type == 1 || type == 4 {

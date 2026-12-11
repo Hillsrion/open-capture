@@ -283,6 +283,12 @@ public enum CatalogExportAuxiliaries {
         return URL(fileURLWithPath: url.standardizedFileURL.path, isDirectory: false)
     }
 
+    static func catalogMaskPath(_ sidecar: String, under root: URL) throws -> (relativePath: String, exists: Bool) {
+        try validateRelativePath(sidecar)
+        let relative = "Adjustments/LAM/\(sidecar).comask"
+        return (relative, try validateFile(root: absoluteFileURL(root), path: relative, fileManager: .default))
+    }
+
     private static func validateRelativePath(_ path: String, singleComponent: Bool = false) throws {
         let components = path.split(separator: "/", omittingEmptySubsequences: false)
         guard !path.contains("\0"), !components.isEmpty,

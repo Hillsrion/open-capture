@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import ImageCore
 import ImageIO
 import Vision
 
@@ -214,7 +215,7 @@ public final class COImageGroupingAI: ObservableObject {
     }
 
     private static func captureDate(for url: URL) -> Date? {
-        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+        if let source = OriginalImageInput.imageSource(at: url),
            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] {
             if let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any],
                let value = (exif[kCGImagePropertyExifDateTimeOriginal as String] as? String)

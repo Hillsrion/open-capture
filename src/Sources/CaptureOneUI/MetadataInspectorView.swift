@@ -34,10 +34,13 @@ public struct MetadataInspectorView: View {
                     Text("EXIF").font(.system(size: 9, weight: .bold)).foregroundColor(.gray)
                     
                     if let image = image {
-                        MetadataRow(label: "ISO", value: "\(image.iso)")
-                        MetadataRow(label: "Aperture", value: "f/\(String(format: "%.1f", image.aperture))")
-                        MetadataRow(label: "Shutter", value: formatShutter(image.shutter))
-                        MetadataRow(label: "Focal Length", value: "\(image.focalLength)mm")
+                        let iso = image.exifISO
+                        let aperture = image.aperture
+                        let focalLength = image.exifFocalLength
+                        MetadataRow(label: "ISO", value: iso > 0 ? "\(iso)" : "—")
+                        MetadataRow(label: "Aperture", value: aperture > 0 ? "f/\(ExposureMetadata.formatExposure(aperture))" : "—")
+                        MetadataRow(label: "Shutter", value: ExposureMetadata.formatShutter(image.shutter))
+                        MetadataRow(label: "Focal Length", value: focalLength > 0 ? "\(ExposureMetadata.formatExposure(focalLength)) mm" : "—")
                     } else {
                         Text("No selection").font(.system(size: 11)).foregroundColor(.gray)
                     }
@@ -93,6 +96,9 @@ public struct MetadataInspectorView: View {
                         }
                         .pickerStyle(.segmented)
                         .onChange(of: syncPolicy) { XMPManager.shared.policyValue = $0 }
+                        .onReceive(NotificationCenter.default.publisher(for: .COXMPPolicyDidChange)) { _ in
+                            syncPolicy = XMPManager.shared.policyValue
+                        }
                     }
                 }
             }
@@ -106,14 +112,19 @@ public struct MetadataInspectorView: View {
             set: { variant?.setMetadataValue($0, for: field) }
         )
     }
+}
 
-    private func formatShutter(_ val: Double) -> String {
-        if val >= 1.0 {
-            return "\(Int(val))s"
-        } else if val > 0 {
-            return "1/\(Int(1.0/val))s"
+enum ExposureMetadata {
+    static func formatExposure(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(0...2)))
+    }
+
+    static func formatShutter(_ value: Double) -> String {
+        guard value > 0 else { return "—" }
+        if value <= 0.5, let reciprocal = Int(exactly: (1 / value).rounded()) {
+            return "1/\(reciprocal) s"
         }
-        return "-"
+        return "\(formatExposure(value)) s"
     }
 }
 

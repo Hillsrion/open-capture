@@ -4,6 +4,8 @@ import ImageCore
 /// High-level wrapper for an export recipe.
 /// Based on _TtC12AppCoreShared12OutputRecipe metadata.
 public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
+    internal static let unsupportedOutputSharpening = "The recipe’s output sharpening settings are unavailable."
+    internal static let unsupportedKeywordLibrary = "Keywords from selected Capture One libraries are omitted."
     public let id: String
     public let mcRecipe: MCRecipe
 
@@ -21,10 +23,20 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
         static let scalingShortEdge = "MCRecipeKeyScalingShortEdge"
         static let scalingSize = "MCRecipeKeyScalingSize"
         static let scalingWidthByHeight = "MCRecipeKeyScalingWidthByHeight"
+        static let widthByHeightWidth = "ExportWidthByHeightWidth"
         static let scalingNeverUpscale = "MCRecipeKeyScalingNeverUpscale"
+        static let boundingBoxWidth = "ExportBoundingBoxWidth"
+        static let boundingBoxHeight = "ExportBoundingBoxHeight"
+        static let scalingUnits = "ExportScaleUnits"
         static let tiffBitDepth = "MCRecipeKeyTiffBitDepth"
         static let tiffCompression = "MCRecipeKeyTiffCompressionMethod"
         static let metadataCamera = "MCRecipeKeyMetadataIncludeCameraData"
+        static let metadataOther = "MCRecipeKeyMetadataIncludeAllOther"
+        static let metadataRating = "MCRecipeKeyMetadataIncludeRating"
+        static let metadataKeywords = "MCRecipeKeyMetadataIncludeKeywords"
+        static let nativeFields = "ExportNativeRecipeFields"
+        static let importNotes = "ExportNativeRecipeImportNotes"
+        static let outputSharpening = "ExportOutputSharpening"
     }
     
     public enum FileFormat: String, Codable, CaseIterable {
@@ -32,7 +44,10 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
         case tiff = "TIFF"
         case png = "PNG"
         case psd = "PSD"
+        case psb = "PSB"
         case dng = "DNG"
+
+        public var isPhotoshopDocument: Bool { self == .psd || self == .psb }
     }
     
     public enum ScaleType: Int, Codable {
@@ -43,6 +58,9 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
         case shortEdge = 4
         case widthAndHeight = 5
         case percentage = 6
+        case boundingBox = 7
+
+        public var usesTwoDimensions: Bool { self == .widthAndHeight || self == .boundingBox }
     }
 
     public enum TIFFCompression: Int, Codable, CaseIterable {
@@ -72,7 +90,74 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
         self.id = resolvedID
         if existingID == nil { recipe.setObject(resolvedID, forKey: Key.uniqueIdentifier) }
         if recipe.objectForKey(Key.name) == nil { recipe.setObject(name, forKey: Key.name) }
+        if recipe.objectForKey(Key.widthByHeightWidth) == nil,
+           recipe.objectForKey(Key.scalingWidthByHeight) != nil {
+            recipe.setObject(recipe.objectForKey(Key.scalingWidth), forKey: Key.widthByHeightWidth)
+        }
         super.init(managedObjectContext: context)
+    }
+
+    public var importNotes: [String] {
+        let legacyMetadataNote = "Review metadata before sharing. Some native metadata options are unavailable."
+        var notes = (mcRecipe.objectForKey(Key.importNotes) as? [String] ?? []).filter {
+            $0 != legacyMetadataNote && $0 != Self.unsupportedKeywordLibrary
+        }
+        if mcRecipe.objectForKey(Key.metadataKeywords) == nil,
+           let mode = nativeFields["MetadataIncludeKeywords"], !["0", "1"].contains(mode) {
+            notes.append(Self.unsupportedKeywordLibrary)
+        }
+        let nativeMode = nativeFields["SharpeningOutputControl"].flatMap(Int.init)
+            .flatMap(ExportSharpening.Mode.init(rawValue:))
+        if nativeMode != nil || mcRecipe.objectForKey(Key.outputSharpening) != nil {
+            return notes.filter { $0 != Self.unsupportedOutputSharpening }
+        }
+        return notes
+    }
+
+    internal var nativeFields: [String: String] {
+        mcRecipe.objectForKey(Key.nativeFields) as? [String: String] ?? [:]
+    }
+
+    public var outputSharpening: ExportSharpening {
+        get {
+            let stored = mcRecipe.objectForKey(Key.outputSharpening) as? [String: Double]
+            let fields = nativeFields
+            var value = ExportSharpening()
+            let mode = stored?["mode"].flatMap(Int.init(exactly:)) ?? fields["SharpeningOutputControl"].flatMap(Int.init)
+            let unit = stored?["distanceUnit"].flatMap(Int.init(exactly:))
+                ?? fields["SharpeningOutputViewingDistanceUnit"].flatMap(Int.init)
+            value.mode = mode.flatMap(ExportSharpening.Mode.init(rawValue:)) ?? value.mode
+            value.distanceUnit = unit.flatMap(ExportSharpening.DistanceUnit.init(rawValue:)) ?? value.distanceUnit
+            value.amount = stored?["amount"] ?? fields["SharpeningOutputAmount"].flatMap(Double.init) ?? value.amount
+            value.radius = stored?["radius"] ?? fields["SharpeningOutputRadius"].flatMap(Double.init) ?? value.radius
+            value.threshold = stored?["threshold"] ?? fields["SharpeningOutputThreshold"].flatMap(Double.init) ?? value.threshold
+            value.viewingDistance = stored?["distance"] ?? fields["SharpeningOutputViewingDistance"].flatMap(Double.init)
+                ?? value.viewingDistance
+            return value
+        }
+        set {
+            mcRecipe.setObject([
+                "mode": Double(newValue.mode.rawValue),
+                "amount": newValue.amount,
+                "radius": newValue.radius,
+                "threshold": newValue.threshold,
+                "distance": newValue.viewingDistance,
+                "distanceUnit": Double(newValue.distanceUnit.rawValue)
+            ], forKey: Key.outputSharpening)
+            notifyChange()
+        }
+    }
+
+    internal convenience init(
+        name: String, nativeID: String?, nativeFields: [String: String], context: ObjectContext
+    ) {
+        let model = MCRecipe(dictionary: [Key.nativeFields: nativeFields])
+        model.setObject(nativeID, forKey: Key.uniqueIdentifier)
+        self.init(name: name, recipe: model, context: context)
+    }
+
+    internal func recordImportNotes(_ notes: [String]) {
+        mcRecipe.setObject(notes, forKey: Key.importNotes)
     }
     
     public var name: String {
@@ -127,25 +212,37 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
     public var scaleValue: Double {
         get {
             number(forKey: scaleValueKey)?.doubleValue
+                ?? (scaleType == .widthAndHeight ? number(forKey: Key.scalingWidth)?.doubleValue : nil)
                 ?? number(forKey: "MCRecipeKeyScaleValue")?.doubleValue
                 ?? 100.0
         }
         set {
-            mcRecipe.setObject(max(newValue, 1), forKey: scaleValueKey)
+            setDimension(newValue, forKey: scaleValueKey)
+        }
+    }
+
+    public var scaleUnit: ExportScaleUnit {
+        get {
+            let units = mcRecipe.objectForKey(Key.scalingUnits) as? [String: Int]
+            return units?[String(scaleType.rawValue)].flatMap(ExportScaleUnit.init(rawValue:)) ?? .pixels
+        }
+        set {
+            var units = mcRecipe.objectForKey(Key.scalingUnits) as? [String: Int] ?? [:]
+            units[String(scaleType.rawValue)] = newValue.rawValue
+            mcRecipe.setObject(units, forKey: Key.scalingUnits)
             notifyChange()
         }
     }
 
-    /// Secondary dimension used by Capture One's Width x Height bounding-box mode.
+    /// Height in the active two-dimensional scale mode's unit.
     public var scaleHeight: Double {
         get {
-            number(forKey: Key.scalingWidthByHeight)?.doubleValue
+            number(forKey: scaleHeightKey)?.doubleValue
                 ?? number(forKey: "MCRecipeKeyScaleHeight")?.doubleValue
                 ?? scaleValue
         }
         set {
-            mcRecipe.setObject(max(newValue, 1), forKey: Key.scalingWidthByHeight)
-            notifyChange()
+            setDimension(newValue, forKey: scaleHeightKey)
         }
     }
 
@@ -224,6 +321,30 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
             notifyChange()
         }
     }
+
+    public var includeOtherMetadata: Bool {
+        get { bool(forKey: Key.metadataOther, default: nativeFields["MetadataIncludeAllOther"] != "0") }
+        set {
+            mcRecipe.setObject(newValue, forKey: Key.metadataOther)
+            notifyChange()
+        }
+    }
+
+    public var includeRatingMetadata: Bool {
+        get { bool(forKey: Key.metadataRating, default: nativeFields["MetadataIncludeRating"] == "1") }
+        set {
+            mcRecipe.setObject(newValue, forKey: Key.metadataRating)
+            notifyChange()
+        }
+    }
+
+    public var includeKeywordsMetadata: Bool {
+        get { bool(forKey: Key.metadataKeywords, default: (nativeFields["MetadataIncludeKeywords"] ?? "1") == "1") }
+        set {
+            mcRecipe.setObject(newValue, forKey: Key.metadataKeywords)
+            notifyChange()
+        }
+    }
     
     public var isEnabled: Bool {
         get { bool(forKey: Key.enabled, default: true) }
@@ -278,6 +399,14 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
         }
     }
     
+    public var includeMasksAsAlphaChannels: Bool {
+        get { mcRecipe.objectForKey("MCRecipeKeyIncludeMasksAsAlphaChannels") as? Bool ?? false }
+        set {
+            mcRecipe.setObject(newValue, forKey: "MCRecipeKeyIncludeMasksAsAlphaChannels")
+            notifyChange()
+        }
+    }
+
     // Annotations Support (UI-204)
     public var includeAnnotations: Bool {
         get { return mcRecipe.objectForKey("MCRecipeKeyIncludeAnnotations") as? Bool ?? false }
@@ -288,7 +417,7 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
     }
     
     public var annotationsAsLayer: Bool {
-        get { return mcRecipe.objectForKey("MCRecipeKeyAnnotationsAsLayer") as? Bool ?? false }
+        get { return mcRecipe.objectForKey("MCRecipeKeyAnnotationsAsLayer") as? Bool ?? format.isPhotoshopDocument }
         set {
             mcRecipe.setObject(newValue, forKey: "MCRecipeKeyAnnotationsAsLayer")
             notifyChange()
@@ -416,6 +545,7 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
         case .tiff: return "tif"
         case .png: return "png"
         case .psd: return "psd"
+        case .psb: return "psb"
         case .dng: return "dng"
         }
     }
@@ -434,9 +564,25 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
         case .height: return Key.scalingHeight
         case .longEdge: return Key.scalingLongEdge
         case .shortEdge: return Key.scalingShortEdge
-        case .widthAndHeight: return Key.scalingWidth
+        case .widthAndHeight: return Key.widthByHeightWidth
         case .percentage: return Key.scalingSize
+        case .boundingBox: return Key.boundingBoxWidth
         }
+    }
+
+    private var scaleHeightKey: String {
+        scaleType == .boundingBox ? Key.boundingBoxHeight : Key.scalingWidthByHeight
+    }
+
+    private func setDimension(_ value: Double, forKey key: String) {
+        guard value.isFinite else { return }
+        if scaleUnit == .pixels || scaleType == .percentage {
+            mcRecipe.setObject(max(value, 1), forKey: key)
+        } else {
+            guard value > 0 else { return }
+            mcRecipe.setObject(value, forKey: key)
+        }
+        notifyChange()
     }
 
     private func bool(forKey key: String, default defaultValue: Bool) -> Bool {

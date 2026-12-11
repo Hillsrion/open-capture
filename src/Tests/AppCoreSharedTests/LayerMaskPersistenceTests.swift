@@ -48,6 +48,128 @@ final class LayerMaskPersistenceTests: XCTestCase {
         XCTAssertEqual(try archive.raster(for: id).pixels, layer.mask!.map { UInt8(($0 * 255).rounded()) })
     }
 
+    func testSessionRAWUpgradesLegacyCOSAndMaskTogetherAndRollsBackOnFailure() throws {
+        let legacy = root.appendingPathComponent("CaptureOne/Settings153", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        let legacyCOS = legacy.appendingPathComponent("frame.nef.cos")
+        let legacyMask = legacy.appendingPathComponent("frame.nef.comask")
+        let currentCOS = file.deletingPathExtension().appendingPathExtension("cos")
+        let current = "2CF67A16-D19A-4C88-B758-709D2FC83051"
+        let sibling = "EF47FC44-9862-4F74-B4B5-C963C911D8DC"
+        let id = try XCTUnwrap(UUID(uuidString: "7F3E16D2-4369-42B7-AB40-11096560BECB"))
+        let raster = NativeMaskArchive.Raster(width: 8, height: 8, pixels: Array(repeating: 128, count: 64))
+        let originalMask = try NativeMaskArchive.drawingMasks([.init(id: id, raster: raster)]).serialized()
+        try originalMask.write(to: legacyMask)
+        let originalCOS = Data("""
+            <IMG><E K="Version" V="1530"/>
+            <VAR Engine="1300"><E K="UUID" V="\(current)"/><DL/><AL><E K="Exposure" V="0.25"/></AL>
+            <LA><E K="Name" V="Drawing"/><E K="MaskUUID" V="\(id.uuidString)"/><E K="Opacity" V="100"/></LA></VAR>
+            <VAR Engine="1300"><E K="UUID" V="\(sibling)"/><DL/><AL><E K="Exposure" V="0.75"/></AL></VAR>
+            </IMG>
+            """.utf8)
+        try originalCOS.write(to: legacyCOS)
+        try DataCoreManager.shared.execute(query: "UPDATE ZVARIANT SET ZVARIANTUUID = '\(current)', ZPROCESSINGENGINE = 1300;")
+        let record = LocalLayerRecord(rowID: nil, index: 0, name: "Drawing", opacity: 1, isVisible: true, maskUUID: id.uuidString)
+        _ = try DataCoreManager.shared.writer().synchronizeLocalLayers(variantUUID: current, layers: [record], isModified: false)
+        variant = try XCTUnwrap(try images().first?.primaryVariant)
+        layer = try XCTUnwrap(variant.layers.last)
+        let pixels = raster.pixels.map { Float($0) / 255 }
+        XCTAssertEqual(layer.mask, pixels)
+        layer.opacity = 0.5
+
+        try rejectWrites()
+        XCTAssertThrowsError(try LayerStackPersistence.synchronize(variant))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: currentCOS.path))
+        XCTAssertEqual(try Data(contentsOf: legacyMask), originalMask)
+        XCTAssertEqual(try Data(contentsOf: legacyCOS), originalCOS)
+        XCTAssertEqual(try savedLayer().opacity, 1)
+
+        try DataCoreManager.shared.execute(query: "DROP TRIGGER reject_mask_write;")
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        XCTAssertEqual(try Data(contentsOf: file), originalMask)
+        XCTAssertEqual(try Data(contentsOf: legacyMask), originalMask)
+        XCTAssertEqual(try Data(contentsOf: legacyCOS), originalCOS)
+        let settings = try XCTUnwrap(NativeImageSettings(data: Data(contentsOf: currentCOS)))
+        XCTAssertEqual(settings.variants.map(\.uuid), [current, sibling])
+        XCTAssertEqual(settings.variants.first?.locals.first?.0.maskUUID, id.uuidString)
+        XCTAssertEqual(settings.variants.first?.locals.first?.0.opacity, 0.5)
+        XCTAssertEqual(settings.variants.first?.adjustments["ZEXPOSURE"] as? Double, 0.25)
+        XCTAssertEqual(settings.variants.last?.adjustments["ZEXPOSURE"] as? Double, 0.75)
+        DataCoreManager.shared.closeDatabase()
+        try FileManager.default.removeItem(at: legacy)
+        try DataCoreManager.shared.openDatabase(at: databaseURL)
+        XCTAssertEqual(try savedLayer().mask, pixels)
+        XCTAssertEqual(try savedLayer().opacity, 0.5)
+    }
+
+    func testSessionEIPSavesCOSAndMasksAndRollsBackARejectedReplacement() throws {
+        let package = root.appendingPathComponent("frame.eip")
+        let raw = root.appendingPathComponent("frame.nef")
+        let settings = root.appendingPathComponent("frame.cos")
+        let current = "2CF67A16-D19A-4C88-B758-709D2FC83051"
+        let sibling = "EF47FC44-9862-4F74-B4B5-C963C911D8DC"
+        try """
+            <IMG><E K="Version" V="1530"/>
+            <VAR Engine="1300"><E K="UUID" V="\(current)"/><DL/><AL><E K="Exposure" V="0.25"/></AL></VAR>
+            <VAR Engine="1300"><E K="UUID" V="\(sibling)"/><DL/><AL><E K="Exposure" V="0.75"/></AL></VAR>
+            </IMG>
+            """.write(to: settings, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 946_080_000)], ofItemAtPath: raw.path)
+        let packages = EIPManager.shared
+        try packages.packToEIP(rawURL: raw, settingsURL: settings, iccURL: nil, outputURL: package)
+        let originalDate = try XCTUnwrap(packages.originalModificationDate(at: package))
+        try DataCoreManager.shared.writer().updateImagePath(imageUUID: "image", newPath: package.path)
+        try DataCoreManager.shared.execute(query: "UPDATE ZVARIANT SET ZVARIANTUUID = '\(current)', ZPROCESSINGENGINE = 1300;")
+        variant = try XCTUnwrap(try images().first?.primaryVariant)
+        variant.mcVariant?.setObject(2.0, forKey: "ZEXPOSURE")
+        layer.setMask(Array(repeating: 0.5, count: 64), width: 8, height: 8)
+        variant.layers.append(layer)
+
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let originalID = try XCTUnwrap(layer.maskUUID)
+        let originalEIP = try Data(contentsOf: package)
+        let originalRows = try DataCoreManager.shared.reader().fetchVariantLayerRows()
+        XCTAssertEqual(try savedLayer().mask, Array(repeating: Float(128) / 255, count: 64))
+        func packagedSettings() throws -> NativeImageSettings {
+            let bytes = try XCTUnwrap(packages.adjustmentData(at: package, kind: .settings))
+            return try XCTUnwrap(NativeImageSettings(data: bytes))
+        }
+        XCTAssertEqual(try packagedSettings().variants.first?.locals.first?.0.maskUUID, originalID)
+
+        layer.setMask(Array(repeating: 1, count: 64), width: 8, height: 8)
+        try rejectWrites()
+        XCTAssertThrowsError(try LayerStackPersistence.synchronize(variant))
+        XCTAssertEqual(try Data(contentsOf: package), originalEIP)
+        XCTAssertEqual(layer.maskUUID, originalID)
+        XCTAssertTrue(NSArray(array: try DataCoreManager.shared.reader().fetchVariantLayerRows()).isEqual(to: originalRows))
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: root.path).contains { $0.hasSuffix(".stage") })
+
+        try DataCoreManager.shared.execute(query: "DROP TRIGGER reject_mask_write;")
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        XCTAssertNotEqual(layer.maskUUID, originalID)
+        XCTAssertEqual(try savedLayer().mask, Array(repeating: 1, count: 64))
+        let archived = try LayerMaskPersistence.committedArchive(for: variant)
+        XCTAssertEqual(try archived.raster(for: XCTUnwrap(UUID(uuidString: originalID))).pixels, Array(repeating: 128, count: 64))
+        XCTAssertEqual(try packages.originalModificationDate(at: package), originalDate)
+        let updated = try packagedSettings()
+        XCTAssertEqual(updated.variants.map(\.uuid), [current, sibling])
+        XCTAssertEqual(updated.variants.first?.locals.first?.0.maskUUID, layer.maskUUID)
+        XCTAssertEqual(updated.variants.first?.adjustments["ZEXPOSURE"] as? Double, 0.25)
+        XCTAssertEqual(updated.variants.last?.adjustments["ZEXPOSURE"] as? Double, 0.75)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+
+        let currentMaskBytes = try packages.adjustmentData(at: package, kind: .mask)
+        layer.opacity = 0.5
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        XCTAssertEqual(try packagedSettings().variants.first?.locals.first?.0.opacity, 0.5)
+        XCTAssertEqual(try packages.adjustmentData(at: package, kind: .mask), currentMaskBytes)
+        variant.layers.removeAll { $0 === layer }
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        XCTAssertTrue(try XCTUnwrap(packagedSettings().variants.first).locals.isEmpty)
+        XCTAssertEqual(try packages.adjustmentData(at: package, kind: .mask), currentMaskBytes)
+    }
+
     func testCatalogDrawingsUseNestedPersistedSidecarLayout() throws {
         try DataCoreManager.shared.execute(query: "UPDATE ZDOCUMENTCONTENT SET ZDOCUMENTTYPE=1; UPDATE ZIMAGE SET ZSIDECARPATH='2026/10/06/1/frame.nef';")
         DataCoreManager.shared.documentType = 1
@@ -57,6 +179,155 @@ final class LayerMaskPersistenceTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: catalogFile.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
         XCTAssertEqual(try savedLayer().mask, Array(repeating: Float(128) / 255, count: 64))
+    }
+
+    func testReferencedCatalogEIPPublishesAnIndependentMaskPackAndRollsBackItsFirstSave() throws {
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let originalID = try XCTUnwrap(layer.maskUUID)
+        let rawURL = root.appendingPathComponent("frame.nef")
+        let package = root.appendingPathComponent("frame.eip")
+        try EIPManager.shared.packToEIP(rawURL: rawURL, settingsURL: nil, iccURL: nil, maskURL: file, outputURL: package)
+        let sourceBytes = try Data(contentsOf: package)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: package.path)
+        try DataCoreManager.shared.writer().updateImagePath(imageUUID: "image", newPath: package.path)
+        try DataCoreManager.shared.execute(query: """
+            UPDATE ZDOCUMENTCONTENT SET ZDOCUMENTTYPE = 1, ZIMPORTCONFLICTCOUNTER = 4;
+            UPDATE ZIMAGE SET ZIMPORTDATE = 1796553600;
+            """)
+        DataCoreManager.shared.documentType = 1
+        // A catalog can already have its stem even though its masks are still in the EIP.
+        try DataCoreManager.shared.execute(query: "UPDATE ZIMAGE SET ZSIDECARPATH = '2026/12/06/1/frame.eip';")
+        XCTAssertEqual(try savedLayer().maskUUID, originalID)
+        try DataCoreManager.shared.execute(query: "UPDATE ZIMAGE SET ZSIDECARPATH = '';")
+        variant = try XCTUnwrap(try images().first?.primaryVariant)
+        layer = try XCTUnwrap(variant.layers.last)
+        XCTAssertEqual(layer.maskUUID, originalID)
+        XCTAssertEqual(layer.mask, Array(repeating: 0, count: 64))
+
+        let stem = "2026/12/06/5/frame.eip"
+        let sidecar = root.appendingPathComponent("Adjustments/LAM/\(stem).comask")
+        try rejectWrites()
+        layer.setMask(Array(repeating: 1, count: 64), width: 8, height: 8)
+        XCTAssertThrowsError(try LayerStackPersistence.synchronize(variant))
+        let reader = DataCoreManager.shared.reader()
+        XCTAssertEqual(try reader.fetchImageSettings(uuid: "image")["ZSIDECARPATH"] as? String, "")
+        XCTAssertEqual(try reader.fetchSessionInfo()["ZIMPORTCONFLICTCOUNTER"] as? Int, 4)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path))
+        XCTAssertEqual(try Data(contentsOf: package), sourceBytes)
+
+        try DataCoreManager.shared.execute(query: "DROP TRIGGER reject_mask_write;")
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let newID = try XCTUnwrap(layer.maskUUID)
+        XCTAssertNotEqual(newID, originalID)
+        XCTAssertEqual(try reader.fetchImageSettings(uuid: "image")["ZSIDECARPATH"] as? String, stem)
+        XCTAssertEqual(variant.image?.mcImage?.settings["ZSIDECARPATH"] as? String, stem)
+        XCTAssertEqual(try reader.fetchSessionInfo()["ZIMPORTCONFLICTCOUNTER"] as? Int, 5)
+        XCTAssertEqual(try savedLayer().mask, Array(repeating: 1, count: 64))
+        let archived = try LayerMaskPersistence.committedArchive(for: variant)
+        XCTAssertEqual(try archived.raster(for: XCTUnwrap(UUID(uuidString: originalID))).pixels, Array(repeating: 0, count: 64))
+        XCTAssertEqual(try Data(contentsOf: sidecar), try archived.serialized())
+        XCTAssertEqual(try Data(contentsOf: package), sourceBytes)
+        DataCoreManager.shared.closeDatabase()
+        try DataCoreManager.shared.openDatabase(at: databaseURL)
+        XCTAssertEqual(try savedLayer().maskUUID, newID)
+        XCTAssertEqual(try savedLayer().mask, Array(repeating: 1, count: 64))
+    }
+
+    func testManagedCatalogEIPRetainsItsMaskLocationAfterTheOriginalIsRenamed() throws {
+        let directory = root.appendingPathComponent("Originals/trip", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let package = directory.appendingPathComponent("frame.eip")
+        try EIPManager.shared.packToEIP(rawURL: root.appendingPathComponent("frame.nef"), settingsURL: nil, iccURL: nil,
+                                       outputURL: package)
+        try DataCoreManager.shared.writer().updateImagePath(imageUUID: "image", newPath: package.path)
+        try DataCoreManager.shared.execute(query: """
+            UPDATE ZDOCUMENTCONTENT SET ZDOCUMENTTYPE = 1;
+            UPDATE ZIMAGE SET ZISINSIDECATALOG = 1, ZSIDECARPATH = 'Originals/trip/frame.eip';
+            """)
+        DataCoreManager.shared.documentType = 1
+        variant = try XCTUnwrap(try images().first?.primaryVariant)
+        variant.layers.append(layer)
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let stem = "trip/frame.eip"
+        let sidecar = root.appendingPathComponent("Adjustments/LAM/\(stem).comask")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sidecar.path))
+        let renamed = directory.appendingPathComponent("renamed.eip")
+        try FileManager.default.moveItem(at: package, to: renamed)
+        try DataCoreManager.shared.writer().updateImagePath(imageUUID: "image", newPath: renamed.path)
+        DataCoreManager.shared.closeDatabase()
+        try DataCoreManager.shared.openDatabase(at: databaseURL)
+        XCTAssertEqual(try DataCoreManager.shared.reader().fetchImageSettings(uuid: "image")["ZSIDECARPATH"] as? String, stem)
+        XCTAssertEqual(try images().first?.path, renamed.path)
+        XCTAssertEqual(try savedLayer().mask, Array(repeating: 0, count: 64))
+    }
+
+    func testBatchEIPExportEmbedsTheSelectedCatalogVariantAndItsCurrentMask() throws {
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let oldMask = try XCTUnwrap(layer.maskUUID)
+        let selected = "2CF67A16-D19A-4C88-B758-709D2FC83051"
+        let other = "EF47FC44-9862-4F74-B4B5-C963C911D8DC"
+        let settingsURL = root.appendingPathComponent("settings.cos")
+        try """
+            <IMG><E K="Version" V="1530"/>
+            <VAR Engine="1300"><E K="UUID" V="\(selected)"/><E K="UnknownEntry" V="preserve"/>
+            <DL/><AL><E K="Exposure" V="0.25"/></AL>
+            <SL><E K="Exposure" V="0.8"/><E K="Contrast" V="18"/></SL>
+            <SL><E K="Exposure" V="0.9"/><E K="Saturation" V="27"/></SL>
+            <LA><E K="Name" V="Drawing"/><E K="MaskUUID" V="\(oldMask)"/></LA></VAR>
+            <VAR Engine="1300"><E K="UUID" V="\(other)"/><DL/><AL/></VAR>
+            </IMG>
+            """.write(to: settingsURL, atomically: true, encoding: .utf8)
+        let package = root.appendingPathComponent("frame.eip")
+        try EIPManager.shared.packToEIP(rawURL: root.appendingPathComponent("frame.nef"), settingsURL: settingsURL,
+                                       iccURL: nil, maskURL: file, outputURL: package)
+        let source = try Data(contentsOf: package)
+        try DataCoreManager.shared.writer().updateImagePath(imageUUID: "image", newPath: package.path)
+        try DataCoreManager.shared.execute(query: """
+            UPDATE ZVARIANT SET ZVARIANTUUID = '\(selected)', ZPROCESSINGENGINE = 1300;
+            UPDATE ZDOCUMENTCONTENT SET ZDOCUMENTTYPE = 1;
+            """)
+        DataCoreManager.shared.documentType = 1
+        variant = try XCTUnwrap(try images().first?.primaryVariant)
+        layer = try XCTUnwrap(variant.layers.last)
+        layer.setMask(Array(repeating: 1, count: 64), width: 8, height: 8)
+        XCTAssertTrue(try LayerStackPersistence.synchronize(variant))
+        let exportedMask = try XCTUnwrap(layer.maskUUID)
+        XCTAssertNotEqual(exportedMask, oldMask)
+        variant.mcVariant?.setObject(1.25, forKey: "ZEXPOSURE")
+        variant.mcVariant?.setObject("FRA", forKey: "ZIMAGE_ISOCOUNTRYCODE")
+
+        let queue = BatchQueue()
+        let recipe = OutputRecipe(name: "EIP", recipe: MCRecipe(dictionary: [:]), context: ObjectContext())
+        recipe.packAsEIP = true
+        recipe.fileNameTokens = "[Image Name]"
+        let finished = expectation(description: "EIP exported")
+        let job = queue.addJob(variant: variant, recipe: recipe, outputFolder: root.appendingPathComponent("Export")) { job in
+            XCTAssertEqual(job.status, .completed, job.errorDescription ?? "")
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 10)
+        XCTAssertEqual(try Data(contentsOf: package), source)
+        let output = URL(fileURLWithPath: job.destinationPath)
+        let settingsData = try XCTUnwrap(EIPManager.shared.adjustmentData(at: output, kind: .settings))
+        let settings = try XCTUnwrap(NativeImageSettings(data: settingsData))
+        XCTAssertEqual(settings.variants.map(\.uuid), [selected])
+        let exported = try XCTUnwrap(settings.variants.first)
+        XCTAssertEqual(exported.adjustments["ZEXPOSURE"] as? Double, 0.25)
+        XCTAssertEqual(exported.styles.count, 2)
+        XCTAssertEqual(exported.styles.first?["ZEXPOSURE"] as? Double, 0.8)
+        XCTAssertEqual(exported.styles.first?["ZCONTRAST"] as? Int, 18)
+        XCTAssertNil(exported.styles.first?["ZSTYLEMODIFIED"])
+        XCTAssertEqual(exported.styles.last?["ZEXPOSURE"] as? Double, 1.25)
+        XCTAssertEqual(exported.styles.last?["ZSATURATION"] as? Int, 27)
+        XCTAssertEqual(exported.styles.last?["ZSTYLEMODIFIED"] as? Int, 1)
+        XCTAssertEqual(exported.locals.first?.0.maskUUID, exportedMask)
+        let xml = String(decoding: settingsData, as: UTF8.self)
+        XCTAssertTrue(xml.contains("UnknownEntry"))
+        XCTAssertTrue(xml.contains("Image_ISOCountryCode"))
+        let data = try XCTUnwrap(EIPManager.shared.adjustmentData(at: output, kind: .mask))
+        let archive = try NativeMaskArchive(data: data)
+        let id = try XCTUnwrap(UUID(uuidString: exportedMask))
+        XCTAssertEqual(try archive.raster(for: id).pixels, Array(repeating: 255, count: 64))
     }
 
     func testChangedPixelsCreateNewRootButOldUUIDKeepsOldPixelsForUndo() throws {

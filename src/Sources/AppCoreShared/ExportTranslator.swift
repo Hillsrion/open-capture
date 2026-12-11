@@ -13,6 +13,17 @@ public class ExportTranslator {
 
         // The recipe's output profile is the final transform after the variant's input profile.
         processSettings.outputProfileID = recipe.iccProfile
+        let nativeFields = recipe.nativeFields
+        if nativeFields["cropExportMethod"] == "1" {
+            processSettings.geometry.cropRect = .zero
+        }
+        exportSettings.outputSharpening = recipe.outputSharpening
+        if exportSettings.outputSharpening.mode == .disableAll {
+            processSettings.sharpening.amount = 0
+            for index in processSettings.localAdjustments.indices {
+                processSettings.localAdjustments[index].settings.sharpening.amount = 0
+            }
+        }
         
         // 2. Translate Export specific settings from Recipe
         exportSettings.quality = Int32(recipe.jpegQuality)
@@ -23,6 +34,7 @@ public class ExportTranslator {
         case .png:  exportSettings.format = 2
         case .psd:  exportSettings.format = 3
         case .dng:  exportSettings.format = 4
+        case .psb:  exportSettings.format = IC_ExportSettings.largePhotoshopFormat
         }
         
         exportSettings.iccProfilePath = recipe.iccProfile
@@ -31,11 +43,28 @@ public class ExportTranslator {
         exportSettings.scaleMode = Int32(recipe.scaleType.rawValue)
         exportSettings.scaleValue = recipe.scaleValue
         exportSettings.scaleHeight = recipe.scaleHeight
+        exportSettings.scaleUnit = recipe.scaleUnit
         exportSettings.neverUpscale = recipe.neverUpscale
         exportSettings.resolution = recipe.resolution
         exportSettings.includeCopyrightMetadata = recipe.includeCopyrightMetadata
         exportSettings.includeGPSMetadata = recipe.includeGPSMetadata
         exportSettings.includeCameraMetadata = recipe.includeCameraMetadata
+        exportSettings.includeOtherMetadata = recipe.includeOtherMetadata
+        exportSettings.includeRatingMetadata = recipe.includeRatingMetadata
+        exportSettings.includeKeywordsMetadata = recipe.includeKeywordsMetadata
+        exportSettings.metadataXMP = XMPManager.shared.exportPacket(for: variant)
+        if recipe.format.isPhotoshopDocument, recipe.includeMasksAsAlphaChannels {
+            exportSettings.psdMaskSlots = VariantProcessSettingsBuilder.adjustmentSlots(for: variant).map { layer in
+                let drawing = layer.nativeMaskAsset.flatMap { $0.coverMetadata == nil ? nil : $0.raster }
+                return ExportMaskRasterizer.Slot(name: layer.name, coveredDrawing: drawing)
+            }
+        }
+        if recipe.includeAnnotations, recipe.format != .dng, !variant.annotations.isEmpty {
+            exportSettings.annotations = ExportAnnotations(
+                annotations: variant.annotations, sourceSize: variant.image?.size ?? .zero,
+                separateLayer: recipe.format.isPhotoshopDocument && recipe.annotationsAsLayer
+            )
+        }
         exportSettings.watermarkType = Int32(recipe.watermarkType.rawValue)
         exportSettings.watermarkText = ExportNaming().evaluate(
             format: recipe.watermarkText,

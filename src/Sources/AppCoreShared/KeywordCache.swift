@@ -38,16 +38,13 @@ public class DocumentKeywordCache: ObservableObject {
         }
     }
     
-    /// Assigns a keyword to a variant (simulated logic).
     public func assignKeyword(_ keyword: KeywordEntry, to variant: VariantBase) {
-        var current = variant.keywords
-        if !current.contains(where: { $0.id == keyword.id }) {
-            current.append(keyword)
-            variant.keywords = current
-        }
+        let path = VariantBase.keywordPath(keyword)
+        guard !variant.keywords.contains(where: { VariantBase.keywordPath($0) == path }) else { return }
+        variant.persistAssignedKeywords(variant.keywords + [keyword])
     }
 
     public func removeKeyword(_ keyword: KeywordEntry, from variant: VariantBase) {
-        variant.keywords.removeAll { $0.id == keyword.id }
+        variant.persistAssignedKeywords(variant.keywords.filter { $0.id != keyword.id })
     }
 }

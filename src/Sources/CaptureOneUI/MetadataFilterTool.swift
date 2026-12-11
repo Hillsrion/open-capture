@@ -46,19 +46,19 @@ public struct FilterToolView: View {
                 showHideButton
             }
             .padding(.vertical, 4)
-            .onAppear { calculateCounts() }
-            .onReceive(commands.browser.$dataSource) { _ in calculateCounts() }
-            .onReceive(NotificationCenter.default.publisher(for: .DCVariantMetadataDidChange)) { _ in calculateCounts() }
+            .onReceive(commands.browser.$content) { content in calculateCounts(for: content.items) }
+            .onReceive(NotificationCenter.default.publisher(for: .DCVariantMetadataDidChange)) { _ in
+                calculateCounts(for: commands.browser.items)
+            }
         }
     }
     
-    private func calculateCounts() {
+    private func calculateCounts(for items: [BrowserItem]) {
         var newRatingCounts: [Int: Int] = [:]
         var newColorCounts: [VariantBase.ColorTag: Int] = [:]
         
-        let variants = commands.browser.dataSource.compactMap { $0.primaryVariant }
-        
-        for variant in variants {
+        for item in items {
+            let variant = item.variant
             let r = variant.rating
             newRatingCounts[r, default: 0] += 1
             
@@ -186,8 +186,7 @@ public struct FilterToolView: View {
                 guard let variantUUID = uuid as? String else { return }
                 
                 DispatchQueue.main.async {
-                    if let image = commands.browser.dataSource.first(where: { $0.primaryVariant?.variantUUID == variantUUID }),
-                       let variant = image.primaryVariant {
+                    if let variant = commands.browser.items.first(where: { $0.id == variantUUID })?.variant {
                         withAnimation {
                             if let rating = targetRating {
                                 variant.rating = rating

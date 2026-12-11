@@ -6,58 +6,59 @@ import DataCore
 public struct NavigatorToolView: View {
     @ObservedObject var controller = AdjustmentToolController.shared
 
+    @ObservedObject private var inspection = AdjustmentToolController.shared.viewerInspection
+    @State private var dragOrigin: CGPoint?
+
     public init() {}
 
     public var body: some View {
         COToolSection("Navigator", toolID: "Navigator") {
-            VStack(spacing: 4) {
-                GeometryReader { geo in
-                    ZStack(alignment: .topLeading) {
-                        // Simulated Thumbnail
-                        Rectangle()
-                            .fill(Color.black.opacity(0.3))
-
-                        // Viewport rectangle
-                        Rectangle()
-                            .stroke(Color.red, lineWidth: 1)
-                            .background(Color.red.opacity(0.1))
-                            .frame(
-                                width: geo.size.width * controller.viewportRect.width,
-                                height: geo.size.height * controller.viewportRect.height
-                            )
-                            .offset(
-                                x: geo.size.width * controller.viewportRect.origin.x,
-                                y: geo.size.height * controller.viewportRect.origin.y
-                            )
-                            .gesture(
-                                DragGesture()
-                                    .onChanged { value in
-                                        let newX = max(0, min(1.0 - controller.viewportRect.width, Double(value.location.x / geo.size.width) - Double(controller.viewportRect.width / 2)))
-                                        let newY = max(0, min(1.0 - controller.viewportRect.height, Double(value.location.y / geo.size.height) - Double(controller.viewportRect.height / 2)))
-                                        controller.viewportRect.origin = CGPoint(x: newX, y: newY)
-                                    }
-                            )
+            if let frame = inspection.frame, frame.path == controller.currentVariant?.image?.path {
+                let viewport = controller.viewportRect
+                let pose = ViewerViewportPresentation(zoom: controller.zoomLevel,
+                    center: CGPoint(x: viewport.midX, y: viewport.midY))
+                let visible = frame.geometry.visibleRect(pose)
+                VStack(spacing: 4) {
+                    GeometryReader { proxy in
+                        let size = proxy.size
+                        ZStack(alignment: .topLeading) {
+                            InspectionSurface(frame: frame, focus: nil, magnification: 1)
+                            Rectangle().strokeBorder(.white, lineWidth: 1)
+                                .frame(width: size.width * visible.width, height: size.height * visible.height)
+                                .offset(x: size.width * visible.minX, y: size.height * visible.minY)
+                        }
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 0).onChanged { gesture in
+                            guard size.width > 0, size.height > 0 else { return }
+                            if dragOrigin == nil {
+                                let start = CGPoint(x: gesture.startLocation.x / size.width, y: gesture.startLocation.y / size.height)
+                                dragOrigin = visible.contains(start) ? CGPoint(x: visible.midX, y: visible.midY) : start
+                            }
+                            guard let origin = dragOrigin else { return }
+                            let requested = CGPoint(x: origin.x + gesture.translation.width / size.width,
+                                                    y: origin.y + gesture.translation.height / size.height)
+                            let center = frame.geometry.presentation(center: requested, zoom: pose.zoom).center
+                            controller.viewportRect = CGRect(x: center.x - viewport.width / 2, y: center.y - viewport.height / 2,
+                                                             width: viewport.width, height: viewport.height)
+                        }.onEnded { _ in dragOrigin = nil })
+                    }
+                    .aspectRatio(frame.geometry.image, contentMode: .fit)
+                    HStack {
+                        Button("Fit") { controller.zoomLevel = 1 }
+                            .buttonStyle(.plain)
+                        Spacer()
+                        Text(String(format: "%.1f%%", pose.zoom / frame.geometry.actual * 100))
+                            .font(.system(size: 10, design: .monospaced))
+                        Menu {
+                            Button("Zoom Viewer 100%") { controller.zoomLevel = frame.geometry.actual }
+                            Button("Zoom Viewer 200%") { controller.zoomLevel = frame.geometry.actual * 2 }
+                            Button("Zoom Viewer 400%") { controller.zoomLevel = frame.geometry.actual * 4 }
+                        } label: { Image(systemName: "ellipsis.circle") }
+                        .menuStyle(.borderlessButton).frame(width: 24)
                     }
                 }
-                .aspectRatio(1.5, contentMode: .fit)
-                .cornerRadius(2)
-
-                HStack {
-                    Button("Fit") {
-                        controller.zoomLevel = 0.0 // Simulated "Fit"
-                        controller.viewportRect = CGRect(x: 0, y: 0, width: 1, height: 1)
-                    }
-                    .font(.system(size: 10))
-                    .buttonStyle(.plain)
-                    .foregroundColor(controller.zoomLevel == 0 ? CaptureOneTheme.Colors.activeHighlight : CaptureOneTheme.Colors.textSecondary)
-
-                    Spacer()
-
-                    Text("\(Int(controller.zoomLevel * 100))%")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(CaptureOneTheme.Colors.textSecondary)
-                }
-                .padding(.horizontal, 2)
+            } else {
+                Color.black.opacity(0.3).aspectRatio(1.5, contentMode: .fit)
             }
         }
     }
@@ -69,6 +70,10 @@ public struct FocusToolView: View {
     @ObservedObject var commands = AppCommandCenter.shared
     @ObservedObject var adjustments = AdjustmentToolController.shared
     
+    @ObservedObject private var inspection = AdjustmentToolController.shared.viewerInspection
+    @Environment(\.displayScale) private var displayScale
+    @State private var dragOrigin: CGPoint?
+
     public init() {}
     
     public var body: some View {
@@ -102,67 +107,32 @@ public struct FocusToolView: View {
                     .frame(width: 20)
                 }
 
-                // Interactive Focus Preview Area (100% Zoom)
-                ZStack {
-                    Rectangle()
-                        .fill(Color.black.opacity(0.3))
-                        .aspectRatio(1.0, contentMode: .fit)
-                        .frame(maxWidth: .infinity)
-                    
-                    if let variant = adjustments.currentVariant, let image = variant.image {
-                        // Simulated Zoomed Preview
-                        // In the real app, this renders a specific tile from the RAW engine
-                        ZStack {
-                            Image(nsImage: image.previewImage ?? NSImage())
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                                .scaleEffect(Double(1 << (controller.zoomIndex + 1))) // 1x, 2x, 4x from base
-                                .offset(
-                                    x: CGFloat(0.5 - controller.focusPoint.x) * 200.0 * CGFloat(1 << (controller.zoomIndex + 1)),
-                                    y: CGFloat(0.5 - controller.focusPoint.y) * 200.0 * CGFloat(1 << (controller.zoomIndex + 1))
-                                )
-                                .clipped()
-                            
-                            if controller.isDetecting {
-                                ProgressView()
-                                    .scaleEffect(0.5)
-                                    .background(Color.black.opacity(0.3).cornerRadius(4))
-                            }
-                        }
-                        .frame(width: 200, height: 200)
-                        
-                        VStack {
-                            Spacer()
-                            HStack {
-                                Text("\(controller.zoomIndex == 0 ? "100" : (controller.zoomIndex == 1 ? "200" : "400"))%")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .padding(2)
-                                    .background(Color.black.opacity(0.5))
-                                    .cornerRadius(2)
-                                Spacer()
-                            }
-                            .padding(4)
-                        }
-                    } else {
-                        VStack {
-                            Image(systemName: "viewfinder")
-                                .font(.system(size: 32))
-                                .foregroundColor(.white.opacity(0.2))
-                        }
+                if let frame = inspection.frame, frame.path == adjustments.currentVariant?.image?.path {
+                    let magnification = Double(1 << controller.zoomIndex)
+                    GeometryReader { proxy in
+                        let drawable = CGSize(width: proxy.size.width * displayScale, height: proxy.size.height * displayScale)
+                        InspectionSurface(frame: frame, focus: controller.focusPoint, magnification: magnification)
+                            .overlay { if controller.isDetecting { ProgressView().controlSize(.small) } }
+                            .contentShape(Rectangle())
+                            .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                                guard let geometry = ViewerInspectionGeometry(image: frame.geometry.image, drawable: drawable) else { return }
+                                let zoom = geometry.actual * magnification
+                                let pose = geometry.presentation(center: controller.focusPoint, zoom: zoom)
+                                let rect = geometry.visibleRect(pose)
+                                if dragOrigin == nil { dragOrigin = CGPoint(x: rect.midX, y: rect.midY) }
+                                guard let origin = dragOrigin else { return }
+                                let delta = displayScale / magnification
+                                let point = CGPoint(x: origin.x - value.translation.width * delta / geometry.image.width,
+                                                    y: origin.y - value.translation.height * delta / geometry.image.height)
+                                let next = geometry.visibleRect(geometry.presentation(center: point, zoom: zoom))
+                                controller.focusPoint = CGPoint(x: next.midX, y: next.midY)
+                            }.onEnded { _ in dragOrigin = nil })
                     }
+                    .aspectRatio(1, contentMode: .fit).clipped()
+                } else {
+                    Image(systemName: "viewfinder").frame(maxWidth: .infinity, minHeight: 100)
                 }
-                .cornerRadius(4)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            // Logic: Move focus point (normalized)
-                            let newX = max(0, min(1, value.location.x / 200))
-                            let newY = max(0, min(1, value.location.y / 200))
-                            controller.focusPoint = CGPoint(x: newX, y: newY)
-                        }
-                )
-                
+
                 HStack {
                     Picker("", selection: $controller.aiMode) {
                         Text("Manual").tag(0)
@@ -172,9 +142,9 @@ public struct FocusToolView: View {
                     .pickerStyle(.menu)
                     .labelsHidden()
                     .font(.system(size: 11))
-                    .onChange(of: controller.aiMode) { mode in
-                        if mode == 1 { controller.centerToEye() }
-                    }
+                    .onChange(of: controller.aiMode) { controller.detect(mode: $0) }
+                    .onChange(of: inspection.frame?.path) { _ in controller.detect(mode: controller.aiMode) }
+                    .onAppear { controller.detect(mode: controller.aiMode) }
                     
                     Spacer()
                     

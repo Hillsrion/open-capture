@@ -19,6 +19,22 @@ let package = Package(
         .package(url: "https://github.com/nicklockwood/SwiftFormat", from: "0.52.11")
     ],
     targets: [
+        .systemLibrary(
+            name: "CLibRaw",
+            pkgConfig: "libraw_r",
+            providers: [.brew(["libraw"])]
+        ),
+        .systemLibrary(
+            name: "CTurboJPEG",
+            pkgConfig: "libturbojpeg",
+            providers: [.brew(["jpeg-turbo"])]
+        ),
+        .systemLibrary(
+            name: "CLibJXL",
+            pkgConfig: "libjxl",
+            providers: [.brew(["jpeg-xl"])]
+        ),
+        .target(name: "RawSensorBridge", dependencies: ["CLibRaw"]),
         .executableTarget(
             name: "CaptureOneApp",
             dependencies: ["AppCoreShared", "DataCore", "ImageCore", "CaptureOneUI", "Cloud"],
@@ -54,7 +70,7 @@ let package = Package(
         ),
         .target(
             name: "ImageCore",
-            dependencies: [],
+            dependencies: ["RawSensorBridge", "CTurboJPEG", "CLibJXL"],
             path: "Sources/ImageCore",
             resources: [.copy("Resources")],
             plugins: [

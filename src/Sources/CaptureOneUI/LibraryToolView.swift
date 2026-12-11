@@ -159,10 +159,10 @@ public struct LibraryToolView: View {
             }
         }) {
             VStack(alignment: .leading, spacing: 0) {
-                if session.arrangedUserAlbumCollections.isEmpty {
+                if session.libraryUserCollections.isEmpty {
                     Text("No albums").font(.system(size: 10)).foregroundColor(.gray).padding(.leading, 12).padding(.vertical, 4)
                 } else {
-                    ForEach(session.arrangedUserAlbumCollections, id: \.uuid) { album in
+                    ForEach(session.libraryUserCollections, id: \.uuid) { album in
                         CollectionNodeView(
                             collection: album,
                             session: session,
@@ -325,7 +325,7 @@ public struct LibraryToolView: View {
                 albumAddMenu
             }) {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(session.arrangedUserAlbumCollections, id: \.uuid) { collection in
+                    ForEach(session.libraryUserCollections, id: \.uuid) { collection in
                         CollectionNodeView(
                             collection: collection,
                             session: session,
@@ -489,8 +489,7 @@ public struct LibraryToolView: View {
             guard let variantUUID = uuid as? String else { return }
             
             DispatchQueue.main.async {
-                guard let variant = commands.browser.dataSource
-                    .flatMap(\.variants).first(where: { $0.variantUUID == variantUUID }) else { return }
+                guard let variant = commands.browser.items.first(where: { $0.id == variantUUID })?.variant else { return }
                 
                 do {
                     if let album = targetAlbum {

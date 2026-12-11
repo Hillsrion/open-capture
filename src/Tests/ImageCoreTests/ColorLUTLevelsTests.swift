@@ -5,6 +5,27 @@ import XCTest
 final class ColorLUTLevelsTests: XCTestCase {
     private let context = CIContext(options: [.useSoftwareRenderer: true])
 
+    func testColorCurveIsAppliedOnFirstRender() throws {
+        let extent = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let input = CIImage(color: CIColor(red: 0.25, green: 0.25, blue: 0.25, alpha: 1))
+            .cropped(to: extent)
+        var settings = IC_ProcessSettings()
+        var points = Array(repeating: ICCurvePoint(), count: 16)
+        points[1] = ICCurvePoint(x: 0.25, y: 0.62)
+        points[2] = ICCurvePoint(x: 1, y: 1)
+        settings.gradationCurves.curveX.points = points
+        settings.gradationCurves.curveX.count = 3
+        let parameters = SImageOperationAllParameters(settings: settings, quality: .render)
+        let operation = ColorLUTOperation()
+
+        let first = try render(operation.execute(input: input, settings: settings, parameters: parameters), extent: extent)
+        let repeated = try render(operation.execute(input: input, settings: settings, parameters: parameters), extent: extent)
+        let original = try render(input, extent: extent)
+
+        XCTAssertGreaterThan(first[0], original[0] + 0.1)
+        XCTAssertEqual(first, repeated)
+    }
+
     func testGlobalLevelsAreAppliedByColorLUTOperation() throws {
         let extent = CGRect(x: 0, y: 0, width: 1, height: 1)
         let input = CIImage(color: CIColor(red: 0.25, green: 0.25, blue: 0.25, alpha: 1))

@@ -108,7 +108,7 @@ fileprivate struct CullViewRootView: View {
             cullController.groupingInterval = commands.timeBasedGroupingInterval
             cullController.showFaceFocus = commands.showCullingFaceFocus
             
-            cullController.loadVariants(commands.browser.dataSource.flatMap(\.variants))
+            cullController.loadVariants(commands.browser.collectionVariants)
         }
         .onChange(of: cullController.isGroupingEnabled) { newValue in
             commands.isGroupingEnabled = newValue

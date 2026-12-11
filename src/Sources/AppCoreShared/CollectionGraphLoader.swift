@@ -64,10 +64,8 @@ public enum CollectionGraphLoader {
             if entity == 5 {
                 // The measured smart row: MOSmartCollection.
                 let smart = MOSmartCollection(uuid: uuid, context: context)
-                smart.smartCriteriaXML = row["ZSMARTCRITERIA"] as? String
-                smart.predicate = CaptureOneSmartCriteriaParser.predicate(from: smart.smartCriteriaXML)
+                smart.loadAlbumCriteria(xml: row["ZSMARTCRITERIA"] as? String)
                 smart.isSmartAlbum = true
-                smart.isComplete = smart.predicate != nil
                 collection = smart
             } else if entity == 2 {
                 // The measured album row: MOAlbumCollection.
@@ -181,27 +179,61 @@ public enum CollectionGraphLoader {
 
     public static func refreshCounts(in collections: [CollectionBase], images: [ImageBase]) {
         for collection in collections {
-            collection.itemCount = images.filter { !$0.isTrashed && contains($0, in: collection) }.count
+            if showsVariantRows(in: collection) {
+                collection.itemCount = images.reduce(0) { count, image in
+                    count + (image.isTrashed ? 0 : matchingVariants(of: image, in: collection).count)
+                }
+            } else {
+                collection.itemCount = images.filter { !$0.isTrashed && contains($0, in: collection) }.count
+            }
             refreshCounts(in: collection.children, images: images)
         }
     }
 
     public static func contains(_ image: ImageBase, in collection: CollectionBase) -> Bool {
         if let smart = collection as? MOSmartCollection {
-            return smart.predicate.map { matches(image, predicate: $0) } ?? false
+            return image.variants.contains { smart.matches($0, in: image) }
         }
         if collection.memberImageUUIDs.contains(image.imageUUID)
             || image.variants.contains(where: { collection.memberVariantUUIDs.contains($0.variantUUID) }) {
             return true
         }
-        if collection.collectionType == 3 || collection.collectionType == 4 {
+        if isContainer(collection) {
             return collection.children.contains { contains(image, in: $0) }
         }
         return false
     }
 
+    /// Smart collections return one row per matching variant and disable image collapsing
+    /// in the original (MOSmartCollection isImageCollapsingSupported, 0x162824).
+    public static func showsVariantRows(in collection: CollectionBase) -> Bool {
+        if collection is MOSmartCollection { return true }
+        return isContainer(collection) && collection.children.contains(where: showsVariantRows(in:))
+    }
+
+    public static func matchingVariants(of image: ImageBase, in collection: CollectionBase) -> [VariantBase] {
+        image.variants.filter { includes($0, of: image, in: collection) }
+    }
+
+    private static func includes(_ variant: VariantBase, of image: ImageBase, in collection: CollectionBase) -> Bool {
+        if let smart = collection as? MOSmartCollection {
+            return smart.matches(variant, in: image)
+        }
+        if collection.memberImageUUIDs.contains(image.imageUUID)
+            || collection.memberVariantUUIDs.contains(variant.variantUUID) { return true }
+        return isContainer(collection) && collection.children.contains { includes(variant, of: image, in: $0) }
+    }
+
+    private static func isContainer(_ collection: CollectionBase) -> Bool {
+        collection.collectionType == 3 || collection.collectionType == 4
+    }
+
     public static func matches(_ image: ImageBase, predicate: COFilterPredicate) -> Bool {
         guard let variant = image.primaryVariant else { return false }
+        return matches(variant, in: image, predicate: predicate)
+    }
+
+    public static func matches(_ variant: VariantBase, in image: ImageBase, predicate: COFilterPredicate) -> Bool {
         if let minimum = predicate.minRating, variant.rating < minimum { return false }
         if let maximum = predicate.maxRating, variant.rating > maximum { return false }
         if let tags = predicate.colorTags, !tags.isEmpty,

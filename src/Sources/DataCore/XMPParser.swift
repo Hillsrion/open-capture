@@ -11,126 +11,92 @@ public enum XMPParserError: LocalizedError {
     }
 }
 
-/// SAX parser for the RDF containers used by Capture One and Adobe-compatible sidecars.
-public final class XMPParser: NSObject, XMLParserDelegate {
+/// Reads the document-level RDF properties used by Capture One and Adobe sidecars.
+public final class XMPParser {
     public private(set) var metadata: [String: Any] = [:]
 
-    private var elementStack: [String] = []
-    private var textStack: [String] = []
-    private var creators: [String] = []
-    private var keywords: [String] = []
-    private var hierarchicalKeywords: [String] = []
-    private var parseError: Error?
+    private static let xmp = "http://ns.adobe.com/xap/1.0/"
+    private static let dc = "http://purl.org/dc/elements/1.1/"
+    private static let lightroom = "http://ns.adobe.com/lightroom/1.0/"
+    private static let photoshop = "http://ns.adobe.com/photoshop/1.0/"
+    private static let iptc = "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/"
+    private static let xml = "http://www.w3.org/XML/1998/namespace"
 
-    /// Compatibility API used by older callers. Invalid XML returns an empty dictionary.
+    public init() {}
+
     public func parse(xmp: Data) -> [String: Any] {
         (try? parseThrowing(xmp: xmp)) ?? [:]
     }
 
     public func parseThrowing(xmp: Data) throws -> [String: Any] {
-        reset()
-        let parser = Foundation.XMLParser(data: xmp)
-        parser.delegate = self
-        guard parser.parse() else {
-            throw XMPParserError.invalidXML(parseError ?? parser.parserError)
+        metadata = [:]
+        let document: XMLDocument
+        do {
+            document = try XMLDocument(data: xmp, options: [.nodeLoadExternalEntitiesNever])
+        } catch {
+            throw XMPParserError.invalidXML(error)
         }
-        if let creator = creators.first { metadata["creator"] = creator }
-        if !creators.isEmpty { metadata["creators"] = creators }
-        if !keywords.isEmpty { metadata["keywords"] = keywords }
-        if !hierarchicalKeywords.isEmpty { metadata["hierarchicalKeywords"] = hierarchicalKeywords }
-        return metadata
-    }
+        guard let rdf = XMPNamespacePreserver.rdfElement(of: document) else { return metadata }
+        let descriptions = XMPNamespacePreserver.documentDescriptions(in: rdf)
 
-    public func parser(
-        _ parser: Foundation.XMLParser,
-        didStartElement elementName: String,
-        namespaceURI: String?,
-        qualifiedName qName: String?,
-        attributes attributeDict: [String: String] = [:]
-    ) {
-        elementStack.append(qName ?? elementName)
-        textStack.append("")
+        func property(_ name: String, _ namespace: String) -> XMLNode? {
+            for description in descriptions {
+                if let attribute = description.attribute(forLocalName: name, uri: namespace) { return attribute }
+                if let element = description.elements(forLocalName: name, uri: namespace).first { return element }
+            }
+            return nil
+        }
 
-        if let rating = attribute(attributeDict, named: "Rating"), let value = Int(rating) {
+        func text(_ node: XMLNode) -> String {
+            (node.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        func listItems(_ node: XMLNode) -> [XMLElement] {
+            let rdfURI = XMPNamespacePreserver.rdfURI
+            guard let element = node as? XMLElement,
+                  let container = (element.children ?? []).compactMap({ $0 as? XMLElement }).first,
+                  container.uri == rdfURI, ["Alt", "Bag", "Seq"].contains(container.localName ?? "") else { return [] }
+            return container.elements(forLocalName: "li", uri: rdfURI)
+        }
+
+        func scalar(_ node: XMLNode) -> String {
+            let items = listItems(node)
+            let preferred = items.first {
+                $0.attribute(forLocalName: "lang", uri: Self.xml)?.stringValue == "x-default"
+            }
+            return text(preferred ?? items.first ?? node)
+        }
+
+        func array(_ node: XMLNode) -> [String] {
+            let items = listItems(node)
+            let values = items.isEmpty ? [text(node)] : items.map(text)
+            return values.filter { !$0.isEmpty }
+        }
+
+        if let rating = property("Rating", Self.xmp), let value = Int(scalar(rating)) {
             metadata["rating"] = value
         }
-        if let label = attribute(attributeDict, named: "Label") {
-            metadata["colorTag"] = label
+        if let creator = property("creator", Self.dc) {
+            let creators = array(creator)
+            metadata["creators"] = creators
+            metadata["creator"] = creators.first ?? ""
         }
-    }
-
-    public func parser(_ parser: Foundation.XMLParser, foundCharacters string: String) {
-        guard !textStack.isEmpty else { return }
-        textStack[textStack.count - 1] += string
-    }
-
-    public func parser(
-        _ parser: Foundation.XMLParser,
-        didEndElement elementName: String,
-        namespaceURI: String?,
-        qualifiedName qName: String?
-    ) {
-        guard let element = elementStack.popLast(), let rawText = textStack.popLast() else { return }
-        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-
-        if localName(element) == "li" {
-            let ancestors = elementStack.map(localName)
-            if ancestors.contains("creator") {
-                creators.append(text)
-            } else if ancestors.contains("rights") {
-                setFirst(text, forKey: "copyright")
-            } else if ancestors.contains("description") {
-                setFirst(text, forKey: "description")
-            } else if ancestors.contains("title") {
-                setFirst(text, forKey: "title")
-            } else if elementStack.contains(where: { $0.hasSuffix(":hierarchicalSubject") || $0 == "hierarchicalSubject" }) {
-                hierarchicalKeywords.append(text)
-            } else if ancestors.contains("subject") {
-                keywords.append(text)
-            }
-            return
+        if let keywords = property("subject", Self.dc) { metadata["keywords"] = array(keywords) }
+        if let hierarchy = property("hierarchicalSubject", Self.lightroom) {
+            metadata["hierarchicalKeywords"] = array(hierarchy)
         }
 
-        switch localName(element) {
-        case "creator": setFirst(text, forKey: "creator")
-        case "rights": setFirst(text, forKey: "copyright")
-        case "description": setFirst(text, forKey: "description")
-        case "title": setFirst(text, forKey: "title")
-        case "Headline": setFirst(text, forKey: "headline")
-        case "TransmissionReference": setFirst(text, forKey: "jobIdentifier")
-        case "City": setFirst(text, forKey: "city")
-        case "State": setFirst(text, forKey: "state")
-        case "Country": setFirst(text, forKey: "country")
-        case "CountryCode": setFirst(text, forKey: "countryCode")
-        case "Location": setFirst(text, forKey: "location")
-        default: break
+        let fields = [
+            ("colorTag", "Label", Self.xmp), ("copyright", "rights", Self.dc),
+            ("description", "description", Self.dc), ("title", "title", Self.dc),
+            ("headline", "Headline", Self.photoshop), ("jobIdentifier", "TransmissionReference", Self.photoshop),
+            ("city", "City", Self.photoshop), ("state", "State", Self.photoshop),
+            ("country", "Country", Self.photoshop), ("countryCode", "CountryCode", Self.iptc),
+            ("location", "Location", Self.iptc)
+        ]
+        for (key, name, namespace) in fields {
+            if let node = property(name, namespace) { metadata[key] = scalar(node) }
         }
-    }
-
-    public func parser(_ parser: Foundation.XMLParser, parseErrorOccurred parseError: Error) {
-        self.parseError = parseError
-    }
-
-    private func reset() {
-        metadata = [:]
-        elementStack = []
-        textStack = []
-        creators = []
-        keywords = []
-        hierarchicalKeywords = []
-        parseError = nil
-    }
-
-    private func attribute(_ attributes: [String: String], named name: String) -> String? {
-        attributes.first { localName($0.key) == name }?.value
-    }
-
-    private func localName(_ qualifiedName: String) -> String {
-        qualifiedName.split(separator: ":").last.map(String.init) ?? qualifiedName
-    }
-
-    private func setFirst(_ value: String, forKey key: String) {
-        if metadata[key] == nil { metadata[key] = value }
+        return metadata
     }
 }

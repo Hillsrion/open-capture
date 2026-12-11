@@ -15,6 +15,19 @@ public struct NativeRawCanvasGeometry: Equatable {
             self.rotation = rotation
             self.flip = flip
         }
+
+        init(exif: Int32) {
+            switch exif {
+            case 2: self.init(rotation: 0, flip: .horizontal)
+            case 3: self.init(rotation: 180, flip: .none)
+            case 4: self.init(rotation: 0, flip: .vertical)
+            case 5: self.init(rotation: 90, flip: .vertical)
+            case 6: self.init(rotation: -90, flip: .none)
+            case 7: self.init(rotation: -90, flip: .vertical)
+            case 8: self.init(rotation: 90, flip: .none)
+            default: self.init(rotation: 0, flip: .none)
+            }
+        }
     }
 
     public let rawSize: CGSize

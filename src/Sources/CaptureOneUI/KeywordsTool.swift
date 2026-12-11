@@ -7,16 +7,18 @@ import DataCore
 
 public struct KeywordsAssignmentToolView: View {
     let context: ToolRegistryContext
+    @ObservedObject private var adjustmentController: AdjustmentToolController
     @State private var newKeywordText: String = ""
     
     public init(context: ToolRegistryContext) {
         self.context = context
+        _adjustmentController = ObservedObject(wrappedValue: context.adjustmentController)
     }
     
     public var body: some View {
         COToolSection("Keywords", toolID: "Keywords") {
             VStack(alignment: .leading, spacing: 10) {
-                if let variant = context.adjustmentController.currentVariant {
+                if let variant = adjustmentController.currentVariant {
                     // Keyword Entry
                     HStack {
                         TextField("Enter Keyword", text: $newKeywordText)
@@ -31,20 +33,7 @@ public struct KeywordsAssignmentToolView: View {
                         .disabled(newKeywordText.isEmpty)
                     }
                     
-                    // Assigned Keywords (Flat list for now, matching C1 tool)
-                    if variant.keywords.isEmpty {
-                        Text("No keywords assigned")
-                            .font(.system(size: 10))
-                            .foregroundColor(.gray)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.vertical, 8)
-                    } else {
-                        FlowLayout(spacing: 4) {
-                            ForEach(variant.keywords, id: \.id) { keyword in
-                                keywordTag(keyword, variant: variant)
-                            }
-                        }
-                    }
+                    AssignedKeywordsView(variant: variant, cache: context.keywordCache)
                     
                     Divider().background(Color.white.opacity(0.05))
                     
@@ -78,17 +67,39 @@ public struct KeywordsAssignmentToolView: View {
     }
     
     private func addKeyword() {
-        guard let variant = context.adjustmentController.currentVariant, !newKeywordText.isEmpty else { return }
+        guard let variant = adjustmentController.currentVariant, !newKeywordText.isEmpty else { return }
         let keyword = KeywordEntry(name: newKeywordText)
         context.keywordCache.assignKeyword(keyword, to: variant)
         newKeywordText = ""
     }
     
-    private func keywordTag(_ keyword: KeywordEntry, variant: VariantBase) -> some View {
+}
+
+private struct AssignedKeywordsView: View {
+    @ObservedObject var variant: VariantBase
+    let cache: DocumentKeywordCache
+
+    var body: some View {
+        if variant.keywords.isEmpty {
+            Text("No keywords assigned")
+                .font(.system(size: 10))
+                .foregroundColor(.gray)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 8)
+        } else {
+            FlowLayout(spacing: 4) {
+                ForEach(variant.keywords) { keyword in
+                    keywordTag(keyword)
+                }
+            }
+        }
+    }
+
+    private func keywordTag(_ keyword: KeywordEntry) -> some View {
         HStack(spacing: 4) {
             Text(keyword.name)
                 .font(.system(size: 10))
-            Button(action: { context.keywordCache.removeKeyword(keyword, from: variant) }) {
+            Button(action: { cache.removeKeyword(keyword, from: variant) }) {
                 Image(systemName: "xmark")
                     .font(.system(size: 8, weight: .bold))
             }

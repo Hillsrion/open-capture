@@ -53,17 +53,17 @@ public enum MatchLookAdjustmentApplier {
                 // the Whitebalance RGB-gains object (customWhiteBalanceWithRed:green:blue:),
                 // consumed by LayerToNormalizedAdjustmentsMapper/LayerToNormalizedLayerMapper.
                 // The camera-specific gains math lives inside ImageCore's compiled
-                // per-camera RAW decoders (CCanonRawImageRep, CLeicaRAWImageRep...),
-                // so the port preserves the model delta in the reconstructed
-                // Kelvin/tint representation until that engine is measurable.
+                // per-camera RAW decoders. Use the same profile-aware baseline as
+                // the White Balance tool when applying the reconstructed delta.
+                let whiteBalance = VariantWhiteBalance.values(for: variant)
                 let kelvin = clamped(
-                    current(model, "ZKELVIN", default: 5_000)
+                    Double(whiteBalance.kelvin)
                         + delta(reference.temperature, target.temperature, impact),
                     800,
                     14_000
                 )
                 let tint = clamped(
-                    current(model, "ZTINT") + delta(reference.tint, target.tint, impact),
+                    Double(whiteBalance.tint) + delta(reference.tint, target.tint, impact),
                     -150,
                     150
                 )

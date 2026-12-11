@@ -59,6 +59,13 @@ final class NativeMixedVecTests: XCTestCase {
         XCTAssertEqual(Array(clone.coverMetadata!.cachedGains.keys), [1])
         XCTAssertEqual(try clone.archive.storedRepairZoneMap(for: Self.clone)?.boxes,
                        [.init(128, 208, 112, 180), .init(164, 208, 136, 180)])
+
+        let healInput = try XCTUnwrap(heal.nativeRepair)
+        let cloneInput = try XCTUnwrap(clone.nativeRepair)
+        XCTAssertEqual(healInput.zoned?.arrows.compactMap { $0?.kind }, [.heal, .clone])
+        XCTAssertEqual(cloneInput.zoned?.arrows.compactMap { $0?.kind }, [.clone, .heal])
+        XCTAssertTrue(healInput.requiresHealBasis)
+        XCTAssertTrue(cloneInput.requiresHealBasis)
     }
 
     /// The mode-102 weighted stroke against the foreign Heal arrow of the

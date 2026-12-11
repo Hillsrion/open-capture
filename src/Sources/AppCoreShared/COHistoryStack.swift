@@ -8,6 +8,7 @@ public struct COVariantHistorySnapshot {
     fileprivate let layers: [LayerSnapshot]
     fileprivate let activeLayerIndex: Int
     fileprivate let isModified: Bool
+    private let nativeScalarAdjustments: NativeScalarAdjustments?
     fileprivate let annotations: Data?
     /// The variant-owned blemish protection mask (the measured variant-level
     /// datum the protection strokes and the reset must restore on undo).
@@ -63,6 +64,7 @@ public struct COVariantHistorySnapshot {
         layers = variant.layers.map(LayerSnapshot.init)
         activeLayerIndex = variant.activeLayerIndex
         isModified = variant.isModified
+        nativeScalarAdjustments = variant.nativeScalarAdjustments
         annotations = encodeHistory(variant.annotations)
         blemishProtectionMask = variant.blemishProtectionMask
         blemishProtectionMaskWidth = variant.blemishProtectionMaskWidth
@@ -77,6 +79,7 @@ public struct COVariantHistorySnapshot {
         layers = []
         activeLayerIndex = 0
         isModified = true
+        nativeScalarAdjustments = nil
         annotations = nil
         blemishProtectionMask = nil
         blemishProtectionMaskWidth = 0
@@ -97,6 +100,7 @@ public struct COVariantHistorySnapshot {
             ? 0
             : min(max(activeLayerIndex, 0), variant.layers.count - 1)
         variant.isModified = isModified
+        if let nativeScalarAdjustments { variant.nativeScalarAdjustments = nativeScalarAdjustments }
         if let annotations,
            let decoded = try? JSONDecoder().decode(MCAnnotations.self, from: annotations) {
             variant.annotations = decoded
@@ -122,6 +126,7 @@ public struct COVariantHistorySnapshot {
             && layers.elementsEqual(other.layers, by: { $0.isEquivalent(to: $1) })
             && activeLayerIndex == other.activeLayerIndex
             && isModified == other.isModified
+            && nativeScalarAdjustments == other.nativeScalarAdjustments
             && annotations == other.annotations
     }
 }
@@ -147,6 +152,7 @@ private struct LayerSnapshot {
     let isVisible: Bool
     let type: LayerBase.LayerType
     let databaseRowID: Int64?
+    let nativeLocalAdjustments: NativeLocalAdjustments.Fields?
     let maskUUID: String?
     let maskLoadingError: String?
     let mask: [Float]?
@@ -169,6 +175,7 @@ private struct LayerSnapshot {
         isVisible = layer.isVisible
         type = layer.type
         databaseRowID = layer.databaseRowID
+        nativeLocalAdjustments = layer.nativeLocalAdjustments
         maskUUID = layer.maskUUID
         maskLoadingError = layer.maskLoadingError
         mask = layer.mask
@@ -209,6 +216,7 @@ private struct LayerSnapshot {
         layer.opacity = opacity
         layer.isVisible = isVisible
         layer.databaseRowID = replacementUUID == nil ? databaseRowID : nil
+        layer.nativeLocalAdjustments = nativeLocalAdjustments
         layer.maskUUID = replacementUUID == nil ? maskUUID : nil
         if maskWidth > 0, maskHeight > 0 {
             layer.setMask(mask, width: maskWidth, height: maskHeight)
@@ -257,6 +265,7 @@ private struct LayerSnapshot {
             && isVisible == other.isVisible
             && type == other.type
             && databaseRowID == other.databaseRowID
+            && nativeLocalAdjustments == other.nativeLocalAdjustments
             && maskUUID == other.maskUUID
             && mask == other.mask
             && maskWidth == other.maskWidth

@@ -1136,10 +1136,13 @@ final class NativeMaskAssetPersistenceTests: XCTestCase {
         XCTAssertNil(VariantProcessSettingsBuilder.makeSettings(for: variant).localAdjustments[0].maskData)
         XCTAssertNil(VariantProcessSettingsBuilder.makeSettings(for: variant, includeMaskPreviews: true).localAdjustments[0].maskData)
         XCTAssertNil(VariantProcessSettingsBuilder.makeMaskRefineSettings(for: variant, layer: layer))
-        // An inactive Cover still owns the original repair role on disk.
+        // A cleared Cover retains its role and identity without contributing pixels.
         let drawing = LayerBase(uuid: "drawing", name: "Drawing", context: nil)
         variant.layers.append(drawing)
-        XCTAssertNil(VariantProcessSettingsBuilder.makeLumaRangeSettings(for: variant, layer: drawing))
+        let luma = try XCTUnwrap(VariantProcessSettingsBuilder.makeLumaRangeSettings(for: variant, layer: drawing))
+        XCTAssertEqual(luma.localAdjustments[0].nativeRepairOwner, installed.id)
+        XCTAssertTrue(luma.nativeRepairLayers.isEmpty)
+        XCTAssertNotNil(VariantProcessSettingsBuilder.makeMaskRefineSettings(for: variant, layer: drawing))
     }
 
     func testCoverControlSavesAndDurableUndoRedoNeverRewriteNativePack() throws {

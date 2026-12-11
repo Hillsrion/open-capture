@@ -1,14 +1,15 @@
+import Darwin
 import Foundation
+import ImageCore
 
 /// Creates and extracts Capture One Enhanced Image Packages using the ZIP tools built into macOS.
 public final class EIPManager {
     public static let shared = EIPManager()
 
     private static let dittoURL = URL(fileURLWithPath: "/usr/bin/ditto")
+    private static let zipURL = URL(fileURLWithPath: "/usr/bin/zip")
     private static let zipInfoURL = URL(fileURLWithPath: "/usr/bin/zipinfo")
-    private static let rawExtensions: Set<String> = [
-        "arw", "cr2", "cr3", "dng", "nef", "nrw", "orf", "pef", "raf", "rw2"
-    ]
+    static let rawExtensions = EIPZIPDirectory.rawExtensions
 
     private let fileManager = FileManager.default
 
@@ -29,148 +30,314 @@ public final class EIPManager {
         return Self.zipSignatures.contains(signature)
     }
 
-    /// Packs a RAW image and optional Capture One settings/profile files into a flat EIP ZIP archive.
-    ///
-    /// The payload taxonomy stays PARKED on real packages: the native framework's
-    /// surface is measured (EIP_Create 0x12298, EIP_Extract 0x127d0, EIP_Update
-    /// 0x12d0c, EIP_RemoveEntry 0x14210, EIP_IsEip 0x13cdc, EIP_GetPackageInfo
-    /// 0x13244, and EIP_GetLensCastCalibInfo 0x1377c - the LCC calibration reader),
-    /// but the entry names and layouts live in the compiled framework, so the
-    /// reconstruction preserves RAW, `.cos`, ICC and the minimal manifest its own
-    /// reader requires until a real package with those entries is available.
-    public func packToEIP(rawURL: URL, settingsURL: URL?, iccURL: URL?, outputURL: URL) throws {
+    /// Creates a native manifest package with an unmodified RAW and its adjustment files.
+    public func packToEIP(
+        rawURL: URL, settingsURL: URL?, iccURL: URL?,
+        maskURL: URL? = nil, lccURLs: [URL] = [], additionalICCURLs: [URL] = [], outputURL: URL
+    ) throws {
         try validateInputFile(rawURL, expectedExtensions: Self.rawExtensions, role: "RAW")
-        if let settingsURL {
-            try validateInputFile(settingsURL, expectedExtensions: ["cos"], role: "settings")
-        }
-        if let iccURL {
-            try validateInputFile(iccURL, expectedExtensions: ["icc"], role: "ICC profile")
-        }
         guard outputURL.pathExtension.lowercased() == "eip" else {
             throw EIPError.invalidInput("EIP output must use the .eip extension: \(outputURL.path)")
         }
 
-        let stagingURL = try makeTemporaryDirectory(prefix: "eip-pack")
-        defer { try? fileManager.removeItem(at: stagingURL) }
+        let staging = try makeTemporaryDirectory(prefix: "eip-pack")
+        defer { try? fileManager.removeItem(at: staging) }
+        let rawPath = "0.\(rawURL.pathExtension)"
+        let settingsDirectory = EIPPackageLayout.settingsDirectory
+        let stem = "\(settingsDirectory)/\(rawPath)"
+        try fileManager.createDirectory(at: staging.appendingPathComponent(settingsDirectory), withIntermediateDirectories: true)
+        try copyInput(rawURL, to: staging.appendingPathComponent(rawPath), role: "RAW")
 
-        let packagedRawURL = stagingURL.appendingPathComponent(rawURL.lastPathComponent)
-        try copyInput(rawURL, to: packagedRawURL, role: "RAW")
-
-        var settingsName: String?
-        if let settingsURL {
-            settingsName = settingsURL.lastPathComponent
-            try copyInput(
-                settingsURL,
-                to: stagingURL.appendingPathComponent(settingsURL.lastPathComponent),
-                role: "settings"
-            )
+        func store(_ input: URL?, as path: String, extensions: Set<String>, role: String) throws -> String? {
+            guard let input else { return nil }
+            try validateInputFile(input, expectedExtensions: extensions, role: role)
+            try copyInput(input, to: staging.appendingPathComponent(path), role: role)
+            return path
         }
 
-        var iccNames: [String] = []
-        if let iccURL {
-            iccNames = [iccURL.lastPathComponent]
-            try copyInput(
-                iccURL,
-                to: stagingURL.appendingPathComponent(iccURL.lastPathComponent),
-                role: "ICC profile"
-            )
+        let settings = try store(settingsURL, as: "\(stem).cos", extensions: ["cos"], role: "settings")
+        let mask = try store(maskURL, as: "\(stem).comask", extensions: ["comask"], role: "mask")
+        let prefix = rawURL.lastPathComponent + "."
+        let lccs = try lccURLs.map { url in
+            var id = url.deletingPathExtension().lastPathComponent
+            if id.hasPrefix(prefix) { id = String(id.dropFirst(prefix.count)) }
+            try validateMemberName(id)
+            let path = "\(stem).\(id).lcc"
+            _ = try store(url, as: path, extensions: ["lcc"], role: "LCC")
+            return EIPPackageLayout.Profile(id: id, path: path)
+        }
+        var profiles = Set<String>()
+        let iccs = try ([iccURL].compactMap { $0 } + additionalICCURLs).compactMap { url -> EIPPackageLayout.Profile? in
+            var id = url.lastPathComponent
+            if id.hasPrefix(prefix) { id = String(id.dropFirst(prefix.count)) }
+            try validateMemberName(id)
+            // An explicitly selected profile takes priority over an adjacent
+            // file with the same profile identifier.
+            guard profiles.insert(id.lowercased()).inserted else { return nil }
+            let path = "\(stem).\(id)"
+            _ = try store(url, as: path, extensions: ["icc", "icm"], role: "ICC profile")
+            return EIPPackageLayout.Profile(id: id, path: path)
         }
 
-        try writeManifest(
-            rawPath: rawURL.lastPathComponent,
-            settingsPath: settingsName,
-            iccPaths: iccNames,
-            in: stagingURL
-        )
-        try archiveDirectory(stagingURL, replacing: outputURL)
+        try EIPPackageLayout(rawPath: rawPath, settingsPath: settings, maskPath: mask, lccs: lccs, iccs: iccs)
+            .writeManifests(to: staging)
+        try archiveDirectory(staging, replacing: outputURL)
     }
 
-    /// Validates and extracts an EIP, returning the single RAW file written to the destination.
-    public func unpackEIP(at url: URL, destinationFolder: URL) throws -> URL {
-        let stagingURL = try extractValidatedArchiveToTemporaryDirectory(url)
-        defer { try? fileManager.removeItem(at: stagingURL) }
+    /// The package modification timestamp belongs to the RAW entry, not to the ZIP file.
+    public func originalModificationDate(at url: URL) throws -> Date? {
+        let directory = try EIPZIPDirectory(url: url)
+        return try directory.original().date
+    }
 
-        let rawFiles = try files(in: stagingURL, matchingExtensions: Self.rawExtensions)
-        guard rawFiles.count == 1, let stagedRawURL = rawFiles.first else {
-            throw EIPError.invalidArchive(
-                rawFiles.isEmpty
-                    ? "Archive does not contain a supported RAW file"
-                    : "Archive contains more than one RAW file"
-            )
+    func adjustmentData(at url: URL, kind: AdjustmentKind) throws -> Data? {
+        try adjustmentData(in: EIPZIPDirectory(url: url), kind: kind)
+    }
+
+    func adjustmentData(in directory: EIPZIPDirectory, kind: AdjustmentKind) throws -> Data? {
+        let layout = try EIPPackageLayout.read { try manifestRoot($0, in: directory) }
+        return try adjustmentEntry(kind, layout: layout, in: directory).map {
+            try directory.contents(of: $0, maximumSize: kind.maximumSize)
+        }
+    }
+
+    private func entry(named path: String, in directory: EIPZIPDirectory) throws -> EIPZIPDirectory.Entry? {
+        let matches = directory.entries.filter { $0.path == path }
+        guard matches.count <= 1 else { throw EIPError.invalidArchive("Duplicate EIP member: \(path)") }
+        return matches.first
+    }
+
+    private func manifestRoot(_ name: String, in directory: EIPZIPDirectory) throws -> XMLElement? {
+        guard let member = try entry(named: name, in: directory) else { return nil }
+        let data = try directory.contents(of: member, maximumSize: 1_048_576)
+        return try XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever]).rootElement()
+    }
+
+    private func adjustmentEntry(_ kind: AdjustmentKind, layout: EIPPackageLayout?, in directory: EIPZIPDirectory)
+        throws -> EIPZIPDirectory.Entry? {
+        if let layout {
+            guard let path = (kind == .settings ? layout.settingsPath : layout.maskPath) else { return nil }
+            guard let declared = try entry(named: path, in: directory) else {
+                throw EIPError.invalidArchive("Missing declared EIP member: \(path)")
+            }
+            return declared
+        }
+        let matches = directory.entries.filter { ($0.path as NSString).pathExtension.lowercased() == kind.rawValue }
+        guard matches.count <= 1 else { throw EIPError.invalidArchive("Archive contains multiple .\(kind.rawValue) files") }
+        return matches.first
+    }
+
+    /// Writes a replacement EIP to a private, already reserved publication file.
+    /// ZIP updates only the selected members and preserves the other local payloads.
+    func stageSessionAdjustments(mask: Data?, settings: Data?, from source: FileHandle, into destination: FileHandle) throws {
+        var replacements: [AdjustmentKind: Data] = [:]
+        replacements[.mask] = mask
+        replacements[.settings] = settings
+        try stageAdjustments(replacements, from: source, into: destination)
+    }
+
+    private func stageAdjustments(_ replacements: [AdjustmentKind: Data], from source: FileHandle, into destination: FileHandle) throws {
+        let directory = try EIPZIPDirectory(file: source)
+        let raw = try directory.original()
+        let layout = try EIPPackageLayout.read { try manifestRoot($0, in: directory) }
+        let rawName = (raw.path as NSString).lastPathComponent
+        let temporary = try makeTemporaryDirectory(prefix: "eip-adjustments")
+        defer { try? fileManager.removeItem(at: temporary) }
+        let updates = temporary.appendingPathComponent("members", isDirectory: true)
+        var members: [String] = []
+        var declarations: [AdjustmentKind: String] = [:]
+        for kind in [AdjustmentKind.settings, .mask] {
+            guard let data = replacements[kind] else { continue }
+            let existing = try adjustmentEntry(kind, layout: layout, in: directory)
+            let name = "\(rawName).\(kind.rawValue)"
+            let path = existing?.path ?? (layout == nil ? name : "\(EIPPackageLayout.settingsDirectory)/\(name)")
+            try validateArchiveEntry(path)
+            guard !path.contains("\\"), (path as NSString).pathExtension.lowercased() == kind.rawValue,
+                  !path.split(separator: "/", omittingEmptySubsequences: false).contains("") else {
+                throw EIPError.unsafeArchiveEntry(path)
+            }
+            let file = updates.appendingPathComponent(path)
+            try fileManager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: file)
+            members.append(path)
+            if existing == nil { declarations[kind] = path }
+        }
+        if !declarations.isEmpty, let layout {
+            let name = EIPPackageLayout.currentManifestName
+            let root = try manifestRoot(name, in: directory)
+            try layout.adjustmentManifest(settingsPath: declarations[.settings], maskPath: declarations[.mask], currentRoot: root)
+                .write(to: updates.appendingPathComponent(name))
+            members.append(name)
         }
 
+        let archive = temporary.appendingPathComponent("staged.eip")
+        guard fileManager.createFile(atPath: archive.path, contents: nil) else {
+            throw EIPError.fileOperation("Unable to reserve EIP staging file")
+        }
+        let copy = try FileHandle(forWritingTo: archive)
+        defer { try? copy.close() }
+        try copyData(from: source, into: copy)
+        try runTool(Self.zipURL, arguments: ["-q", "-0", "-X", "-D", "-nw", archive.path, "--"] + members,
+                    directory: updates)
+
+        let rewritten = try EIPZIPDirectory(url: archive)
+        guard try rewritten.original().describesSamePayload(as: raw) else {
+            throw EIPError.invalidArchive("The staged EIP changed its original RAW")
+        }
+        for (kind, data) in replacements where try adjustmentData(in: rewritten, kind: kind) != data {
+            throw EIPError.invalidArchive("The staged EIP did not retain its new .\(kind.rawValue) bytes")
+        }
+        let updated = try FileHandle(forReadingFrom: archive)
+        defer { try? updated.close() }
+        try copyData(from: updated, into: destination)
+    }
+
+    private func copyData(from source: FileHandle, into destination: FileHandle) throws {
+        try source.seek(toOffset: 0)
+        guard fcopyfile(source.fileDescriptor, destination.fileDescriptor, nil, copyfile_flags_t(COPYFILE_DATA)) == 0 else {
+            throw EIPError.fileOperation("Unable to copy EIP data: \(String(cString: strerror(errno)))")
+        }
+    }
+
+    enum AdjustmentKind: String {
+        case settings = "cos"
+        case mask = "comask"
+
+        var maximumSize: Int { (self == .settings ? 16 : 64) * 1024 * 1024 }
+    }
+
+    /// Validates and extracts the RAW and the selected version of its adjustments.
+    public func unpackEIP(at url: URL, destinationFolder: URL) throws -> URL {
+        let staging = try extractValidatedArchiveToTemporaryDirectory(url)
+        defer { try? fileManager.removeItem(at: staging) }
+
+        let layout = try EIPPackageLayout.read(from: staging)
+        let raw = try original(in: staging, layout: layout)
+        let outputName = raw.deletingPathExtension().lastPathComponent == "0" && layout != nil
+            ? url.deletingPathExtension().appendingPathExtension(raw.pathExtension).lastPathComponent
+            : raw.lastPathComponent
+        let output = destinationFolder.appendingPathComponent(outputName)
+        var copies: [(source: URL, destination: URL)] = []
+        if let layout {
+            copies.append((raw, output))
+            let baseName = output.deletingPathExtension().lastPathComponent
+            if let settings = layout.settingsPath {
+                copies.append((try member(settings, in: staging), destinationFolder.appendingPathComponent("\(baseName).cos")))
+            }
+            if let mask = layout.maskPath {
+                copies.append((try member(mask, in: staging), destinationFolder.appendingPathComponent("\(baseName).comask")))
+            }
+            for lcc in layout.lccs {
+                try validateMemberName(lcc.id)
+                let name = lcc.id.lowercased().hasSuffix(".lcc") ? lcc.id : "\(lcc.id).lcc"
+                copies.append((try member(lcc.path, in: staging), destinationFolder.appendingPathComponent(name)))
+            }
+            for icc in layout.iccs {
+                try validateMemberName(icc.id)
+                copies.append((try member(icc.path, in: staging), destinationFolder.appendingPathComponent(icc.id)))
+            }
+        } else {
+            // Previous OpenC1 packages exposed their extraction tree directly.
+            copies = try fileManager.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+                .map { ($0, destinationFolder.appendingPathComponent($0.lastPathComponent)) }
+        }
+
+        var destinations = Set<String>()
+        for copy in copies {
+            let path = copy.destination.path
+            guard destinations.insert(path.lowercased()).inserted,
+                  !fileManager.fileExists(atPath: path) else {
+                throw EIPError.fileOperation("An extracted file already exists at \(path)")
+            }
+        }
+        var written: [URL] = []
         do {
             try fileManager.createDirectory(at: destinationFolder, withIntermediateDirectories: true)
-            for itemURL in try fileManager.contentsOfDirectory(
-                at: stagingURL,
-                includingPropertiesForKeys: nil,
-                options: [.skipsHiddenFiles]
-            ) {
-                let destinationURL = destinationFolder.appendingPathComponent(itemURL.lastPathComponent)
-                if fileManager.fileExists(atPath: destinationURL.path) {
-                    try fileManager.removeItem(at: destinationURL)
-                }
-                try fileManager.copyItem(at: itemURL, to: destinationURL)
+            for copy in copies {
+                try fileManager.copyItem(at: copy.source, to: copy.destination)
+                written.append(copy.destination)
             }
         } catch {
+            for file in written.reversed() { try? fileManager.removeItem(at: file) }
             throw EIPError.fileOperation("Unable to copy extracted EIP contents: \(error.localizedDescription)")
         }
-
-        let relativeRawPath = relativePath(of: stagedRawURL, within: stagingURL)
-        return destinationFolder.appendingPathComponent(relativeRawPath)
+        return layout == nil ? destinationFolder.appendingPathComponent(relativePath(of: raw, within: staging)) : output
     }
 
-    /// Replaces the existing .cos payload, or inserts one if the EIP did not contain settings.
-    ///
-    /// Measured: the native EIP framework updates an archive entry in place -
-    /// EIP_Update (0x12d0c in the EIP.framework arm64 slice) reaches the internal
-    /// _UpdateFileInZip (0x32280) over an embedded zlib (deflate/adler32/crc32 are
-    /// exported from the framework itself). This safe reconstruction rewrites the
-    /// complete ZIP because Foundation exposes no equivalent API; the observable
-    /// package contents are identical.
+    /// Updates the active settings manifest while preserving the original and the other package members.
     public func updateSettings(in eipURL: URL, newSettingsURL: URL) throws {
         try validateInputFile(newSettingsURL, expectedExtensions: ["cos"], role: "settings")
+        let staging = try extractValidatedArchiveToTemporaryDirectory(eipURL)
+        defer { try? fileManager.removeItem(at: staging) }
+        let layout = try EIPPackageLayout.read(from: staging)
+        let raw = try original(in: staging, layout: layout)
 
-        let stagingURL = try extractValidatedArchiveToTemporaryDirectory(eipURL)
-        defer { try? fileManager.removeItem(at: stagingURL) }
-
-        let rawFiles = try files(in: stagingURL, matchingExtensions: Self.rawExtensions)
-        guard rawFiles.count == 1, let rawURL = rawFiles.first else {
-            throw EIPError.invalidArchive(
-                rawFiles.isEmpty
-                    ? "Archive does not contain a supported RAW file"
-                    : "Archive contains more than one RAW file"
-            )
-        }
-
-        let settingsFiles = try files(in: stagingURL, matchingExtensions: ["cos"])
-        guard settingsFiles.count <= 1 else {
-            throw EIPError.invalidArchive("Archive contains multiple .cos settings files")
-        }
-
-        let packagedSettingsURL = settingsFiles.first
-            ?? stagingURL.appendingPathComponent(newSettingsURL.lastPathComponent)
-        do {
-            if fileManager.fileExists(atPath: packagedSettingsURL.path) {
-                try fileManager.removeItem(at: packagedSettingsURL)
+        if let layout {
+            let currentManifest = staging.appendingPathComponent(EIPPackageLayout.currentManifestName)
+            let path: String
+            let target: URL
+            if fileManager.fileExists(atPath: currentManifest.path), let existing = layout.settingsPath {
+                path = existing
+                target = try member(path, in: staging)
+            } else {
+                path = EIPPackageLayout.settingsPath(for: layout.rawPath)
+                target = staging.appendingPathComponent(path)
             }
-            try fileManager.createDirectory(
-                at: packagedSettingsURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
+            try writeSettings(newSettingsURL, at: target)
+            try EIPPackageLayout(
+                rawPath: layout.rawPath, settingsPath: path, maskPath: layout.maskPath,
+                lccs: layout.lccs, iccs: layout.iccs
+            ).writeSettingsManifest(to: staging)
+        } else {
+            let settings = try files(in: staging, matchingExtensions: ["cos"])
+            guard settings.count <= 1 else { throw EIPError.invalidArchive("Archive contains multiple .cos settings files") }
+            let target = settings.first ?? staging.appendingPathComponent(newSettingsURL.lastPathComponent)
+            try writeSettings(newSettingsURL, at: target)
+            let iccs = try files(in: staging, matchingExtensions: ["icc", "icm"])
+            try writeLegacyManifest(
+                rawPath: relativePath(of: raw, within: staging),
+                settingsPath: relativePath(of: target, within: staging),
+                iccPaths: iccs.map { relativePath(of: $0, within: staging) }.sorted(), in: staging
             )
-            try fileManager.copyItem(at: newSettingsURL, to: packagedSettingsURL)
-        } catch {
-            throw EIPError.fileOperation("Unable to update EIP settings: \(error.localizedDescription)")
         }
+        try archiveDirectory(staging, replacing: eipURL)
+    }
 
-        let iccFiles = try files(in: stagingURL, matchingExtensions: ["icc"])
-        try writeManifest(
-            rawPath: relativePath(of: rawURL, within: stagingURL),
-            settingsPath: relativePath(of: packagedSettingsURL, within: stagingURL),
-            iccPaths: iccFiles.map { relativePath(of: $0, within: stagingURL) }.sorted(),
-            in: stagingURL
-        )
-        try archiveDirectory(stagingURL, replacing: eipURL)
+    private func writeSettings(_ source: URL, at target: URL) throws {
+        try fileManager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if fileManager.fileExists(atPath: target.path) { try fileManager.removeItem(at: target) }
+        try copyInput(source, to: target, role: "settings")
+    }
+
+    private func original(in directory: URL, layout: EIPPackageLayout?) throws -> URL {
+        if let layout {
+            let raw = try member(layout.rawPath, in: directory)
+            guard Self.rawExtensions.contains(raw.pathExtension.lowercased()) else {
+                throw EIPError.invalidArchive("EIP manifest does not describe a supported RAW file")
+            }
+            return raw
+        }
+        let files = try files(in: directory, matchingExtensions: Self.rawExtensions)
+        guard files.count == 1, let raw = files.first else {
+            throw EIPError.invalidArchive(files.isEmpty
+                ? "Archive does not contain a supported RAW file" : "Archive contains more than one RAW file")
+        }
+        return raw
+    }
+
+    private func member(_ path: String, in directory: URL) throws -> URL {
+        try validateArchiveEntry(path)
+        guard !path.contains("\\") else { throw EIPError.unsafeArchiveEntry(path) }
+        let url = directory.appendingPathComponent(path)
+        guard fileManager.isRegularFile(at: url) else { throw EIPError.invalidArchive("Missing package member \(path)") }
+        return url
+    }
+
+    private func validateMemberName(_ name: String) throws {
+        try validateArchiveEntry(name)
+        guard !name.isEmpty, !name.contains("/"), !name.contains("\\"), !name.contains("\0") else {
+            throw EIPError.unsafeArchiveEntry(name)
+        }
     }
 
     private func extractValidatedArchiveToTemporaryDirectory(_ archiveURL: URL) throws -> URL {
@@ -189,10 +356,31 @@ public final class EIPManager {
         do {
             try runTool(Self.dittoURL, arguments: ["-x", "-k", archiveURL.path, stagingURL.path])
             try validateExtractedTree(at: stagingURL)
+            try removeNativePadding(in: stagingURL, archiveURL: archiveURL)
             return stagingURL
         } catch {
             try? fileManager.removeItem(at: stagingURL)
             throw error
+        }
+    }
+
+    private func removeNativePadding(in directory: URL, archiveURL: URL) throws {
+        let entries = try EIPZIPDirectory(url: archiveURL).entries
+        let padded = entries.filter { $0.logicalSize != nil }
+        // The native writer includes length metadata for the baseline manifest.
+        // Standard ZIP extra fields on legacy packages have no such meaning.
+        guard padded.contains(where: { $0.path == "manifest.xml" }) else { return }
+        for entry in padded {
+            let ext = (entry.path as NSString).pathExtension.lowercased()
+            let isManifest = !entry.path.contains("/") && entry.path.hasPrefix("manifest") && ext == "xml"
+            guard isManifest || ext == "cos" || ext == "comask", let size = entry.logicalSize else { continue }
+            let target = try member(entry.path, in: directory)
+            let file = try FileHandle(forWritingTo: target)
+            defer { try? file.close() }
+            guard try file.seekToEnd() >= size else {
+                throw EIPError.invalidArchive("Invalid logical length for package member \(entry.path)")
+            }
+            try file.truncate(atOffset: size)
         }
     }
 
@@ -248,10 +436,41 @@ public final class EIPManager {
     }
 
     private func archiveDirectory(_ directoryURL: URL, replacing outputURL: URL) throws {
-        guard fileManager.isExecutableFile(atPath: Self.dittoURL.path) else {
-            throw EIPError.toolUnavailable(Self.dittoURL.path)
+        try writeArchive(replacing: outputURL) { archive in
+            // The native mask loader reads the archive at the member's file
+            // offset. Stored entries keep that range equal to the mask bytes.
+            try runTool(Self.zipURL, arguments: ["-q", "-0", "-X", "-r", "-D", archive.path, "."], directory: directoryURL)
         }
+    }
 
+    func copyPackage(at source: URL, to outputURL: URL) throws {
+        guard isEIP(at: source) else { throw EIPError.invalidArchive("File is not an .eip ZIP archive: \(source.path)") }
+        guard source.standardizedFileURL != outputURL.standardizedFileURL else { return }
+        try writeArchive(replacing: outputURL) { archive in
+            try copyInput(source, to: archive, role: "EIP")
+        }
+    }
+
+    func exportPackage(at source: URL, to outputURL: URL, settings: Data, mask: Data?) throws {
+        guard source.standardizedFileURL != outputURL.standardizedFileURL else {
+            throw EIPError.invalidInput("The exported EIP must use a separate path from its source")
+        }
+        var replacements: [AdjustmentKind: Data] = [.settings: settings]
+        replacements[.mask] = mask
+        try writeArchive(replacing: outputURL) { archive in
+            guard fileManager.createFile(atPath: archive.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+                throw EIPError.fileOperation("Unable to reserve the exported EIP")
+            }
+            let input = try FileHandle(forReadingFrom: source)
+            defer { try? input.close() }
+            let output = try FileHandle(forWritingTo: archive)
+            defer { try? output.close() }
+            try stageAdjustments(replacements, from: input, into: output)
+            try output.synchronize()
+        }
+    }
+
+    private func writeArchive(replacing outputURL: URL, create: (URL) throws -> Void) throws {
         let outputDirectory = outputURL.deletingLastPathComponent()
         do {
             try fileManager.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
@@ -263,12 +482,9 @@ public final class EIPManager {
             .appendingPathComponent(".\(outputURL.lastPathComponent).\(UUID().uuidString).tmp")
         defer { try? fileManager.removeItem(at: temporaryArchiveURL) }
 
-        try runTool(
-            Self.dittoURL,
-            arguments: ["-c", "-k", "--noextattr", "--norsrc", directoryURL.path, temporaryArchiveURL.path]
-        )
+        try create(temporaryArchiveURL)
         guard hasZIPSignature(at: temporaryArchiveURL) else {
-            throw EIPError.invalidArchive("ditto did not produce a valid ZIP archive")
+            throw EIPError.invalidArchive("The resulting file is not a ZIP archive")
         }
 
         do {
@@ -282,7 +498,7 @@ public final class EIPManager {
         }
     }
 
-    private func writeManifest(
+    private func writeLegacyManifest(
         rawPath: String,
         settingsPath: String?,
         iccPaths: [String],
@@ -350,7 +566,7 @@ public final class EIPManager {
     }
 
     @discardableResult
-    private func runTool(_ executableURL: URL, arguments: [String]) throws -> String {
+    private func runTool(_ executableURL: URL, arguments: [String], directory: URL? = nil) throws -> String {
         guard fileManager.isExecutableFile(atPath: executableURL.path) else {
             throw EIPError.toolUnavailable(executableURL.path)
         }
@@ -359,6 +575,7 @@ public final class EIPManager {
         let outputPipe = Pipe()
         process.executableURL = executableURL
         process.arguments = arguments
+        process.currentDirectoryURL = directory
         process.standardOutput = outputPipe
         process.standardError = outputPipe
 
@@ -385,7 +602,7 @@ public final class EIPManager {
         let url = fileManager.temporaryDirectory
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
         do {
-            try fileManager.createDirectory(at: url, withIntermediateDirectories: false)
+            try fileManager.createDirectory(at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             return url
         } catch {
             throw EIPError.fileOperation("Unable to create temporary EIP directory: \(error.localizedDescription)")
@@ -476,12 +693,14 @@ public struct EIPArchive {
 
     public static func create(at outputURL: URL, rawURL: URL, sidecars: [URL]) throws {
         let settingsFiles = sidecars.filter { $0.pathExtension.lowercased() == "cos" }
-        let profileFiles = sidecars.filter { $0.pathExtension.lowercased() == "icc" }
-        guard settingsFiles.count <= 1, profileFiles.count <= 1 else {
-            throw EIPError.invalidInput("An EIP supports at most one .cos and one .icc through this API")
+        let profileFiles = sidecars.filter { ["icc", "icm"].contains($0.pathExtension.lowercased()) }
+        let masks = sidecars.filter { $0.pathExtension.lowercased() == "comask" }
+        let lccs = sidecars.filter { $0.pathExtension.lowercased() == "lcc" }
+        guard settingsFiles.count <= 1, profileFiles.count <= 1, masks.count <= 1 else {
+            throw EIPError.invalidInput("Provide one settings file, camera profile and mask archive per original")
         }
         let unsupported = sidecars.filter {
-            !["cos", "icc"].contains($0.pathExtension.lowercased())
+            !["cos", "icc", "icm", "comask", "lcc"].contains($0.pathExtension.lowercased())
         }
         guard unsupported.isEmpty else {
             throw EIPError.invalidInput(
@@ -492,6 +711,8 @@ public struct EIPArchive {
             rawURL: rawURL,
             settingsURL: settingsFiles.first,
             iccURL: profileFiles.first,
+            maskURL: masks.first,
+            lccURLs: lccs,
             outputURL: outputURL
         )
     }

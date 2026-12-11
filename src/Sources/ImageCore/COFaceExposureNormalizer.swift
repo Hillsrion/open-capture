@@ -53,7 +53,7 @@ public final class COFaceExposureNormalizer {
 
     /// Decodes a real image file and analyzes it without requiring a `VariantBase`.
     public func analyzeImage(at url: URL) throws -> FaceReference {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+        guard let source = OriginalImageInput.imageSource(at: url) else {
             throw AnalysisError.imageCannotBeDecoded(url)
         }
 

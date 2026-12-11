@@ -35,8 +35,50 @@ public class RawImageEngine {
                              isLiveDrag: Bool = false,
                              viewport: CGRect? = nil,
                              quality requestedQuality: IC_ProcessQuality? = nil) -> CIImage? {
-        let quality = requestedQuality ?? (isLiveDrag ? .display : .render)
+        develop(at: url, with: settings, isLiveDrag: isLiveDrag, viewport: viewport,
+                quality: requestedQuality ?? (isLiveDrag ? .display : .render), requiresFullSource: false)
+    }
+
+    func developForExport(at url: URL, with settings: IC_ProcessSettings, requiresFullSource: Bool) -> CIImage? {
+        develop(at: url, with: settings, isLiveDrag: false, viewport: nil,
+                quality: .export, requiresFullSource: requiresFullSource)
+    }
+
+    /// Full-size graph for pixel inspection. Keep Photoshop's region reader
+    /// ahead of the generic decoder so a large document stays lazy.
+    package func developViewerDetail(at url: URL, with settings: IC_ProcessSettings, viewport: CGRect) -> CIImage? {
+        if PhotoshopImageDocument.matchesExtension(url) {
+            return developPhotoshopDetail(at: url, with: settings, viewport: viewport)
+        }
+        return develop(at: url, with: settings, isLiveDrag: false, viewport: viewport,
+                       quality: .render, requiresFullSource: true)
+    }
+
+    package func developPhotoshopDetail(at url: URL, with settings: IC_ProcessSettings, viewport: CGRect) -> CIImage? {
+        guard PhotoshopImageDocument.matchesExtension(url), let version = SourceVersion(at: url) else { return nil }
+        let usesRawAxes = settings.geometry.nativeCanvasOrientation != nil
+        let key = ProxyCache.Key(url: url, usesRawAxes: usesRawAxes, fullSourceVersion: version, usesPhotoshopTiles: true)
+        guard let pipeline = proxyCache.pipeline(for: key, context: context, loader: {
+            PhotoshopImageDocument.detailImage(at: url, applyOrientation: !usesRawAxes)
+        }), SourceVersion(at: url) == version else { return nil }
+        return pipeline.process(settings: settings, quality: .render, isLiveDrag: false, viewport: viewport, deferRendering: true)
+    }
+
+    private func develop(at url: URL, with settings: IC_ProcessSettings, isLiveDrag: Bool, viewport: CGRect?,
+                         quality: IC_ProcessQuality, requiresFullSource: Bool) -> CIImage? {
         let repairs = settings.nativeRepairLayers
+        let applySourceOrientation = settings.geometry.nativeCanvasOrientation == nil
+        func process(_ pipeline: RenderPipeline) -> CIImage? {
+            pipeline.process(settings: settings, quality: quality, isLiveDrag: isLiveDrag, viewport: viewport,
+                             deferRendering: requiresFullSource)
+        }
+        if let version = SourceVersion(at: url),
+           let pipeline = cameraSourcePipeline(at: url, version: version, settings: settings,
+                                               applySourceOrientation: applySourceOrientation),
+           SourceVersion(at: url) == version,
+           let image = process(pipeline) {
+            return image
+        }
         if !repairs.isEmpty,
            let version = SourceVersion(at: url),
            let pipeline = fullSourcePipeline(at: url, version: version, settings: settings, requiresRAW: true,
@@ -46,26 +88,132 @@ public class RawImageEngine {
                return pipeline.sourceImage.extent.size == CGSize(width: raster.width, height: raster.height)
            }),
            SourceVersion(at: url) == version {
-            return pipeline.process(settings: settings, quality: quality, isLiveDrag: isLiveDrag,
-                                    viewport: viewport)
+            return process(pipeline)
+        }
+        let requiresRAW = OriginalImageInput.isPackage(url) || settings.rawWhiteBalance != nil
+        if requiresFullSource || requiresRAW {
+            guard let version = SourceVersion(at: url),
+                  let pipeline = fullSourcePipeline(
+                      at: url, version: version, settings: settings, requiresRAW: requiresRAW,
+                      applySourceOrientation: applySourceOrientation
+                  ),
+                  SourceVersion(at: url) == version else { return nil }
+            return process(pipeline)
         }
         // A scaled or oriented proxy must never receive raw-grid repair points.
-        let sourceKey = ProxyCache.Key(url: url, usesRawAxes: settings.geometry.nativeCanvasOrientation != nil)
+        let previewVersion = PhotoshopImageDocument.matchesExtension(url) ? SourceVersion(at: url) : nil
+        let sourceKey = ProxyCache.Key(url: url, usesRawAxes: settings.geometry.nativeCanvasOrientation != nil,
+                                       previewSourceVersion: previewVersion)
         guard let resolvedPipeline = proxyCache.pipeline(for: sourceKey, context: context, loader: { [weak self] in
             guard let self = self else { return nil }
             return self.loadSourceImage(from: sourceKey)
         }) else {
             return createPlaceholderImage()
         }
-        let output = resolvedPipeline.process(
-            settings: settings,
-            quality: quality,
-            isLiveDrag: isLiveDrag,
-            viewport: viewport
-        )
-        
-        // 3. Return CIImage directly to avoid CPU Readback
-        return output
+        return process(resolvedPipeline)
+    }
+
+    /// Develops the cached camera-RGB frame when the original cannot be read.
+    package func developOfflinePreview(at url: URL, rawSize: CGSize, with settings: IC_ProcessSettings,
+                                       quality: IC_ProcessQuality, viewport: CGRect?) -> CIImage? {
+        guard let version = SourceVersion(at: url), let metadata = CaptureOneProxyMetadata.read(at: url),
+              rawSize == .zero || metadata.rawSize == rawSize else { return nil }
+        let key = ProxyCache.Key(url: url, usesRawAxes: true, fullSourceVersion: version)
+        guard let source = proxyCache.pipeline(for: key, context: context, loader: {
+            guard let preview = CaptureOneProxy.readFull(at: url, minimumDate: version.modified),
+                  CaptureOneProxy.matchesRawSize(preview, metadata.rawSize) else { return nil }
+            return Self.cameraRGBImage(preview)
+        })?.sourceImage else { return nil }
+
+        guard let (working, processing) = Self.prepareCameraRGB(source, camera: metadata.whiteBalance, settings: settings),
+              SourceVersion(at: url) == version else { return nil }
+        let oriented = settings.geometry.nativeCanvasOrientation == nil ? working.oriented(forExifOrientation: metadata.orientation) : working
+        let pipeline = RenderPipeline(sourceImage: oriented, context: context)
+        return pipeline.process(settings: processing, quality: quality, isLiveDrag: quality == .display, viewport: viewport)
+    }
+
+    static func prepareCameraRGB(_ source: CIImage, camera: OriginalWhiteBalance,
+                                 settings: IC_ProcessSettings) -> (CIImage, IC_ProcessSettings)? {
+        guard let gains = camera.sensorGains(for: settings) else { return nil }
+        var processing = settings
+        processing.rawWhiteBalance = RAWWhiteBalance(target: RAWWhiteBalance.target(from: settings), asShot: nil)
+        processing.inputProfileID = nil
+        let curveID = CaptureOneFilmCurveID.resourceName(settings.toneCurveID, matching: "CanonEOSR-Auto.fcrv")
+        let curve = CaptureOneFilmCurveID.isLinear(curveID) ? nil : CaptureOneColorResources.filmCurve(named: curveID)
+        let exposure = exp2(Double(settings.exposure))
+        let exposureGains = gains * exposure
+        let selection = settings.inputProfileID ?? CaptureOneCameraProfile.eosRDefault
+        var working: CIImage?
+        if let profile = CaptureOneCameraProfile.colorSpace(named: selection) {
+            // The camera's neutral gain and highlight shoulder precede the film curve.
+            let cameraGain = exposure * 1.5
+            let exposed = CaptureOneCameraProfile.expose(cameraRGB: Self.applyCameraGains(gains, to: source),
+                                                         gain: Float(cameraGain))
+                ?? Self.applyCameraGains(gains * cameraGain, to: source)
+            let curved = curve?.applyMaster(to: exposed)
+            working = CaptureOneCameraProfile.convert(cameraRGB: curved ?? exposed, profile: profile)
+            if working != nil {
+                processing.exposure = 0
+                if curved != nil { processing.toneCurveID = "Linear" }
+            }
+        }
+        if working == nil {
+            guard let linearSRGB = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else { return nil }
+            let curved = curve?.applyMaster(to: Self.applyCameraGains(exposureGains, to: source))
+            working = Self.offlineLibRawConversion(curved ?? source, gains: curved == nil ? gains : SIMD3(repeating: 1))
+                .matchedToWorkingSpace(from: linearSRGB)
+            if curved != nil {
+                processing.exposure = 0
+                processing.toneCurveID = "Linear"
+            }
+        }
+        return working.map { ($0, processing) }
+    }
+
+    static func repairCameraRGB(_ source: CIImage, settings: IC_ProcessSettings,
+                                preview: NativeRepairSourcePreview? = nil) -> CIImage? {
+        let repairs = settings.nativeRepairLayers
+        if repairs.isEmpty { return preview == nil ? source : nil }
+        let substitution = preview.map { (id: $0.maskID, repair: $0.repair, priorities: $0.priorities) }
+        // CloneBlend precedes WhiteBalanceGlobal in the full RAW chain. Heal
+        // fits its gains against the same immutable, neutral camera raster.
+        return NativeCoverRenderOperation.apply(input: source, repairs: repairs, analysisSource: source,
+                                                preview: substitution, usesCameraRGB: true)
+    }
+
+    static func applyCameraGains(_ gains: SIMD3<Double>, to source: CIImage) -> CIImage {
+        source.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: gains.x, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: gains.y, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: gains.z, w: 0)
+        ])
+    }
+
+    private static func offlineLibRawConversion(_ source: CIImage, gains: SIMD3<Double>) -> CIImage {
+        let vectors = [SIMD3(1.705885053, -0.775012910, 0.069127835),
+                       SIMD3(-0.159320176, 1.633560061, -0.474239856),
+                       SIMD3(0.000132504, -0.614918649, 1.614786148)].map { row in
+            let values = row * gains
+            return CIVector(x: values.x, y: values.y, z: values.z, w: 0)
+        }
+        return source.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": vectors[0], "inputGVector": vectors[1], "inputBVector": vectors[2]
+        ])
+    }
+
+    private static func cameraRGBImage(_ preview: CaptureOneProxy.RGB16Plane) -> CIImage {
+        var rgba = Data(count: preview.width * preview.height * 8)
+        rgba.withUnsafeMutableBytes { bytes in
+            let pixels = bytes.bindMemory(to: UInt16.self)
+            for index in 0..<(preview.width * preview.height) {
+                pixels[index * 4] = preview.data[index * 3]
+                pixels[index * 4 + 1] = preview.data[index * 3 + 1]
+                pixels[index * 4 + 2] = preview.data[index * 3 + 2]
+                pixels[index * 4 + 3] = UInt16.max
+            }
+        }
+        return CIImage(bitmapData: rgba, bytesPerRow: preview.width * 8,
+                       size: CGSize(width: preview.width, height: preview.height), format: .RGBA16, colorSpace: nil)
     }
 
     public struct NativeViewerFrame {
@@ -137,7 +285,8 @@ public class RawImageEngine {
                                                       flip: orientation?.flip ?? .none),
               let version = SourceVersion(at: url) else { return nil }
         let repairs = settings.nativeRepairLayers
-        let repairPipeline = repairs.isEmpty ? nil :
+        let cameraPipeline = cameraSourcePipeline(at: url, version: version, settings: settings, applySourceOrientation: false)
+        let repairPipeline = repairs.isEmpty ? nil : cameraPipeline ??
             fullSourcePipeline(at: url, version: version, settings: settings, requiresRAW: true,
                                requiresHealCoverBasis: repairs.contains { $0.input.requiresHealBasis })
         let pipeline: RenderPipeline?
@@ -150,7 +299,8 @@ public class RawImageEngine {
                   CGSize(width: raster.width, height: raster.height) == expectedRawSize else { return nil }
             pipeline = repairPipeline
         } else {
-            pipeline = repairPipeline ?? fullSourcePipeline(at: url, version: version, settings: settings, requiresRAW: false)
+            pipeline = repairPipeline ?? cameraPipeline ??
+                fullSourcePipeline(at: url, version: version, settings: settings, requiresRAW: false)
         }
         guard let pipeline,
             pipeline.sourceImage.extent == CGRect(origin: .zero, size: expectedRawSize),
@@ -166,17 +316,42 @@ public class RawImageEngine {
                                  cropPixelRect: frame.crop, sourceURL: url, sourceVersion: version)
     }
 
+    private func cameraSourcePipeline(at url: URL, version: SourceVersion, settings: IC_ProcessSettings,
+                                      applySourceOrientation: Bool) -> RenderPipeline? {
+        let selection = settings.inputProfileID ?? CaptureOneCameraProfile.eosRDefault
+        guard url.pathExtension.lowercased() == "cr3" || OriginalImageInput.isPackage(url),
+              selection.hasPrefix("CanonEOSR-"),
+              CaptureOneCameraProfile.colorSpace(named: selection) != nil else { return nil }
+
+        let requiresUpright = !applySourceOrientation && settings.geometry.nativeCanvasOrientation == nil
+        let key = ProxyCache.Key(url: url, usesRawAxes: !applySourceOrientation, fullSourceVersion: version,
+                                 requiresUprightEXIF: requiresUpright, usesCameraRGB: true)
+        return proxyCache.pipeline(for: key) {
+            guard let input = try? OriginalImageInput(at: url), input.extensionHint.lowercased() == "cr3",
+                  let camera = OriginalWhiteBalance(original: input), let source = input.imageSource(),
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return nil }
+            let orientationValue = (properties[kCGImagePropertyOrientation] as? NSNumber)?.int32Value ?? 1
+            guard !requiresUpright || orientationValue == 1, let decoded = input.eosRCameraRGB() else { return nil }
+            return RenderPipeline(sourceImage: decoded, context: context, hasFullRawSource: true, hasHealCoverBasis: true,
+                                  camera: camera, cameraExifOrientation: applySourceOrientation ? orientationValue : 1)
+        }
+    }
+
     private func fullSourcePipeline(at url: URL, version: SourceVersion, settings: IC_ProcessSettings,
-                                    requiresRAW: Bool, requiresHealCoverBasis: Bool = false) -> RenderPipeline? {
-        let key = ProxyCache.Key(url: url, usesRawAxes: true, fullSourceVersion: version,
-                                 requiresUprightEXIF: settings.geometry.nativeCanvasOrientation == nil,
-                                 requiresRAW: requiresRAW, requiresHealCoverBasis: requiresHealCoverBasis)
+                                    requiresRAW: Bool, requiresHealCoverBasis: Bool = false,
+                                    applySourceOrientation: Bool = false) -> RenderPipeline? {
+        let key = ProxyCache.Key(url: url, usesRawAxes: !applySourceOrientation, fullSourceVersion: version,
+                                 requiresUprightEXIF: !applySourceOrientation && settings.geometry.nativeCanvasOrientation == nil,
+                                 requiresRAW: requiresRAW || settings.rawWhiteBalance != nil,
+                                 requiresHealCoverBasis: requiresHealCoverBasis, whiteBalance: settings.rawWhiteBalance)
         return proxyCache.pipeline(for: key, context: context, loader: {
-            guard let source = try? FullResolutionImageSource.loadWithMetadata(from: url),
+            guard let source = try? FullResolutionImageSource.loadWithMetadata(from: url, whiteBalance: key.whiteBalance),
                   !key.requiresRAW || source.isRAW,
                   !key.requiresHealCoverBasis || source.hasLinearSRGBCoverBasis,
                   !key.requiresUprightEXIF || source.exifOrientation == .up else { return nil }
-            return source.image
+            return applySourceOrientation
+                ? source.image.oriented(forExifOrientation: Int32(source.exifOrientation.rawValue))
+                : source.image
         })
     }
 
@@ -193,6 +368,8 @@ public class RawImageEngine {
         private let context: CIContext
         private let hasFullRawSource: Bool
         private let hasHealCoverBasis: Bool
+        private let camera: OriginalWhiteBalance?
+        private let cameraExifOrientation: Int32
         private let processQueue = DispatchQueue(label: "ImageCore.RenderPipeline.process")
         private let displayChainBuilder = OperationChainBuilder()
         private let renderChainBuilder = OperationChainBuilder()
@@ -201,11 +378,14 @@ public class RawImageEngine {
         private var lastRenderImage: CIImage?
         private var displayBaseCache: (scale: CGFloat, sourceID: ObjectIdentifier, image: CIImage)?
         
-        init(sourceImage: CIImage, context: CIContext, hasFullRawSource: Bool = false, hasHealCoverBasis: Bool = false) {
+        init(sourceImage: CIImage, context: CIContext, hasFullRawSource: Bool = false,
+             hasHealCoverBasis: Bool = false, camera: OriginalWhiteBalance? = nil, cameraExifOrientation: Int32 = 1) {
             self.sourceImage = sourceImage
             self.context = context
             self.hasFullRawSource = hasFullRawSource
             self.hasHealCoverBasis = hasHealCoverBasis
+            self.camera = camera
+            self.cameraExifOrientation = cameraExifOrientation
             self.displayExecutor = TileGPUExecutor(context: context)
             self.renderExecutor = TileGPUExecutor(context: context)
         }
@@ -223,14 +403,15 @@ public class RawImageEngine {
 
         private func viewerFrame(settings: IC_ProcessSettings, builder: OperationChainBuilder,
                                  preview: NativeRepairSourcePreview?) -> (image: CIImage, crop: CGRect)? {
-            let extent = sourceImage.extent
+            guard let (source, settings) = prepareSource(settings: settings, preview: preview) else { return nil }
+            let extent = source.extent
             var parameters = SImageOperationAllParameters(settings: settings, quality: .render,
                 isInteractive: false, viewport: nil, fullSize: extent.size, destination: .normal)
-            parameters.nativeRepairSource = canRenderNativeRepair(settings) ? sourceImage : nil
+            parameters.nativeRepairSource = camera == nil && canRenderNativeRepair(settings) ? sourceImage : nil
             let chain = builder.buildChain(parameters)
-            var current = sourceImage
+            var current = source
             var crop = extent
-            var appliedPreview = false
+            var appliedPreview = camera != nil && preview != nil
             for operation in chain {
                 if operation is GeometryOperation {
                     // Capture the crop actually used by the renderer, once.
@@ -261,22 +442,25 @@ public class RawImageEngine {
             quality: IC_ProcessQuality,
             isLiveDrag: Bool,
             viewport: CGRect?,
-            destination: IC_RenderDestination = .normal
-        ) -> CIImage {
-            processQueue.sync { () -> CIImage in
+            destination: IC_RenderDestination = .normal,
+            deferRendering: Bool = false
+        ) -> CIImage? {
+            processQueue.sync { () -> CIImage? in
                 // Guide destinations use the original source-grid/profile/global
                 // overrides, not viewer/export settings. Readback performs their
                 // single fixed-profile conversion, outside this operation chain.
-                let settings = destination.isMaskGuide
+                let requestedSettings = destination.isMaskGuide
                     ? MaskRefineGuideRenderer.guideSettings(from: settings) : settings
+                guard let (source, settings) = prepareSource(settings: requestedSettings) else { return nil }
                 let nativeRepair = !destination.isMaskGuide && canRenderNativeRepair(settings)
                 let displayScale = isLiveDrag && !nativeRepair ? displayScaleFactor(for: viewport) : 1
-                let canTile = canTileProcess(settings: settings, quality: quality)
+                // The PSB writer renders regions from this graph without a full-frame Metal texture.
+                let canTile = !deferRendering && canTileProcess(settings: settings, quality: quality)
                 let chainBuilder = isLiveDrag ? displayChainBuilder : renderChainBuilder
                 // Input for the tiling pipeline (already scaled for display if needed)
                 let sourceForTiles = displayScale < 1
-                    ? sourceImage.transformed(by: CGAffineTransform(scaleX: displayScale, y: displayScale))
-                    : sourceImage
+                    ? source.transformed(by: CGAffineTransform(scaleX: displayScale, y: displayScale))
+                    : source
                 
                 let extent = sourceForTiles.extent
                 guard !extent.isEmpty, !extent.isNull else { return sourceForTiles }
@@ -287,7 +471,7 @@ public class RawImageEngine {
                                                               viewport: viewport,
                                                               fullSize: extent.size,
                                                               destination: destination)
-                parameters.nativeRepairSource = nativeRepair ? sourceImage : nil
+                parameters.nativeRepairSource = nativeRepair && camera == nil ? sourceImage : nil
                 let chain = chainBuilder.buildChain(parameters)
                 let operationKey = operationSignature(for: chain, destination: destination)
                 
@@ -301,7 +485,8 @@ public class RawImageEngine {
                 
                 let overlap = Int(round(CGFloat(overlapPixels(for: settings)) * displayScale))
                 let keyProvider: (TileStage) -> Int = { stage in
-                    self.stageCacheKey(for: settings, stage: stage, quality: quality, scale: displayScale, operationKey: operationKey)
+                    self.stageCacheKey(for: requestedSettings, stage: stage, quality: quality,
+                                       scale: displayScale, operationKey: operationKey)
                 }
 
                 let applyStage: (TileStage, [ImageOperation], CIImage, CGRect) -> CIImage = { stage, chain, input, tileRect in
@@ -315,9 +500,10 @@ public class RawImageEngine {
                     return current
                 }
 
-                if isLiveDrag || quality == .render || nativeRepair {
-                    // The current export tile stages do not carry the repair's full
-                    // raw source. Keep it on the full-grid graph, just like Viewer.
+                if isLiveDrag || quality == .render || nativeRepair || (quality == .export && !canTile) {
+                    // Export geometry can change the output extent. Let the
+                    // writer read the full processed graph when the source-grid
+                    // tiles cannot represent that geometry or the repair input.
                     return applyChain(sourceForTiles)
                 }
 
@@ -365,6 +551,16 @@ public class RawImageEngine {
                 }
                 return finalImage
             }
+        }
+
+        private func prepareSource(settings: IC_ProcessSettings, preview: NativeRepairSourcePreview? = nil)
+            -> (CIImage, IC_ProcessSettings)? {
+            guard let camera else { return (sourceImage, settings) }
+            guard let repaired = RawImageEngine.repairCameraRGB(sourceImage, settings: settings, preview: preview),
+                  let (working, remaining) = RawImageEngine.prepareCameraRGB(repaired, camera: camera, settings: settings)
+            else { return nil }
+            let oriented = cameraExifOrientation == 1 ? working : working.oriented(forExifOrientation: cameraExifOrientation)
+            return (oriented, remaining)
         }
 
         private func canRenderNativeRepair(_ settings: IC_ProcessSettings) -> Bool {
@@ -424,7 +620,9 @@ public class RawImageEngine {
             // Original export tiling carries a pre-clone source cache across tiles.
             // Its geometry stage also maps output tiles back through crop, rotation and
             // keystone. Until that tile transform is reconstructed, use the full frame.
-            return quality == .export && !hasRepairs && !hasGeometry
+            // Camera ICC conversion stays in the lazy Core Image graph until
+            // the writer applies the requested output profile.
+            return camera == nil && quality == .export && !hasRepairs && !hasGeometry
         }
 
         private func transformForTile(rect: CGRect, extent: CGSize, settings: IC_ProcessSettings) -> CGAffineTransform {
@@ -499,6 +697,7 @@ public class RawImageEngine {
             hasher.combine(settings.exposure.bitPattern)
             hasher.combine(settings.kelvin.bitPattern)
             hasher.combine(settings.tint.bitPattern)
+            hasher.combine(settings.rawWhiteBalance)
             hasher.combine(settings.inputProfileID)
             hasher.combine(settings.toneCurveID)
             if stage == .precolor { return hasher.finalize() }
@@ -746,7 +945,7 @@ public class RawImageEngine {
     private func loadSourceImage(from key: ProxyCache.Key) -> CIImage? {
         let url = key.url
         print("[Engine] Loading RAW into Proxy Cache: \(url.lastPathComponent)")
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+        guard let source = OriginalImageInput.imageSource(at: url) else {
             print("[Engine] Failed to create ImageSource for \(url.path)")
             return nil
         }
@@ -1501,13 +1700,8 @@ internal final class OperationChainBuilder {
             else if parameters.quality != .display, shouldApplyICCOutput(settings) { chain.append(iccOutput) }
         }
         // Native 23 returns after ApplyICCOut/ConvertNormalised32fTo16 at
-        // 0x152b6e8..0x152b710, before ordinary screen/export finishing. Keep
-        // tonal development, repairs, earlier locals and conditional NR here;
-        // blanket removal is not supported by that trace. The guide renderer
-        // performs the fixed-profile RGB16 readback. TODO(original): reconstruct
-        // the source-dependent early cut for output 20, and native RAW/ICC/NR
-        // arithmetic. The legacy 20 chain still uses the same reconstructed
-        // development stages; that is NOT proof of matching native 20/23 pixels.
+        // 0x152b6e8..0x152b710. The guide renderer performs the fixed-profile
+        // RGB16 readback and dispatches supported early output-20 paths separately.
         
         return chain
     }
@@ -1517,7 +1711,7 @@ internal final class OperationChainBuilder {
     }
     
     private func shouldApplyWhiteBalance(_ settings: IC_ProcessSettings) -> Bool {
-        settings.kelvin != 5000.0 || settings.tint != 0.0
+        settings.rawWhiteBalance == nil && (settings.kelvin != 5000.0 || settings.tint != 0.0)
     }
     
     private func shouldApplyGeometry(_ settings: IC_ProcessSettings) -> Bool {
@@ -1561,7 +1755,7 @@ internal final class OperationChainBuilder {
     }
     
     private func shouldApplyFilmCurve(_ settings: IC_ProcessSettings) -> Bool {
-        settings.toneCurveID.lowercased() != "linear"
+        !CaptureOneFilmCurveID.isLinear(settings.toneCurveID)
     }
     
     private func shouldApplyHDR(_ settings: IC_ProcessSettings) -> Bool {

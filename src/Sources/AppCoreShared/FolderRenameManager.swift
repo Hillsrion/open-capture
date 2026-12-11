@@ -136,7 +136,7 @@ public final class FolderRenameManager {
             }
             collection.children.forEach(update)
         }
-        (session.arrangedFixedCollections + session.arrangedUserAlbumCollections
+        (session.arrangedFixedCollections + session.libraryUserCollections
             + session.arrangedUserFavouriteCollections + [session.recentImportsCollection].compactMap { $0 }).forEach(update)
         // The cached folders are the measured MOTempFolderCollection
         // rows now - the stored-path map became the tree walk.

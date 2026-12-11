@@ -25,6 +25,32 @@ final class POImporterEIPIntegrationTests: XCTestCase {
         try super.tearDownWithError()
     }
 
+    func testImportCopiesTheXMPSidecarAlongsideAUniquelyNamedOriginal() async throws {
+        let source = try makeDirectory(named: "xmp-source")
+        let destination = try makeDirectory(named: "xmp-destination")
+        let raw = Data("raw-payload".utf8)
+        let sidecar = Data(XMPGenerator.generateXMP(metadata: XMPMetadata(rating: 4)).utf8)
+        let rawURL = try writeFile(in: source, named: "portrait.NEF", contents: raw)
+        let sourceXMP = try writeFile(in: source, named: "portrait.xmp", contents: sidecar)
+        let existing = Data("existing sidecar".utf8)
+        let existingXMP = try writeFile(in: destination, named: "portrait.xmp", contents: existing)
+
+        let importer = configuredImporter(destinationDirectory: destination)
+        importer.pickedState.setPicked(true, for: rawURL)
+        try await runImport(importer)
+
+        let importedRaw = destination.appendingPathComponent("portrait 1.NEF")
+        let importedXMP = destination.appendingPathComponent("portrait 1.xmp")
+        XCTAssertEqual(try Data(contentsOf: importedRaw), raw)
+        XCTAssertEqual(try Data(contentsOf: importedXMP), sidecar)
+        XCTAssertEqual(try Data(contentsOf: existingXMP), existing)
+        XCTAssertEqual(try Data(contentsOf: sourceXMP), sidecar)
+        XCTAssertEqual(try importedImagePaths(), [importedRaw.path])
+        let reader = DataCoreManager.shared.reader()
+        let variant = try XCTUnwrap(reader.fetchVariantRows().first?["ZVARIANTUUID"] as? String)
+        XCTAssertEqual(try reader.fetchVariantMetadata(uuid: variant)["ZBASIC_RATING"] as? Int, 4)
+    }
+
     func testImportingRAWWithAlwaysPackAsEIPCreatesArchiveAndPersistsItsPath() async throws {
         let sourceDirectory = try makeDirectory(named: "pack-source")
         let destinationDirectory = try makeDirectory(named: "pack-destination")
@@ -90,7 +116,7 @@ final class POImporterEIPIntegrationTests: XCTestCase {
         try await runImport(importer)
 
         let importedRawURL = destinationDirectory.appendingPathComponent("portrait.NEF")
-        let importedSidecarURL = destinationDirectory.appendingPathComponent("portrait.cos")
+        let importedSidecarURL = destinationDirectory.appendingPathComponent("CaptureOne/Settings1674/portrait.NEF.cos")
         XCTAssertEqual(try Data(contentsOf: importedRawURL), Data("unpacked-raw-payload".utf8))
         XCTAssertEqual(try Data(contentsOf: importedSidecarURL), Data("unpacked-settings-payload".utf8))
         XCTAssertFalse(
@@ -99,6 +125,91 @@ final class POImporterEIPIntegrationTests: XCTestCase {
             )
         )
         XCTAssertEqual(try importedImagePaths(), [importedRawURL.path])
+    }
+
+    func testNativeCOSVariantsAndMasksSurvivePackagedAndUnpackedImport() async throws {
+        try DataCoreManager.shared.execute(query: "INSERT INTO ZDOCUMENTCONTENT (Z_PK, ZDOCUMENTTYPE) VALUES (1, 0);")
+        let source = try makeDirectory(named: "native-cos-source")
+        let rawURL = try writeFile(in: source, named: "frame.NEF", contents: Data("raw".utf8))
+        let golden = try XCTUnwrap(NativeParametricDocumentFixture.goldens.first)
+        let maskURL = try writeFile(in: source, named: "frame.comask", contents: golden.archive)
+        // XML produced by native MCImagePersistency for two synthetic variants.
+        // The local mask UUID points at the separate native mask fixture.
+        let settingsURL = try writeFile(in: source, named: "frame.cos", contents: Data("""
+            <?xml version="1.0"?>
+            <IMG>
+                <E K="Version" V="1530" />
+                <VAR Engine="1">
+                    <E K="UUID" V="2CF67A16-D19A-4C88-B758-709D2FC83051" />
+                    <DL><E K="Basic_Rating" V="2" /><E K="Exposure" V="0.25" /><E K="Saturation" V="6" /></DL>
+                    <AL><E K="Basic_Rating" V="4" /><E K="Clarity" V="11" /><E K="Exposure" V="1.25" /><E K="UsmAmount" V="123" /></AL>
+                    <LA><E K="Enabled" V="1" /><E K="Exposure" V="0.75" /><E K="MaskUUID" V="\(NativeParametricDocumentFixture.id)" /><E K="Name" V="OpenC1 Dodge" /><E K="Opacity" V="55" /></LA>
+                    <LA><E K="Enabled" V="0" /><E K="Exposure" V="-0.25" /><E K="Name" V="OpenC1 Burn" /><E K="Opacity" V="30" /></LA>
+                </VAR>
+                <VAR Engine="1">
+                    <E K="UUID" V="EF47FC44-9862-4F74-B4B5-C963C911D8DC" />
+                    <DL><E K="Basic_Rating" V="2" /><E K="Exposure" V="0.25" /></DL>
+                    <AL><E K="Exposure" V="0.25" /></AL>
+                    <SL><E K="Contrast" V="18" /><E K="Exposure" V="0.8" /><E K="Saturation" V="17" /><E K="UUID" V="9851E8AA-1C3F-4F29-AA74-50BE1C81BFD4" /></SL>
+                    <SL><E K="Exposure" V="0.9" /><E K="Saturation" V="27" /><E K="UUID" V="2C3CADE4-E492-4112-8D5C-3BBAF04573C2" /></SL>
+                </VAR>
+            </IMG>
+            """.utf8))
+        let eipURL = source.appendingPathComponent("frame.eip")
+        try EIPManager.shared.packToEIP(rawURL: rawURL, settingsURL: settingsURL, iccURL: nil, maskURL: maskURL, outputURL: eipURL)
+
+        for unpack in [false, true] {
+            if unpack {
+                try DataCoreManager.shared.execute(query: "UPDATE ZDOCUMENTCONTENT SET ZDOCUMENTTYPE = 1;")
+                DataCoreManager.shared.documentType = 1
+            }
+            let destination = try makeDirectory(named: "native-cos-\(unpack)")
+            let importer = configuredImporter(destinationDirectory: destination)
+            importer.settings.alwaysUnpackEIP = unpack
+            importer.pickedState.setPicked(true, for: eipURL)
+            try await runImport(importer)
+        }
+
+        DataCoreManager.shared.closeDatabase()
+        try DataCoreManager.shared.openDatabase(at: databaseURL)
+        let reader = DataCoreManager.shared.reader()
+        let images = try DatabaseImageLoader.loadImages(reader: reader, databaseURL: databaseURL, context: nil)
+        XCTAssertEqual(images.map(\.variants.count), [2, 2])
+        let originalIDs = ["2CF67A16-D19A-4C88-B758-709D2FC83051", "EF47FC44-9862-4F74-B4B5-C963C911D8DC"]
+        XCTAssertEqual(images.first?.variants.map(\.variantUUID), originalIDs)
+        XCTAssertEqual(Set(images.flatMap(\.variants).map(\.variantUUID)).count, 4)
+        for image in images {
+            let first = try XCTUnwrap(image.variants.first)
+            let row = try reader.fetchVariantRow(uuid: first.variantUUID)
+            XCTAssertEqual(row["ZPROCESSINGENGINE"] as? Int, 1)
+            let baseline = try reader.fetchDefaultLayerSettings(uuid: first.variantUUID)
+            XCTAssertEqual(baseline["ZEXPOSURE"] as? Double, 0.25)
+            XCTAssertEqual(image.variants.map(\.rating), [4, 2])
+            XCTAssertEqual(first.layers.map(\.name), ["Background", "OpenC1 Burn", "OpenC1 Dodge"])
+            XCTAssertEqual(first.layers.dropFirst().map(\.isVisible), [false, true])
+            let settings = VariantProcessSettingsBuilder.makeSettings(for: first)
+            XCTAssertEqual(settings.exposure, 1.25)
+            XCTAssertEqual(settings.saturation, 6)
+            XCTAssertEqual(settings.clarity.amount, 11)
+            XCTAssertEqual(settings.sharpening.amount, 123)
+            let importedAdjustments = Array(settings.localAdjustments.prefix(2))
+            XCTAssertEqual(importedAdjustments.map(\.settings.exposure), [-0.25, 0.75])
+            let dodge = try XCTUnwrap(importedAdjustments.last)
+            XCTAssertEqual(dodge.opacity, 0.55)
+            XCTAssertEqual(dodge.maskData, golden.samples)
+
+            let styled = try XCTUnwrap(image.variants.last)
+            let styledSettings = VariantProcessSettingsBuilder.makeSettings(for: styled)
+            XCTAssertEqual(styledSettings.exposure, 0.9)
+            XCTAssertEqual(styledSettings.contrast, 18)
+            XCTAssertEqual(styledSettings.saturation, 27)
+            XCTAssertEqual(styled.layers.map(\.name), ["Background"])
+            _ = try DataCoreManager.shared.writer().synchronizeLocalLayers(variantUUID: styled.variantUUID,
+                                                                           layers: [], isModified: true)
+            let styleRows = try reader.fetchVariantLayerRows(variantUUID: styled.variantUUID).filter { $0["Z_ENT"] as? Int == 19 }
+            XCTAssertEqual(styleRows.compactMap { $0["ZSTYLEUUID"] as? String },
+                           ["9851E8AA-1C3F-4F29-AA74-50BE1C81BFD4", "2C3CADE4-E492-4112-8D5C-3BBAF04573C2"])
+        }
     }
 
     private func configuredImporter(destinationDirectory: URL) -> POImporter {

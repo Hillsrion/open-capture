@@ -94,6 +94,33 @@ final class NativeRepairLayerAuthoringTests: XCTestCase {
         XCTAssertEqual(loaded.nativeMaskAsset?.raster, asset.raster)
     }
 
+    func testConsecutiveAutomaticHealStrokesAndSourceMoveSurviveReopenAndUndo() throws {
+        let layer = try NativeRepairLayerAuthoring.createLayer(of: .heal, in: variant)
+        for (x, y) in [(Int32(2), Int32(2)), (6, 4)] {
+            let transaction = try NativeCoverArrowTransaction(variant: variant, layer: layer)
+            XCTAssertTrue(try transaction.commitAutoStroke(samples: [
+                .init(x: x, y: y, time: 0, size: 4, hardness: 50, opacity: 80, flow: 100)
+            ], seed: 9, sourcePoint: .init(x: 4, y: 1), destinationPoint: .init(x: Float(x), y: Float(y))))
+        }
+        let painted = try XCTUnwrap(layer.nativeMaskAsset)
+        XCTAssertEqual(painted.coverMetadata?.arrows.map(\.options), [0x08, 0x08])
+        let reopened = try XCTUnwrap(try images().first?.primaryVariant)
+        XCTAssertEqual(reopened.layers.first { $0.type == .heal }?.nativeMaskAsset?.data, painted.data)
+
+        COUndoRedoManager.shared.clearHistory(for: variant)
+        let drag = try NativeCoverArrowSourceSession(variant: variant, layer: layer, index: 0)
+        try drag.updateSource(.init(x: 5, y: 1))
+        XCTAssertEqual(drag.previewArrows.map(\.options), [0x18, 0x0c])
+        XCTAssertEqual(layer.nativeMaskAsset?.data, painted.data)
+        XCTAssertTrue(try drag.commitSource())
+        XCTAssertEqual(layer.nativeMaskAsset?.coverMetadata?.arrows.map(\.options), [0x18, 0x08])
+        XCTAssertEqual(layer.nativeMaskAsset?.raster, painted.raster)
+        COUndoRedoManager.shared.undo(for: variant)
+        XCTAssertEqual(variant.layers.first { $0.type == .heal }?.nativeMaskAsset?.data, painted.data)
+        let afterUndo = try XCTUnwrap(try images().first?.primaryVariant)
+        XCTAssertEqual(afterUndo.layers.first { $0.type == .heal }?.nativeMaskAsset?.data, painted.data)
+    }
+
     func testRepairLayerCreationRejectsUnsupportedTypesAndReadOnlyVariants() throws {
         XCTAssertThrowsError(try NativeRepairLayerAuthoring.createLayer(of: .adjustment, in: variant))
         let count = variant.layers.count

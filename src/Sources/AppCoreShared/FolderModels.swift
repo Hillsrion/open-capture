@@ -1,6 +1,7 @@
 import DataCore
 import Darwin
 import Foundation
+import ImageCore
 
 /// Reconstructed Collection implementations for AppCoreShared.
 /// Manages the hierarchical organization of images and variants.
@@ -3808,13 +3809,21 @@ public class MOFolderCollection: MOCollection {
         let extensions = ImportSourceScanner.rawExtensions
             .union(ImportSourceScanner.jpegExtensions)
             .union(ImportSourceScanner.tiffExtensions)
+            .union(ImportSourceScanner.eipExtensions)
+            .union(PhotoshopImageDocument.filenameExtensions)
             .union(["iiq", "phaseone"])
         let regularFiles = try FileManager.default.contentsOfDirectory(
             at: url, includingPropertiesForKeys: [.isRegularFileKey], options: .skipsHiddenFiles
         ).filter {
             return try $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
         }
-        let files = regularFiles.filter { extensions.contains($0.pathExtension.lowercased()) }
+        let files = regularFiles.filter { file in
+            let ext = file.pathExtension.lowercased()
+            guard extensions.contains(ext) else { return false }
+            if ext == "eip" { return EIPManager.shared.isEIP(at: file) }
+            if PhotoshopImageDocument.matchesExtension(file) { return PhotoshopImageDocument.hasComposite(at: file) }
+            return true
+        }
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
         var known = images
         if persistDiscoveredImages {
@@ -3836,12 +3845,13 @@ public class MOFolderCollection: MOCollection {
             let writer = DataCoreManager.shared.writer()
             try writer.requireIndependentTransaction()
             try writer.performTransaction {
-                // Keep known originals whose packaged format is not yet discoverable (e.g. EIP).
+                // Preserve registered originals outside the discovery filter.
                 var presentUUIDs = Set(regularFiles.compactMap { byPath[$0.standardizedFileURL.path]?.imageUUID })
                 for file in files {
                     let imageID: Int
+                    let imageUUID: String
                     if let image = byPath[file.standardizedFileURL.path] {
-                        presentUUIDs.insert(image.imageUUID)
+                        imageUUID = image.imageUUID
                         if image.isTrashed != discoveredImagesAreTrashed {
                             try writer.updateImageLocation(
                                 imageUUID: image.imageUUID, path: file.path,
@@ -3851,16 +3861,29 @@ public class MOFolderCollection: MOCollection {
                         guard image.variants.isEmpty, let id = rowIDs[image.imageUUID] else { continue }
                         imageID = id
                     } else {
-                        let uuid = UUID().uuidString
-                        presentUUIDs.insert(uuid)
+                        imageUUID = UUID().uuidString
                         imageID = try writer.registerImportedImage(
-                            uuid: uuid, path: file.path, fileName: file.lastPathComponent, copyIntoCatalog: false
+                            uuid: imageUUID, path: file.path, fileName: file.lastPathComponent, copyIntoCatalog: false
                         )
                         if discoveredImagesAreTrashed {
-                            try writer.updateImageLocation(imageUUID: uuid, path: file.path, isTrashed: true)
+                            try writer.updateImageLocation(imageUUID: imageUUID, path: file.path, isTrashed: true)
                         }
                     }
-                    try writer.createVariant(uuid: UUID().uuidString, imagePK: imageID)
+                    presentUUIDs.insert(imageUUID)
+                    let restored = try NativeImageSettings.createVariants(
+                        from: try? NativeImageSettings.read(for: file), imagePK: imageID, writer: writer, reader: reader
+                    )
+                    let xmp = XMPManager.shared
+                    try MetadataSynchronizer(database: DataCoreManager.shared.db).initializeOriginalMetadata(
+                        imageUUID: imageUUID, original: xmp.readOriginalMetadata(at: file), originalURL: file,
+                        sidecarURL: xmp.xmpURL(for: file.path), preferSidecar: xmp.prefersSidecarMetadata,
+                        containedOriginalDate: xmp.containedOriginalModificationDate(at: file)
+                    )
+                    for variant in restored {
+                        if let source = variant.source, !source.metadata.isEmpty {
+                            try writer.applyVariantMetadataOverrides(variantUUID: variant.uuid, metadata: source.metadata)
+                        }
+                    }
                 }
                 try writer.synchronizePhysicalFolderContents(path: url.path, presentImageUUIDs: presentUUIDs)
             }
@@ -3874,9 +3897,10 @@ public class MOFolderCollection: MOCollection {
             if let existing = byPath[file.standardizedFileURL.path] { return existing }
             let image = ImageBase(imageUUID: UUID().uuidString, path: file.path, context: managedObjectContext)
             image.isInsideCatalog = false
+            image.isPacked = file.pathExtension.lowercased() == "eip"
             image.isTrashed = discoveredImagesAreTrashed
             let primary = VariantBase(variantUUID: UUID().uuidString, image: image, context: managedObjectContext)
-            primary.isReadOnly = image.isTrashed
+            primary.isReadOnly = image.isTrashed || image.isViewOnlyPhotoshop
             primary.mcVariant = MCVariant(dictionary: [:])
             image.variants = [primary]
             return image
@@ -3887,14 +3911,6 @@ public class MOFolderCollection: MOCollection {
         isComplete = true
         memberImageUUIDs = Set(scanned.map(\.imageUUID))
         itemCount = scanned.count
-        // BLOCKED(original parity): the native discovery replaces the default layer
-        // graph with the image's settings sidecar - the proprietary .cos payload
-        // (the same format POImporter:284 awaits a real sample for; no .cos fixture
-        // exists in the project). The .comask mask packs are measured and loadable,
-        // but without the .cos adjustment graph a mask alone cannot reconstruct the
-        // native per-layer state, so discovery keeps the measured default graph
-        // rather than inventing a partial decode. EIP discovery likewise needs the
-        // packaged-original resolver measured for import (POImporter) first.
     }
     
     public func updateWithFolderPath(_ path: String, clear: Bool, synchronizeFS: Bool) {
@@ -4074,18 +4090,57 @@ public class MOSmartCollection: MOCollection {
     /// cloud-sync filter setupCloudSyncAllImagesFilter installs.
     public var initFilter: NSPredicate?
 
-    /// The port's parsed-criteria stand-in (the SmartAlbum surface
-    /// this class replaces): the COFilterPredicate the DB criteria
-    /// XML parses into. The measured row carries the criteria in
-    /// the store; the port keeps the parsed object alongside the
-    /// raw XML.
-    public var predicate: COFilterPredicate?
+    public private(set) var albumCriteria: SmartAlbumCriteria?
+    private var legacyPredicate: COFilterPredicate?
 
-    /// The port's DB fetch over the parsed predicate (the SmartAlbum
-    /// surface this class replaces).
+    public var predicate: COFilterPredicate? {
+        get { legacyPredicate }
+        set {
+            legacyPredicate = newValue
+            albumCriteria = nil
+            criteriaPredicate = nil
+        }
+    }
+
+    public func loadAlbumCriteria(xml: String?) {
+        smartCriteriaXML = xml
+        smartCriteria = xml
+        albumCriteria = CaptureOneSmartCriteriaParser.criteria(from: xml)
+        legacyPredicate = albumCriteria.flatMap(CaptureOneSmartCriteriaParser.legacyPredicate(from:))
+        criteriaPredicate = albumCriteria?.makePredicate()
+        isComplete = albumCriteria != nil
+    }
+
+    func matches(_ variant: VariantBase, in image: ImageBase) -> Bool {
+        guard albumCriteria != nil else {
+            return legacyPredicate.map { CollectionGraphLoader.matches(variant, in: image, predicate: $0) } ?? false
+        }
+        return matches(rating: variant.rating, colorTag: variant.colorTag.rawValue, name: image.displayName, iso: image.iso)
+    }
+
+    private func matches(rating: Int, colorTag: Int, name: String, iso: Int) -> Bool {
+        guard let criteriaPredicate else { return true }
+        let values: [String: Any] = [
+            SmartAlbumCriteria.Field.rating.rawValue: rating,
+            SmartAlbumCriteria.Field.colorTag.rawValue: colorTag,
+            SmartAlbumCriteria.Field.imageName.rawValue: name,
+            SmartAlbumCriteria.Field.iso.rawValue: iso,
+        ]
+        return criteriaPredicate.evaluate(with: values)
+    }
+
     public func fetchVariants() throws -> [String] {
-        guard let predicate else { return [] }
         let reader = DatabaseReader(database: DataCoreManager.shared.db)
+        if albumCriteria != nil {
+            return try reader.fetchSmartAlbumVariantRows().compactMap { row in
+                let tag = VariantBase.ColorTag(rawValue: row["ZCOLOR_TAG_INDEX"] as? Int ?? 0) ?? .none
+                guard matches(rating: row["ZBASIC_RATING"] as? Int ?? 0, colorTag: tag.rawValue,
+                              name: row["ZDISPLAYNAME"] as? String ?? row["ZIMAGEFILENAME"] as? String ?? "",
+                              iso: row["ZISO"] as? Int ?? 0) else { return nil }
+                return row["ZVARIANTUUID"] as? String
+            }
+        }
+        guard let predicate else { return [] }
         return try reader.fetchVariants(with: predicate)
     }
 

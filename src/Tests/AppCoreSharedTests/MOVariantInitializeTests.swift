@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import AppCoreShared
 
@@ -6,7 +7,7 @@ import XCTest
 /// the one-time build constructs - the 202-entry
 /// undoActionNameDict, the 30-entry triggerChangesDict, the
 /// processing and server key sets, and the five accessor
-/// one-liners with their three recorded unported demands.
+/// one-liners and their native key registries.
 final class MOVariantInitializeTests: XCTestCase {
 
     // MARK: - the undoActionNameDict (0x68e1c8, 0x181a0c)
@@ -111,34 +112,9 @@ final class MOVariantInitializeTests: XCTestCase {
     // MARK: - the accessor one-liners (0x18368c..0x1836c8)
 
     func testTheAccessorSets() {
-        // +globalKeys (0x183698): the eleven-key base - the
-        // State-category metadataKeys union is the recorded
-        // unported demand.
-        XCTAssertEqual(
-            MOVariant.globalKeys(),
-            ["geometryCanvasClipping", "geometryKeystoneTiltX",
-             "geometryKeystoneTiltY", "geometryKeystoneAmount",
-             "geometryKeystoneSkew", "geometryKeystoneAspect",
-             "geometryKeystoneFocalLength", "cropOutsideImage",
-             "rotation", "crop", "flip"])
-
-        // +localAdjustmentKeys (0x1836a4): the three measured
-        // extras - the POLocalAdjLayer legacy-key dictionary is
-        // the recorded unported demand.
-        XCTAssertEqual(
-            MOVariant.localAdjustmentKeys(),
-            ["whitebalance", "temperature", "tint"])
-
-        // +imageKeys (0x18368c): the twenty-entry constant array
-        // (the __objc_arrayobj 0x602348) - the MOImage
-        // imageKeyToModelCoreKeys base is the recorded unported
-        // demand.
-        let imageKeys = MOVariant.imageKeys()
-        XCTAssertEqual(imageKeys.count, 20)
-        XCTAssertTrue(imageKeys.contains("displayName"))
-        XCTAssertTrue(imageKeys.contains("importDuplicateCheckState"))
-        XCTAssertTrue(imageKeys.contains("vendor_whitebalance"))
-        XCTAssertTrue(imageKeys.contains("isCloudOnly"))
+        XCTAssertEqual(MOVariant.globalKeys().count, 49)
+        XCTAssertEqual(MOVariant.localAdjustmentKeys().count, 59)
+        XCTAssertEqual(MOVariant.imageKeys().count, 55)
 
         // +highresKeys (0x1836b0): the thirty-seven-key set.
         let highres = MOVariant.highresKeys()
@@ -158,19 +134,25 @@ final class MOVariantInitializeTests: XCTestCase {
              "lensShiftXY", "crop"])
     }
 
-    // MARK: - the recorded unported demands
+    func testNativeMetadataRegistriesMatchTheBinary() {
+        // Fingerprints of the sorted keys and key=value pairs returned by
+        // the original class methods in an isolated AppCoreShared probe.
+        XCTAssertEqual(fingerprint(MOVariant.metadataKeys),
+                       "6bd742c0c9b94aa2f82dafea12c7b49393c46f8388a49fb54955d1afb1a79d15")
+        XCTAssertEqual(fingerprint(MOVariant.globalKeys()),
+                       "c92c341aea5e5621e73bbc3706c67be819a11fa9ab5f07fa9f855b1c2e8e9eaa")
+        XCTAssertEqual(fingerprint(MOVariant.imageKeys()),
+                       "003631e634bbbc5ba85221b5f6c2110763d973872f6034cb820757426cf100f1")
+        XCTAssertEqual(fingerprint(MOVariant.localAdjustmentKeys()),
+                       "de38bf7c6aee3d4d2f865e4f5e53c1632b3ac2e95a5c451d150d1bd02454ce1a")
+        XCTAssertEqual(fingerprint(ImageBase.modelCoreKeysByLegacyKey.map { "\($0.key)=\($0.value)" }),
+                       "08e8412a62029387c35abab6cc746a63e2ca3701e72fb62db90b0d37b12be2b2")
+        XCTAssertEqual(fingerprint(LayerBase.modelCoreKeysByLegacyKey.map { "\($0.key)=\($0.value)" }),
+                       "799b6cfe4ce0df5e3b87ab28ece21e5cac19b4cee7c60b1b83537653da4adfaa")
+    }
 
-    func testTheUnportedClassDemandsRecord() {
-        // The three +initialize unions ride unported clusters:
-        // the State-category metadataKeys (0xf3a0c), the
-        // POLocalAdjLayer legacy-key dictionary and the MOImage
-        // imageKeyToModelCoreKeys. The one-time builds record
-        // each demand exactly once.
-        _ = MOVariant.globalKeys()
-        _ = MOVariant.localAdjustmentKeys()
-        _ = MOVariant.imageKeys()
-        XCTAssertEqual(MOVariant.metadataKeysDemands, 1)
-        XCTAssertEqual(MOVariant.layerKeyForLegacyKeyDictionaryDemands, 1)
-        XCTAssertEqual(MOVariant.imageKeyToModelCoreKeysDemands, 1)
+    private func fingerprint(_ keys: some Sequence<String>) -> String {
+        SHA256.hash(data: Data(keys.sorted().joined(separator: "\n").utf8))
+            .map { String(format: "%02x", $0) }.joined()
     }
 }

@@ -45,6 +45,10 @@ final class MaskRefineProcessSettingsTests: XCTestCase {
         variant.layers += [current, imported]
         imported.maskLoadingError = "Unsupported native Cover/Hdr type101"
         XCTAssertNil(VariantProcessSettingsBuilder.makeLumaRangeSettings(for: variant, layer: current))
+        let refine = try XCTUnwrap(VariantProcessSettingsBuilder.makeMaskRefineSettings(for: variant, layer: current))
+        assertExcluded(refine.localAdjustments[1])
+        variant.layers.swapAt(1, 2)
+        XCTAssertNil(VariantProcessSettingsBuilder.makeMaskRefineSettings(for: variant, layer: current))
         imported.maskLoadingError = nil
         XCTAssertNotNil(VariantProcessSettingsBuilder.makeLumaRangeSettings(for: variant, layer: current))
     }

@@ -36,6 +36,30 @@ final class FullResolutionImageSourceTests: XCTestCase {
         XCTAssertNotNil(FullResolutionImageSource.loadIfAvailable(from: url))
     }
 
+    func testViewerDetailResolvesOnePixelStripesBeyondThePreviewLimit() throws {
+        let width = 8192
+        let height = 32
+        let pair: [UInt8] = [0, 0, 0, 255, 255, 255, 255, 255]
+        let bytes = Array(repeating: pair, count: width * height / 2).flatMap { $0 }
+        let input = try rgbaImage(bytes: bytes, width: width, height: height)
+        let viewport = CGRect(x: 0.75, y: 0.25, width: 0.125, height: 0.5)
+        let engine = RawImageEngine.shared
+        for type in [UTType.png, .tiff] {
+            let url = temporaryRoot.appendingPathComponent("stripes").appendingPathExtension(for: type)
+            try write(input, to: url, type: type)
+            let settings = IC_ProcessSettings()
+            let detail = try XCTUnwrap(engine.developViewerDetail(at: url, with: settings, viewport: viewport))
+            XCTAssertEqual(detail.extent, CGRect(x: 0, y: 0, width: width, height: height))
+            let region = CGRect(x: 6512, y: 12, width: 8, height: 1)
+            let strip = detail.cropped(to: region).transformed(by: CGAffineTransform(translationX: -6512, y: -12))
+            let pixels = try topDownRGBA(strip)
+            for x in 0..<8 {
+                if x.isMultiple(of: 2) { XCTAssertLessThan(pixels[x * 4], 20) }
+                else { XCTAssertGreaterThan(pixels[x * 4], 235) }
+            }
+        }
+    }
+
     func testEXIFMetadataNeverRotatesOrMirrorsTheSourceMaskGrid() throws {
         // Deliberately asymmetric, top-down grid: R G B / C M Y. Even EXIF
         // orientations 5...8 must keep native 3x2 axes, not swap them to 2x3.

@@ -5,6 +5,16 @@ import XCTest
 final class GeometryMappingTests: XCTestCase {
     private let context = CIContext(options: [.useSoftwareRenderer: true])
 
+    func testNormalizedEdgesKeepIntegerPixelsAndEncloseFractionalPixels() {
+        let size = CGSize(width: 2560, height: 1440)
+        let aligned = CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
+        let expected = CGRect(x: 256, y: 144, width: 2048, height: 1152)
+        XCTAssertEqual(ICGeometryMapping(sourceSize: size, cropRect: aligned).cropPixelRect, expected)
+        let fractional = aligned.insetBy(dx: -0.25 / size.width, dy: -0.25 / size.height)
+        XCTAssertEqual(ICGeometryMapping(sourceSize: size, cropRect: fractional).cropPixelRect,
+                       expected.insetBy(dx: -1, dy: -1))
+    }
+
     func testNormalizedCropProducesRebasedOutputPixels() {
         let input = makeImage(redValues: [
             0.1, 0.2, 0.3, 0.4,

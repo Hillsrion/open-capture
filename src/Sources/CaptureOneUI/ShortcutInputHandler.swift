@@ -35,7 +35,10 @@ public class ShortcutInputHandler {
         }
         
         keyDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            return self?.handleKeyDown(event) ?? event
+            // A nil result consumes the key. Forwarding it would invoke the
+            // menu equivalent a second time and immediately undo a toggle.
+            guard let self, !(event.window?.firstResponder is NSText) else { return event }
+            return self.handleKeyDown(event)
         }
         
         keyUpMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyUp) { [weak self] event in
@@ -43,7 +46,8 @@ public class ShortcutInputHandler {
         }
         
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            return self?.handleScroll(event) ?? event
+            guard let self else { return event }
+            return self.handleScroll(event)
         }
         
         mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
@@ -171,7 +175,7 @@ public class ShortcutInputHandler {
         // Normal Shortcut Resolution
         let shortcut = KeyboardShortcut(
             key: chars,
-            modifiers: event.modifierFlags,
+            modifiers: event.modifierFlags.intersection([.command, .option, .shift, .control]),
             actionID: ""
         )
         
@@ -222,35 +226,12 @@ public class ShortcutInputHandler {
         let delta = Float(event.deltaY)
         guard delta != 0 else { return event }
         
-        let controller = AdjustmentToolController.shared
-        
-        if let activeAction = speedEditController.activeAction {
-            // Dispatch to speed edit logic
-            speedEditController.handleDrag(deltaX: delta * 10.0) 
-            return nil // Consume scroll event
-        } else {
-            // Scroll wheel Zoom logic
-            // In Capture One, scroll zooms when Pan tool is active OR Option is held
-            let isOptionHeld = event.modifierFlags.contains(.option)
-            let isPanTool = AppCommandCenter.shared.selectedCursorToolID == "Pan"
-            
-            if isPanTool || isOptionHeld {
-                let zoomSensitivity: Double = 0.05
-                let currentZoom = controller.zoomLevel
-                let newZoom = max(0.1, min(4.0, currentZoom + (Double(delta) * zoomSensitivity)))
-                
-                if newZoom != currentZoom {
-                    Task { @MainActor in
-                        controller.zoomLevel = newZoom
-                    }
-                    return nil // Consume scroll event
-                }
-            }
-        }
-        
-        return event
+        // ViewerZoomInput owns ordinary wheel events inside its Viewer.
+        guard speedEditController.activeAction != nil else { return event }
+        speedEditController.handleDrag(deltaX: delta * 10)
+        return nil
     }
-    
+
     public func stopMonitoring() {
         if let km = keyDownMonitor { NSEvent.removeMonitor(km) }
         if let ku = keyUpMonitor { NSEvent.removeMonitor(ku) }

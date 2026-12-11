@@ -32,6 +32,9 @@ public struct NativeCoverArrow: Equatable {
     public var destinationXBits: UInt32 { word(12) }
     public var destinationYBits: UInt32 { word(16) }
     public var options: UInt32 { word(20) }
+    // Resolved automatic Heal sources set 0x08. Once stored, the native
+    // compositor uses the same point and weights as for a placed source.
+    var canRenderPersistedRepair: Bool { options & ~(rawType == 2 ? 0x18 : 0x10) == 0 }
     public var sourceX: Float { Float(bitPattern: sourceXBits) }
     public var sourceY: Float { Float(bitPattern: sourceYBits) }
     public var destinationX: Float { Float(bitPattern: destinationXBits) }

@@ -37,7 +37,13 @@ public enum FullResolutionImageSource {
     }
 
     public static func loadWithMetadata(from url: URL) throws -> LoadedSource {
-        try loadWithMetadata(from: url, rawFilterFactory: { CIRAWFilter(imageURL: $0) })
+        try loadWithMetadata(from: url, whiteBalance: nil)
+    }
+
+    static func loadWithMetadata(from url: URL, whiteBalance: RAWWhiteBalance?,
+                                 preserveEncodedRGB: Bool = false) throws -> LoadedSource {
+        try loadWithMetadata(from: url, whiteBalance: whiteBalance, preserveEncodedRGB: preserveEncodedRGB,
+                             rawFilterFactory: { CIRAWFilter(imageURL: $0) })
     }
 
     /// Convenience for strict-guide callers that treat any source failure as nil.
@@ -48,7 +54,8 @@ public enum FullResolutionImageSource {
     // This seam lets tests exercise an unavailable RAW decoder without relying
     // on which cameras a particular macOS installation happens to support.
     static func loadWithMetadata(
-        from url: URL, rawFilterFactory: (URL) -> CIRAWFilter?
+        from url: URL, whiteBalance: RAWWhiteBalance? = nil, preserveEncodedRGB: Bool = false,
+        rawFilterFactory: (URL) -> CIRAWFilter?
     ) throws -> LoadedSource {
         try requireReadableFile(url)
         let options: [CFString: Any] = [
@@ -56,7 +63,13 @@ public enum FullResolutionImageSource {
             kCGImageSourceShouldCache: true,
             kCGImageSourceShouldCacheImmediately: true
         ]
-        let source = CGImageSourceCreateWithURL(url as CFURL, options as CFDictionary)
+        let input: OriginalImageInput
+        do {
+            input = try OriginalImageInput(at: url)
+        } catch {
+            throw LoadError.decodingFailed(url)
+        }
+        let source = input.imageSource(options: options as CFDictionary)
         let properties = source.flatMap {
             CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any]
         } ?? [:]
@@ -68,14 +81,15 @@ public enum FullResolutionImageSource {
         // Only an unidentified source uses the extension to attempt RAW decoding.
         let taggedDNG: Bool
         if let identifier, UTType(identifier)?.conforms(to: .tiff) == true {
-            taggedDNG = try hasDNGVersionTag(at: url)
+            taggedDNG = try inspectDNG(input).isDNG
         } else {
             taggedDNG = false
         }
         let unidentifiedRAW = identifier == nil &&
-            UTType(filenameExtension: url.pathExtension)?.conforms(to: .rawImage) == true
-        if isRAW(typeIdentifier: identifier, properties: properties) || taggedDNG || unidentifiedRAW {
-            return try decodeRAW(from: url, factory: rawFilterFactory)
+            UTType(filenameExtension: input.extensionHint)?.conforms(to: .rawImage) == true
+        if OriginalImageInput.isPackage(url) || isRAW(typeIdentifier: identifier, properties: properties)
+            || taggedDNG || unidentifiedRAW {
+            return try decodeRAW(from: input, whiteBalance: whiteBalance, factory: rawFilterFactory)
         }
 
         guard let source, let identifier,
@@ -90,8 +104,11 @@ public enum FullResolutionImageSource {
         let orientation = CGImagePropertyOrientation(rawValue: orientationValue) ?? .up
         // Retain the decoder's bit depth and embedded color space. There is no
         // intermediate 8-bit CG bitmap, NSImage or display-color-space render.
+        let decoded = preserveEncodedRGB
+            ? CIImage(cgImage: image, options: [.colorSpace: NSNull()])
+            : CIImage(cgImage: image)
         return LoadedSource(
-            image: try zeroOriginSource(CIImage(cgImage: image), url: url),
+            image: try zeroOriginSource(decoded, url: url),
             exifOrientation: orientation, isRAW: false, hasLinearSRGBCoverBasis: false
         )
     }
@@ -104,13 +121,13 @@ public enum FullResolutionImageSource {
         return dng?[kCGImagePropertyDNGVersion] != nil
     }
 
-    private static func hasDNGVersionTag(at url: URL) throws -> Bool {
+    private static func inspectDNG(_ input: OriginalImageInput) throws -> RawTIFFMetadata.DNGInfo {
         do {
-            return try RawTIFFMetadata.inspectDNG(at: url).isDNG
+            return try input.inspectDNG()
         } catch is RawTIFFMetadata.Failure {
-            throw LoadError.decodingFailed(url)
+            throw LoadError.decodingFailed(input.url)
         } catch {
-            throw LoadError.unreadableFile(url)
+            throw LoadError.unreadableFile(input.url)
         }
     }
 
@@ -135,29 +152,22 @@ public enum FullResolutionImageSource {
         }
     }
 
-    private static func decodeRAW(from url: URL, factory: (URL) -> CIRAWFilter?) throws -> LoadedSource {
+    private static func decodeRAW(from input: OriginalImageInput, whiteBalance: RAWWhiteBalance?,
+                                  factory: (URL) -> CIRAWFilter?) throws -> LoadedSource {
+        let url = input.url
         // CIRAWFilter also accepts ordinary TIFF/JPEG representations using its
         // "none" decoder. A DNG-marked container with only a reduced JPEG IFD
         // must not turn that compatibility path into a successful RAW decode.
-        guard let filter = factory(url), filter.decoderVersion != .none,
+        guard let filter = input.rawFilter(using: factory), filter.decoderVersion != .none,
               !filter.supportedDecoderVersions.isEmpty else {
             throw LoadError.rawDecoderUnavailable(url)
         }
         // Some installed DNG decoders also accept containers containing ONLY
         // a JPEG IFD. Verify a non-reduced CFA/LinearRaw IFD exists independently
         // of decoder availability; never publish that JPEG as full-resolution RAW.
-        let container: RawTIFFMetadata.DNGInfo
-        do {
-            container = try RawTIFFMetadata.inspectDNG(at: url)
-            guard !container.isDNG || container.hasFullResolutionImage else {
-                throw LoadError.decodingFailed(url)
-            }
-        } catch is RawTIFFMetadata.Failure {
+        let container = try inspectDNG(input)
+        guard !container.isDNG || container.hasFullResolutionImage else {
             throw LoadError.decodingFailed(url)
-        } catch let error as LoadError {
-            throw error
-        } catch {
-            throw LoadError.unreadableFile(url)
         }
         let orientation = filter.orientation
         // CIRAWFilter.h: nativeSize is unscaled and unaffected by orientation.
@@ -183,6 +193,16 @@ public enum FullResolutionImageSource {
         if filter.isLocalToneMapSupported { filter.localToneMapAmount = 0 }
         if #available(macOS 16.0, *), filter.isHighlightRecoverySupported {
             filter.isHighlightRecoveryEnabled = false
+        }
+        if let whiteBalance, whiteBalance.target != whiteBalance.asShot {
+            // The camera profile provides Capture One's coordinates. Keep the
+            // decoder's recorded neutral as its baseline when the camera DL is available.
+            let kelvin = whiteBalance.asShot.map { filter.neutralTemperature + (whiteBalance.target.kelvin - $0.kelvin) }
+                ?? whiteBalance.target.kelvin
+            let tint = whiteBalance.asShot.map { filter.neutralTint + (whiteBalance.target.tint - $0.tint) }
+                ?? whiteBalance.target.tint
+            filter.neutralTemperature = kelvin
+            filter.neutralTint = tint
         }
 
         // Apple's native CFA interpolation, camera white balance/color matrices,

@@ -25,15 +25,33 @@ public struct ExportMetadataToolView: View {
                         get: { recipe.includeCameraMetadata },
                         set: { recipe.includeCameraMetadata = $0 }
                     ))
+                    Toggle("Include Rating and Color Tag", isOn: Binding(
+                        get: { recipe.includeRatingMetadata },
+                        set: { recipe.includeRatingMetadata = $0 }
+                    ))
+                    Toggle("Include Keywords", isOn: Binding(
+                        get: { recipe.includeKeywordsMetadata },
+                        set: { recipe.includeKeywordsMetadata = $0 }
+                    ))
+                    Toggle("Include Other Metadata", isOn: Binding(
+                        get: { recipe.includeOtherMetadata },
+                        set: { recipe.includeOtherMetadata = $0 }
+                    ))
                     
                     Divider().background(Color.white.opacity(0.05))
-                    
+
+                    if recipe.format.isPhotoshopDocument {
+                        Toggle("Masks as Alpha Channels", isOn: Binding(
+                            get: { recipe.includeMasksAsAlphaChannels },
+                            set: { recipe.includeMasksAsAlphaChannels = $0 }
+                        ))
+                    }
+
                     Toggle("Include Annotations", isOn: Binding(get: { recipe.includeAnnotations }, set: { recipe.includeAnnotations = $0 }))
                     
-                    if recipe.includeAnnotations {
+                    if recipe.includeAnnotations && recipe.format.isPhotoshopDocument {
                         Toggle("Annotations as a Layer", isOn: Binding(get: { recipe.annotationsAsLayer }, set: { recipe.annotationsAsLayer = $0 }))
                             .padding(.leading, 12)
-                            .disabled(recipe.format != .psd && recipe.format != .tiff)
                     }
                 } else {
                     Text("No recipe selected").font(.system(size: 10)).foregroundColor(.gray)

@@ -426,6 +426,7 @@ final class MOSessionSurfaceTests: XCTestCase {
         XCTAssertTrue(session.arrangedUserFavouriteCollections.contains {
             $0 === row
         }, "the append landed in the root's children")
+        XCTAssertTrue(session.libraryUserCollections.isEmpty)
         XCTAssertTrue(session.undoManager.isUndoRegistrationEnabled,
                        "the undo window closed (enableUndoRegistration 0x15bcc)")
 
@@ -445,6 +446,7 @@ final class MOSessionSurfaceTests: XCTestCase {
         XCTAssertTrue(session.arrangedUserCachedFolderCollections.contains {
             $0 === row
         }, "the @\"TempFolderCollection\" literal rows join the cached walk")
+        XCTAssertTrue(session.libraryUserCollections.isEmpty)
     }
 
     func testAddPathsToSessionFoldersInsertsUnderTheGivenParent() throws {

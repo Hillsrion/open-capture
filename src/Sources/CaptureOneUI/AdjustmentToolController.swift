@@ -31,8 +31,13 @@ private final class PendingAdjustmentEdit {
     weak var variant: VariantBase?
     weak var layer: LayerBase?
     let databaseGeneration = DataCoreManager.shared.databaseGeneration
+    let before: COVariantHistorySnapshot
     var committed = false
-    init(variant: VariantBase) { self.variant = variant; layer = variant.activeLayer }
+    init(variant: VariantBase) {
+        self.variant = variant
+        layer = variant.activeLayer
+        before = COVariantHistorySnapshot(variant: variant)
+    }
 }
 
 extension Notification.Name {
@@ -59,11 +64,26 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     
     @Published public var currentVariant: VariantBase? {
         willSet {
-            if currentVariant !== newValue { flushPendingAdjustments() }
+            if currentVariant !== newValue {
+                flushPendingAdjustments()
+                if let currentVariant {
+                    let state = inspectionState(for: currentVariant)
+                    state.zoom = zoomLevel
+                    state.viewport = viewportRect
+                    state.point = focusPoint
+                    state.focusZoom = focusZoomLevel
+                    state.mode = focusAIMode
+                }
+            }
         }
         didSet {
             if oldValue !== currentVariant {
+                viewerHistogram.clear()
+                viewerInspection.frame = nil
+                restoreInspectionState(for: currentVariant)
                 pendingAdjustmentEdit = nil
+                whiteBalancePick?.work.cancel()
+                whiteBalancePick = nil
                 isInteracting = false
                 cancelGradientPreview()
                 currentLinearGradient = nil
@@ -80,6 +100,10 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     private var isUpdatingFromModel = false
     private var directLumaOperation: COLumaRangeViewController?
     private var pendingAdjustmentEdit: PendingAdjustmentEdit?
+    private var nativeControlBaseline: [String: Double] = [:]
+    private var whiteBalanceBaseline: KelvinTint?
+    private let whiteBalancePickQueue = DispatchQueue(label: "OpenC1.WhiteBalancePicker", qos: .userInitiated)
+    private var whiteBalancePick: (id: UUID, work: DispatchWorkItem)?
     
     // MARK: - Published State
     @Published public var exposure: Float = 0.0
@@ -96,6 +120,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     @Published public var blacks: Float = 0.0
     
     // Navigator State (UI-203)
+    let viewerInspection = ViewerInspection()
     @Published public var zoomLevel: Double = 1.0
     @Published public var viewportRect: CGRect = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
     
@@ -170,7 +195,8 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     @Published public var levelsTargetWhiteB: Float = 1.0
     
     // Histogram State
-    @Published public var currentHistogram: POHistogram = .empty()
+    let viewerHistogram = ViewerHistogram()
+    public var currentHistogram: POHistogram { viewerHistogram.value }
     
     // Curves State
     @Published public var curvesPointsRGB: [CGPoint] = [CGPoint(x: 0.0, y: 0.0), CGPoint(x: 1.0, y: 1.0)]
@@ -184,7 +210,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     @Published public var iccProfile: String = "Generic RGB"
     @Published public var toneCurve: String = "Auto"
     @Published public var engineVersion: String = "Capture One 16"
-    @Published public var isProStandard: Bool = false
+    public var isProStandard: Bool { iccProfile.localizedCaseInsensitiveContains("ProStandard") }
     
     // Color Editor (UI-204)
     @Published public var colorEditorMode: Int = 0 // 0: Basic, 1: Advanced, 2: Skin Tone
@@ -441,6 +467,44 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         }
     }
     
+    // Viewport and focus navigation must never start a photo adjustment,
+    // persist scalar edits, or enter the document undo stack.
+    private final class InspectionState {
+        var zoom: Double?
+        var viewport: CGRect?
+        var point: CGPoint?
+        var focusZoom: Double?
+        var mode: Int?
+    }
+
+    private let inspectionStates = NSMapTable<VariantBase, InspectionState>.weakToStrongObjects()
+
+    private func inspectionState(for variant: VariantBase) -> InspectionState {
+        if let existing = inspectionStates.object(forKey: variant) { return existing }
+        let state = InspectionState()
+        inspectionStates.setObject(state, forKey: variant)
+        return state
+    }
+
+    private func restoreInspectionState(for variant: VariantBase?) {
+        let state = variant.flatMap { inspectionStates.object(forKey: $0) }
+        let model = variant?.mcVariant
+        // Keep the current inspection point while stepping through new images.
+        // A previously visited variant restores its own framing.
+        let previousViewport = viewportRect
+        let storedZoom = state?.zoom ?? model?.objectForKey("ZZOOM_LEVEL") as? Double ?? (variant == nil ? 1 : zoomLevel)
+        zoomLevel = storedZoom.isFinite && storedZoom > 0 ? storedZoom : 1
+        let size = 1 / max(1, zoomLevel)
+        let saved = state?.viewport ?? model?.objectForKey("ZVIEWPORT_RECT") as? CGRect
+        let x = saved?.midX ?? previousViewport.midX
+        let y = saved?.midY ?? previousViewport.midY
+        viewportRect = CGRect(x: max(0, min(1 - size, x - size / 2)), y: max(0, min(1 - size, y - size / 2)),
+                              width: size, height: size)
+        focusZoomLevel = state?.focusZoom ?? model?.objectForKey("ZFOCUS_ZOOM") as? Double ?? 1
+        focusPoint = state?.point ?? model?.objectForKey("ZFOCUS_POINT") as? CGPoint ?? focusPoint
+        focusAIMode = state?.mode ?? model?.objectForKey("ZFOCUS_AI_MODE") as? Int ?? focusAIMode
+    }
+
     private func setupZoomViewportSync() {
         // Keep the initial zoom/viewport calculation, but classify its immediate
         // subscription emission as internal setup, not an image adjustment.
@@ -451,14 +515,9 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             .sink { [weak self] zoom in
                 guard let self = self else { return }
                 
-                // zoom 0.0 is "Fit" (size 1.0)
-                // zoom 1.0 is "100%" (size 0.25 for 4x magnification)
-                let size: CGFloat
-                if zoom <= 0 {
-                    size = 1.0
-                } else {
-                    size = 1.0 / (zoom * 4.0)
-                }
+                // Fit is 1. Older workspaces can also store 0. The Viewer
+                // converts the drawable's actual pixel ratio to this scale.
+                let size: CGFloat = 1 / max(1, zoom)
                 
                 let current = self.viewportRect
                 // Keep the center of the viewport same if possible
@@ -662,11 +721,6 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             observe($moirePattern.map { _ in }.eraseToAnyPublisher()),
             observe($cropRect.map { _ in }.eraseToAnyPublisher()),
             observe($rotationAngle.map { _ in }.eraseToAnyPublisher()),
-            observe($zoomLevel.map { _ in }.eraseToAnyPublisher()),
-            observe($viewportRect.map { _ in }.eraseToAnyPublisher()),
-            observe($focusZoomLevel.map { _ in }.eraseToAnyPublisher()),
-            observe($focusPoint.map { _ in }.eraseToAnyPublisher()),
-            observe($focusAIMode.map { _ in }.eraseToAnyPublisher()),
             observe($lumaRangeRadius.map { _ in }.eraseToAnyPublisher()),
             observe($lumaRangeSensitivity.map { _ in }.eraseToAnyPublisher()),
             observe($aiCropTopMargin.map { _ in }.eraseToAnyPublisher()),
@@ -712,7 +766,11 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         mergedPublishers
             .sink { [weak self] _ in
                 guard let self, let variant = self.currentVariant else { return }
-                self.pendingAdjustmentEdit = PendingAdjustmentEdit(variant: variant)
+                if let pending = self.pendingAdjustmentEdit, pending.variant === variant, pending.layer === variant.activeLayer {
+                    pending.committed = false
+                } else {
+                    self.pendingAdjustmentEdit = PendingAdjustmentEdit(variant: variant)
+                }
                 if !self.isInteracting {
                     self.isInteracting = true
                 }
@@ -754,8 +812,11 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         guard let pending = pendingAdjustmentEdit else { return }
         commitPendingAdjustment()
         guard pendingAdjustmentEdit === pending, let variant = pending.variant, pending.committed else { return }
-        COUndoRedoManager.shared.pushState(for: variant, actionName: "Adjustment")
-        pendingAdjustmentEdit = nil; isInteracting = false
+        pendingAdjustmentEdit = nil
+        isInteracting = false
+        if persistNativeControls(on: variant, before: pending.before) {
+            COUndoRedoManager.shared.pushState(for: variant, actionName: "Adjustment")
+        }
     }
 
     private func commitPendingAdjustment() {
@@ -766,7 +827,10 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
               pending.databaseGeneration == DataCoreManager.shared.databaseGeneration else {
             pendingAdjustmentEdit = nil; isInteracting = false; return
         }
-        if !pending.committed { commitChanges(to: variant); pending.committed = true }
+        if !pending.committed {
+            applyChangesToModel(to: variant)
+            pending.committed = true
+        }
     }
     
     /// Temporarily applies a style for live preview (hover).
@@ -835,7 +899,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             isUpdatingFromModel = true
             resetToNeutral()
             isUpdatingFromModel = false
-            commitChanges(to: variant)
+            applyChangesToModel(to: variant, resettingTools: true)
         }
 
         // Preserve every parsed style key in the model, including adjustments
@@ -1036,14 +1100,105 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         }
         return settings
     }
+
+    func selectWhiteBalancePreset(_ mode: CameraWhiteBalancePreset.Mode) {
+        guard let variant = currentVariant, !variant.isReadOnly, variant.mcVariant != nil else { return }
+        flushPendingAdjustments()
+        whiteBalancePick?.work.cancel()
+        whiteBalancePick = nil
+        guard let preset = VariantWhiteBalance.presets(for: variant).first(where: { $0.mode == mode }) else {
+            if mode == .shot { COAdjustmentResetService.shared.reset(variant, mode: .tool("White Balance")) }
+            return
+        }
+        guard VariantWhiteBalance.mode(for: variant) != mode else { return }
+        applyWhiteBalanceGains(preset.gains, to: variant)
+    }
+
+    @MainActor
+    func pickWhiteBalance(at point: CGPoint, in variant: VariantBase, sourceSize: CGSize) {
+        let proxyURL = VariantWhiteBalance.cachedProxy(for: variant)
+        requestRawWhiteBalance(for: variant, measure: { url in
+            RawWhiteBalancePicker.gains(at: point, in: url, rawSize: sourceSize, proxyURL: proxyURL)
+        }) { [weak self, weak variant] gains in
+            guard let self, let variant, AppCommandCenter.shared.selectedCursorToolID == "Picker_WB" else { return }
+            if let gains {
+                self.applyWhiteBalanceGains(gains, to: variant)
+            } else {
+                AppCommandCenter.shared.notice = AppNotice(title: "White Balance",
+                    message: "Unable to sample white balance from this RAW image.")
+            }
+        }
+    }
+
+    @MainActor
+    func estimateAutomaticWhiteBalance(for variant: VariantBase, completion: @escaping (String?) -> Void) {
+        let size = variant.image?.size ?? .zero
+        let proxyURL = VariantWhiteBalance.cachedProxy(for: variant)
+        requestRawWhiteBalance(for: variant, measure: { url in
+            AutomaticRAWWhiteBalance.gains(in: url, rawSize: size, proxyURL: proxyURL)
+        }, completion: completion)
+    }
+
+    @MainActor
+    private func requestRawWhiteBalance(for variant: VariantBase,
+                                        measure: @escaping @Sendable (URL) -> String?,
+                                        completion: @escaping (String?) -> Void) {
+        guard currentVariant === variant, variant.isAlive, !variant.isReadOnly,
+              variant.mcVariant != nil else { return }
+        flushPendingAdjustments()
+        whiteBalancePick?.work.cancel()
+        whiteBalancePick = nil
+        guard let url = variant.image?.maskingImageURL else {
+            completion(nil)
+            return
+        }
+        let id = UUID()
+        let generation = DataCoreManager.shared.databaseGeneration
+        let baseline = KelvinTint(kelvin: kelvin, tint: tint)
+        let work = DispatchWorkItem { [weak self, weak variant] in
+            let gains = measure(url)
+            DispatchQueue.main.async { [weak self, weak variant] in
+                guard let self, self.whiteBalancePick?.id == id else { return }
+                self.whiteBalancePick = nil
+                guard let variant,
+                      self.currentVariant === variant, variant.isAlive, !variant.isReadOnly,
+                      variant.image?.maskingImageURL == url, DataCoreManager.shared.databaseGeneration == generation,
+                      KelvinTint(kelvin: self.kelvin, tint: self.tint) == baseline else { return }
+                completion(gains)
+            }
+        }
+        whiteBalancePick = (id, work)
+        whiteBalancePickQueue.async(execute: work)
+    }
+
+    func applyWhiteBalanceGains(_ gains: String, to variant: VariantBase, actionName: String = "White Balance") {
+        guard let model = variant.mcVariant else { return }
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: actionName) {
+            let wasModified = variant.isModified
+            variant.isModified = true
+            do {
+                try LayerStackPersistence.saveScalarAdjustments([:], whiteBalance: gains, on: variant)
+                model.setObject(gains, forKey: "ZWHITEBALANCE")
+                model.setObject(nil, forKey: "ZKELVIN")
+                model.setObject(nil, forKey: "ZTINT")
+                refreshToolValues()
+                NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
+            } catch {
+                variant.isModified = wasModified
+                NotificationCenter.default.post(name: .COLayerPersistenceDidFail, object: variant,
+                                                userInfo: ["message": error.localizedDescription])
+            }
+        }
+    }
     
     public func refreshToolValues() {
-        guard let variant = currentVariant, let mc = variant.mcVariant else { return }
+        guard let variant = currentVariant, let mc = variant.mcVariant else {
+            nativeControlBaseline = [:]
+            whiteBalanceBaseline = nil
+            return
+        }
         
         self.isUpdatingFromModel = true
-        
-        // Update Histogram from current variant
-        self.currentHistogram = HistogramKernels.generatePOHistogram(fromImage: variant.image as Any)
         
         // 1. Determine active source (Layer or Global)
         let source: Any?
@@ -1080,17 +1235,10 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             return defaultVal
         }
 
-        func getPersistedWhiteBalance() -> (kelvin: Float, tint: Float)? {
-            guard let data = mc.objectForKey("ZWHITEBALANCE") as? Data,
-                  let decoded = try? JSONSerialization.jsonObject(with: data),
-                  let object = decoded as? [String: NSNumber],
-                  let kelvin = object["kelvin"]?.floatValue,
-                  let tint = object["tint"]?.floatValue else {
-                return nil
-            }
-            return (kelvin, tint)
+        func getLayerOrVariantDouble(_ key: String, _ defaultVal: Double) -> Double {
+            variant.activeLayer?.type == .adjustment ? getDouble(key, defaultVal) : getVariantDouble([key], defaultVal)
         }
-        
+
         // 2. Map properties back to published floats
         updateIfChanged(&exposure, getFloat("ZEXPOSURE", 0.0))
         updateIfChanged(&contrast, getFloat("ZCONTRAST", 0.0))
@@ -1109,15 +1257,15 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         updateIfChanged(&cbMidtone, colorBalanceSettings.midtone)
         updateIfChanged(&cbHighlight, colorBalanceSettings.highlight)
         
-        // WB and other tools are usually global or per-layer depending on tool
-        let persistedWhiteBalance = getPersistedWhiteBalance()
-        updateIfChanged(&kelvin, getFloat("ZKELVIN", persistedWhiteBalance?.kelvin ?? 5000.0))
-        updateIfChanged(&tint, getFloat("ZTINT", persistedWhiteBalance?.tint ?? 0.0))
+        let whiteBalance = VariantWhiteBalance.values(for: variant)
+        updateIfChanged(&kelvin, whiteBalance.kelvin)
+        updateIfChanged(&tint, whiteBalance.tint)
+        whiteBalanceBaseline = whiteBalance
         
-        updateIfChanged(&highlights, getFloat("ZHIGHLIGHTS", 0.0))
-        updateIfChanged(&shadows, getFloat("ZSHADOWS", 0.0))
-        updateIfChanged(&whites, getFloat("ZWHITES", 0.0))
-        updateIfChanged(&blacks, getFloat("ZBLACKS", 0.0))
+        updateIfChanged(&highlights, Float(getLayerOrVariantDouble("ZHIGHLIGHTS", 0)))
+        updateIfChanged(&shadows, Float(getLayerOrVariantDouble("ZSHADOWS", 0)))
+        updateIfChanged(&whites, Float(getLayerOrVariantDouble("ZWHITES", 0)))
+        updateIfChanged(&blacks, Float(getLayerOrVariantDouble("ZBLACKS", 0)))
         
         updateIfChanged(&blackAndWhiteEnabled, getVariantBool(["ZBW_ENABLED", "ZBWENABLED"], false))
         updateIfChanged(&bwRed, getVariantDouble(["ZBW_RED", "ZBWRED"], 0.0))
@@ -1151,8 +1299,8 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         updateIfChanged(&retouchEyesRightSclera, getVariantDouble([retouchKeys.eyeBrightRightScleraAmount, "RetouchingEyeBrightRightScleraAmount", "ZRETOUCH_EYES_R_IMPACT"], 0))
         updateIfChanged(&retouchingOpacity, getVariantDouble([retouchKeys.opacity, "RetouchingOpacity"], 100))
         
-        updateIfChanged(&dehazeAmount, getDouble("ZDEHAZE_AMOUNT", 0.0))
-        let loadedHue = getDouble("ZDEHAZE_SHADOW_HUE", 0.0)
+        updateIfChanged(&dehazeAmount, getLayerOrVariantDouble("ZDEHAZE_AMOUNT", 0))
+        let loadedHue = getLayerOrVariantDouble("ZDEHAZE_SHADOW_HUE", 0)
         let oldHue = dehazeShadowToneHue
         updateIfChanged(&dehazeShadowToneHue, loadedHue)
         if oldHue != loadedHue {
@@ -1202,13 +1350,13 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         updateIfChanged(&nrSinglePixel, getDouble("ZNR_SINGLE_PIXEL", 0.0))
         
         // Sharpening
-        updateIfChanged(&sharpAmount, getDouble("ZSHARP_AMOUNT", 100.0))
+        updateIfChanged(&sharpAmount, getDouble("ZSHARP_AMOUNT", variant.activeLayer?.type == .adjustment ? 0 : 100))
         updateIfChanged(&sharpRadius, getDouble("ZSHARP_RADIUS", 0.8))
         updateIfChanged(&sharpThreshold, getDouble("ZSHARP_THRESHOLD", 1.0))
         updateIfChanged(&sharpHalo, getDouble("ZSHARP_HALO", 0.0))
 
         updateIfChanged(&iccProfile, (mc.objectForKey("ZICC_PROFILE") as? String) ?? "Generic RGB")
-        updateIfChanged(&toneCurve, (mc.objectForKey("ZTONE_CURVE") as? String) ?? "Auto")
+        updateIfChanged(&toneCurve, CaptureOneFilmCurveID.displayName((mc.objectForKey("ZTONE_CURVE") as? String) ?? "Auto"))
         updateIfChanged(&flipHorizontal, canvas.flipHorizontal)
         updateIfChanged(&flipVertical, canvas.flipVertical)
         updateIfChanged(&negativeFilmEnabled, (mc.objectForKey("ZNEGATIVE_FILM_ENABLED") as? Bool) ?? false)
@@ -1260,17 +1408,6 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         } else {
             self.spots = []
         }
-        
-        self.zoomLevel = getDouble("ZZOOM_LEVEL", 1.0)
-        if let vRect = mc.objectForKey("ZVIEWPORT_RECT") as? CGRect {
-            self.viewportRect = vRect
-        }
-        
-        self.focusZoomLevel = getDouble("ZFOCUS_ZOOM", 1.0)
-        if let fPoint = mc.objectForKey("ZFOCUS_POINT") as? CGPoint {
-            self.focusPoint = fPoint
-        }
-        self.focusAIMode = (mc.objectForKey("ZFOCUS_AI_MODE") as? Int) ?? 0
         
         self.aiCropTopMargin = getDouble("ZAI_CROP_TOP", 10.0)
         self.aiCropBottomMargin = getDouble("ZAI_CROP_BOTTOM", 10.0)
@@ -1329,11 +1466,110 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         self.maskRefineEdge = getDouble("ZMASK_REFINE_EDGE", 0.0)
         self.maskFeather = getDouble("ZMASK_FEATHER", 0.0)
         
+        nativeControlBaseline = nativeGlobalToolValues().merging(nativeLocalToolValues()) { _, local in local }
         self.isUpdatingFromModel = false
     }
-    
-    /// Triggers a re-render via ImageCorePipeline when adjustments change.
+
+    private func nativeGlobalToolValues() -> [String: Double] {
+        var values: [String: Double] = [
+            "BwEnabled": blackAndWhiteEnabled ? 1 : 0, "BwRed": bwRed, "BwYellow": bwYellow,
+            "BwGreen": bwGreen, "BwCyan": bwCyan, "BwBlue": bwBlue, "BwMagenta": bwMagenta
+        ]
+        if currentVariant?.activeLayer?.type == .background || currentVariant?.activeLayer == nil {
+            values.merge(layerToolValues()) { _, current in current }
+            values.merge([
+                "CnrAmount": nrColor, "CleanLongExposureAmount": nrSinglePixel,
+                "BwLightHue": bwSplitToneHighlightHue, "BwLightSaturation": bwSplitToneHighlightSaturation,
+                "BwDarkHue": bwSplitToneShadowHue, "BwDarkSaturation": bwSplitToneShadowSaturation,
+                "FilmGrainAmount": filmGrainAmount, "FilmGrainDensity": filmGrainDensity,
+                "FilmGrainGranularity": filmGrainGranularity, "FilmGrainType": Double(filmGrainType.rawValue)
+            ]) { _, current in current }
+        } else if currentVariant?.activeLayer?.type != .adjustment {
+            values.merge(hdrAndDehazeToolValues()) { _, current in current }
+        }
+        return values
+    }
+
+    private func nativeLocalToolValues() -> [String: Double] {
+        currentVariant?.activeLayer?.type == .adjustment ? layerToolValues() : [:]
+    }
+
+    private func layerToolValues() -> [String: Double] {
+        hdrAndDehazeToolValues().merging([
+            "Exposure": Double(exposure), "Contrast": Double(contrast),
+            "Brightness": Double(brightness), "Saturation": Double(saturation),
+            "Clarity": Double(clarityAmount), "ClarityStructure": Double(structureAmount),
+            "ClarityMethod": Double(clarityMethod),
+            "NrAmount": nrLuminance, "NoiseDetailsAmount": nrDetails,
+            "UsmAmount": sharpAmount, "UsmRadius": sharpRadius,
+            "UsmThreshold": sharpThreshold, "UsmHaloControl": sharpHalo
+        ]) { _, current in current }
+    }
+
+    private func hdrAndDehazeToolValues() -> [String: Double] {
+        [
+            "HighlightRecoveryEx": Double(highlights), "ShadowRecovery": Double(shadows),
+            "WhiteRecovery": Double(whites), "BlackRecovery": Double(blacks),
+            "DehazeAmount": dehazeAmount
+        ]
+    }
+
+    private func persistNativeControls(on variant: VariantBase, before: COVariantHistorySnapshot) -> Bool {
+        let globalControls = nativeGlobalToolValues()
+        let localControls = nativeLocalToolValues()
+        func changes(in controls: [String: Double]) -> [String: Double] {
+            controls.filter { key, value in
+                nativeControlBaseline[key].map { $0 != value } ?? false
+            }
+        }
+        let whiteBalance = KelvinTint(kelvin: kelvin, tint: tint)
+        let gains = whiteBalanceBaseline == whiteBalance ? nil :
+            VariantWhiteBalance.editedGains(for: variant, kelvin: kelvin, tint: tint)
+        let previousProfile = (before.properties["ZICC_PROFILE"] ?? before.properties["ZICCPROFILE"]) as? String ?? "Generic RGB"
+        let previousCurve = (before.properties["ZTONE_CURVE"] ?? before.properties["ZFILMCURVE"]) as? String ?? "Auto"
+        let profileEdit = iccProfile == previousProfile ? nil : iccProfile
+        let curveEdit = toneCurve == CaptureOneFilmCurveID.displayName(previousCurve) ? nil :
+            variant.mcVariant?.objectForKey("ZTONE_CURVE") as? String
+        do {
+            try LayerStackPersistence.saveScalarAdjustments(changes(in: globalControls), localValues: changes(in: localControls),
+                                                            whiteBalance: gains, inputProfile: profileEdit,
+                                                            filmCurve: curveEdit, on: variant)
+            if let gains {
+                variant.mcVariant?.setObject(gains, forKey: "ZWHITEBALANCE")
+                variant.mcVariant?.setObject(nil, forKey: "ZKELVIN")
+                variant.mcVariant?.setObject(nil, forKey: "ZTINT")
+                let saved = VariantWhiteBalance.values(for: variant)
+                isUpdatingFromModel = true
+                updateIfChanged(&kelvin, saved.kelvin)
+                updateIfChanged(&tint, saved.tint)
+                isUpdatingFromModel = false
+            }
+            whiteBalanceBaseline = KelvinTint(kelvin: kelvin, tint: tint)
+            nativeControlBaseline = globalControls.merging(localControls) { _, local in local }
+            return true
+        } catch {
+            before.apply(to: variant)
+            refreshToolValues()
+            NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
+            NotificationCenter.default.post(name: .COLayerPersistenceDidFail, object: variant,
+                                            userInfo: ["message": error.localizedDescription])
+            return false
+        }
+    }
+
+    /// Commits explicit edits and publishes their render update.
     public func commitChanges(to variant: VariantBase?) {
+        guard let variant, !isUpdatingFromModel else { return }
+        if pendingAdjustmentEdit?.variant === variant {
+            flushPendingAdjustments()
+        } else {
+            let before = COVariantHistorySnapshot(variant: variant)
+            applyChangesToModel(to: variant)
+            if variant === currentVariant { _ = persistNativeControls(on: variant, before: before) }
+        }
+    }
+
+    private func applyChangesToModel(to variant: VariantBase?, resettingTools: Bool = false) {
         guard let variant = variant, let mc = variant.mcVariant, !isUpdatingFromModel else { return }
         
         self.isUpdatingFromModel = true
@@ -1359,6 +1595,14 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             activeLayer.mcLayer?.setObject(clarityAmount, forKey: "ZCLARITY_AMOUNT")
             activeLayer.mcLayer?.setObject(structureAmount, forKey: "ZSTRUCTURE_AMOUNT")
             activeLayer.mcLayer?.setObject(clarityMethod, forKey: "ZCLARITY_METHOD")
+            if activeLayer.type == .adjustment {
+                activeLayer.mcLayer?.setObject(highlights, forKey: "ZHIGHLIGHTS")
+                activeLayer.mcLayer?.setObject(shadows, forKey: "ZSHADOWS")
+                activeLayer.mcLayer?.setObject(whites, forKey: "ZWHITES")
+                activeLayer.mcLayer?.setObject(blacks, forKey: "ZBLACKS")
+                activeLayer.mcLayer?.setObject(dehazeAmount, forKey: "ZDEHAZE_AMOUNT")
+                activeLayer.mcLayer?.setObject(dehazeShadowToneHue, forKey: "ZDEHAZE_SHADOW_HUE")
+            }
             
             // Per-layer Lens Correction (if supported by Engine)
             activeLayer.mcLayer?.setObject(lensDistortion, forKey: "ZLENS_DISTORTION")
@@ -1415,12 +1659,19 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         ColorBalanceStorage.apply(colorBalanceSettings, to: mc)
         
         // 2. Global updates
-        mc.setObject(kelvin, forKey: "ZKELVIN")
-        mc.setObject(tint, forKey: "ZTINT")
-        mc.setObject(highlights, forKey: "ZHIGHLIGHTS")
-        mc.setObject(shadows, forKey: "ZSHADOWS")
-        mc.setObject(whites, forKey: "ZWHITES")
-        mc.setObject(blacks, forKey: "ZBLACKS")
+        let whiteBalance = VariantWhiteBalance.values(for: variant)
+        if resettingTools || kelvin != whiteBalance.kelvin || tint != whiteBalance.tint {
+            mc.setObject(kelvin, forKey: "ZKELVIN")
+            mc.setObject(tint, forKey: "ZTINT")
+        }
+        if variant.activeLayer?.type != .adjustment {
+            mc.setObject(highlights, forKey: "ZHIGHLIGHTS")
+            mc.setObject(shadows, forKey: "ZSHADOWS")
+            mc.setObject(whites, forKey: "ZWHITES")
+            mc.setObject(blacks, forKey: "ZBLACKS")
+            mc.setObject(dehazeAmount, forKey: "ZDEHAZE_AMOUNT")
+            mc.setObject(dehazeShadowToneHue, forKey: "ZDEHAZE_SHADOW_HUE")
+        }
         
         mc.setObject(blackAndWhiteEnabled, forKey: "ZBW_ENABLED")
         mc.setObject(bwRed, forKey: "ZBW_RED")
@@ -1434,8 +1685,6 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         mc.setObject(bwSplitToneShadowHue, forKey: "ZBW_ST_SH_HUE")
         mc.setObject(bwSplitToneShadowSaturation, forKey: "ZBW_ST_SH_SAT")
         
-        mc.setObject(dehazeAmount, forKey: "ZDEHAZE_AMOUNT")
-        mc.setObject(dehazeShadowToneHue, forKey: "ZDEHAZE_SHADOW_HUE")
         mc.setObject(vignettingAmount, forKey: "ZVIGNETTING_AMOUNT")
         mc.setObject(vignettingMethod, forKey: "ZVIGNETTING_METHOD")
         
@@ -1469,8 +1718,12 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         mc.setObject(lccDustRemovalEnabled, forKey: "ZLCC_DUSTREMOVAL_ENABLED")
         mc.setObject(lccUniformityEnabled, forKey: "ZLCC_UNIFORMITY_ENABLED")
 
-        mc.setObject(iccProfile, forKey: "ZICC_PROFILE")
-        mc.setObject(toneCurve, forKey: "ZTONE_CURVE")
+        let currentProfile = (mc.objectForKey("ZICC_PROFILE") as? String) ?? "Generic RGB"
+        if iccProfile != currentProfile { mc.setObject(iccProfile, forKey: "ZICC_PROFILE") }
+        let currentCurve = (mc.objectForKey("ZTONE_CURVE") as? String) ?? "Auto"
+        if toneCurve != CaptureOneFilmCurveID.displayName(currentCurve) {
+            mc.setObject(CaptureOneFilmCurveID.resourceName(toneCurve, matching: currentCurve), forKey: "ZTONE_CURVE")
+        }
         if flipHorizontal != previousCanvas.flipHorizontal { mc.setObject(flipHorizontal, forKey: "ZFLIP_HORIZONTAL") }
         if flipVertical != previousCanvas.flipVertical { mc.setObject(flipVertical, forKey: "ZFLIP_VERTICAL") }
         if changedOrientation && !changedCrop {
@@ -1526,12 +1779,6 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         mc.setObject(curvesPointsGreen, forKey: "ZCURVE_POINTS_GREEN")
         mc.setObject(curvesPointsBlue, forKey: "ZCURVE_POINTS_BLUE")
         mc.setObject(curvesSelectedChannel, forKey: "ZCURVE_SELECTED_CHANNEL")
-        
-        mc.setObject(zoomLevel, forKey: "ZZOOM_LEVEL")
-        mc.setObject(viewportRect, forKey: "ZVIEWPORT_RECT")
-        mc.setObject(focusZoomLevel, forKey: "ZFOCUS_ZOOM")
-        mc.setObject(focusPoint, forKey: "ZFOCUS_POINT")
-        mc.setObject(focusAIMode, forKey: "ZFOCUS_AI_MODE")
         
         mc.setObject(aiCropTopMargin, forKey: "ZAI_CROP_TOP")
         mc.setObject(aiCropBottomMargin, forKey: "ZAI_CROP_BOTTOM")
@@ -1941,10 +2188,15 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         self.commitChanges(to: currentVariant)
     }
 
-    public func syncFocusPoint() {
-        print("[AdjustmentToolController] Syncing focus point across selected images.")
-        // In a real implementation, this would iterate through selected variants 
-        // and copy the focusPoint property.
+    @MainActor public func syncFocusPoint() {
+        syncFocusPoint(to: AppCommandCenter.shared.selectedVariantsForExport)
+    }
+
+    func syncFocusPoint(to selection: [VariantBase]) {
+        guard let currentVariant, selection.contains(where: { $0 === currentVariant }) else { return }
+        for variant in selection where variant !== currentVariant && variant.isAlive && !variant.isReadOnly {
+            inspectionState(for: variant).point = focusPoint
+        }
     }
 
     public func resetVignetting() {
@@ -1954,6 +2206,8 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     }
 
     public func resetDehaze() {
+        flushPendingAdjustments()
+        if let variant = currentVariant, COAdjustmentResetService.shared.resetNativeTool(variant, id: "Dehaze") { return }
         self.dehazeAmount = 0.0
         self.dehazeColor = .gray
         self.commitChanges(to: currentVariant)

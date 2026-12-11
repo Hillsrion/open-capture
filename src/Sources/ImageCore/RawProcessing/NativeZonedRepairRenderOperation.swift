@@ -4,6 +4,7 @@ import Foundation
 
 package struct NativeZonedRepairInput {
     struct Arrow {
+        let kind: NativeSingleRepairInput.Kind
         let box, analysisBox: NativeRepairReadback.RawRect
         let source, destination: NativeCoverArrow.Point
         let dx, dy: Int32
@@ -14,6 +15,7 @@ package struct NativeZonedRepairInput {
     let map: NativeRepairStoredZone
     let drawingBox: NativeRepairReadback.RawRect
     let arrows: [Arrow?]
+    var requiresHealBasis: Bool { arrows.contains { $0?.kind == .heal } }
 
     init?(cover: NativeMaskArchive.CoverMetadata, raster: NativeMaskArchive.Raster, map: NativeRepairStoredZone) {
         guard cover.type == 1 || cover.type == 2, cover.hasZoneMap, cover.arrows.count == map.boxes.count,
@@ -24,7 +26,7 @@ package struct NativeZonedRepairInput {
         let tileBounds = drawingBox.expandingToDrawingTiles(width: raster.width, height: raster.height)
         for (arrow, box) in zip(cover.arrows, map.boxes) {
             // Persisted repairs must not masquerade as Viewer-only previews.
-            guard arrow.rawType == cover.type, arrow.options & ~0x10 == 0,
+            guard arrow.rawType == 1 || arrow.rawType == 2, arrow.canRenderPersistedRepair,
                   let dx = NativeSimpleClone.shift(from: arrow.sourceX, to: arrow.destinationX, scale: 1),
                   let dy = NativeSimpleClone.shift(from: arrow.sourceY, to: arrow.destinationY, scale: 1)
             else { return nil }
@@ -32,7 +34,7 @@ package struct NativeZonedRepairInput {
                 width: Int(box[1] - box[0]), height: Int(box[3] - box[2]))
             guard let box = drawingBox.intersecting(region),
                   let analysisBox = tileBounds.intersecting(region) else { arrows.append(nil); continue }
-            arrows.append(Arrow(box: box, analysisBox: analysisBox,
+            arrows.append(Arrow(kind: arrow.rawType == 2 ? .heal : .clone, box: box, analysisBox: analysisBox,
                 source: .init(xBits: arrow.sourceXBits, yBits: arrow.sourceYBits),
                 destination: .init(xBits: arrow.destinationXBits, yBits: arrow.destinationYBits), dx: dx, dy: dy))
         }
@@ -49,7 +51,7 @@ package struct NativeZonedRepairInput {
               let dx = NativeSimpleClone.shift(from: point.x, to: arrow.destination.x, scale: 1),
               let dy = NativeSimpleClone.shift(from: point.y, to: arrow.destination.y, scale: 1) else { return nil }
         var moved = arrows
-        moved[index] = Arrow(box: arrow.box, analysisBox: arrow.analysisBox,
+        moved[index] = Arrow(kind: arrow.kind, box: arrow.box, analysisBox: arrow.analysisBox,
                              source: point, destination: arrow.destination, dx: dx, dy: dy)
         return Self(copying: self, arrows: moved)
     }
@@ -62,7 +64,7 @@ package struct NativeZonedRepairInput {
               let dx = NativeSimpleClone.shift(from: arrow.source.x, to: point.x, scale: 1),
               let dy = NativeSimpleClone.shift(from: arrow.source.y, to: point.y, scale: 1) else { return nil }
         var moved = arrows
-        moved[index] = Arrow(box: arrow.box, analysisBox: arrow.analysisBox,
+        moved[index] = Arrow(kind: arrow.kind, box: arrow.box, analysisBox: arrow.analysisBox,
                              source: arrow.source, destination: point, dx: dx, dy: dy)
         return Self(copying: self, arrows: moved)
     }
@@ -73,7 +75,7 @@ package struct NativeZonedRepairInput {
     }
 
     func analyze(_ image: CIImage, ordinal: Int, arrow: Arrow) -> NativeHealAnalysisPreparation.Result? {
-        guard kind == .heal else { return nil }
+        guard arrow.kind == .heal else { return nil }
         let box = arrow.analysisBox
         return NativeHealAnalysisPreparation.analyze(image: image, drawing: raster,
             bounds: .init(x: box.left, y: box.top, width: box.width, height: box.height),
@@ -101,42 +103,70 @@ enum NativeZonedRepairRenderOperation {
     }
 
     static func apply(input: CIImage, repair: NativeZonedRepairInput, opacity: Float, analysisSource: CIImage,
-                      previewPriorities: [Float]? = nil) -> CIImage? {
+                      previewPriorities: [Float]? = nil, usesCameraRGB: Bool = false) -> CIImage? {
         let w = repair.raster.width, h = repair.raster.height
         let extent = CGRect(x: 0, y: 0, width: w, height: h)
         guard input.extent == extent, analysisSource.extent == extent, (0...1).contains(opacity),
               (previewPriorities?.count ?? repair.arrows.count) == repair.arrows.count else { return nil }
         guard opacity > 0 else { return input }
 
+        // Fit each arrow on its complete analysis box before splitting the
+        // destination. A tile boundary must not change its gain grid.
+        var gains = [NativeHealGainGrid?](repeating: nil, count: repair.arrows.count)
+        if previewPriorities == nil {
+            for (i, arrow) in repair.arrows.enumerated() {
+                guard let arrow, arrow.kind == .heal else { continue }
+                guard let fit = repair.analyze(analysisSource, ordinal: i, arrow: arrow) else { return nil }
+                gains[i] = fit.gain
+            }
+        }
+
+        let box = repair.drawingBox
+        let arrows = repair.arrows.compactMap { $0 }
+        let sourceArea = arrows.reduce(0) { $0 + $1.box.area }
+        let budget = NativeRepairReadback.maximumPatchPixels
+        let regions: [NativeRepairReadback.RawRect]
+        if box.area <= budget && sourceArea <= budget {
+            regions = [box]
+        } else {
+            // Budget for every arrow contributing a full tile. The read
+            // also checks the actual bounds after coordinate conversion.
+            var side = 256
+            while side * side > budget / arrows.count { side /= 2 }
+            regions = box.occupiedRegions(in: repair.raster, side: side)
+        }
+
+        var result = input
+        for region in regions {
+            guard let patch = renderPatch(input: input, repair: repair, box: region, opacity: opacity,
+                analysisSource: analysisSource, gains: gains, previewPriorities: previewPriorities,
+                usesCameraRGB: usesCameraRGB) else { return nil }
+            result = patch.composited(over: result)
+        }
+        return result.cropped(to: extent)
+    }
+
+    private static func renderPatch(input: CIImage, repair: NativeZonedRepairInput, box: NativeRepairReadback.RawRect,
+                                    opacity: Float, analysisSource: CIImage, gains: [NativeHealGainGrid?],
+                                    previewPriorities: [Float]?, usesCameraRGB: Bool) -> CIImage? {
+        let w = repair.raster.width, h = repair.raster.height
         var patches: [SourcePatch?] = []
         var remainingBudget = NativeRepairReadback.maximumPatchPixels
         for (i, value) in repair.arrows.enumerated() {
-            guard let arrow = value else { patches.append(nil); continue }
+            guard let arrow = value, let box = arrow.box.intersecting(box) else { patches.append(nil); continue }
             if let previewPriorities, previewPriorities[i] == 1 { patches.append(nil); continue }
-            let box = arrow.box
             let xs = (box.left..<box.right).map { NativeSimpleClone.reflected(Int32($0) &+ arrow.dx, limit: w - 1) }
             let ys = (box.top..<box.bottom).map { NativeSimpleClone.reflected(Int32($0) &+ arrow.dy, limit: h - 1) }
             guard let x = xs.min(), let y = ys.min(), let right = xs.max(), let bottom = ys.max() else { return nil }
             let source = NativeRepairReadback.RawRect(left: x, top: y, width: right - x + 1, height: bottom - y + 1)
-            // Bound the total resident source patches, not just each arrow.
-            // The original reads every candidate's source from the immutable
-            // base; only the destination follows the accumulated output.
+            // All candidates read the immutable source. The input of this
+            // destination patch already contains earlier repair layers.
             guard source.area <= remainingBudget,
                   let rgba = NativeRepairReadback.read(analysisSource, rawRect: source, width: w, height: h) else { return nil }
-            let gain: NativeHealGainGrid?
-            if repair.kind == .heal, previewPriorities == nil {
-                guard let prepared = repair.analyze(analysisSource, ordinal: i, arrow: arrow) else { return nil }
-                gain = prepared.gain
-            } else {
-                // Type 1 uses the shifted RGB directly. Heal placement
-                // preview runs the same compositor before gain fitting.
-                gain = nil
-            }
             remainingBudget -= source.area
             patches.append(SourcePatch(box: box, xs: xs.map { $0 - x }, ys: ys.map { $0 - y },
-                                       width: source.width, rgba: rgba, gain: gain))
+                                       width: source.width, rgba: rgba, gain: gains[i]))
         }
-        let box = repair.drawingBox
         guard var pixels = NativeRepairReadback.read(input, rawRect: box, width: w, height: h) else { return nil }
         let opacityPerByte = opacity / 255
         for y in box.top..<box.bottom {
@@ -161,10 +191,9 @@ enum NativeZonedRepairRenderOperation {
         }
         let rect = box.bitmapRect(rawHeight: h)
         let bytes = pixels.withUnsafeBytes { Data($0) }
-        let patch = CIImage(bitmapData: bytes, bytesPerRow: box.width * 16, size: rect.size,
-                            format: .RGBAf, colorSpace: NativeRepairReadback.colorSpace).transformed(by: .init(
+        return CIImage(bitmapData: bytes, bytesPerRow: box.width * 16, size: rect.size,
+                            format: .RGBAf, colorSpace: usesCameraRGB ? nil : NativeRepairReadback.colorSpace).transformed(by: .init(
                                 translationX: rect.minX, y: rect.minY))
-        return patch.composited(over: input).cropped(to: extent)
     }
 
     static func fillColor(map: NativeRepairStoredZone, x: Int, y: Int, background: SIMD3<Float>,

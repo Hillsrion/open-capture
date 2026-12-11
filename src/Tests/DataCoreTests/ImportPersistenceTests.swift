@@ -36,6 +36,10 @@ final class ImportPersistenceTests: XCTestCase {
             path: imagePath,
             fileName: "Test Image.CR3",
             imageProperties: [
+                "ZISO": 640,
+                "ZEXP_APERTURE": 2.8,
+                "ZEXP_SHUTTERSPEED": 0.0025,
+                "ZEXP_FOCALLENGTH": 33.5,
                 "ZMULTISHOT_SEQUENCEID": "FS-11",
                 "ZMULTISHOT_TYPE": 6,
                 "ZMULTISHOT_COUNT": 2,
@@ -61,6 +65,10 @@ final class ImportPersistenceTests: XCTestCase {
         XCTAssertEqual(row.int(at: 8), 9)
 
         let imageSettings = try DatabaseReader(database: database).fetchImageSettings(uuid: imageUUID)
+        XCTAssertEqual(imageSettings["ZISO"] as? Int, 640)
+        XCTAssertEqual(imageSettings["ZEXP_APERTURE"] as? Double, 2.8)
+        XCTAssertEqual(imageSettings["ZEXP_SHUTTERSPEED"] as? Double, 0.0025)
+        XCTAssertEqual(imageSettings["ZEXP_FOCALLENGTH"] as? Double, 33.5)
         XCTAssertEqual(imageSettings["ZMULTISHOT_SEQUENCEID"] as? String, "FS-11")
         XCTAssertEqual(imageSettings["ZMULTISHOT_TYPE"] as? Int, 6)
         XCTAssertEqual(imageSettings["ZMULTISHOT_COUNT"] as? Int, 2)

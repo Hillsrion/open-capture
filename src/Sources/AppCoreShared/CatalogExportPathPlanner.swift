@@ -63,11 +63,7 @@ public enum CatalogExportPathPlanner {
         let package = finalPackageURL.standardizedFileURL
         let originalsRoot = package.appendingPathComponent("Originals", isDirectory: true)
         try validateAncestors(of: originalsRoot, inside: package, fileManager: fileManager)
-        let formatter = DateFormatter()
-        // 0x1a8090-0x1a80a8 and formatter helper 0x6cab14-0x6cb28 set ONLY these.
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.dateFormat = "YYYY/MM/dd/"
-        let datePath = formatter.string(from: date)
+        let datePath = sidecarDatePath(date)
         let managedDirectory = (datePath as NSString).appendingPathComponent(String(counter))
         try validateSidecarPath(managedDirectory)
         var occupied = Set<String>()
@@ -127,6 +123,47 @@ public enum CatalogExportPathPlanner {
             }
         }
         return result
+    }
+
+    static func allocateSidecarPath(for original: URL, managed: Bool, package: URL, date: Date,
+                                    counter: Int?, occupied: [String]) throws -> (path: String, counter: Int?) {
+        let manager = FileManager.default
+        let used = Set(occupied.map(collisionKey))
+        let originalsRoot = package.appendingPathComponent("Originals", isDirectory: true)
+        let components = original.standardizedFileURL.pathComponents
+        let rootComponents = originalsRoot.standardizedFileURL.pathComponents
+        if managed, components.starts(with: rootComponents) {
+            let relative = components.dropFirst(rootComponents.count).joined(separator: "/")
+            try validateSidecarPath(relative)
+            if try used.contains(collisionKey(relative)) || auxiliaryExists(relative, package: package, fileManager: manager) {
+                throw PlanningError.unsupportedAuxiliaryCollision(relative)
+            }
+            return (relative, nil)
+        }
+
+        let datePath = sidecarDatePath(date)
+        let existingCounters = occupied.compactMap { path -> Int? in
+            guard path.hasPrefix(datePath) else { return nil }
+            return path.dropFirst(datePath.count).split(separator: "/").first.flatMap { Int($0) }
+        }
+        var next = max(0, counter ?? 0, existingCounters.max() ?? 0)
+        while next < Int(Int32.max) {
+            next += 1
+            let relative = "\(datePath)\(next)/\(original.lastPathComponent)"
+            try validateSidecarPath(relative)
+            if try used.contains(collisionKey(relative)) || exists(originalsRoot.appendingPathComponent(relative), manager)
+                || auxiliaryExists(relative, package: package, fileManager: manager) { continue }
+            return (relative, next)
+        }
+        throw PlanningError.counterExhausted
+    }
+
+    private static func sidecarDatePath(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        // 0x1a8090–0x1a80a8 and the native formatter helper set only these.
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "YYYY/MM/dd/"
+        return formatter.string(from: date)
     }
 
     enum NamingStyle { case file, raw }

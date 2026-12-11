@@ -139,6 +139,7 @@ public final class COUndoRedoManager: ObservableObject {
         let layers = variant.layers
         let activeLayerIndex = variant.activeLayerIndex
         let isModified = variant.isModified
+        let nativeScalarAdjustments = variant.nativeScalarAdjustments
         let annotations = variant.annotations
         item.snapshot.apply(to: variant)
         do {
@@ -150,6 +151,7 @@ public final class COUndoRedoManager: ObservableObject {
             variant.layers = layers
             variant.activeLayerIndex = activeLayerIndex
             variant.isModified = isModified
+            variant.nativeScalarAdjustments = nativeScalarAdjustments
             variant.annotations = annotations
             variant.objectWillChange.send()
             throw error

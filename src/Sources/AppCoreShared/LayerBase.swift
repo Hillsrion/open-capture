@@ -23,6 +23,8 @@ public class LayerBase: BaseObject, ICMaskableLayer, Identifiable {
     public var type: LayerType
     /// Database identity is separate from the mask asset's UUID.
     public var databaseRowID: Int64?
+    // The persisted numeric values are separate from the preview's tool defaults.
+    var nativeLocalAdjustments: NativeLocalAdjustments.Fields?
     /// The layer's point-select address (ZLAYERSELECTPOINT). Measured on the real
     /// Sarah document's Dodge layers: two doubles separated by ";", six decimals,
     /// e.g. "4512.303223;2191.478760" - the point on the image that addresses this

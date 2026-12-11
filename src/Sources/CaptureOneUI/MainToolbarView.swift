@@ -109,6 +109,8 @@ private struct CursorToolsToolbarGroup: View {
     private let tools: [(String, String)] = [
         ("Select", "cursorarrow"),
         ("Pan", "hand.raised"),
+        ("ZoomIn", "plus.magnifyingglass"),
+        ("ZoomOut", "minus.magnifyingglass"),
         ("Loupe", "magnifyingglass")
     ]
 

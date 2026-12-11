@@ -1,5 +1,6 @@
 import SwiftUI
 import AppCoreShared
+import ImageCore
 
 /// Reconstructed high-fidelity Export Format & Size tool (TD-601).
 public struct ExportFormatToolView: View {
@@ -44,7 +45,7 @@ public struct ExportFormatToolView: View {
                             }
                         }
 
-                        if activeRecipe.format == .tiff {
+                        if activeRecipe.format == .tiff || activeRecipe.format.isPhotoshopDocument {
                             HStack {
                                 Text("Bit Depth").font(.system(size: 11)).foregroundColor(.gray)
                                 Spacer()
@@ -58,7 +59,9 @@ public struct ExportFormatToolView: View {
                                 .labelsHidden()
                                 .frame(width: 100)
                             }
+                        }
 
+                        if activeRecipe.format == .tiff {
                             HStack {
                                 Text("Compression").font(.system(size: 11)).foregroundColor(.gray)
                                 Spacer()
@@ -94,13 +97,17 @@ public struct ExportFormatToolView: View {
                             Spacer()
                             Picker("", selection: Binding(
                                 get: { activeRecipe.scaleType },
-                                set: { activeRecipe.scaleType = $0 }
+                                set: {
+                                    recipeManager.objectWillChange.send()
+                                    activeRecipe.scaleType = $0
+                                }
                             )) {
                                 Text("Fixed").tag(OutputRecipe.ScaleType.fixed)
                                 Text("Width").tag(OutputRecipe.ScaleType.width)
                                 Text("Height").tag(OutputRecipe.ScaleType.height)
                                 Text("Long Edge").tag(OutputRecipe.ScaleType.longEdge)
                                 Text("Short Edge").tag(OutputRecipe.ScaleType.shortEdge)
+                                Text("Fit to Box").tag(OutputRecipe.ScaleType.boundingBox)
                                 Text("Width x Height").tag(OutputRecipe.ScaleType.widthAndHeight)
                                 Text("Percent").tag(OutputRecipe.ScaleType.percentage)
                             }
@@ -118,16 +125,34 @@ public struct ExportFormatToolView: View {
                                     get: { activeRecipe.scaleValue },
                                     set: { activeRecipe.scaleValue = $0 }
                                 ))
-                                if activeRecipe.scaleType == .widthAndHeight {
+                                if activeRecipe.scaleType.usesTwoDimensions {
                                     Text("x").font(.system(size: 10)).foregroundColor(.gray)
                                     numericField(value: Binding(
                                         get: { activeRecipe.scaleHeight },
                                         set: { activeRecipe.scaleHeight = $0 }
                                     ))
                                 }
-                                Text(activeRecipe.scaleType == .percentage ? "%" : "px")
-                                    .font(.system(size: 10))
-                                    .foregroundColor(.gray)
+                                if activeRecipe.scaleType == .percentage {
+                                    Text("%")
+                                        .font(.system(size: 10))
+                                        .foregroundColor(.gray)
+                                } else {
+                                    Picker("Unit", selection: Binding(
+                                        get: { activeRecipe.scaleUnit },
+                                        set: {
+                                            recipeManager.objectWillChange.send()
+                                            activeRecipe.scaleUnit = $0
+                                        }
+                                    )) {
+                                        Text("px").tag(ExportScaleUnit.pixels)
+                                        Text("in").tag(ExportScaleUnit.inches)
+                                        Text("cm").tag(ExportScaleUnit.centimeters)
+                                        Text("mm").tag(ExportScaleUnit.millimeters)
+                                        Text("pt").tag(ExportScaleUnit.points)
+                                    }
+                                    .labelsHidden()
+                                    .frame(width: 56)
+                                }
                             }
 
                             Toggle("Never Upscale", isOn: Binding(
@@ -161,13 +186,10 @@ public struct ExportFormatToolView: View {
     }
 
     private func numericField(value: Binding<Double>) -> some View {
-        TextField("", text: Binding(
-            get: { String(format: "%.0f", value.wrappedValue) },
-            set: { if let number = Double($0) { value.wrappedValue = number } }
-        ))
-        .textFieldStyle(RoundedBorderTextFieldStyle())
-        .frame(width: 58)
-        .font(.system(size: 11, design: .monospaced))
+        TextField("", value: value, format: .number.precision(.fractionLength(0...3)))
+            .textFieldStyle(RoundedBorderTextFieldStyle())
+            .frame(width: 58)
+            .font(.system(size: 11, design: .monospaced))
     }
 
     private func scaleValueLabel(for type: OutputRecipe.ScaleType) -> String {
@@ -176,7 +198,7 @@ public struct ExportFormatToolView: View {
         case .height: return "Height"
         case .longEdge: return "Long Edge"
         case .shortEdge: return "Short Edge"
-        case .widthAndHeight: return "Dimensions"
+        case .widthAndHeight, .boundingBox: return "Dimensions"
         case .percentage: return "Scale"
         case .fixed: return ""
         }

@@ -1,4 +1,5 @@
 import XCTest
+import ImageCore
 @testable import AppCoreShared
 
 final class EIPManagerArchiveTests: XCTestCase {
@@ -20,16 +21,26 @@ final class EIPManagerArchiveTests: XCTestCase {
         let rawURL = try writeFile(named: "capture.CR3", contents: "raw-payload")
         let settingsURL = try writeFile(named: "capture.cos", contents: "settings-v1")
         let iccURL = try writeFile(named: "camera.icc", contents: "icc-payload")
+        let lccURL = try writeFile(named: "studio.lcc", contents: "lcc-payload")
+        let maskURL = try writeFile(named: "capture.comask", contents: "mask-payload")
+        let originalDate = Date(timeIntervalSince1970: 946_080_000)
+        try FileManager.default.setAttributes([.modificationDate: originalDate], ofItemAtPath: rawURL.path)
         let eipURL = temporaryDirectory.appendingPathComponent("capture.eip")
 
         try EIPManager.shared.packToEIP(
             rawURL: rawURL,
             settingsURL: settingsURL,
             iccURL: iccURL,
+            maskURL: maskURL,
+            lccURLs: [lccURL],
             outputURL: eipURL
         )
 
         XCTAssertTrue(EIPManager.shared.isEIP(at: eipURL))
+        XCTAssertEqual(try EIPManager.shared.originalModificationDate(at: eipURL), originalDate)
+        let membersByPath = Dictionary(uniqueKeysWithValues: try EIPZIPDirectory(url: eipURL).entries.map { ($0.path, $0) })
+        XCTAssertEqual(membersByPath["0.CR3"]?.isStored, true)
+        XCTAssertEqual(membersByPath["CaptureOne/Settings1674/0.CR3.comask"]?.isStored, true)
 
         let unpackURL = temporaryDirectory.appendingPathComponent("unpacked", isDirectory: true)
         let extractedRawURL = try EIPManager.shared.unpackEIP(at: eipURL, destinationFolder: unpackURL)
@@ -38,15 +49,25 @@ final class EIPManagerArchiveTests: XCTestCase {
         XCTAssertEqual(try contents(of: extractedRawURL), "raw-payload")
         XCTAssertEqual(try contents(of: unpackURL.appendingPathComponent("capture.cos")), "settings-v1")
         XCTAssertEqual(try contents(of: unpackURL.appendingPathComponent("camera.icc")), "icc-payload")
+        XCTAssertEqual(try contents(of: unpackURL.appendingPathComponent("studio.lcc")), "lcc-payload")
+        XCTAssertEqual(try contents(of: unpackURL.appendingPathComponent("capture.comask")), "mask-payload")
 
-        let manifest = try contents(of: unpackURL.appendingPathComponent("Manifest.xml"))
-        XCTAssertTrue(manifest.contains("<originalRaw file=\"capture.CR3\" />"))
-        XCTAssertTrue(manifest.contains("<settings file=\"capture.cos\" />"))
-        XCTAssertTrue(manifest.contains("<iccProfile file=\"camera.icc\" />"))
+        let members = temporaryDirectory.appendingPathComponent("members")
+        try run(URL(fileURLWithPath: "/usr/bin/ditto"), arguments: ["-x", "-k", eipURL.path, members.path],
+                currentDirectoryURL: temporaryDirectory)
+        let manifest = try contents(of: members.appendingPathComponent("manifest.xml"))
+        let active = try contents(of: members.appendingPathComponent("manifest1674.xml"))
+        XCTAssertTrue(manifest.contains("<RawPath>0.CR3</RawPath>"))
+        XCTAssertTrue(manifest.contains("<MinorVersion>3</MinorVersion>"))
+        XCTAssertTrue(active.contains("<SettingsPath>CaptureOne/Settings1674/0.CR3.cos</SettingsPath>"))
+        XCTAssertTrue(active.contains("<ICCPath IccID=\"camera.icc\">"))
+        XCTAssertTrue(active.contains("<CoMaskPath>CaptureOne/Settings1674/0.CR3.comask</CoMaskPath>"))
     }
 
     func testUpdateSettingsInsertsThenReplacesCosPayloadWithoutChangingRaw() throws {
         let rawURL = try writeFile(named: "capture.nef", contents: "immutable-raw")
+        let rawDate = Date(timeIntervalSince1970: 946_080_000)
+        try FileManager.default.setAttributes([.modificationDate: rawDate], ofItemAtPath: rawURL.path)
         let eipURL = temporaryDirectory.appendingPathComponent("capture.eip")
         try EIPManager.shared.packToEIP(
             rawURL: rawURL,
@@ -60,12 +81,13 @@ final class EIPManagerArchiveTests: XCTestCase {
 
         let replacementSettingsURL = try writeFile(named: "replacement.cos", contents: "settings-v2")
         try EIPManager.shared.updateSettings(in: eipURL, newSettingsURL: replacementSettingsURL)
+        XCTAssertEqual(try EIPManager.shared.originalModificationDate(at: eipURL), rawDate)
 
         let unpackURL = temporaryDirectory.appendingPathComponent("updated", isDirectory: true)
         let extractedRawURL = try EIPManager.shared.unpackEIP(at: eipURL, destinationFolder: unpackURL)
 
         XCTAssertEqual(try contents(of: extractedRawURL), "immutable-raw")
-        XCTAssertEqual(try contents(of: unpackURL.appendingPathComponent("new-settings.cos")), "settings-v2")
+        XCTAssertEqual(try contents(of: unpackURL.appendingPathComponent("capture.cos")), "settings-v2")
         XCTAssertFalse(FileManager.default.fileExists(atPath: unpackURL.appendingPathComponent("replacement.cos").path))
 
         let cosFiles = try FileManager.default.contentsOfDirectory(at: unpackURL, includingPropertiesForKeys: nil)

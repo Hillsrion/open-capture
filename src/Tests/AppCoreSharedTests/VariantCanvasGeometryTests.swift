@@ -1,10 +1,32 @@
-import AppCoreShared
+@testable import AppCoreShared
 import CaptureOneUI
 import DataCore
 import ImageCore
 import XCTest
 
 final class VariantCanvasGeometryTests: XCTestCase {
+    func testOfflinePortraitMapsViewerPointsIntoRawScanlines() throws {
+        let size = CGSize(width: 6720, height: 4480)
+        let exif = NativeRawCanvasGeometry.Orientation(rotation: 90, flip: .none)
+        let variants: [[String: Any]] = [[:], ["ZROTATION": 270, "ZFLIP": 0]]
+        for properties in variants {
+            let canvas = VariantCanvasGeometry(properties: properties, rawSize: size, proxyOrientation: exif)
+            let map = ICGeometryMapping(sourceSize: size, nativeCanvasOrientation: canvas.nativeOrientation)
+            XCTAssertEqual(map.outputSize, CGSize(width: 4480, height: 6720))
+            let raw = try XCTUnwrap(map.sourceNormalizedPoint(fromOutputNormalizedPoint: CGPoint(x: 0.3, y: 0.5)))
+            XCTAssertEqual(raw.x, 0.5, accuracy: 1e-7)
+            XCTAssertEqual(raw.y, 0.3, accuracy: 1e-7)
+        }
+        let cropped = VariantCanvasGeometry(properties: ["ZROTATION": 270, "ZCROP": "2240;1120;1600;1200"],
+                                            rawSize: size, proxyOrientation: exif)
+        let map = ICGeometryMapping(sourceSize: size, cropRect: cropped.cropRect,
+                                    nativeCanvasOrientation: cropped.nativeOrientation)
+        XCTAssertEqual(map.outputSize, CGSize(width: 1600, height: 1200))
+        let center = try XCTUnwrap(map.sourceNormalizedPoint(fromOutputNormalizedPoint: CGPoint(x: 0.5, y: 0.5)))
+        XCTAssertEqual(center.x, 1.0 / 3, accuracy: 1e-7)
+        XCTAssertEqual(center.y, 0.25, accuracy: 1e-7)
+    }
+
     func testReopenUsesCombinedNativeGeometryAndProjectsOnlyRawCropCenter() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("NativeCanvas-\(UUID())")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

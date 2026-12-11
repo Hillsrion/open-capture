@@ -1,5 +1,6 @@
 import SwiftUI
 import AppCoreShared
+import ImageCore
 import ImageIO
 
 // MARK: - ImporterFilters (TOOL-306)
@@ -14,6 +15,7 @@ struct ImporterFiltersToolView: View {
     @State private var includeRAW = true
     @State private var includeJPEG = true
     @State private var includeTIFF = true
+    @State private var includePhotoshop = true
     @State private var includeVideo = false
     @State private var duplicateHandling: ImportSettings.DuplicateHandling = .skip
     @State private var isRestoring = true
@@ -31,6 +33,8 @@ struct ImporterFiltersToolView: View {
             Toggle("JPEG Files", isOn: $includeJPEG)
                 .font(.system(size: 11))
             Toggle("TIFF Files", isOn: $includeTIFF)
+                .font(.system(size: 11))
+            Toggle("Photoshop Files (PSD, PSB)", isOn: $includePhotoshop)
                 .font(.system(size: 11))
             Toggle("Video Files", isOn: $includeVideo)
                 .font(.system(size: 11))
@@ -54,6 +58,7 @@ struct ImporterFiltersToolView: View {
         .onChange(of: includeRAW) { _ in applyFilterChanges() }
         .onChange(of: includeJPEG) { _ in applyFilterChanges() }
         .onChange(of: includeTIFF) { _ in applyFilterChanges() }
+        .onChange(of: includePhotoshop) { _ in applyFilterChanges() }
         .onChange(of: includeVideo) { _ in applyFilterChanges() }
         .onChange(of: duplicateHandling) { _ in applyDuplicateHandling() }
     }
@@ -65,6 +70,8 @@ struct ImporterFiltersToolView: View {
             .map { $0 == "true" } ?? importer.settings.includeJPEG
         includeTIFF = workspaceManager.toolStateValue(toolID: toolID, key: "includeTIFF")
             .map { $0 == "true" } ?? importer.settings.includeTIFF
+        includePhotoshop = workspaceManager.toolStateValue(toolID: toolID, key: "includePhotoshop")
+            .map { $0 == "true" } ?? importer.settings.includePhotoshop
         includeVideo = workspaceManager.toolStateValue(toolID: toolID, key: "includeVideo")
             .map { $0 == "true" } ?? importer.settings.includeVideo
         if let raw = workspaceManager.toolStateValue(toolID: toolID, key: "duplicateHandling"),
@@ -93,11 +100,13 @@ struct ImporterFiltersToolView: View {
         importer.settings.includeRAW = includeRAW
         importer.settings.includeJPEG = includeJPEG
         importer.settings.includeTIFF = includeTIFF
+        importer.settings.includePhotoshop = includePhotoshop
         importer.settings.includeVideo = includeVideo
 
         workspaceManager.setToolStateValue(String(includeRAW), toolID: toolID, key: "includeRAW")
         workspaceManager.setToolStateValue(String(includeJPEG), toolID: toolID, key: "includeJPEG")
         workspaceManager.setToolStateValue(String(includeTIFF), toolID: toolID, key: "includeTIFF")
+        workspaceManager.setToolStateValue(String(includePhotoshop), toolID: toolID, key: "includePhotoshop")
         workspaceManager.setToolStateValue(String(includeVideo), toolID: toolID, key: "includeVideo")
 
         if rescan {
@@ -172,7 +181,7 @@ struct ImportFileInfoToolView: View {
             updated.fileSize = formatter.string(fromByteCount: fileSize.int64Value)
         }
 
-        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+        if let source = OriginalImageInput.imageSource(at: url),
            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] {
             if let width = properties[kCGImagePropertyPixelWidth as String] as? NSNumber,
                let height = properties[kCGImagePropertyPixelHeight as String] as? NSNumber {

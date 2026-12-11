@@ -831,7 +831,7 @@ public final class TrashManager {
     private func mark(image: ImageBase, variants: [VariantBase], trashed: Bool) {
         image.isTrashed = trashed
         for variant in variants {
-            variant.isReadOnly = trashed
+            variant.isReadOnly = trashed || image.isViewOnlyPhotoshop
         }
     }
 

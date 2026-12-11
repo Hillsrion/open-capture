@@ -21,44 +21,42 @@ public final class COAutoAdjustManager: ObservableObject {
     
     /// Performs the global auto-adjustment on the current selection.
     public func performAutoAdjust(controller: AdjustmentToolController) {
-        guard let variant = controller.currentVariant else { return }
-        
-        print("[COAutoAdjustManager] Triggering Global Auto-Adjust")
-        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Auto Adjust") {
-            if includeWhiteBalance {
-                autoAdjustWhiteBalance(controller: controller)
+        guard let variant = controller.currentVariant, !variant.isReadOnly else { return }
+        let exposure = includeExposure, hdr = includeHDR, levels = includeLevels
+        let rotation = includeRotation, keystone = includeKeystone
+        let hasOtherAdjustments = exposure || hdr || levels || rotation || keystone
+        let apply: (String?) -> Void = { [weak self, weak controller, weak variant] gains in
+            guard let self, let controller, let variant, gains != nil || hasOtherAdjustments else { return }
+            COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Auto Adjust") {
+                if let gains { controller.applyWhiteBalanceGains(gains, to: variant) }
+                if exposure { self.autoAdjustExposure(controller: controller) }
+                if hdr { self.autoAdjustHDR(controller: controller) }
+                if levels { controller.autoLevels() }
+                if rotation { self.autoAdjustRotation(controller: controller) }
+                if keystone { controller.autoKeystone() }
+                if hasOtherAdjustments { controller.commitChanges(to: variant) }
             }
-            
-            if includeExposure {
-                autoAdjustExposure(controller: controller)
-            }
-            
-            if includeHDR {
-                autoAdjustHDR(controller: controller)
-            }
-            
-            if includeLevels {
-                controller.autoLevels()
-            }
-            
-            if includeRotation {
-                autoAdjustRotation(controller: controller)
-            }
-            
-            if includeKeystone {
-                controller.autoKeystone()
-            }
-            
-            controller.commitChanges(to: controller.currentVariant)
+        }
+        if includeWhiteBalance {
+            controller.estimateAutomaticWhiteBalance(for: variant, completion: apply)
+        } else {
+            apply(nil)
         }
     }
     
     // MARK: - Individual Tool Logic (Coordinated)
     
     func autoAdjustWhiteBalance(controller: AdjustmentToolController) {
-        // Realistic nudge for WB
-        controller.kelvin = 5600
-        controller.tint = 10
+        guard let variant = controller.currentVariant else { return }
+        controller.estimateAutomaticWhiteBalance(for: variant) { [weak controller, weak variant] gains in
+            guard let controller, let variant else { return }
+            if let gains {
+                controller.applyWhiteBalanceGains(gains, to: variant, actionName: "Auto White Balance")
+            } else {
+                AppCommandCenter.shared.notice = AppNotice(title: "White Balance",
+                    message: "Unable to estimate white balance from this RAW image.")
+            }
+        }
     }
     
     func autoAdjustExposure(controller: AdjustmentToolController) {

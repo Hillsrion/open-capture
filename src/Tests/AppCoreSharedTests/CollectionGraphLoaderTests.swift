@@ -177,6 +177,73 @@ final class CollectionGraphLoaderTests: XCTestCase {
         XCTAssertNil(CaptureOneSmartCriteriaParser.xml(from: COFilterPredicate(searchText: "portrait")))
     }
 
+    func testNativeSmartAlbumGroupsRoundTripAndMatchTheReopenedCatalog() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            DataCoreManager.shared.closeDatabase()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let url = directory.appendingPathComponent("Smart.cocatalogdb")
+        try DataCoreManager.shared.createDatabase(at: url, for: 1)
+        let writer = DataCoreManager.shared.writer()
+        let reader = DataCoreManager.shared.reader()
+        let session = SessionBase(documentUUID: "smart-test", type: 1, context: nil)
+        let smart = try session.addUserAlbum(name: "Selected", isSmart: true)
+        let criteria = SmartAlbumCriteria(join: .any, groups: [
+            .init(join: .all, rules: [
+                .init(field: .rating, comparison: .atLeast, value: "4"),
+                .init(field: .colorTag, value: "4"),
+                .init(field: .rating, value: "0", enabled: false),
+            ]),
+            .init(join: .all, rules: [.init(field: .imageName, comparison: .contains, value: "créme & sucre")]),
+        ])
+        let xml = try XCTUnwrap(CaptureOneSmartCriteriaParser.xml(from: criteria))
+        let decoded = try XCTUnwrap(CaptureOneSmartCriteriaParser.criteria(from: xml))
+        XCTAssertEqual(CaptureOneSmartCriteriaParser.xml(from: decoded), xml)
+        XCTAssertEqual(decoded.groups[0].rules[2].enabled, false)
+        XCTAssertTrue(xml.contains("&amp;"))
+        try writer.updateSmartAlbumCriteria(uuid: smart.uuid, name: "Selected", criteriaXML: xml)
+
+        func addImage(_ name: String, rating: Int, tag: Int) throws {
+            let image = try writer.registerImportedImage(uuid: name, path: directory.appendingPathComponent(name).path,
+                                                         fileName: name, copyIntoCatalog: false)
+            try writer.createVariant(uuid: "\(name)-variant", imagePK: image)
+            try writer.updateVariantMetadata(uuid: "\(name)-variant", rating: rating, colorTag: tag)
+        }
+        try addImage("Green.jpg", rating: 5, tag: 4)
+        try addImage("Rated.jpg", rating: 4, tag: 0)
+        try addImage("Creme & Sucre.jpg", rating: 1, tag: 0)
+        try addImage("Neither.jpg", rating: 0, tag: 4)
+
+        let images = try DatabaseImageLoader.loadImages(reader: reader, databaseURL: url, context: nil)
+        let reopened = SessionBase(documentUUID: "smart-test", type: 1, context: nil)
+        try reopened.synchronizeCollections(images: images)
+        let saved = try XCTUnwrap(reopened.libraryUserCollections.first as? MOSmartCollection)
+        XCTAssertTrue(saved.isComplete)
+        XCTAssertEqual(saved.itemCount, 2)
+        XCTAssertEqual(Set(images.filter { CollectionGraphLoader.contains($0, in: saved) }.map(\.imageUUID)),
+                       ["Green.jpg", "Creme & Sucre.jpg"])
+        XCTAssertEqual(Set(try saved.fetchVariants()), ["Green.jpg-variant", "Creme & Sucre.jpg-variant"])
+
+        try writer.updateVariantMetadata(uuid: "Rated.jpg-variant", rating: 4, colorTag: 4)
+        let refreshed = try DatabaseImageLoader.loadImages(reader: reader, databaseURL: url, context: nil)
+        CollectionGraphLoader.refreshCounts(in: [saved], images: refreshed)
+        XCTAssertEqual(saved.itemCount, 3)
+    }
+
+    func testUnknownConditionsNeverSilentlyBecomeAllImages() {
+        let xml = """
+        <MatchOperator Kind="OR"><MatchOperator Kind="AND">
+          <Condition Enabled="YES"><Key>Unknown</Key><Operator>0</Operator><Criterion>1</Criterion></Condition>
+        </MatchOperator></MatchOperator>
+        """
+        let smart = MOSmartCollection(uuid: "unsupported", context: nil)
+        smart.loadAlbumCriteria(xml: xml)
+        XCTAssertNil(smart.albumCriteria)
+        XCTAssertFalse(smart.isComplete)
+        XCTAssertEqual(smart.smartCriteriaXML, xml)
+    }
+
     func testMOSmartCollectionUpdateWritesOriginalCriteriaColumn() throws {
         let source = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -329,6 +396,7 @@ final class CollectionGraphLoaderTests: XCTestCase {
         let album = try session.addUserCollection(name: "Album", type: 1, parent: project)
         let smart = try session.addUserCollection(name: "Smart", type: 2, parent: project)
         let group = try session.addUserCollection(name: "Group", type: 4)
+        XCTAssertEqual(session.libraryUserCollections.map(\.uuid), [project.uuid, group.uuid])
         XCTAssertTrue(smart is MOSmartCollection)
         XCTAssertNotNil(project.databaseRowID)
         XCTAssertNotNil(album.databaseRowID)
@@ -347,6 +415,10 @@ final class CollectionGraphLoaderTests: XCTestCase {
         XCTAssertEqual(graph.albums[0].children.map(\.name), ["Renamed", "Smart"])
         XCTAssertTrue(graph.albums[0].children[1] is MOSmartCollection)
         XCTAssertEqual((graph.albums[0].children[1] as? MOSmartCollection)?.smartCriteriaXML, "")
+        let reopened = SessionBase(documentUUID: "test-collections", type: 1, context: nil)
+        try reopened.synchronizeCollections(images: [])
+        XCTAssertEqual(reopened.libraryUserCollections.map(\.uuid), [project.uuid, group.uuid])
+        XCTAssertEqual(reopened.libraryUserCollections.first?.children.map(\.name), ["Renamed", "Smart"])
 
         let writer = DataCoreManager.shared.writer()
         let imagePK = try writer.registerImportedImage(

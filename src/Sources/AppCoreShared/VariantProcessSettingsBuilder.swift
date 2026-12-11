@@ -7,23 +7,68 @@ import AppKit
 /// Export must not depend on whichever adjustment tool happens to be mounted in the UI.
 public enum VariantProcessSettingsBuilder {
     public static func makeSettings(for variant: VariantBase, includeMaskPreviews: Bool = false) -> IC_ProcessSettings {
-        makeProcessSettings(for: variant, includeMaskPreviews: includeMaskPreviews)
+        makeProcessSettings(for: variant, includeMaskPreviews: includeMaskPreviews, image: .adjusted)
+    }
+
+    /// The Before image of the comparison tool. The original builds it with
+    /// CompareBeforeSettingsProvider (AppCoreShared 0x1ba524..0x1babcc):
+    /// `settingsToReset` maps EVERY adjustment-layer key that is not in
+    /// `geometryKeys` to NSNull, the variant is cloned through
+    /// `variantBySettingLayerObjectsForLayerKeys:sidecarsTracker:` and
+    /// MCVariantKeys[3] (the local adjustment layers) is cleared too.
+    /// `geometryKeys` (0x1ba524) lists 22 MCAdjLayerKeys entries, read by
+    /// array index (the array slots at 0x1c8bc8 and the _MCAdjLayerKey*
+    /// pointer symbols share 243 of 243 rebase targets): 28-31 Crop,
+    /// CropFlip, CropOutsideImage, CropRotation; 54-56 KeystoneAmount,
+    /// Skew, Aspect; 58-59 KeystoneTiltX, TiltY; 60-66 LensFocalLength,
+    /// LensAperture, LensShift, LensShiftDirection, LensTilt, LensTiltDirection,
+    /// LensShiftXY; 83-86 LensDistortionAmount, Points, CropType, Scale;
+    /// 93-94 LensIdGuid, LensRevisionIdGuid. The skipped neighbours are
+    /// measured resets too: CropAspectRatioName (32), KeystoneFocalLength
+    /// (57), the optic-center, aberration, diffraction, light-falloff,
+    /// fringing and radial-blur keys (67-82, 87-92) all take their default.
+    public static func makeBeforeSettings(for variant: VariantBase) -> IC_ProcessSettings {
+        makeProcessSettings(for: variant, includeMaskPreviews: false, image: .before)
+    }
+
+    /// The image the process settings describe: the variant as adjusted, or
+    /// the comparison tool's Before (defaults plus the kept geometry keys).
+    enum Image {
+        case adjusted
+        case before
+    }
+
+    /// The stored keys of the geometry settings the builder reads and the
+    /// original keeps in the Before image (see makeBeforeSettings).
+    static let beforeGeometryKeys: Set<String> = [
+        // MCAdjLayerKeys 28-31: the canvas crop, its rotation and flip.
+        "ZCROP", "ZCROP_RECT", "ZROTATION", "ZFLIP",
+        "ZROTATION_ANGLE", "ZFLIP_HORIZONTAL", "ZFLIP_VERTICAL",
+        // MCAdjLayerKeys 54-56, 58-59.
+        "ZKEYSTONE_AMOUNT", "ZKEYSTONE_SKEW", "ZKEYSTONE_ASPECT",
+        "ZKEYSTONE_TILTX", "ZKEYSTONE_TILTY",
+        // MCAdjLayerKeys 83-86.
+        "ZLENS_DISTORTION",
+    ]
+
+    static func adjustmentSlots(for variant: VariantBase) -> ArraySlice<LayerBase> {
+        variant.layers.filter { $0.type != .background }.prefix(16)
     }
 
     /// Captures the committed layer stack preceding the mask being refined.
     public static func makeMaskRefineSettings(for variant: VariantBase, layer: LayerBase) -> IC_ProcessSettings? {
         let localLayers = variant.layers.filter { $0.type != .background }
         guard variant.mcVariant != nil,
-              layer.type != .background,
+              layer.type != .background, layer.nativeMaskAsset?.coverMetadata == nil,
               let layerIndex = localLayers.firstIndex(where: { $0 === layer }),
               layerIndex < 16,
-              !localLayers.prefix(16).contains(where: { $0.nativeMaskAsset?.coverMetadata != nil }) else { return nil }
+              guideMasksAreAvailable(localLayers.prefix(layerIndex)) else { return nil }
 
         // Only explicit local values/feature roles may contribute to a guide;
         // the viewer/export path enforces the measured retouching render gate
         // (no per-face records -> no retouching), so no promotion happens.
         var settings = makeProcessSettings(
-            for: variant, includeMaskPreviews: false
+            for: variant, includeMaskPreviews: false, image: .adjusted
         )
         // Original IC_MaskRefine 0x11d6cb0...0x11d6cf4 clears the UInt32 maskHdl
         // at IC_ProcessSettings +0x264 + index*0xca0, current slot through 15.
@@ -33,56 +78,78 @@ public enum VariantProcessSettingsBuilder {
         // Preserve parameters/order/visibility; nil mask plus no repair arrows
         // models that exclusion in our separate mask/repair representation.
         // IC_MaskRefine then calls ProcessHighresImage(output: 20, true, false)
-        // at 0x11d6dcc. Its Adobe RGB guide profile and full-resolution/source-
-        // coordinate overrides belong to the guide processor, not this snapshot.
+        // at 0x11d6dcc. The guide processor applies the source-coordinate
+        // overrides and chooses the output-20 color basis.
         for index in layerIndex..<settings.localAdjustments.count {
-            settings.localAdjustments[index].maskData = nil
-            settings.localAdjustments[index].maskWidth = 0
-            settings.localAdjustments[index].maskHeight = 0
-            settings.localAdjustments[index].repairArrows = []
+            clearGuideHandle(&settings.localAdjustments[index])
         }
-        return settings
+        return canRenderGuideRepairs(settings) ? settings : nil
     }
 
     /// IC_MaskRangeLumaCompute 0x11dc238..0x11dc2a8 excludes current/later
     /// resolved ZERO-COVER handles only, unlike Refine's unconditional exclusion.
     public static func makeLumaRangeSettings(for variant: VariantBase, layer: LayerBase) -> IC_ProcessSettings? {
         let locals = variant.layers.filter { $0.type != .background }
-        guard variant.mcVariant != nil, layer.type == .adjustment,
+        guard variant.mcVariant != nil, layer.type == .adjustment, layer.nativeMaskAsset?.coverMetadata == nil,
               let index = locals.firstIndex(where: { $0 === layer }), index < 16,
-              locals.prefix(16).allSatisfy({ $0.maskLoadingError == nil && $0.nativeMaskAsset?.coverMetadata == nil }) else { return nil }
-        var settings = makeProcessSettings(for: variant, includeMaskPreviews: false)
+              guideMasksAreAvailable(locals.prefix(16)) else { return nil }
+        var settings = makeProcessSettings(for: variant, includeMaskPreviews: false, image: .adjusted)
         for slot in index..<settings.localAdjustments.count {
-            if slot < locals.count, locals[slot].type == .clone || locals[slot].type == .heal { continue }
-            settings.localAdjustments[slot].maskData = nil
-            settings.localAdjustments[slot].maskWidth = 0
-            settings.localAdjustments[slot].maskHeight = 0
-            settings.localAdjustments[slot].repairArrows = []
+            if slot < locals.count {
+                let local = locals[slot]
+                if let cover = local.nativeMaskAsset?.coverMetadata {
+                    if cover.type != 0 { continue }
+                } else if local.type == .clone || local.type == .heal {
+                    continue
+                }
+            }
+            clearGuideHandle(&settings.localAdjustments[slot])
         }
-        // AC createEmptyMaskOfType table 0x4a326c maps named ordinary/filled
-        // adjustment roles to cover0, clone to1 and heal to2. Map SEMANTIC
-        // cases: our enum raw values are not the original creation enum.
-        // TODO(original imported covers): metadata now has immutable ownership,
-        // including101/102, but complete native repair rendering is outstanding.
-        // Refuse their guide above instead of treating raw coverage as cover0.
-        return settings
+        return canRenderGuideRepairs(settings) ? settings : nil
+    }
+
+    private static func guideMasksAreAvailable(_ layers: ArraySlice<LayerBase>) -> Bool {
+        layers.allSatisfy { !$0.isVisible || $0.opacity <= 0 || $0.maskLoadingError == nil }
+    }
+
+    private static func canRenderGuideRepairs(_ settings: IC_ProcessSettings) -> Bool {
+        let hasNativeRepair = settings.localAdjustments.contains {
+            $0.isVisible && $0.opacity > 0 && $0.nativeRepair != nil
+        }
+        return !hasNativeRepair || !settings.nativeRepairLayers.isEmpty
+    }
+
+    private static func clearGuideHandle(_ settings: inout IC_LocalAdjustCfg) {
+        settings.maskData = nil
+        settings.maskWidth = 0
+        settings.maskHeight = 0
+        settings.repairArrows = []
+        settings.nativeRepair = nil
+        settings.nativeRepairOwner = nil
     }
 
     private static func makeProcessSettings(
         for variant: VariantBase,
-        includeMaskPreviews: Bool
+        includeMaskPreviews: Bool,
+        image: Image
     ) -> IC_ProcessSettings {
         guard let model = variant.mcVariant else { return IC_ProcessSettings() }
-        let source = PropertySource { model.objectForKey($0) }
+        let source = PropertySource { key in
+            // A reset key answers nothing, so each reader falls through to
+            // the default it already carries.
+            image == .before && !beforeGeometryKeys.contains(key) ? nil : model.objectForKey(key)
+        }
         var settings = IC_ProcessSettings()
 
         settings.exposure = source.float("ZEXPOSURE")
         settings.contrast = source.float("ZCONTRAST")
         settings.brightness = source.float("ZBRIGHTNESS")
         settings.saturation = source.float("ZSATURATION")
-        let persistedWhiteBalance = source.whiteBalance()
-        settings.kelvin = source.float("ZKELVIN", default: persistedWhiteBalance?.kelvin ?? 5_000)
-        settings.tint = source.float("ZTINT", default: persistedWhiteBalance?.tint ?? 0)
+        let (whiteBalance, rawWhiteBalance) = image == .before
+            ? VariantWhiteBalance.before(for: variant) : VariantWhiteBalance.resolved(for: variant)
+        settings.kelvin = whiteBalance.kelvin
+        settings.tint = whiteBalance.tint
+        settings.rawWhiteBalance = rawWhiteBalance
         settings.highlight = source.float(["ZHIGHLIGHTS", "ZHIGHLIGHTRECOVERY"])
         settings.shadow = source.float(["ZSHADOWS", "ZSHADOWRECOVERY"])
         settings.white = source.float(["ZWHITES", "ZWHITERECOVERY"])
@@ -170,7 +237,7 @@ public enum VariantProcessSettingsBuilder {
         // image-side; the port subtracts the coverage from the blemish
         // effect in applyRetouching. A protection UUID without face
         // records stays neutral (the measured render gate).
-        if let protectionMask = variant.blemishProtectionMask,
+        if image == .adjusted, let protectionMask = variant.blemishProtectionMask,
            variant.blemishProtectionMaskWidth > 0, variant.blemishProtectionMaskHeight > 0,
            protectionMask.count == variant.blemishProtectionMaskWidth * variant.blemishProtectionMaskHeight {
             globalRetouching.blemishProtectionMask = (variant.blemishProtectionMaskWidth,
@@ -178,7 +245,9 @@ public enum VariantProcessSettingsBuilder {
                                                       protectionMask)
         }
 
-        for (targetIndex, layer) in variant.layers.filter({ $0.type != .background }).prefix(16).enumerated() {
+        // MCVariantKeys[3] (the local adjustment layers) is cleared in the
+        // Before image, so no layer slot is filled there.
+        for (targetIndex, layer) in (image == .before ? [] : Array(adjustmentSlots(for: variant))).enumerated() {
             settings.localAdjustments[targetIndex] = localAdjustment(
                 for: layer,
                 index: targetIndex,
@@ -621,14 +690,4 @@ private struct PropertySource {
         return [CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 1)]
     }
 
-    func whiteBalance() -> (kelvin: Float, tint: Float)? {
-        guard let data = value("ZWHITEBALANCE") as? Data,
-              let decoded = try? JSONSerialization.jsonObject(with: data),
-              let object = decoded as? [String: NSNumber],
-              let kelvin = object["kelvin"]?.floatValue,
-              let tint = object["tint"]?.floatValue else {
-            return nil
-        }
-        return (kelvin, tint)
-    }
 }

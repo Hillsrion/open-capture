@@ -14,7 +14,24 @@ public class ImageBase: BaseObject, ICImageMetadataProvider, SmartSelectionImage
     @Published public var displayName: String
     @Published public var imageFileName: String
     private var cachedCaptureDate: Date?
+    private var cachedExposure: (path: String, metadata: RawImageRep.ExposureMetadata)?
+    private var cachedViewerAxes: (path: String, modified: Date, swapped: Bool)?
     private var cachedLumaPlane: LumaPlane?
+    private var cachedWhiteBalance: (path: String, modified: Date, settings: OriginalWhiteBalance?)?
+
+    var originalWhiteBalance: OriginalWhiteBalance? {
+        guard let url = maskingImageURL else { return nil }
+        let originalDate = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        let source = originalDate == nil ? VariantWhiteBalance.cachedProxy(for: self) : url
+        guard let source,
+              let modified = originalDate ?? (try? source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+        else { return nil }
+        if let cachedWhiteBalance, cachedWhiteBalance.path == source.path,
+           cachedWhiteBalance.modified == modified { return cachedWhiteBalance.settings }
+        let settings = originalDate == nil ? OriginalWhiteBalance(cachedProxy: source) : OriginalWhiteBalance(at: source)
+        cachedWhiteBalance = (source.path, modified, settings)
+        return settings
+    }
 
     private struct LumaPlane {
         let path: String
@@ -31,8 +48,8 @@ public class ImageBase: BaseObject, ICImageMetadataProvider, SmartSelectionImage
         if let cached = cachedCaptureDate { return cached }
         if let settings = mcImage?.settings {
             for key in ["ZEXP_DATE", "ZIMPORTDATE"] {
-                if let timestamp = settings[key] as? NSNumber, timestamp.doubleValue > 0 {
-                    let date = Date(timeIntervalSince1970: timestamp.doubleValue)
+                if let value = (settings[key] as? NSNumber)?.doubleValue, value.isFinite, value != 0 {
+                    let date = Date(timeIntervalSince1970: value)
                     cachedCaptureDate = date
                     return date
                 }
@@ -45,12 +62,22 @@ public class ImageBase: BaseObject, ICImageMetadataProvider, SmartSelectionImage
 
     // MARK: - Images (UI-204)
     public var previewImage: NSImage? {
+        let url = URL(fileURLWithPath: path)
+        if OriginalImageInput.isPackage(url) || PhotoshopImageDocument.matchesExtension(url) {
+            return OriginalImageInput.thumbnail(at: url, maximumSize: 2048).map { NSImage(cgImage: $0, size: .zero) }
+        }
         // In a real app, this would load from the Cache/Previews folder
         // For the reconstruction, we return a placeholder or the actual file if it's a small JPEG
         return NSImage(contentsOfFile: path)
     }
 
     public var fullImage: NSImage? {
+        let url = URL(fileURLWithPath: path)
+        if OriginalImageInput.isPackage(url) || PhotoshopImageDocument.matchesExtension(url) {
+            guard let source = OriginalImageInput.imageSource(at: url),
+                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+            return NSImage(cgImage: image, size: .zero)
+        }
         return NSImage(contentsOfFile: path)
     }
 
@@ -112,13 +139,57 @@ public class ImageBase: BaseObject, ICImageMetadataProvider, SmartSelectionImage
     public var gpsAltitude: Double = 0.0
     public var rawFileQuickHash: String?
     
-    // EXIF Properties (mapped from ZIMAGE or ZMETADATA)
+    // The native ZIMAGE row holds the exposure data used by the inspector.
     public var iso: Int { (mcImage?.objectForKey("ZISO") as? Int) ?? 0 }
-    public var aperture: Double { (mcImage?.objectForKey("ZAPERTURE") as? Double) ?? 0.0 }
-    public var shutter: Double { (mcImage?.objectForKey("ZSHUTTER") as? Double) ?? 0.0 }
-    public var focalLength: Int { (mcImage?.objectForKey("ZFOCALLENGTH") as? Int) ?? 0 }
+    public var exifISO: Int { iso > 0 ? iso : exposureFromOriginal?.iso ?? 0 }
+    public var aperture: Double {
+        exposureValue("ZEXP_APERTURE", legacy: "ZAPERTURE") ?? exposureFromOriginal?.aperture ?? 0
+    }
+    public var shutter: Double {
+        exposureValue("ZEXP_SHUTTERSPEED", legacy: "ZSHUTTER") ?? exposureFromOriginal?.shutterSpeed ?? 0
+    }
+    public var exifFocalLength: Double {
+        exposureValue("ZEXP_FOCALLENGTH", legacy: "ZFOCALLENGTH") ?? exposureFromOriginal?.focalLength ?? 0
+    }
+    public var focalLength: Int { Int(exactly: exifFocalLength.rounded()) ?? 0 }
     public var pixelWidth: Int { (mcImage?.objectForKey("ZWIDTH") as? Int) ?? 0 }
     public var pixelHeight: Int { (mcImage?.objectForKey("ZHEIGHT") as? Int) ?? 0 }
+
+    static func exposureProperties(_ exposure: RawImageRep.ExposureMetadata) -> [String: Any] {
+        var properties: [String: Any] = [:]
+        properties["ZISO"] = exposure.iso
+        properties["ZEXP_APERTURE"] = exposure.aperture
+        properties["ZEXP_SHUTTERSPEED"] = exposure.shutterSpeed
+        properties["ZEXP_FOCALLENGTH"] = exposure.focalLength
+        return properties
+    }
+
+    public func applyOriginalMetadata(_ values: [String: Any]) {
+        guard !values.isEmpty else { return }
+        objectWillChange.send()
+        if mcImage == nil { mcImage = MCImage(dictionary: [:]) }
+        mcImage?.settings.merge(values) { _, value in value }
+        cachedCaptureDate = nil
+        cachedExposure = nil
+        cachedViewerAxes = nil
+        cachedLumaPlane = nil
+    }
+
+    private func exposureValue(_ key: String, legacy: String) -> Double? {
+        for candidate in [key, legacy] {
+            if let value = (mcImage?.objectForKey(candidate) as? NSNumber)?.doubleValue,
+               value.isFinite, value > 0 { return value }
+        }
+        return nil
+    }
+
+    private var exposureFromOriginal: RawImageRep.ExposureMetadata? {
+        guard !isMissing, !isOffline, !path.isEmpty else { return nil }
+        if let cachedExposure, cachedExposure.path == path { return cachedExposure.metadata }
+        let metadata = RawImageRep.ExposureMetadata(contentsOf: URL(fileURLWithPath: path))
+        cachedExposure = (path, metadata)
+        return metadata
+    }
     
     // MARK: - Capabilities (Inferred from MOImage metadata)
     @objc public var canApplyLensCorrection: Bool {
@@ -165,14 +236,40 @@ public class ImageBase: BaseObject, ICImageMetadataProvider, SmartSelectionImage
         if pixelWidth > 0, pixelHeight > 0 {
             return CGSize(width: pixelWidth, height: pixelHeight)
         }
+        if isOffline, let cachedSize = originalWhiteBalance?.cachedGeometry?.size { return cachedSize }
         guard !path.isEmpty,
-              let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+              let source = OriginalImageInput.imageSource(at: URL(fileURLWithPath: path)),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
               let height = properties[kCGImagePropertyPixelHeight] as? NSNumber else {
             return .zero
         }
         return CGSize(width: width.doubleValue, height: height.doubleValue)
+    }
+
+    /// Full-size decode applies EXIF before the variant geometry unless
+    /// the variant carries its own raw-axis rotation and flip.
+    package func viewerInputSize(using settings: IC_ProcessSettings) -> CGSize {
+        let raw = size
+        guard settings.geometry.nativeCanvasOrientation == nil, !isOffline, !isMissing,
+              let url = maskingImageURL,
+              let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        else { return raw }
+        if cachedViewerAxes?.path != path || cachedViewerAxes?.modified != modified {
+            guard let source = OriginalImageInput.imageSource(at: url),
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+            else { return raw }
+            let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+            cachedViewerAxes = (path, modified, (5...8).contains(orientation))
+        }
+        return cachedViewerAxes?.swapped == true ? CGSize(width: raw.height, height: raw.width) : raw
+    }
+
+    var isViewOnlyPhotoshop: Bool {
+        let url = URL(fileURLWithPath: path)
+        guard PhotoshopImageDocument.matchesExtension(url) else { return false }
+        let dimensions = size
+        return dimensions != .zero && !PhotoshopImageDocument.canEdit(dimensions)
     }
 
     public var lumaBufferSize: CGSize {
@@ -189,7 +286,7 @@ public class ImageBase: BaseObject, ICImageMetadataProvider, SmartSelectionImage
             return cachedLumaPlane
         }
         guard !path.isEmpty,
-              let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else {
+              let source = OriginalImageInput.imageSource(at: URL(fileURLWithPath: path)) else {
             return nil
         }
 
@@ -256,15 +353,9 @@ public class ImageBase: BaseObject, ICImageMetadataProvider, SmartSelectionImage
     private static func extractCaptureDate(from path: String) -> Date? {
         let url = URL(fileURLWithPath: path)
 
-        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+        if let source = OriginalImageInput.imageSource(at: url),
            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] {
-            if let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any],
-               let dateString = (exif[kCGImagePropertyExifDateTimeOriginal as String] as? String)
-                ?? (exif[kCGImagePropertyExifDateTimeDigitized as String] as? String) {
-                if let date = exifDateFormatter.date(from: dateString) {
-                    return date
-                }
-            }
+            if let date = extractEXIFCaptureDate(from: properties) { return date }
 
             if let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any],
                let dateString = tiff[kCGImagePropertyTIFFDateTime as String] as? String,
@@ -283,6 +374,13 @@ public class ImageBase: BaseObject, ICImageMetadataProvider, SmartSelectionImage
         }
 
         return nil
+    }
+
+    static func extractEXIFCaptureDate(from properties: [String: Any]) -> Date? {
+        guard let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any],
+              let dateString = (exif[kCGImagePropertyExifDateTimeOriginal as String] as? String)
+                ?? (exif[kCGImagePropertyExifDateTimeDigitized as String] as? String) else { return nil }
+        return exifDateFormatter.date(from: dateString)
     }
 
     private static let exifDateFormatter: DateFormatter = {

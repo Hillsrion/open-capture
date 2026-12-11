@@ -1,4 +1,5 @@
 import CoreImage
+import ImageIO
 import XCTest
 @testable import ImageCore
 
@@ -117,6 +118,42 @@ final class MaskGuideDestinationTests: XCTestCase {
         try FileManager.default.removeItem(at: url)
         XCTAssertEqual(try automask.load().rgb16, first.rgb16)
         XCTAssertEqual(try luma.load().rgb16, second.rgb16)
+    }
+
+    func testDevelopedTIFFGuidesKeepEncodedSourceChannels() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("DevelopedGuide-\(UUID()).tiff")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let pixels: [UInt16] = [3_000, 4_000, 16_000, .max, 21_720, 22_720, 30_235, .max]
+        let data = pixels.withUnsafeBytes { Data($0) }
+        let provider = try XCTUnwrap(CGDataProvider(data: data as CFData))
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let bitmap = CGBitmapInfo.byteOrder16Little.union(CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let image = try XCTUnwrap(CGImage(width: 2, height: 1, bitsPerComponent: 16, bitsPerPixel: 64,
+                                          bytesPerRow: 16, space: space, bitmapInfo: bitmap, provider: provider,
+                                          decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.tiff" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+
+        var settings = neutral()
+        settings.exposure = 1
+        settings.brightness = 20
+        settings.toneCurveID = "Film"
+        for guide in MaskRefineGuideRenderer.Destination.allCases {
+            let result = try MaskRefineGuideRenderer.render(from: url, settings: settings,
+                                                            width: 2, height: 1, destination: guide)
+            XCTAssertEqual(result.rgb16, [3_000, 4_000, 16_000, 21_720, 22_720, 30_235])
+        }
+    }
+
+    func testEarlySensorGuideTruncatesBalancedChannelsWithoutGamma() throws {
+        let pixels: [UInt16] = [6, 2, 5, .max, 8_000, 10_001, 45_000, .max]
+        let source = CIImage(bitmapData: pixels.withUnsafeBytes { Data($0) }, bytesPerRow: 16,
+                             size: CGSize(width: 2, height: 1), format: .RGBA16, colorSpace: nil)
+
+        let result = try MaskRefineGuideRenderer.renderSensorGuide(source: source, gains: SIMD3(1.25, 1, 1.5),
+                                                                   bounds: source.extent)
+        XCTAssertEqual(result.rgb16, [7, 2, 7, 10_000, 10_001, .max])
     }
 
     private func neutral() -> IC_ProcessSettings {

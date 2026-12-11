@@ -7,7 +7,7 @@ enum NativeRepairZoneAuthoring {
     typealias Failure = NativeMaskArchive.RasterError
 
     static func paint(drawing: NativeMaskArchive.Raster, previous: Zone?, replay: NativeCoverBrushDab.ZoneReplay,
-                      arrowCount: Int, selected: Int) throws -> Zone {
+                      arrowCount: Int, selected: Int, assignUnzonedDrawing: Bool = true) throws -> Zone {
         let width = drawing.width, height = drawing.height
         guard replay.width == width, replay.height == height,
               (0..<arrowCount).contains(selected), arrowCount <= 0xffff - Zone.idBase,
@@ -48,9 +48,10 @@ enum NativeRepairZoneAuthoring {
                     // CleanupArrows removes zones not under any drawing byte.
                     cell = .blank
                 } else {
-                    // CMaskCover::Update bootstraps the combined drawing to
-                    // Vec 0 if the asset previously had no zone map.
-                    let old = prior?.cells[j] ?? (previous == nil ? first : .blank)
+                    // The initial automatic stroke has no prior Vec. Its
+                    // ownership comes only from the replay, even where Gray8
+                    // dither left a byte outside the replay's footprint.
+                    let old = prior?.cells[j] ?? (previous == nil && assignUnzonedDrawing ? first : .blank)
                     guard old.ids[0] == 0 else { throw Failure.unsupportedRaster }
                     cell = stroke == .zero ? old : blend(old, into: target, amount: stroke, drawing: committed)
                 }

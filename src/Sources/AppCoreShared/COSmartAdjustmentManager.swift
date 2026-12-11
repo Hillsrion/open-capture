@@ -81,10 +81,9 @@ public final class COSmartAdjustmentManager {
             }
 
             if settings.whiteBalanceEnabled {
-                let currentKelvin = (mcVariant.objectForKey("ZKELVIN") as? Double) ?? 5_000
-                let currentTint = (mcVariant.objectForKey("ZTINT") as? Double) ?? 0
-                mcVariant.setObject(currentKelvin + deltas.kelvin, forKey: "ZKELVIN")
-                mcVariant.setObject(currentTint + deltas.tint, forKey: "ZTINT")
+                let whiteBalance = VariantWhiteBalance.values(for: variant)
+                mcVariant.setObject(Double(whiteBalance.kelvin) + deltas.kelvin, forKey: "ZKELVIN")
+                mcVariant.setObject(Double(whiteBalance.tint) + deltas.tint, forKey: "ZTINT")
             }
 
             variant.isModified = true

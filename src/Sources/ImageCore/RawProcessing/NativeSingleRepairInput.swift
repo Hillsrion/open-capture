@@ -16,7 +16,7 @@ package struct NativeSingleRepairInput {
           storedZone: NativeRepairSimpleZone? = nil) {
         guard cover.type == 1 || cover.type == 2, cover.arrows.count == 1,
               cover.hasZoneMap == (storedZone != nil), cover.cachedGains.isEmpty || storedZone != nil,
-              let arrow = cover.arrows.first, arrow.rawType == cover.type, arrow.options & ~0x10 == 0,
+              let arrow = cover.arrows.first, arrow.rawType == cover.type, arrow.canRenderPersistedRepair,
               let coveredPixels = NativeRepairReadback.RawRect.coverage(of: raster),
               let x = NativeSimpleClone.shift(from: arrow.sourceX, to: arrow.destinationX, scale: 1),
               let y = NativeSimpleClone.shift(from: arrow.sourceY, to: arrow.destinationY, scale: 1) else { return nil }
@@ -92,7 +92,8 @@ package enum NativeRepairRenderInput {
 
     var requiresHealBasis: Bool {
         switch self {
-        case .heal, .zonedHeal: return true
+        case .heal: return true
+        case let .zonedClone(input), let .zonedHeal(input): return input.requiresHealBasis
         default: return false
         }
     }

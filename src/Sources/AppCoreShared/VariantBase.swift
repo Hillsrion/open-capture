@@ -82,6 +82,13 @@ public class VariantBase: BaseObject, ColorGradingTarget, Identifiable {
     public var activeLayerIndex: Int = 0
     /// Prevents a partially reconstructed runtime stack from deleting database layers.
     public var hasLoadedPersistedLayers = false
+    var nativeScalarAdjustments: NativeScalarAdjustments?
+    var savedNativeScalarAdjustments: NativeScalarAdjustments?
+    var savedLocalAdjustments: [String: NativeLocalAdjustments.Saved] = [:]
+
+    package var defaultCameraProfileID: String? {
+        nativeScalarAdjustments?.defaults.fields["ICCProfile"] ?? mcVariant?.objectForKey("ZICCPROFILE") as? String
+    }
     
     public var activeLayer: LayerBase? {
         guard activeLayerIndex < layers.count else { return nil }
@@ -98,7 +105,8 @@ public class VariantBase: BaseObject, ColorGradingTarget, Identifiable {
             NotificationCenter.default.post(name: .DCVariantMetadataDidChange, object: nil, userInfo: [
                 "uuid": variantUUID,
                 "rating": newValue,
-                "colorTag": colorTag.rawValue
+                "colorTag": colorTag.rawValue,
+                "changedColumns": ["ZBASIC_RATING"]
             ])
         }
     }
@@ -126,7 +134,8 @@ public class VariantBase: BaseObject, ColorGradingTarget, Identifiable {
             NotificationCenter.default.post(name: .DCVariantMetadataDidChange, object: nil, userInfo: [
                 "uuid": variantUUID,
                 "rating": rating,
-                "colorTag": newValue.rawValue
+                "colorTag": newValue.rawValue,
+                "changedColumns": ["ZBASIC_LABEL", "ZCOLOR_TAG_INDEX"]
             ])
         }
     }
@@ -152,14 +161,52 @@ public class VariantBase: BaseObject, ColorGradingTarget, Identifiable {
     }
 
     public func setMetadataValue(_ value: String, for field: MetadataField) {
-        if mcVariant == nil { mcVariant = MCVariant(dictionary: [:]) }
+        guard !isReadOnly else { return }
         guard metadataValue(for: field) != value else { return }
+        applySynchronizedMetadata([field.rawValue: value])
+        postMetadataChange([field.rawValue: value])
+    }
+
+    public func applySynchronizedMetadata(_ values: [String: Any]) {
+        guard !values.isEmpty else { return }
+        if mcVariant == nil { mcVariant = MCVariant(dictionary: [:]) }
         objectWillChange.send()
-        mcVariant?.setObject(value, forKey: field.rawValue)
+        for (key, value) in values { mcVariant?.setObject(value, forKey: key) }
+        if let rating = values["ZBASIC_RATING"] as? Int {
+            mcVariant?.setObject(rating, forKey: "ZRATING")
+        }
+        if let color = values["ZCOLOR_TAG_INDEX"] as? Int {
+            mcVariant?.setObject(color, forKey: "ZCOLOR_TAG")
+        }
+        if let payload = values["ZCONTENT_KEYWORDS"] as? String {
+            let existing = Dictionary(keywords.map { (Self.keywordPath($0), $0) }, uniquingKeysWith: { first, _ in first })
+            keywords = payload.split(separator: ",").compactMap {
+                let path = $0.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "||")[0]
+                guard !path.isEmpty else { return nil }
+                return existing[path] ?? KeywordEntry(name: path)
+            }
+        }
+    }
+
+    func persistAssignedKeywords(_ entries: [KeywordEntry]) {
+        guard !isReadOnly, entries.map(\.id) != keywords.map(\.id) else { return }
+        let value = entries.map(Self.keywordPath).joined(separator: ", ")
+        objectWillChange.send()
+        keywords = entries
+        if mcVariant == nil { mcVariant = MCVariant(dictionary: [:]) }
+        mcVariant?.setObject(value, forKey: "ZCONTENT_KEYWORDS")
+        postMetadataChange(["ZCONTENT_KEYWORDS": value])
+    }
+
+    static func keywordPath(_ entry: KeywordEntry) -> String {
+        entry.fullPath.replacingOccurrences(of: " > ", with: "|")
+    }
+
+    private func postMetadataChange(_ values: [String: Any]) {
         NotificationCenter.default.post(
             name: .DCVariantIPTCMetadataDidChange,
             object: self,
-            userInfo: ["uuid": variantUUID, "metadata": [field.rawValue: value]]
+            userInfo: ["uuid": variantUUID, "metadata": values]
         )
     }
     

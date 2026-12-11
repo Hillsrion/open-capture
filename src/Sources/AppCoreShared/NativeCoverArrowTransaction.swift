@@ -111,7 +111,7 @@ public final class NativeCoverArrowTransaction {
                               rate: Int32 = 0, sourcePoint: NativeCoverArrow.Point,
                               destinationPoint: NativeCoverArrow.Point) throws -> Bool {
         try validateContext()
-        if let cover = source.coverMetadata, cover.type == rawType, cover.supportsExplicitRepairStroke {
+        if let cover = source.coverMetadata, cover.type == rawType, cover.supportsRepairEditing {
             let painted = try source.archive.paintingExplicitRepairStroke(for: source.id, samples: samples,
                 seed: seed, edit: .append(source: sourcePoint, destination: destinationPoint), rate: rate)
             return try commit(painted, actionName: "Add Repair Stroke")
@@ -138,7 +138,7 @@ public final class NativeCoverArrowTransaction {
                                   sourcePoint: NativeCoverArrow.Point,
                                   destinationPoint: NativeCoverArrow.Point) throws -> Bool {
         try validateContext()
-        guard source.coverMetadata?.supportsExplicitRepairStroke == true,
+        guard source.coverMetadata?.supportsRepairEditing == true,
               source.coverMetadata?.type == 2 else {
             throw Self.failure("An automatic repair stroke needs a Heal cover.")
         }
@@ -158,7 +158,7 @@ public final class NativeCoverArrowTransaction {
         guard source.coverMetadata?.arrows.indices.contains(index) == true else {
             throw Self.failure("The selected repair arrow does not exist.")
         }
-        if source.coverMetadata?.supportsExplicitRepairStroke == true {
+        if source.coverMetadata?.supportsRepairEditing == true {
             let painted = try source.archive.paintingExplicitRepairStroke(for: source.id, samples: samples,
                 seed: seed, edit: .extend(index: index), rate: rate)
             return try commit(painted, actionName: "Extend Repair Stroke")
@@ -175,7 +175,7 @@ public final class NativeCoverArrowTransaction {
     @discardableResult
     package func eraseStroke(samples: [NativeCoverBrushStroke.Sample], seed: UInt32, rate: Int32 = 0) throws -> Bool {
         try validateContext()
-        guard source.coverMetadata?.supportsExplicitRepairStroke == true else {
+        guard source.coverMetadata?.supportsRepairEditing == true else {
             throw Self.failure("Erasing needs a repair layer cover.")
         }
         let erased = try source.archive.erasingExplicitRepairStroke(for: source.id, samples: samples,

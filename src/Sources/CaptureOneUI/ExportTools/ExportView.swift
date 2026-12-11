@@ -23,6 +23,7 @@ public struct ExportView: View {
                 ExportLocationToolView(recipeManager: recipeManager)
                 ExportNamingToolView(recipeManager: recipeManager, selectedVariant: sampleVariant)
                 ExportFormatToolView(recipeManager: recipeManager)
+                ExportSharpeningToolView(recipeManager: recipeManager)
                 ExportMetadataToolView(recipeManager: recipeManager)
                 ExportWatermarkToolView(recipeManager: recipeManager)
                 ExportContentCredentialsToolView()
@@ -50,6 +51,7 @@ public struct ExportView: View {
                     .help("Instant Preview")
 
                     Button(action: {
+                        AdjustmentToolController.shared.flushPendingAdjustments()
                         let variants = exportVariants
                         guard !variants.isEmpty else { return }
                         for variant in variants {

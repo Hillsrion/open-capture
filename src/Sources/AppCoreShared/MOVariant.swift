@@ -367,88 +367,38 @@ public class MOVariant: VariantBase {
          "displayName"]
     }
 
-    /// The recorded [MOVariant(State) metadataKeys] demand (the
-    /// send 0x456b00 at 0x182df8, the State-category cluster at
-    /// 0xf3a0c is unported): the globalKeys union rides on it -
-    /// the stand answers nothing until the cluster lands.
-    public static var metadataKeysDemands = 0
+    /// The geometry keys at 0x182dd4 joined with the variant metadata registry (0x182df8).
+    private static let builtGlobalKeys = metadataKeys.union([
+        "geometryCanvasClipping", "geometryKeystoneTiltX",
+        "geometryKeystoneTiltY", "geometryKeystoneAmount",
+        "geometryKeystoneSkew", "geometryKeystoneAspect",
+        "geometryKeystoneFocalLength", "cropOutsideImage",
+        "rotation", "crop", "flip",
+    ])
 
-    /// Measured _globalKeys (the global 0x68e1b8): the eleven
-    /// geometry keys' [NSMutableSet alloc initWithObjects:] at
-    /// 0x182dd4, then the unionSet: with the State-category
-    /// metadataKeys (the unported demand).
-    private static let builtGlobalKeys: Set<String> = {
-        metadataKeysDemands += 1
-        var keys: Set<String> = [
-            "geometryCanvasClipping", "geometryKeystoneTiltX",
-            "geometryKeystoneTiltY", "geometryKeystoneAmount",
-            "geometryKeystoneSkew", "geometryKeystoneAspect",
-            "geometryKeystoneFocalLength", "cropOutsideImage",
-            "rotation", "crop", "flip",
-        ]
-        return keys
-    }()
-
-    /// Measured +[MOVariant globalKeys] (0x183698): the one-liner
-    /// over the global 0x68e1b8.
     public static func globalKeys() -> Set<String> {
         builtGlobalKeys
     }
 
-    /// The recorded [POLocalAdjLayer layerKeyForLegacyKeyDictionary]
-    /// demand (the send 0x454500 at 0x182e2c, the classref
-    /// 0x669860; the POLocalAdjLayer cluster at 0x673e30 is
-    /// unported): the localAdjustmentKeys base rides on its
-    /// allKeys.
-    public static var layerKeyForLegacyKeyDictionaryDemands = 0
+    /// The legacy local-layer keys and the white-balance additions at 0x182ec4.
+    private static let builtLocalAdjustmentKeys = Set(LayerBase.modelCoreKeysByLegacyKey.keys)
+        .union(["whitebalance", "temperature", "tint"])
 
-    /// Measured _localAdjustmentKeys (the global 0x68e1c0): the
-    /// [NSSet setWithArray:] at 0x182edc over the
-    /// [NSArray arrayWithArray:[[POLocalAdjLayer
-    /// layerKeyForLegacyKeyDictionary] allKeys]] with the
-    /// three-entry addObjectsFromArray: at 0x182ec4 (the
-    /// arrayWithObjects:count:3 at 0x182eac: whitebalance,
-    /// temperature, tint).
-    private static let builtLocalAdjustmentKeys: Set<String> = {
-        layerKeyForLegacyKeyDictionaryDemands += 1
-        var keys: Set<String> = ["whitebalance", "temperature", "tint"]
-        return keys
-    }()
-
-    /// Measured +[MOVariant localAdjustmentKeys] (0x1836a4): the
-    /// one-liner over the global 0x68e1c0.
     public static func localAdjustmentKeys() -> Set<String> {
         builtLocalAdjustmentKeys
     }
 
-    /// The recorded [MOImage imageKeyToModelCoreKeys] demand (the
-    /// send 0x44df60 at 0x182a80, the classref 0x669800; the
-    /// MOImage cluster at 0x671db0 is unported): the imageKeys
-    /// base rides on its allKeys.
-    public static var imageKeyToModelCoreKeysDemands = 0
+    /// The legacy image model keys and the 20-entry constant array at 0x602348.
+    private static let builtImageKeys = Set(ImageBase.modelCoreKeysByLegacyKey.keys).union([
+        "displayName", "imageFileName", "driveMode",
+        "exposureMode", "exposureProgram", "flashMode",
+        "gps_altitude", "gps_latitude", "gps_longitude",
+        "importDuplicateCheckState", "isInsideCatalog",
+        "isOffline", "isTrashed", "metadataUpdated",
+        "meteringMode", "status_url", "vendor_whitebalance",
+        "whiteBalance", "isCloud", "isCloudOnly",
+    ])
 
-    /// Measured _imageKeys (the global 0x68e1e0): the
-    /// [NSMutableSet setWithArray:] over the
-    /// [MOImage imageKeyToModelCoreKeys] allKeys, then the
-    /// addObjectsFromArray: with the binary's 20-entry constant
-    /// array (the __objc_arrayobj entry 0x602348, the data pool
-    /// slice 0x601228).
-    private static let builtImageKeys: Set<String> = {
-        imageKeyToModelCoreKeysDemands += 1
-        var keys: Set<String> = [
-            "displayName", "imageFileName", "driveMode",
-            "exposureMode", "exposureProgram", "flashMode",
-            "gps_altitude", "gps_latitude", "gps_longitude",
-            "importDuplicateCheckState", "isInsideCatalog",
-            "isOffline", "isTrashed", "metadataUpdated",
-            "meteringMode", "status_url", "vendor_whitebalance",
-            "whiteBalance", "isCloud", "isCloudOnly",
-        ]
-        return keys
-    }()
-
-    /// Measured +[MOVariant imageKeys] (0x18368c): the one-liner
-    /// over the global 0x68e1e0.
     public static func imageKeys() -> Set<String> {
         builtImageKeys
     }

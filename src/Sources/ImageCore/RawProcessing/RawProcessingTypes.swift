@@ -170,7 +170,8 @@ public struct ICGradationCurves {
 }
 
 public struct IC_ExportSettings {
-    public var format: Int32 // 0: JPEG, 1: TIFF, 2: PNG, 3: PSD, 4: DNG
+    package static let largePhotoshopFormat: Int32 = 5
+    public var format: Int32 // 0: JPEG, 1: TIFF, 2: PNG, 3: PSD, 4: DNG, 5: PSB
     public var quality: Int32
     public var iccProfilePath: String?
     public var bitsPerChannel: Int32
@@ -178,11 +179,19 @@ public struct IC_ExportSettings {
     public var scaleMode: Int32
     public var scaleValue: Double
     public var scaleHeight: Double
+    public var scaleUnit: ExportScaleUnit
     public var neverUpscale: Bool
     public var resolution: Double
     public var includeCopyrightMetadata: Bool
     public var includeGPSMetadata: Bool
     public var includeCameraMetadata: Bool
+    public var includeOtherMetadata = true
+    public var includeRatingMetadata = false
+    public var includeKeywordsMetadata = true
+    public var metadataXMP: Data?
+    package var annotations: ExportAnnotations?
+    package var psdMaskSlots: [ExportMaskRasterizer.Slot] = []
+    public var outputSharpening = ExportSharpening()
     public var watermarkType: Int32
     public var watermarkText: String?
     public var watermarkImagePath: String?
@@ -202,6 +211,7 @@ public struct IC_ExportSettings {
         self.scaleMode = 0
         self.scaleValue = 100
         self.scaleHeight = 100
+        self.scaleUnit = .pixels
         self.neverUpscale = true
         self.resolution = 300
         self.includeCopyrightMetadata = true
@@ -511,6 +521,7 @@ public struct IC_ProcessSettings {
     // White Balance
     public var kelvin: Float
     public var tint: Float
+    package var rawWhiteBalance: RAWWhiteBalance?
     
     // Compatibility fields for old pipeline
     public var whiteBalanceTemperature: Double {

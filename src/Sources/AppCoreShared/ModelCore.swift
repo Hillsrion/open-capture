@@ -1,5 +1,29 @@
 import Foundation
 
+let nativeLayerColumnsByToolKey = [
+    "ZICC_PROFILE": "ZICCPROFILE", "ZTONE_CURVE": "ZFILMCURVE",
+    "ZBW_ST_HL_HUE": "ZBWLIGHTTONEHUE", "ZBW_ST_HL_SAT": "ZBWLIGHTTONESATURATION",
+    "ZBW_ST_SH_HUE": "ZBWDARKTONEHUE", "ZBW_ST_SH_SAT": "ZBWDARKTONESATURATION",
+    "ZCLARITY_AMOUNT": "ZCLARITY", "ZCLARITY_METHOD": "ZCLARITYMETHOD", "ZSTRUCTURE_AMOUNT": "ZCLARITYSTRUCTURE",
+    "ZDEHAZE_AMOUNT": "ZDEHAZEAMOUNT", "ZFILM_GRAIN_AMOUNT": "ZFILMGRAINAMOUNT",
+    "ZFILM_GRAIN_DENSITY": "ZFILMGRAINDENSITY", "ZFILM_GRAIN_GRANULARITY": "ZFILMGRAINGRANULARITY",
+    "ZFILM_GRAIN_TYPE": "ZFILMGRAINTYPE", "ZKEYSTONE_AMOUNT": "ZGEOMETRYKEYSTONEAMOUNT",
+    "ZKEYSTONE_ASPECT": "ZGEOMETRYKEYSTONEASPECT", "ZKEYSTONE_FOCALLENGTH": "ZGEOMETRYKEYSTONEFOCALLENGTH",
+    "ZKEYSTONE_SKEW": "ZGEOMETRYKEYSTONESKEW", "ZKEYSTONE_TILTX": "ZGEOMETRYKEYSTONETILTX",
+    "ZKEYSTONE_TILTY": "ZGEOMETRYKEYSTONETILTY", "ZNR_COLOR": "ZCNRAMOUNT", "ZNR_DETAILS": "ZNOISEDETAILSAMOUNT",
+    "ZNR_LUMINANCE": "ZNOISEREDUCTIONAMOUNT", "ZNR_SINGLE_PIXEL": "ZCLEANLONGEXPOSUREAMOUNT",
+    "ZSHARP_AMOUNT": "ZUSMAMOUNT", "ZSHARP_HALO": "ZUSMHALOCONTROL", "ZSHARP_RADIUS": "ZUSMRADIUS",
+    "ZSHARP_THRESHOLD": "ZUSMTHRESHOLD",
+    "ZHIGHLIGHTS": "ZHIGHLIGHTRECOVERY", "ZSHADOWS": "ZSHADOWRECOVERY",
+    "ZWHITES": "ZWHITERECOVERY", "ZBLACKS": "ZBLACKRECOVERY",
+    "ZBW_ENABLED": "ZBWENABLED", "ZBW_RED": "ZBWRED", "ZBW_YELLOW": "ZBWYELLOW",
+    "ZBW_GREEN": "ZBWGREEN", "ZBW_CYAN": "ZBWCYAN", "ZBW_BLUE": "ZBWBLUE", "ZBW_MAGENTA": "ZBWMAGENTA"
+]
+
+private func layerValue(_ properties: [String: Any], key: String) -> Any? {
+    properties[key] ?? nativeLayerColumnsByToolKey[key].flatMap { properties[$0] }
+}
+
 /// Reconstructed Base class for Image settings in ModelCore.
 /// This class handles the actual raw settings and persistency.
 public class MCImage: NSObject {
@@ -26,7 +50,7 @@ public class MCAdjLayer: NSObject {
     }
     
     public func objectForKey(_ key: String) -> Any? {
-        return properties[key]
+        layerValue(properties, key: key)
     }
     
     public func setObject(_ object: Any?, forKey key: String) {
@@ -64,11 +88,11 @@ public class MCVariant: NSObject {
     }
     
     public func objectForKey(_ key: String) -> Any? {
-        return properties[key]
+        layerValue(properties, key: key)
     }
     
     public func objectForKeyedSubscript(_ key: String) -> Any? {
-        return properties[key]
+        objectForKey(key)
     }
     
     public func setObject(_ object: Any?, forKey key: String) {

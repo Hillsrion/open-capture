@@ -14,6 +14,46 @@ final class NativeHealArchiveTests: XCTestCase {
         return try NativeMaskArchive(data: Data(contentsOf: fixture))
     }
 
+    func testConsecutiveAutomaticHealStrokesMatchNativeCoverageAndOwnership() throws {
+        let id = UUID(uuidString: "A56CBE4C-45FB-4B89-8256-093B553864AD")!
+        let empty = NativeMaskArchive.Raster(width: 320, height: 256, pixels: .init(repeating: 0, count: 320 * 256))
+        var archive = try NativeMaskArchive.drawingMasks([.init(id: id, raster: empty)], coverType: 2)
+        for (name, x, y, seed) in [("first-auto", Int32(168), Int32(152), UInt32(3)), ("second-auto", 186, 154, 8)] {
+            let native = try Self.read("automatic-heal-\(name)")
+            let arrow = try XCTUnwrap(native.coverMetadata(for: id)?.arrows.last)
+            archive = try archive.paintingExplicitRepairStroke(for: id, samples: [
+                .init(x: x, y: y, time: 100, size: 22, hardness: 50, opacity: 100, flow: 100)
+            ], seed: seed, edit: .autoAppend(source: .init(xBits: arrow.sourceXBits, yBits: arrow.sourceYBits),
+                                            destination: .init(xBits: arrow.destinationXBits, yBits: arrow.destinationYBits)))
+            XCTAssertEqual(try archive.coverMetadata(for: id)?.arrows, try native.coverMetadata(for: id)?.arrows)
+            XCTAssertEqual(try archive.coveredDrawingRaster(for: id), try native.coveredDrawingRaster(for: id))
+            let actual = try XCTUnwrap(archive.storedRepairZoneMap(for: id))
+            let expected = try XCTUnwrap(native.storedRepairZoneMap(for: id))
+            XCTAssertEqual(actual.boxes, expected.boxes)
+            XCTAssertTrue(actual.tiles == expected.tiles, "Ownership differs after \(name)")
+        }
+    }
+
+    func testEditingSavedAutomaticHealMatchesNativeArchives() throws {
+        let id = UUID(uuidString: "A56CBE4C-45FB-4B89-8256-093B553864AD")!
+        let base = try Self.read("automatic-heal-second-auto")
+        let edits: [(String, NativeCoverArrowEdit)] = [
+            ("source1", .sourcePlacement(index: 0, source: .init(x: 215, y: 51), mode: .mode1)),
+            ("dest0", .destinationPlacement(index: 0, destination: .init(x: 178, y: 158), mode: .mode0)),
+            ("delete", .delete(index: 0))
+        ]
+        for (name, edit) in edits {
+            let result = try NativeMaskAsset(archive: base.editingCoverArrows(for: id, edit), id: id)
+            let native = try NativeMaskAsset(archive: Self.read("automatic-heal-\(name)"), id: id)
+            XCTAssertEqual(result.data, native.data, name)
+        }
+        let erased = try base.erasingExplicitRepairStroke(for: id, samples: [
+            .init(x: 170, y: 154, time: 100, size: 8, hardness: 50, opacity: 100, flow: 100)
+        ], seed: 29)
+        let actual = try NativeMaskAsset(archive: erased, id: id)
+        XCTAssertEqual(actual.data, try NativeMaskAsset(archive: Self.read("automatic-heal-erase"), id: id).data)
+    }
+
     func testOriginalSaveAndReopenKeepZoneSeparateFromDrawingAndCache() throws {
         let id = Self.first
         let original = try Self.read("analysed-heal")

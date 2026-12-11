@@ -75,7 +75,10 @@ public final class AppCommandCenter: ObservableObject {
     public var batchQueue: BatchQueue = BatchQueue()
     public var session: SessionBase? {
         didSet {
-            if oldValue !== session { stopSelectedFolderObservation() }
+            if oldValue !== session {
+                stopSelectedFolderObservation()
+                xmpSynchronization.reset()
+            }
         }
     }
     private weak var selectedCollection: CollectionBase?
@@ -87,10 +90,15 @@ public final class AppCommandCenter: ObservableObject {
 
     private let adjustmentController = AdjustmentToolController.shared
     private let workspaceManager = COWorkspaceManager.shared
+    private let xmpSynchronization = DocumentXMPSynchronization()
     private var importObservers: [NSObjectProtocol] = []
 
     private init() {
         observeImporterResults()
+        xmpSynchronization.didLoadMetadata = { [weak self] updates in
+            self?.applyIncomingMetadata(updates)
+            self?.refreshCollectionsFromDocument()
+        }
     }
 
     private func observeImporterResults() {
@@ -110,6 +118,7 @@ public final class AppCommandCenter: ObservableObject {
             queue: .main
         ) { [weak self] notification in
             MainActor.assumeIsolated {
+                self?.xmpSynchronization.reconcileTrackedOriginals()
                 self?.refreshCollectionsFromDocument()
                 if notification.userInfo?["openCullView"] as? Bool == true {
                     self?.openCullingWindow()
@@ -120,6 +129,27 @@ public final class AppCommandCenter: ObservableObject {
             forName: .DCVariantMetadataDidPersist,
             object: nil,
             queue: .main
+        ) { [weak self] notification in
+            let variantUUID = notification.userInfo?["uuid"] as? String
+            let changedColumns = notification.userInfo?["changedColumns"] as? [String]
+                ?? (notification.userInfo?["metadata"] as? [String: Any]).map { Array($0.keys) } ?? []
+            MainActor.assumeIsolated {
+                if let self, let variantUUID {
+                    let updates = self.xmpSynchronization.metadataDidPersist(
+                        variantUUID: variantUUID, changedColumns: Set(changedColumns)
+                    )
+                    self.applyIncomingMetadata(updates)
+                }
+                self?.refreshCollectionsFromDocument()
+            }
+        }
+        let xmpPolicyObserver = NotificationCenter.default.addObserver(
+            forName: .COXMPPolicyDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.xmpSynchronization.policyChanged() }
+        }
+        let renameObserver = NotificationCenter.default.addObserver(
+            forName: .DCImageNameDidPersist, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.refreshCollectionsFromDocument()
@@ -177,7 +207,7 @@ public final class AppCommandCenter: ObservableObject {
                 self.notice = AppNotice(title: "Folder Refresh Failed", message: message)
             }
         }
-        importObservers = [assetObserver, completionObserver, metadataObserver, persistenceObserver,
+        importObservers = [assetObserver, completionObserver, metadataObserver, xmpPolicyObserver, renameObserver, persistenceObserver,
                            trashObserver, styleBrushObserver, folderObserver, folderFailureObserver]
     }
 
@@ -185,28 +215,16 @@ public final class AppCommandCenter: ObservableObject {
         guard !browser.dataSource.contains(where: { $0.imageUUID == asset.imageUUID }) else { return }
 
         let context = documentContext ?? session?.managedObjectContext ?? ObjectContext()
-        let image = ImageBase(imageUUID: asset.imageUUID, path: asset.fileURL.path, context: context)
-        image.isInsideCatalog = DataCoreManager.shared.documentType == 1
-        image.isPacked = asset.fileURL.pathExtension.lowercased() == "eip"
-        let imageProperties = (try? DataCoreManager.shared.reader().fetchImageSettings(uuid: asset.imageUUID))
-            .flatMap { $0.isEmpty ? nil : $0 } ?? asset.imageProperties
-        image.mcImage = MCImage(dictionary: imageProperties)
+        guard let databaseURL = DataCoreManager.shared.documentURL,
+              let image = try? DatabaseImageLoader.loadImages(reader: DataCoreManager.shared.reader(),
+                                                              databaseURL: databaseURL, context: context,
+                                                              imageUUID: asset.imageUUID).first,
+              let variant = image.variants.first(where: { $0.variantUUID == asset.variantUUID }) else { return }
+        if session != nil { xmpSynchronization.track([image], replacing: false) }
 
-        let variant = VariantBase(variantUUID: asset.variantUUID, image: image, context: context)
-        let defaultSettings = try? DataCoreManager.shared.reader().fetchDefaultLayerSettings(uuid: asset.variantUUID)
-        variant.hasLoadedPersistedLayers = defaultSettings?.isEmpty == false
-        var properties = defaultSettings ?? [:]
-        let metadata = (try? DataCoreManager.shared.reader().fetchVariantMetadata(uuid: asset.variantUUID)) ?? [:]
-        properties["ZRATING"] = metadata["ZBASIC_RATING"] ?? 0
-        properties["ZCOLOR_TAG"] = metadata["ZCOLOR_TAG_INDEX"] ?? 0
-        for (key, value) in metadata where !["Z_ENT", "Z_PK", "ZLAYER"].contains(key) {
-            properties[key] = value
+        if selectedCollection == nil {
+            browser.dataSource.append(image)
         }
-        variant.mcVariant = MCVariant(dictionary: properties)
-        variant.isModified = (properties["ZSTYLEUUID"] != nil) || (properties["ZEXPOSURE"] != nil)
-        image.variants = [variant]
-
-        browser.dataSource.append(image)
         documentImageCount += 1
         // Trash-state changes now announce themselves: TrashManager posts
         // COTrashStateDidChange after every successful move/restore/delete (the
@@ -215,6 +233,18 @@ public final class AppCommandCenter: ObservableObject {
         // the observer above refreshes All Images/Trash counts, so direct manager
         // calls refresh exactly like command-center calls.
         adjustmentController.currentVariant = variant
+    }
+
+    private func applyIncomingMetadata(_ updates: [String: MetadataSynchronizer.Changes]) {
+        guard !updates.isEmpty else { return }
+        let images = browser.dataSource + [adjustmentController.currentVariant?.image].compactMap { $0 }
+        var updatedImages: Set<ObjectIdentifier> = []
+        for image in images where updatedImages.insert(ObjectIdentifier(image)).inserted {
+            guard let metadata = updates[image.imageUUID] else { continue }
+            DocumentXMPSynchronization.apply(metadata, to: image)
+        }
+        browser.objectWillChange.send()
+        adjustmentController.objectWillChange.send()
     }
 
     private func syncBrushToolSelection(for toolID: String) {
@@ -249,6 +279,9 @@ public final class AppCommandCenter: ObservableObject {
         }
         ShortcutManager.shared.registerAction(id: "com.captureone.tool.pan") { [weak self] in
             self?.selectedCursorToolID = "Pan"
+        }
+        ShortcutManager.shared.registerAction(id: "com.captureone.tool.zoom") { [weak self] in
+            self?.selectedCursorToolID = self?.selectedCursorToolID == "ZoomIn" ? "ZoomOut" : "ZoomIn"
         }
         ShortcutManager.shared.registerAction(id: "com.captureone.tool.loupe") { [weak self] in
             self?.selectedCursorToolID = "Loupe"
@@ -322,6 +355,9 @@ public final class AppCommandCenter: ObservableObject {
         }
         ShortcutManager.shared.registerAction(id: "com.captureone.beforeAfter") {
             COBeforeAfterToolController.shared.toggle()
+        }
+        ShortcutManager.shared.registerAction(id: "com.captureone.switchBeforeAfterMode") {
+            COBeforeAfterToolController.shared.switchMode()
         }
         
         // MARK: - Browser Mode Actions (WF-501)
@@ -408,6 +444,7 @@ public final class AppCommandCenter: ObservableObject {
             }
             NotificationCenter.default.post(name: .COFolderPathsDidRelocate, object: session,
                                             userInfo: ["source": url, "destination": destination])
+            refreshCollectionsFromDocument()
             return destination
         } catch {
             if case FolderRenameManager.RenameError.rollbackFailed(_, _, let survivingFolder) = error {
@@ -474,7 +511,7 @@ public final class AppCommandCenter: ObservableObject {
         } else {
             persisted = try loadPersistedImages()
         }
-        let liveCollections = session.arrangedUserAlbumCollections + session.arrangedUserFavouriteCollections
+        let liveCollections = session.libraryUserCollections + session.arrangedUserFavouriteCollections
             + [session.recentImportsCollection].compactMap { $0 }
         if DataCoreManager.shared.db != nil {
             try CollectionGraphLoader.refreshMembership(in: liveCollections, reader: DataCoreManager.shared.reader())
@@ -515,30 +552,28 @@ public final class AppCommandCenter: ObservableObject {
 
     private func loadPersistedImages() throws -> [ImageBase] {
         guard let databaseURL = DataCoreManager.shared.documentURL else { return [] }
-        return try DatabaseImageLoader.loadImages(
+        let images = try DatabaseImageLoader.loadImages(
             reader: DataCoreManager.shared.reader(),
             databaseURL: databaseURL,
             context: documentContext ?? session?.managedObjectContext
         )
+        if session != nil { xmpSynchronization.track(images) }
+        return images
     }
 
     public func selectCollection(_ collection: CollectionBase) {
+        guard collection.isComplete else {
+            notice = AppNotice(title: "Collection", message: "This collection uses criteria not yet supported by the reconstruction.")
+            return
+        }
         do {
-            let allImages = try loadPersistedImages().filter { !$0.isTrashed }
-            if !collection.isComplete {
-                notice = AppNotice(title: "Collection", message: "This collection uses criteria not yet supported by the reconstruction.")
-                return
-            }
-            if let smart = collection as? MOSmartCollection, smart.predicate == nil {
-                notice = AppNotice(title: "Smart Album", message: "This album uses criteria not yet supported by the reconstruction.")
-                return
-            }
-            browser.dataSource = allImages.filter { CollectionGraphLoader.contains($0, in: collection) }
+            let allImages = try loadPersistedImages()
+            browser.show(collection, from: allImages)
             stopSelectedFolderObservation()
             selectedCollection = collection
             selectedFolder = nil
             selectedAllImagesIncludeTrash = nil
-            adjustmentController.currentVariant = browser.dataSource.first?.primaryVariant
+            adjustmentController.currentVariant = browser.items.first?.variant
         } catch {
             notice = AppNotice(title: "Browser Error", message: error.localizedDescription)
         }
@@ -561,20 +596,26 @@ public final class AppCommandCenter: ObservableObject {
         guard let session, DataCoreManager.shared.documentURL != nil else { return }
         do {
             let images = try loadPersistedImages()
-            let collections = session.arrangedUserAlbumCollections + session.arrangedUserFavouriteCollections
+            let collections = session.libraryUserCollections + session.arrangedUserFavouriteCollections
                 + [session.recentImportsCollection].compactMap { $0 }
             try CollectionGraphLoader.refreshMembership(in: collections, reader: DataCoreManager.shared.reader())
             documentImageCount = images.filter { !$0.isTrashed }.count
             trashImageCount = images.filter(\.isTrashed).count
             CollectionGraphLoader.refreshCounts(in: collections, images: images)
-            guard let selectedCollection, containsSmartAlbum(selectedCollection) else { return }
-            browser.dataSource = images.filter {
-                !$0.isTrashed && CollectionGraphLoader.contains($0, in: selectedCollection)
-            }
+            guard let selectedCollection, CollectionGraphLoader.showsVariantRows(in: selectedCollection) else { return }
             let currentUUID = adjustmentController.currentVariant?.variantUUID
-            let retainedVariant = browser.dataSource.flatMap(\.variants)
-                .first { $0.variantUUID == currentUUID }
-            adjustmentController.currentVariant = retainedVariant ?? browser.dataSource.first?.primaryVariant
+            let previousItems = browser.navigationItems
+            let selectedExportIDs = Set(selectedVariantsForExport.map(\.variantUUID))
+            browser.show(selectedCollection, from: images)
+            let currentItems = browser.items
+            let variantsByID = Dictionary(currentItems.map { ($0.id, $0.variant) }, uniquingKeysWith: { first, _ in first })
+            var selection = currentUUID.flatMap { variantsByID[$0] }
+            if selection == nil, let index = previousItems.firstIndex(where: { $0.id == currentUUID }) {
+                selection = previousItems.dropFirst(index + 1).lazy.compactMap { variantsByID[$0.id] }.first
+                    ?? previousItems.prefix(upTo: index).reversed().lazy.compactMap { variantsByID[$0.id] }.first
+            }
+            adjustmentController.currentVariant = selection ?? currentItems.first?.variant
+            updateSelectedVariantsForExport(from: selectedExportIDs)
         } catch {
             notice = AppNotice(title: "Collection Refresh Failed", message: error.localizedDescription)
         }
@@ -600,7 +641,7 @@ public final class AppCommandCenter: ObservableObject {
         } else if let selectedAllImagesIncludeTrash {
             selectAllDocumentImages(includeTrash: selectedAllImagesIncludeTrash)
         }
-        if let retained = browser.dataSource.flatMap(\.variants)
+        if let retained = browser.collectionVariants
             .first(where: { $0.variantUUID == previousVariantUUID }) {
             adjustmentController.currentVariant = retained
         }
@@ -653,13 +694,9 @@ public final class AppCommandCenter: ObservableObject {
         }
     }
 
-    private func containsSmartAlbum(_ collection: CollectionBase) -> Bool {
-        collection is MOSmartCollection || collection.children.contains(where: containsSmartAlbum)
-    }
-
     public func handleToolbarAction(_ itemID: String) {
         switch itemID {
-        case "Select", "Pan", "Loupe", "Crop", "Straighten", "Rotate", "Keystone", "KeystoneVertical", "KeystoneHorizontal", "Heal", "Clone", "DrawLinearGradient", "DrawRadialGradient", "DirectColorEditor", "PickColorEditor", "DrawMask", "EraseMask", "BlemishProtectionBrush", "BlemishProtectionEraser", "Annotate", "EraseAnnotation", "DrawMagicBrush", "EraseMagicBrush", "FocusPicker":
+        case "Select", "Pan", "ZoomIn", "ZoomOut", "Loupe", "Crop", "Straighten", "Rotate", "Keystone", "KeystoneVertical", "KeystoneHorizontal", "Heal", "Clone", "DrawLinearGradient", "DrawRadialGradient", "DirectColorEditor", "PickColorEditor", "DrawMask", "EraseMask", "BlemishProtectionBrush", "BlemishProtectionEraser", "Annotate", "EraseAnnotation", "DrawMagicBrush", "EraseMagicBrush", "FocusPicker":
             self.selectedCursorToolID = itemID
         case "Import":
             presentImport()
@@ -710,30 +747,35 @@ public final class AppCommandCenter: ObservableObject {
 
     public func undo() {
         guard let variant = adjustmentController.currentVariant else { return }
+        adjustmentController.flushPendingAdjustments()
         COUndoRedoManager.shared.undo(for: variant)
     }
 
     public func redo() {
         guard let variant = adjustmentController.currentVariant else { return }
+        adjustmentController.flushPendingAdjustments()
         COUndoRedoManager.shared.redo(for: variant)
     }
     
     // MARK: - Culling & Selection (WF-502)
     
     public func selectNextVariant() {
-        let items = browser.dataSource
-        guard !items.isEmpty, let current = adjustmentController.currentVariant?.image else { return }
-        if let index = items.firstIndex(where: { $0.id == current.id }), index < items.count - 1 {
-            adjustmentController.currentVariant = items[index + 1].primaryVariant
-        }
+        shiftVariantSelection(by: 1)
     }
     
     public func selectPreviousVariant() {
-        let items = browser.dataSource
-        guard !items.isEmpty, let current = adjustmentController.currentVariant?.image else { return }
-        if let index = items.firstIndex(where: { $0.id == current.id }), index > 0 {
-            adjustmentController.currentVariant = items[index - 1].primaryVariant
+        shiftVariantSelection(by: -1)
+    }
+
+    private func shiftVariantSelection(by offset: Int) {
+        guard let current = adjustmentController.currentVariant else { return }
+        let items = browser.navigationItems
+        var index = items.firstIndex { $0.id == current.variantUUID }
+        if index == nil, !browser.content.showsVariants {
+            index = items.firstIndex { $0.image === current.image }
         }
+        guard let index, items.indices.contains(index + offset) else { return }
+        adjustmentController.currentVariant = items[index + offset].variant
     }
     
     public func setRating(_ rating: Int) {
@@ -741,7 +783,8 @@ public final class AppCommandCenter: ObservableObject {
         variant.rating = rating
         
         // Auto-Advance logic (Parity with C1 default behavior)
-        if UserDefaults.standard.bool(forKey: "COAutoAdvanceAfterVariantRating") {
+        if adjustmentController.currentVariant?.variantUUID == variant.variantUUID,
+           UserDefaults.standard.bool(forKey: "COAutoAdvanceAfterVariantRating") {
             selectNextVariant()
         }
     }
@@ -750,7 +793,8 @@ public final class AppCommandCenter: ObservableObject {
         guard let variant = adjustmentController.currentVariant else { return }
         variant.colorTag = tag
         
-        if UserDefaults.standard.bool(forKey: "COAutoAdvanceAfterVariantRating") {
+        if adjustmentController.currentVariant?.variantUUID == variant.variantUUID,
+           UserDefaults.standard.bool(forKey: "COAutoAdvanceAfterVariantRating") {
             selectNextVariant()
         }
     }
@@ -1056,6 +1100,10 @@ public final class AppCommandCenter: ObservableObject {
             )
             try loadedSession.synchronizeCollections(images: loadedImages)
             configure(session: loadedSession, recipeManager: OutputRecipeManager.shared, batchQueue: BatchQueue())
+            xmpSynchronization.track(loadedImages)
+            let collections = loadedSession.libraryUserCollections + loadedSession.arrangedUserFavouriteCollections
+                + [loadedSession.recentImportsCollection].compactMap { $0 }
+            CollectionGraphLoader.refreshCounts(in: collections, images: loadedImages)
             documentImageCount = loadedImages.filter { !$0.isTrashed }.count
             trashImageCount = loadedImages.filter(\.isTrashed).count
             if isCatalog {
@@ -1119,8 +1167,7 @@ public final class AppCommandCenter: ObservableObject {
     }
 
     public func updateSelectedVariantsForExport(from variantIDs: Set<String>) {
-        let allVariants = browser.dataSource.flatMap { $0.variants }
-        selectedVariantsForExport = allVariants.filter { variantIDs.contains($0.variantUUID) }
+        selectedVariantsForExport = browser.collectionVariants.filter { variantIDs.contains($0.variantUUID) }
     }
     
     public func openCullingWindow() {
@@ -1207,13 +1254,13 @@ public final class AppCommandCenter: ObservableObject {
         }
         let actionName = "Auto Adjust \(toolID)"
         switch toolID {
-        case "Exposure", "White Balance", "High Dynamic Range", "HDR", "Levels", "Rotation", "Keystone":
+        case "White Balance", "WhiteBalance":
+            COAutoAdjustManager.shared.autoAdjustWhiteBalance(controller: adjustmentController)
+        case "Exposure", "High Dynamic Range", "HDR", "Levels", "Rotation", "Keystone":
             COUndoRedoManager.shared.performGrouped(for: variant, actionName: actionName) {
                 switch toolID {
                 case "Exposure":
                     COAutoAdjustManager.shared.autoAdjustExposure(controller: adjustmentController)
-                case "White Balance":
-                    COAutoAdjustManager.shared.autoAdjustWhiteBalance(controller: adjustmentController)
                 case "High Dynamic Range", "HDR":
                     COAutoAdjustManager.shared.autoAdjustHDR(controller: adjustmentController)
                 case "Levels":
@@ -1373,6 +1420,12 @@ public final class AppCommandCenter: ObservableObject {
     }
 
     public func resetTool(_ toolID: String, isAltHeld: Bool = false) {
+        adjustmentController.flushPendingAdjustments()
+        if let variant = adjustmentController.currentVariant,
+           COAdjustmentResetService.shared.resetNativeTool(variant, id: toolID) {
+            adjustmentController.refreshToolValues()
+            return
+        }
         if isAltHeld {
             print("[Reset] Resetting only \(toolID) with Alt held")
         }
@@ -1383,7 +1436,7 @@ public final class AppCommandCenter: ObservableObject {
             adjustmentController.contrast = 0
             adjustmentController.brightness = 0
             adjustmentController.saturation = 0
-        case "White Balance":
+        case "White Balance", "WhiteBalance":
             adjustmentController.kelvin = 5000
             adjustmentController.tint = 0
         case "High Dynamic Range", "ShadowHighlight":

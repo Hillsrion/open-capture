@@ -99,7 +99,7 @@ public enum ToolRegistry {
         case "ExposureEvaluation":
             return .implemented { context in AnyView(ExposureEvaluationToolView(adjustmentController: context.adjustmentController, config: context.config)) }
         case "Histogram":
-            return .implemented { _ in AnyView(HistogramToolView()) }
+            return .implemented { context in AnyView(HistogramToolView(controller: context.adjustmentController)) }
         case "ColorReadouts":
             return .implemented { _ in AnyView(ColorReadoutsToolView()) }
         case "LocalAdjustments":
@@ -139,18 +139,7 @@ public enum ToolRegistry {
         case "ProcessHistory":
             return .implemented { context in AnyView(ProcessHistoryToolView(batchQueue: context.batchQueue)) }
         case "WhiteBalance":
-            return .implemented { context in
-                AnyView(WhiteBalanceToolView(
-                    kelvin: Binding(
-                        get: { context.adjustmentController.kelvin },
-                        set: { context.adjustmentController.kelvin = $0 }
-                    ),
-                    tint: Binding(
-                        get: { context.adjustmentController.tint },
-                        set: { context.adjustmentController.tint = $0 }
-                    )
-                ))
-            }
+            return .implemented { context in AnyView(WhiteBalanceToolView(controller: context.adjustmentController)) }
         case "Exposure":
             return .implemented { context in AnyView(ExposureToolView(controller: context.adjustmentController)) }
         case "ShadowHighlight":
@@ -342,6 +331,13 @@ public struct UnavailableToolView: View {
 private struct LevelsInspectorToolView: View {
     @ObservedObject var controller: AdjustmentToolController
 
+    @ObservedObject private var histogram: ViewerHistogram
+
+    init(controller: AdjustmentToolController) {
+        self.controller = controller
+        histogram = controller.viewerHistogram
+    }
+
     var body: some View {
         POLevelsControl(
             blackPointRGB: $controller.levelsBlackPointRGB,
@@ -364,7 +360,7 @@ private struct LevelsInspectorToolView: View {
             midtoneB: $controller.levelsMidtoneB,
             targetBlackB: $controller.levelsTargetBlackB,
             targetWhiteB: $controller.levelsTargetWhiteB,
-            histogram: $controller.currentHistogram,
+            histogram: .constant(histogram.value),
             selectedChannel: $controller.curvesSelectedChannel,
             isNegative: controller.negativeFilmEnabled
         )

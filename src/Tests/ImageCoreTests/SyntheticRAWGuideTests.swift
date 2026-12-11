@@ -1,3 +1,4 @@
+import AppCoreShared
 import CoreGraphics
 import CoreImage
 import Foundation
@@ -16,6 +17,51 @@ final class SyntheticRAWGuideTests: XCTestCase {
     private static let width = 320
     private static let height = 256
     private var temporaryRoot: URL!
+
+    func testDNGExposureIsAvailableToTheInspectorForOlderRows() throws {
+        let url = temporaryRoot.appendingPathComponent("exposure.dng")
+        let packet = """
+        <x:xmpmeta xmlns:x="adobe:ns:meta/">
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+              <dc:creator><rdf:Seq><rdf:li>DNG author</rdf:li></rdf:Seq></dc:creator>
+              <dc:subject><rdf:Bag><rdf:li>camera original</rdf:li></rdf:Bag></dc:subject>
+            </rdf:Description>
+          </rdf:RDF>
+        </x:xmpmeta>
+        """
+        try Self.dng(orientation: .up, includeExposure: true, xmp: Data(packet.utf8)).write(to: url)
+        let exposure = RawImageRep.ExposureMetadata(contentsOf: url)
+        XCTAssertEqual(exposure.iso, 640)
+        XCTAssertEqual(try XCTUnwrap(exposure.aperture), 2.8, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(exposure.shutterSpeed), 0.0025, accuracy: 0.0001)
+        XCTAssertEqual(exposure.focalLength, 33.5)
+        let original = try XCTUnwrap(XMPManager.shared.readOriginalMetadata(at: url))
+        XCTAssertEqual(original.fields["creators"] as? [String], ["DNG author"])
+        XCTAssertEqual(original.fields["keywords"] as? [String], ["camera original"])
+
+        let eipURL = temporaryRoot.appendingPathComponent("exposure.eip")
+        let originalDate = Date(timeIntervalSince1970: 946_080_000)
+        try FileManager.default.setAttributes([.modificationDate: originalDate], ofItemAtPath: url.path)
+        try EIPManager.shared.packToEIP(rawURL: url, settingsURL: nil, iccURL: nil, outputURL: eipURL)
+        XCTAssertEqual(XMPManager.shared.containedOriginalModificationDate(at: eipURL), originalDate)
+        let contained = try XCTUnwrap(XMPManager.shared.readOriginalMetadata(at: eipURL))
+        XCTAssertEqual(contained.imageProperties["ZISO"] as? Int, 640)
+        XCTAssertEqual(contained.fields["creators"] as? [String], ["DNG author"])
+
+        let image = ImageBase(imageUUID: "synthetic-exposure", path: url.path, context: nil)
+        XCTAssertEqual(image.exifISO, 640)
+        XCTAssertEqual(image.aperture, 2.8, accuracy: 0.0001)
+        XCTAssertEqual(image.shutter, 0.0025, accuracy: 0.0001)
+        XCTAssertEqual(image.exifFocalLength, 33.5)
+        image.mcImage = MCImage(dictionary: [
+            "ZISO": 800, "ZEXP_APERTURE": 4.0, "ZEXP_SHUTTERSPEED": 0.002, "ZEXP_FOCALLENGTH": 35.5
+        ])
+        XCTAssertEqual(image.exifISO, 800)
+        XCTAssertEqual(image.aperture, 4)
+        XCTAssertEqual(image.shutter, 0.002)
+        XCTAssertEqual(image.exifFocalLength, 35.5)
+    }
 
     override func setUpWithError() throws {
         temporaryRoot = FileManager.default.temporaryDirectory
@@ -98,6 +144,115 @@ final class SyntheticRAWGuideTests: XCTestCase {
         XCTAssertEqual(guide.width, Self.width)
         XCTAssertEqual(guide.height, Self.height)
         assertColoredAndNonempty(guide.rgb16)
+    }
+
+    func testNativeWhiteBalanceChangesRAWDevelopmentWithSeparateCacheEntries() throws {
+        let profile = try XCTUnwrap(NativeWhiteBalanceProfile.canonEOSR)
+        // Independent inputs evaluated by the installed IC_RGBToKelvinTint.
+        let measured = try XCTUnwrap(profile.kelvinTint(from: "2;1;1"))
+        XCTAssertEqual(measured.kelvin, 7936.223633, accuracy: 0.02)
+        XCTAssertEqual(measured.tint, -16.747671, accuracy: 0.002)
+        XCTAssertEqual(profile.kelvinTint(from: "4;2;2"), measured)
+        XCTAssertNil(profile.kelvinTint(from: "2;1;;1"))
+        XCTAssertNil(profile.kelvinTint(from: "2;0;1"))
+        let gains = try XCTUnwrap(profile.gains(for: measured))
+        let restored = try XCTUnwrap(profile.kelvinTint(from: gains))
+        XCTAssertEqual(restored.kelvin, measured.kelvin, accuracy: 0.02)
+        XCTAssertEqual(restored.tint, measured.tint, accuracy: 0.002)
+
+        let rawURL = try writeDNG(orientation: .up)
+        XCTAssertNil(NativeWhiteBalanceProfile.forOriginal(at: rawURL))
+        let eipURL = temporaryRoot.appendingPathComponent("white-balance.eip")
+        try EIPManager.shared.packToEIP(rawURL: rawURL, settingsURL: nil, iccURL: nil, outputURL: eipURL)
+        var settings = IC_ProcessSettings()
+        settings.toneCurveID = "Linear"
+        let engine = RawImageEngine.shared
+        let asShot = KelvinTint(kelvin: 5100, tint: 1)
+        func render(_ url: URL, balance: KelvinTint) throws -> [UInt16] {
+            settings.rawWhiteBalance = RAWWhiteBalance(target: balance, asShot: asShot)
+            let image = try XCTUnwrap(engine.developImage(at: url, with: settings))
+            XCTAssertEqual(image.extent, Self.bounds)
+            return try materializedRGB16(image)
+        }
+        let shifted = KelvinTint(kelvin: 5900, tint: 10)
+        let baseline = try render(rawURL, balance: asShot)
+        let adjusted = try render(rawURL, balance: shifted)
+        XCTAssertNotEqual(baseline, adjusted)
+        XCTAssertEqual(try render(eipURL, balance: shifted), adjusted)
+        XCTAssertEqual(try render(rawURL, balance: asShot), baseline)
+
+        settings.rawWhiteBalance = RAWWhiteBalance(target: shifted, asShot: asShot)
+        settings.geometry.nativeCanvasOrientation = .init(rotation: 90, flip: .none)
+        let portrait = try XCTUnwrap(engine.developImage(at: rawURL, with: settings, quality: .export))
+        XCTAssertEqual(portrait.extent.size, CGSize(width: Self.height, height: Self.width))
+    }
+
+    func testNativeAndLegacyEIPDevelopTheContainedRAWAndExportAtFullResolution() throws {
+        let rawURL = try writeDNG(orientation: .up)
+        let nativeURL = temporaryRoot.appendingPathComponent("native.eip")
+        try EIPManager.shared.packToEIP(rawURL: rawURL, settingsURL: nil, iccURL: nil, outputURL: nativeURL)
+
+        let legacyMembers = temporaryRoot.appendingPathComponent("legacy-members", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacyMembers, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: rawURL, to: legacyMembers.appendingPathComponent("legacy.dng"))
+        try "<eipPackage version=\"1\"><originalRaw file=\"legacy.dng\" /></eipPackage>"
+            .write(to: legacyMembers.appendingPathComponent("Manifest.xml"), atomically: true, encoding: .utf8)
+        let legacyURL = temporaryRoot.appendingPathComponent("legacy.eip")
+        let archive = Process()
+        archive.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        archive.arguments = ["-c", "-k", "--noextattr", "--norsrc", legacyMembers.path, legacyURL.path]
+        try archive.run()
+        archive.waitUntilExit()
+        XCTAssertEqual(archive.terminationStatus, 0)
+        XCTAssertFalse(try EIPZIPDirectory(url: legacyURL).original().isStored)
+
+        let standalone = try FullResolutionImageSource.loadWithMetadata(from: rawURL)
+        let pixels = try materializedRGB16(standalone.image)
+        for package in [nativeURL, legacyURL] {
+            let contained = try FullResolutionImageSource.loadWithMetadata(from: package)
+            XCTAssertTrue(contained.isRAW)
+            XCTAssertEqual(contained.pixelSize, standalone.pixelSize)
+            XCTAssertEqual(contained.hasLinearSRGBCoverBasis, standalone.hasLinearSRGBCoverBasis)
+            XCTAssertTrue(try materializedRGB16(contained.image) == pixels, package.lastPathComponent)
+        }
+
+        let engine = RawImageEngine.shared
+        let settings = IC_ProcessSettings()
+        let frame = try XCTUnwrap(engine.developNativeViewerFrame(
+            at: nativeURL, expectedRawSize: Self.bounds.size, with: settings
+        ))
+        XCTAssertEqual(frame.sourceURL, nativeURL)
+        XCTAssertEqual(frame.image.extent.size, Self.bounds.size)
+        assertColoredAndNonempty(try materializedRGB16(frame.image))
+        XCTAssertNotNil(OriginalImageInput.thumbnail(at: nativeURL, maximumSize: 64))
+
+        let jpeg = temporaryRoot.appendingPathComponent("developed.jpg")
+        try ExportFileWriter().write(
+            sourceURL: nativeURL, processSettings: settings, exportSettings: IC_ExportSettings(), destinationURL: jpeg
+        )
+        let jpegSource = try XCTUnwrap(CGImageSourceCreateWithURL(jpeg as CFURL, nil))
+        let jpegImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(jpegSource, 0, nil))
+        XCTAssertEqual(jpegImage.width, Self.width)
+        XCTAssertEqual(jpegImage.height, Self.height)
+    }
+
+    func testPortraitEIPExportAppliesOrientationOnce() throws {
+        let rawURL = try writeDNG(orientation: .right)
+        let package = temporaryRoot.appendingPathComponent("portrait.eip")
+        try EIPManager.shared.packToEIP(rawURL: rawURL, settingsURL: nil, iccURL: nil, outputURL: package)
+        let contained = try FullResolutionImageSource.loadWithMetadata(from: package)
+        XCTAssertEqual(contained.exifOrientation, .right)
+        XCTAssertEqual(contained.pixelSize, Self.bounds.size)
+
+        let jpeg = temporaryRoot.appendingPathComponent("portrait.jpg")
+        try ExportFileWriter().write(sourceURL: package, processSettings: IC_ProcessSettings(),
+                                     exportSettings: IC_ExportSettings(), destinationURL: jpeg)
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(jpeg as CFURL, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        XCTAssertEqual(image.width, Self.height)
+        XCTAssertEqual(image.height, Self.width)
+        let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        XCTAssertEqual((properties[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value ?? 1, 1)
     }
 
     func testSimpleNativeCloneUsesTheFullRAWGridForViewerAndCroppedExport() throws {
@@ -244,7 +399,7 @@ final class SyntheticRAWGuideTests: XCTestCase {
 
     /// Classic little-endian TIFF, one full-resolution CFA primary IFD, one
     /// uncompressed UInt16 strip. No SubIFDs, JPEGs, thumbnails or next IFD.
-    private static func dng(orientation: CGImagePropertyOrientation) -> Data {
+    private static func dng(orientation: CGImagePropertyOrientation, includeExposure: Bool = false, xmp: Data? = nil) -> Data {
         func bytes(_ value: UInt32, count: Int = 4) -> [UInt8] {
             (0..<count).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) }
         }
@@ -296,6 +451,8 @@ final class SyntheticRAWGuideTests: XCTestCase {
             shorts(50778, [21]), // CalibrationIlluminant1: D65.
             longs(50829, [0, 0, UInt32(height), UInt32(width)]) // ActiveArea: all pixels.
         ]
+        if includeExposure { entries.append(longs(34665, [0])) }
+        if let xmp { entries.append(Entry(tag: 700, type: 1, count: UInt32(xmp.count), payload: Array(xmp))) }
         entries.sort { $0.tag < $1.tag }
         let payloadStart = 8 + 2 + entries.count * 12 + 4
         var externalPayload: [UInt8] = []
@@ -310,6 +467,31 @@ final class SyntheticRAWGuideTests: XCTestCase {
             }
         }
         if (payloadStart + externalPayload.count) % 2 != 0 { externalPayload.append(0) }
+        if includeExposure {
+            let exif = [
+                rationals(33434, [1], denominator: 400),
+                rationals(33437, [28], denominator: 10),
+                shorts(34855, [640]),
+                Entry(tag: 36864, type: 7, count: 4, payload: Array("0231".utf8)),
+                rationals(37386, [335], denominator: 10)
+            ]
+            let offset = payloadStart + externalPayload.count
+            valueFields[entries.firstIndex { $0.tag == 34665 }!] = bytes(UInt32(offset))
+            let exifPayloadStart = offset + 2 + exif.count * 12 + 4
+            var exifPayload: [UInt8] = []
+            externalPayload += bytes(UInt32(exif.count), count: 2)
+            for entry in exif {
+                externalPayload += bytes(UInt32(entry.tag), count: 2)
+                externalPayload += bytes(UInt32(entry.type), count: 2) + bytes(entry.count)
+                if entry.payload.count <= 4 {
+                    externalPayload += entry.payload + Array(repeating: 0, count: 4 - entry.payload.count)
+                } else {
+                    externalPayload += bytes(UInt32(exifPayloadStart + exifPayload.count))
+                    exifPayload += entry.payload
+                }
+            }
+            externalPayload += bytes(0) + exifPayload
+        }
         let stripOffset = UInt32(payloadStart + externalPayload.count)
         var result = Data([0x49, 0x49, 42, 0, 8, 0, 0, 0])
         result.append(contentsOf: bytes(UInt32(entries.count), count: 2))

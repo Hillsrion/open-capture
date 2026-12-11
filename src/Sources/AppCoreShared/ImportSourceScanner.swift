@@ -1,4 +1,5 @@
 import Foundation
+import ImageCore
 
 /// Reconstructed logic for scanning import sources.
 public class ImportSourceScanner {
@@ -43,7 +44,8 @@ public class ImportSourceScanner {
                 continue
             }
             let pathExtension = fileURL.pathExtension.lowercased()
-            if isExtensionAllowed(pathExtension, settings: settings) {
+            if isExtensionAllowed(pathExtension, settings: settings),
+               !PhotoshopImageDocument.matchesExtension(fileURL) || PhotoshopImageDocument.hasComposite(at: fileURL) {
                 results.append(fileURL)
             }
         }
@@ -66,6 +68,9 @@ public class ImportSourceScanner {
             return true
         }
         if settings.includeTIFF && ImportSourceScanner.tiffExtensions.contains(ext) {
+            return true
+        }
+        if settings.includePhotoshop && PhotoshopImageDocument.filenameExtensions.contains(ext) {
             return true
         }
         if settings.includeVideo && ImportSourceScanner.videoExtensions.contains(ext) {

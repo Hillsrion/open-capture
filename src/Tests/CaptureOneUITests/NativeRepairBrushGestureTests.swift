@@ -286,6 +286,7 @@ final class NativeRepairBrushGestureTests: XCTestCase {
                           "the commit must use the resolver's destination, not the press point")
         // The resolved Vec keeps the golden's options 0x08.
         XCTAssertEqual(arrows[0].options, 0x08)
+        XCTAssertTrue(installed.nativeRepair?.isRenderable == true)
         XCTAssertEqual(gesture.selection(in: installed), 0)
         history.undo(for: variant)
         XCTAssertEqual(variant.activeLayer?.nativeMaskAsset, original)

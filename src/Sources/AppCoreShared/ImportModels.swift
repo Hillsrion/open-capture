@@ -73,6 +73,7 @@ public struct ImportSettings {
     public var includeRAW: Bool = true
     public var includeJPEG: Bool = true
     public var includeTIFF: Bool = true
+    public var includePhotoshop: Bool = true
     public var includeVideo: Bool = false
     
     public var styleUUIDs: [String] = []

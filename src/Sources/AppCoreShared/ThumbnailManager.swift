@@ -1,6 +1,7 @@
 import Foundation
 import QuickLookThumbnailing
 import AppKit
+import ImageCore
 
 /// Reconstructed high-speed thumbnail management logic.
 /// Utilizes QuickLookThumbnailing for performant extraction of RAW and standard image previews.
@@ -35,7 +36,9 @@ public class ThumbnailManager {
     /// Logic recovery: Request a thumbnail for an image path.
     /// Returns cached data immediately if available, otherwise triggers asynchronous extraction.
     public func requestThumbnail(for path: String, size: CGSize, completion: @escaping (NSImage?) -> Void) {
-        let identifier = "\(path)_\(Int(size.width))"
+        let url = URL(fileURLWithPath: path)
+        let useImageIO = OriginalImageInput.isPackage(url) || PhotoshopImageDocument.matchesExtension(url)
+        let identifier = thumbnailKey(url: url, size: size, tracksOriginal: useImageIO)
         
         // 1. Check Memory Cache
         if let cachedData = cache.thumbnail(for: identifier) {
@@ -43,8 +46,19 @@ public class ThumbnailManager {
             return
         }
         
-        // 2. Extract using QuickLook (Local-only, high performance)
-        let url = URL(fileURLWithPath: path)
+        if useImageIO {
+            DispatchQueue.global(qos: .utility).async {
+                let maximumSize = Int(max(size.width, size.height).rounded(.up))
+                let image = OriginalImageInput.thumbnail(at: url, maximumSize: maximumSize)
+                    .map { NSImage(cgImage: $0, size: .zero) }
+                if let thumbnailData = image?.tiffRepresentation {
+                    self.cache.setThumbnail(NSData(data: thumbnailData), for: identifier)
+                }
+                DispatchQueue.main.async { completion(image) }
+            }
+            return
+        }
+
         let request = QLThumbnailGenerator.Request(fileAt: url, size: size, scale: 1.0, representationTypes: .thumbnail)
         
         QLThumbnailGenerator.shared.generateRepresentations(for: request) { (representation, type, error) in
@@ -64,6 +78,14 @@ public class ThumbnailManager {
             }
         }
     }
+
+    private func thumbnailKey(url: URL, size: CGSize, tracksOriginal: Bool) -> String {
+        let identifier = "\(url.path)_\(Int(size.width))_\(Int(size.height))"
+        guard tracksOriginal, let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let date = attributes[.modificationDate] as? Date,
+              let fileNumber = attributes[.systemFileNumber] as? NSNumber else { return identifier }
+        return "\(identifier)_\(date.timeIntervalSince1970)_\(fileNumber)"
+    }
     
     /// Preloads and caches thumbnails ahead of scroll.
     /// Explicitly aborts if no document is actively set (WF-507 guard).
@@ -73,18 +95,6 @@ public class ThumbnailManager {
             return
         }
         
-        for path in paths {
-            let identifier = "\(path)_\(Int(size.width))"
-            if cache.thumbnail(for: identifier) != nil { continue }
-            
-            let url = URL(fileURLWithPath: path)
-            let request = QLThumbnailGenerator.Request(fileAt: url, size: size, scale: 1.0, representationTypes: .thumbnail)
-            
-            QLThumbnailGenerator.shared.generateRepresentations(for: request) { (representation, type, error) in
-                if let thumbnail = representation?.nsImage, let tiffData = thumbnail.tiffRepresentation {
-                    self.cache.setThumbnail(NSData(data: tiffData), for: identifier)
-                }
-            }
-        }
+        for path in paths { requestThumbnail(for: path, size: size) { _ in } }
     }
 }

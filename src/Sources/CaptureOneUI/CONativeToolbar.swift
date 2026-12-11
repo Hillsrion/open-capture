@@ -87,6 +87,8 @@ public class CONativeToolbar: NSToolbar, NSToolbarDelegate {
         let tools: [(String, String, String)] = [
             ("Select", "cursorarrow", "Select"),
             ("Pan", "hand.raised", "Pan"),
+            ("ZoomIn", "plus.magnifyingglass", "Zoom In"),
+            ("ZoomOut", "minus.magnifyingglass", "Zoom Out"),
             ("Loupe", "magnifyingglass", "Loupe"),
             ("Crop", "crop", "Crop"),
             ("Rotate", "rotate.right", "Rotate"),

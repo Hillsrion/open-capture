@@ -93,6 +93,38 @@ final class FolderDiscoveryTests: XCTestCase {
         XCTAssertEqual(try DataCoreManager.shared.reader().fetchVariantRows().count, 2)
     }
 
+    func testSessionDiscoveryHydratesAnAdjacentNativeCOSOnce() throws {
+        try DataCoreManager.shared.createDatabase(at: database, for: 0)
+        try write("capture.nef")
+        let directory = capture.appendingPathComponent("CaptureOne/Settings153", isDirectory: true)
+        let lowerPriority = capture.appendingPathComponent("CaptureOne/Settings152", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: lowerPriority, withIntermediateDirectories: true)
+        try "<IMG><VAR Engine=\"1\"/></IMG>".write(to: lowerPriority.appendingPathComponent("capture.nef.cos"),
+                                                    atomically: true, encoding: .utf8)
+        let settings = directory.appendingPathComponent("capture.nef.cos")
+        let uuid = "2CF67A16-D19A-4C88-B758-709D2FC83051"
+        try """
+            <IMG><VAR Engine="1"><E K="UUID" V="\(uuid)"/>
+            <DL><E K="Saturation" V="-18"/></DL>
+            <AL><E K="Exposure" V="0.75"/><E K="Basic_Rating" V="3"/></AL>
+            </VAR></IMG>
+            """.write(to: settings, atomically: true, encoding: .utf8)
+        let folder = makeFolder(persist: true)
+        try folder.syncWithFSContentsThrowing()
+        let initial = try XCTUnwrap(folder.images.first?.primaryVariant)
+        XCTAssertEqual(initial.variantUUID, uuid)
+        XCTAssertEqual(initial.rating, 3)
+        XCTAssertEqual(VariantProcessSettingsBuilder.makeSettings(for: initial).exposure, 0.75)
+        XCTAssertEqual(VariantProcessSettingsBuilder.makeSettings(for: initial).saturation, -18)
+
+        try "<IMG/>".write(to: settings, atomically: true, encoding: .utf8)
+        try folder.syncWithFSContentsThrowing()
+        XCTAssertEqual(folder.images.first?.primaryVariant?.variantUUID, uuid)
+        XCTAssertEqual(folder.images.first?.primaryVariant?.rating, 3)
+        XCTAssertEqual(try DataCoreManager.shared.reader().fetchVariantRows().count, 1)
+    }
+
     func testDiscoveryRepairsImageRowWithNoVariantWithoutDuplicatingImage() throws {
         try DataCoreManager.shared.createDatabase(at: database, for: 0)
         try write("orphan.nef")

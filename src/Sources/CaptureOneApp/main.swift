@@ -7,6 +7,7 @@ import CaptureOneUI
 
 class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     var window: NSWindow!
+    private var recipeLibraryURL: URL?
 
     @MainActor
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -35,6 +36,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         
         // 2. Setup Context — context is now created per-document in newCatalog/newSession
         
+        restoreRecipeLibrary()
         NSApp.mainMenu = buildMainMenu()
 
         // 3. Document Lifecycle parity (UI-211)
@@ -65,7 +67,32 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationWillTerminate(_ notification: Notification) {
         print("[System] App will terminate. Saving state...")
+        if let recipeLibraryURL {
+            do {
+                try FileManager.default.createDirectory(
+                    at: recipeLibraryURL.deletingLastPathComponent(), withIntermediateDirectories: true
+                )
+                try OutputRecipeManager.shared.saveRecipes(to: recipeLibraryURL)
+            } catch {
+                print("[System] Could not save export recipes: \(error.localizedDescription)")
+            }
+        }
         COWindowManager.shared.isQuitting = true
+    }
+
+    private func restoreRecipeLibrary() {
+        guard let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        else { return }
+        let url = directory.appendingPathComponent("OpenC1", isDirectory: true)
+            .appendingPathComponent("ExportRecipes.plist")
+        do {
+            if FileManager.default.fileExists(atPath: url.path) {
+                try OutputRecipeManager.shared.loadRecipes(from: url)
+            }
+            recipeLibraryURL = url
+        } catch {
+            print("[System] Could not reopen export recipes: \(error.localizedDescription)")
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -98,6 +125,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(zoomViewer(_:)) || menuItem.action == #selector(toggleBeforeAfter(_:))
+            || menuItem.action == #selector(switchBeforeAfterMode(_:)) {
+            return !(NSApp.keyWindow?.firstResponder is NSText)
+        }
         return true
     }
 
@@ -168,20 +199,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @MainActor
+    @objc func zoomViewer(_ item: NSMenuItem) {
+        ViewerZoomCommand(rawValue: item.tag)?.sendToKeyWindow()
+    }
+
+    @MainActor
     @objc func toggleBeforeAfter(_ sender: Any?) {
         Task { @MainActor in COBeforeAfterToolController.shared.toggle() }
     }
 
     @MainActor
     @objc func switchBeforeAfterMode(_ sender: Any?) {
-        Task { @MainActor in
-            let controller = COBeforeAfterToolController.shared
-            if controller.mode == .fullView {
-                controller.setMode(.splitScreen)
-            } else {
-                controller.setMode(.fullView)
-            }
-        }
+        Task { @MainActor in COBeforeAfterToolController.shared.switchMode() }
     }
 
     @MainActor
@@ -289,7 +318,24 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         mainMenu.addItem(viewMenuItem)
         let viewMenu = NSMenu(title: "View")
         viewMenuItem.submenu = viewMenu
-        viewMenu.addItem(withTitle: "Before/After", action: #selector(toggleBeforeAfter(_:)), keyEquivalent: "y").target = self
+        let zoomMenu = NSMenu(title: "Customize Viewer")
+        viewMenu.addItem(withTitle: zoomMenu.title, action: nil, keyEquivalent: "").submenu = zoomMenu
+        let zoomCommands: [(String, String, ViewerZoomCommand)] = [
+            ("To Fit", ",", .fit), ("100%", ".", .actual), ("200%", "", .twice), ("400%", "", .fourTimes),
+            ("Zoom In", "+", .increase), ("Zoom Out", "-", .decrease)
+        ]
+        for (title, key, command) in zoomCommands {
+            let item = zoomMenu.addItem(withTitle: title, action: #selector(zoomViewer(_:)), keyEquivalent: key)
+            item.target = self
+            item.tag = command.rawValue
+            item.keyEquivalentModifierMask = command == .increase || command == .decrease ? .command : []
+        }
+        let comparison = viewMenu.addItem(withTitle: "Before/After", action: #selector(toggleBeforeAfter(_:)), keyEquivalent: "y")
+        comparison.target = self
+        comparison.keyEquivalentModifierMask = []
+        let comparisonMode = viewMenu.addItem(withTitle: "Switch Before/After Mode", action: #selector(switchBeforeAfterMode(_:)), keyEquivalent: "y")
+        comparisonMode.target = self
+        comparisonMode.keyEquivalentModifierMask = .shift
         viewMenu.addItem(withTitle: "Exposure Warning", action: #selector(toggleExposureWarning(_:)), keyEquivalent: "j").target = self
         viewMenu.addItem(withTitle: "Focus Mask", action: #selector(toggleFocusMask(_:)), keyEquivalent: "m").target = self
         viewMenu.addItem(withTitle: "Recipe Proofing", action: #selector(toggleProofing(_:)), keyEquivalent: "r").target = self

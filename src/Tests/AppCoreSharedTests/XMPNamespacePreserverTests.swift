@@ -98,6 +98,37 @@ final class XMPNamespacePreserverTests: XCTestCase {
         XCTAssertEqual(values["creator"] as? String, "Studio")
     }
 
+    func testNamespaceAliasesAndOtherSubjectsSurviveAPacketlessRewrite() throws {
+        let rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+        let dc = "http://purl.org/dc/elements/1.1/"
+        let xmp = "http://ns.adobe.com/xap/1.0/"
+        let existing = """
+        <r:RDF xmlns:r="\(rdf)">
+          <r:Description r:about="urn:other" xmlns:custom="urn:custom">
+            <custom:Credit>Agency</custom:Credit>
+          </r:Description>
+          <r:Description r:about="" xmlns:d="\(dc)" xmlns:xap="\(xmp)"
+                         xmlns:xmp="urn:custom" xmp:Rating="foreign" xap:Rating="1">
+            <d:title><r:Alt><r:li xml:lang="x-default">Old title</r:li></r:Alt></d:title>
+          </r:Description>
+        </r:RDF>
+        """
+        let output = XMPNamespacePreserver.generateXMPPreservingForeignNamespaces(
+            metadata: XMPMetadata(rating: 4, title: "New title"), existingData: Data(existing.utf8)
+        )
+        let xmlParser = XMLParser(data: Data(output.utf8))
+        xmlParser.shouldProcessNamespaces = true
+        XCTAssertTrue(xmlParser.parse())
+        let document = try XMLDocument(xmlString: output)
+        let descriptions = try XCTUnwrap(document.rootElement()).elements(forLocalName: "Description", uri: rdf)
+        XCTAssertEqual(descriptions.count, 2)
+        XCTAssertEqual(descriptions[0].elements(forLocalName: "Credit", uri: "urn:custom").first?.stringValue, "Agency")
+        XCTAssertNil(descriptions[0].attribute(forLocalName: "Rating", uri: xmp))
+        XCTAssertEqual(descriptions[1].attribute(forLocalName: "Rating", uri: xmp)?.stringValue, "4")
+        XCTAssertEqual(descriptions[1].attribute(forLocalName: "Rating", uri: "urn:custom")?.stringValue, "foreign")
+        XCTAssertEqual(descriptions[1].elements(forLocalName: "title", uri: dc).map(\.stringValue), ["New title"])
+    }
+
     func testMissingExistingSidecarFallsBackToTheGenerator() {
         let generated = XMPNamespacePreserver.generateXMPPreservingForeignNamespaces(
             metadata: XMPMetadata(rating: 3), existingData: nil

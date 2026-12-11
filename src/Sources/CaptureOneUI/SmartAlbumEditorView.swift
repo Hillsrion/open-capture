@@ -3,134 +3,204 @@ import AppCoreShared
 import DataCore
 
 public struct SmartAlbumEditorView: View {
-    private enum CriterionKind: String, CaseIterable {
-        case all = "All Images"
-        case rating = "Rating Is"
-        case colorTag = "Color Tag Is"
-    }
-
-    @ObservedObject var collection: CollectionBase
-    var session: SessionBase
-    var onDismiss: () -> Void
-    
-    @State private var name: String
-    @State private var criterionKind: CriterionKind
-    @State private var rating: Int
-    @State private var colorTag: Int
-    @State private var saveError: String?
+    private let collection: CollectionBase
+    private let session: SessionBase
+    private let onDismiss: () -> Void
     private let hasUnsupportedCriteria: Bool
-    
+
+    @State private var name: String
+    @State private var criteria: SmartAlbumCriteria
+    @State private var saveError: String?
+
     public init(collection: CollectionBase, session: SessionBase, onDismiss: @escaping () -> Void) {
         self.collection = collection
         self.session = session
         self.onDismiss = onDismiss
-        self._name = State(initialValue: collection.name ?? "New Smart Album")
-        let predicate = (collection as? MOSmartCollection)?.predicate
-        self.hasUnsupportedCriteria = predicate.flatMap(CaptureOneSmartCriteriaParser.xml(from:)) == nil
-        let initialKind: CriterionKind
-        if let exactRating = predicate?.minRating, predicate?.maxRating == exactRating,
-           predicate?.colorTags == nil, predicate?.searchText == nil {
-            initialKind = .rating
-        } else if predicate?.colorTags?.count == 1, predicate?.minRating == nil,
-                  predicate?.maxRating == nil, predicate?.searchText == nil {
-            initialKind = .colorTag
-        } else {
-            initialKind = .all
-        }
-        self._criterionKind = State(initialValue: initialKind)
-        self._rating = State(initialValue: predicate?.minRating ?? 5)
-        self._colorTag = State(initialValue: predicate?.colorTags?.first ?? 1)
-        self._saveError = State(initialValue: nil)
+        let smart = collection as? MOSmartCollection
+        let editableCriteria = smart?.albumCriteria ?? smart?.predicate
+            .flatMap(CaptureOneSmartCriteriaParser.xml(from:))
+            .flatMap(CaptureOneSmartCriteriaParser.criteria(from:))
+        hasUnsupportedCriteria = editableCriteria == nil
+        _name = State(initialValue: collection.name ?? "New Smart Album")
+        _criteria = State(initialValue: editableCriteria ?? SmartAlbumCriteria())
     }
-    
+
     public var body: some View {
-        VStack(spacing: 16) {
-            Text("Edit Smart Album")
-                .font(.headline)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            
-            HStack {
-                Text("Name:")
-                    .frame(width: 80, alignment: .trailing)
-                TextField("Smart Album Name", text: $name)
-                    .textFieldStyle(.roundedBorder)
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Edit Smart Album").font(.headline)
+            TextField("Name", text: $name)
+                .textFieldStyle(.roundedBorder)
+
+            if hasUnsupportedCriteria {
+                Text("This Smart Album uses criteria that cannot be edited safely yet.")
+                    .foregroundStyle(.secondary)
+            } else {
+                criteriaEditor
             }
-            
-            Divider()
-            
-            VStack(alignment: .leading, spacing: 10) {
-                if hasUnsupportedCriteria {
-                    // Measured BLOCKED(original parity): the XML schema is fully
-                    // measured (FilterXMLConverter's nested MatchOperator AND/OR
-                    // groups and per-Condition Enabled/Key/Operator/Criterion), but
-                    // the smart-album UI's criteria registry - the key/operator
-                    // palette it offers - is Main-side stripped Swift, so edits that
-                    // could discard saved criteria stay refused rather than guessing
-                    // the palette.
-                    Text("This Smart Album uses criteria that cannot be edited safely yet.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Picker("Condition", selection: $criterionKind) {
-                        ForEach(CriterionKind.allCases, id: \.self) { kind in
-                            Text(kind.rawValue).tag(kind)
-                        }
-                    }
-                    if criterionKind == .rating {
-                        Picker("Stars", selection: $rating) {
-                            ForEach(0...5, id: \.self) { value in Text("\(value)").tag(value) }
-                        }
-                    } else if criterionKind == .colorTag {
-                        Picker("Tag", selection: $colorTag) {
-                            ForEach(0...7, id: \.self) { value in Text("\(value)").tag(value) }
-                        }
-                    }
-                }
-            }
-            .padding()
-            .background(Color.white.opacity(0.05))
-            .cornerRadius(8)
 
             if let saveError {
                 Text(saveError).foregroundStyle(.red).font(.caption)
             }
-            
+
             HStack {
                 Spacer()
-                Button("Cancel") {
-                    onDismiss()
-                }
-                Button("Save") {
-                    saveChanges()
-                }
-                .disabled(hasUnsupportedCriteria || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .buttonStyle(.borderedProminent)
+                Button("Cancel", action: onDismiss).keyboardShortcut(.cancelAction)
+                Button("Save", action: saveChanges)
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(hasUnsupportedCriteria || !criteria.isValid || trimmedName.isEmpty || session.readOnly)
             }
         }
-        .padding()
-        .frame(width: 400)
+        .padding(20)
+        .frame(width: 610)
     }
-    
-    private func saveChanges() {
-        let predicate: COFilterPredicate
-        switch criterionKind {
-        case .all: predicate = COFilterPredicate()
-        case .rating: predicate = COFilterPredicate(minRating: rating, maxRating: rating)
-        case .colorTag: predicate = COFilterPredicate(colorTags: [colorTag])
+
+    private var criteriaEditor: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if criteria.groups.isEmpty {
+                Text("All images").foregroundStyle(.secondary)
+            } else {
+                Picker("Match groups", selection: $criteria.join) {
+                    Text("All").tag(SmartAlbumCriteria.Join.all)
+                    Text("Any").tag(SmartAlbumCriteria.Join.any)
+                }
+                .pickerStyle(.segmented)
+                ScrollView {
+                    VStack(spacing: 10) {
+                        ForEach($criteria.groups) { $group in
+                            GroupBox {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack {
+                                        Picker("Match rules", selection: $group.join) {
+                                            Text("All").tag(SmartAlbumCriteria.Join.all)
+                                            Text("Any").tag(SmartAlbumCriteria.Join.any)
+                                        }
+                                        Spacer()
+                                        Button("Remove Group", role: .destructive) {
+                                            criteria.groups.removeAll { $0.id == group.id }
+                                        }
+                                        .help("Remove this group and its rules")
+                                    }
+                                    ForEach($group.rules) { $rule in
+                                        HStack {
+                                            SmartAlbumRuleView(rule: $rule)
+                                            Button {
+                                                group.rules.removeAll { $0.id == rule.id }
+                                            } label: {
+                                                Image(systemName: "minus.circle")
+                                            }
+                                            .buttonStyle(.borderless)
+                                            .accessibilityLabel("Remove Rule")
+                                        }
+                                    }
+                                    Button("Add Rule") { group.rules.append(.init()) }
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 310)
+            }
+            Button("Add Group") { criteria.groups.append(.init()) }
         }
-        guard let xml = CaptureOneSmartCriteriaParser.xml(from: predicate) else { return }
+    }
+
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func saveChanges() {
+        guard !trimmedName.isEmpty, !session.readOnly, !hasUnsupportedCriteria,
+              let smart = collection as? MOSmartCollection,
+              let xml = CaptureOneSmartCriteriaParser.xml(from: criteria) else { return }
         do {
             try DataCoreManager.shared.writer().updateSmartAlbumCriteria(
-                uuid: collection.uuid, name: name, criteriaXML: xml
+                uuid: collection.uuid, name: trimmedName, criteriaXML: xml
             )
         } catch {
             saveError = error.localizedDescription
             return
         }
-        collection.name = name
-        collection.smartCriteriaXML = xml
-        (collection as? MOSmartCollection)?.predicate = predicate
+        collection.name = trimmedName
+        smart.loadAlbumCriteria(xml: xml)
         AppCommandCenter.shared.refreshCollectionsFromDocument()
         session.isDirty = true
         onDismiss()
+    }
+}
+
+private struct SmartAlbumRuleView: View {
+    @Binding var rule: SmartAlbumCriteria.Rule
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Toggle("Rule enabled", isOn: $rule.enabled).labelsHidden()
+            Picker("Field", selection: field) {
+                ForEach(SmartAlbumCriteria.Field.allCases, id: \.self) { field in
+                    Text(label(for: field)).tag(field)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 130)
+            Picker("Comparison", selection: $rule.comparison) {
+                ForEach(rule.field.operators, id: \.self) { comparison in
+                    Text(label(for: comparison)).tag(comparison)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 140)
+            valueEditor
+        }
+    }
+
+    private var field: Binding<SmartAlbumCriteria.Field> {
+        Binding(get: { rule.field }, set: { selected in
+            guard selected != rule.field else { return }
+            rule.field = selected
+            if let first = selected.operators.first { rule.comparison = first }
+            rule.value = selected.defaultValue
+        })
+    }
+
+    @ViewBuilder private var valueEditor: some View {
+        switch rule.field {
+        case .rating:
+            Picker("Stars", selection: $rule.value) {
+                ForEach(0...5, id: \.self) { Text("\($0) ★").tag(String($0)) }
+            }
+            .labelsHidden()
+        case .colorTag:
+            Picker("Color tag", selection: $rule.value) {
+                ForEach(VariantBase.ColorTag.allCases, id: \.self) { tag in
+                    Text(String(describing: tag).capitalized).tag(String(tag.rawValue))
+                }
+            }
+            .labelsHidden()
+        case .imageName, .iso:
+            TextField(rule.field == .iso ? "ISO" : "Image name", text: $rule.value)
+                .textFieldStyle(.roundedBorder)
+        }
+    }
+
+    private func label(for field: SmartAlbumCriteria.Field) -> String {
+        switch field {
+        case .rating: return "Rating"
+        case .colorTag: return "Color Tag"
+        case .imageName: return "Image Name"
+        case .iso: return "ISO"
+        }
+    }
+
+    private func label(for comparison: SmartAlbumCriteria.Comparison) -> String {
+        switch comparison {
+        case .equal, .textEqual: return "Is"
+        case .notEqual, .textNotEqual: return "Is Not"
+        case .atLeast: return "At Least"
+        case .atMost: return "At Most"
+        case .less: return "Less Than"
+        case .greater: return "Greater Than"
+        case .contains: return "Contains"
+        case .notContains: return "Does Not Contain"
+        case .begins: return "Starts With"
+        case .ends: return "Ends With"
+        }
     }
 }

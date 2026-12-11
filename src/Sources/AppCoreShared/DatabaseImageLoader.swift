@@ -7,7 +7,8 @@ public enum DatabaseImageLoader {
     public static func loadImages(
         reader: DatabaseReader,
         databaseURL: URL,
-        context: ObjectContext?
+        context: ObjectContext?,
+        imageUUID: String? = nil
     ) throws -> [ImageBase] {
         let root = databaseURL.deletingLastPathComponent()
         let documentType = try reader.fetchSessionInfo()["ZDOCUMENTTYPE"] as? Int
@@ -17,15 +18,25 @@ public enum DatabaseImageLoader {
             result[id] = location
         }
 
-        let variants = try reader.fetchVariantRows()
+        let variants = try imageUUID.map { try reader.fetchVariantRows(imageUUID: $0) } ?? reader.fetchVariantRows()
         let variantsByImage = Dictionary(grouping: variants) { $0["ZIMAGE"] as? Int ?? -1 }
-        let layerRows = try reader.fetchVariantLayerRows()
+        let variantUUIDs = variants.compactMap { $0["ZVARIANTUUID"] as? String }
+        let layerRows = try imageUUID == nil ? reader.fetchVariantLayerRows()
+            : variantUUIDs.flatMap { try reader.fetchVariantLayerRows(variantUUID: $0) }
         let layersByVariant = Dictionary(grouping: layerRows) { $0["ZVARIANT"] as? Int ?? -1 }
-        let layersByID = Dictionary(uniqueKeysWithValues: layerRows.compactMap { row -> (Int, [String: Any])? in
+        let layersByID = Dictionary(layerRows.compactMap { row -> (Int, [String: Any])? in
             guard let id = row["Z_PK"] as? Int else { return nil }
             return (id, row)
-        })
-        return try reader.fetchImageRows().compactMap { row in
+        }, uniquingKeysWith: { first, _ in first })
+        let metadataRows = try imageUUID == nil ? reader.fetchVariantMetadataRows()
+            : variantUUIDs.map { try reader.fetchVariantMetadata(uuid: $0) }
+        let metadataByID = Dictionary(metadataRows.compactMap {
+            row -> (Int, [String: Any])? in
+            guard let id = row["Z_PK"] as? Int else { return nil }
+            return (id, row)
+        }, uniquingKeysWith: { first, _ in first })
+        let imageRows = try imageUUID.map { [try reader.fetchImageSettings(uuid: $0)] } ?? reader.fetchImageRows()
+        return imageRows.compactMap { row in
             guard let imageID = row["Z_PK"] as? Int,
                   let imageUUID = row["ZIMAGEUUID"] as? String,
                   !imageUUID.isEmpty else { return nil }
@@ -79,10 +90,10 @@ public enum DatabaseImageLoader {
                 }
             }
 
-            image.variants = try (variantsByImage[imageID] ?? []).compactMap { variantRow in
+            image.variants = (variantsByImage[imageID] ?? []).compactMap { variantRow in
                 guard let uuid = variantRow["ZVARIANTUUID"] as? String, !uuid.isEmpty else { return nil }
                 let variant = VariantBase(variantUUID: uuid, image: image, context: context)
-                variant.isReadOnly = image.isTrashed
+                variant.isReadOnly = image.isTrashed || image.isViewOnlyPhotoshop
                 variant.image_rowid = UInt64(imageID)
                 variant.defaultLayerRowID = Int64(variantRow["ZDEFAULTLAYER"] as? Int ?? 0)
                 variant.adjustmentLayerRowID = Int64(variantRow["ZADJUSTMENTLAYER"] as? Int ?? 0)
@@ -93,18 +104,28 @@ public enum DatabaseImageLoader {
                 let defaultProperties = layersByID[defaultID] ?? [:]
                 variant.hasLoadedPersistedLayers = defaultID > 0 && layersByID[defaultID] != nil
                 var properties = defaultProperties
+                let variantID = variantRow["Z_PK"] as? Int ?? -1
+                let relatedLayers = layersByVariant[variantID] ?? []
+                let adjustmentProperties = layersByID[Int(variant.adjustmentLayerRowID)] ?? [:]
                 // The original ZCOMBINEDSETTINGS row is the saved effective
-                // snapshot (0xced04..0xced54). Seed geometry once, never replace
-                // live edits with that snapshot during settings construction.
-                // TODO(original live geometry): merge style/adjustment layers.
-                let geometryRows = [layersByID[Int(variant.combinedSettingsRowID)],
-                                    layersByID[Int(variant.adjustmentLayerRowID)], defaultProperties]
-                for key in VariantCanvasGeometry.persistedKeys {
-                    if let value = geometryRows.lazy.compactMap({ $0?[key] }).first(where: { !($0 is NSNull) }) {
+                // snapshot (0xced04..0xced54). Older rows may only have the
+                // constituent layers. Seed the live model once on open.
+                let styles = relatedLayers.filter { $0["Z_ENT"] as? Int == 19 }
+                let combined = layersByID[Int(variant.combinedSettingsRowID)] ?? [:]
+                variant.nativeScalarAdjustments = NativeScalarAdjustments(defaults: defaultProperties, adjustments: adjustmentProperties,
+                                                                          styles: styles, combined: combined)
+                variant.savedNativeScalarAdjustments = variant.nativeScalarAdjustments
+                // Older OpenC1 rows can contain a combined geometry snapshot
+                // with stale global adjustments. A native engine or style stack
+                // makes the full combined snapshot relevant to rendering.
+                let effective = (variantRow["ZPROCESSINGENGINE"] as? Int != nil || !styles.isEmpty)
+                    ? combined : combined.filter { VariantCanvasGeometry.persistedKeys.contains($0.key) }
+                for layer in [adjustmentProperties] + styles + [effective] {
+                    for (key, value) in layer where !Self.layerIdentityKeys.contains(key) && !(value is NSNull) {
                         properties[key] = value
                     }
                 }
-                let metadata = try reader.fetchVariantMetadata(uuid: uuid)
+                let metadata = metadataByID[defaultProperties["ZMETADATA"] as? Int ?? -1] ?? [:]
                 properties["ZRATING"] = metadata["ZBASIC_RATING"] ?? 0
                 properties["ZCOLOR_TAG"] = metadata["ZCOLOR_TAG_INDEX"] ?? 0
                 for (key, value) in metadata where !["Z_ENT", "Z_PK", "ZLAYER"].contains(key) {
@@ -114,7 +135,7 @@ public enum DatabaseImageLoader {
                 let background = LayerBase(uuid: "\(uuid):\(defaultID)", name: "Background",
                                            type: .background, context: context)
                 background.databaseRowID = defaultID > 0 ? Int64(defaultID) : nil
-                background.mcLayer = MCAdjLayer(dictionary: defaultProperties)
+                background.mcLayer = MCAdjLayer(dictionary: properties)
                 background.mcLayer?.layerKey = defaultID > 0 ? String(defaultID) : nil
 
                 let internalIDs = Set([
@@ -122,11 +143,7 @@ public enum DatabaseImageLoader {
                     variantRow["ZADJUSTMENTLAYER"] as? Int ?? 0,
                     variantRow["ZCOMBINEDSETTINGS"] as? Int ?? 0
                 ])
-                let variantID = variantRow["Z_PK"] as? Int ?? -1
-                let localRows = (layersByVariant[variantID] ?? []).filter {
-                    guard let rowID = $0["Z_PK"] as? Int else { return false }
-                    return !internalIDs.contains(rowID)
-                }
+                let localRows = NativeLocalAdjustments.rows(relatedLayers, excluding: internalIDs)
                 let localLayers = localRows.enumerated().map { index, row -> LayerBase in
                     let rowID = row["Z_PK"] as? Int ?? 0
                     let name = row["ZNAME"] as? String ?? "Layer \(index + 1)"
@@ -142,6 +159,9 @@ public enum DatabaseImageLoader {
                     layer.isVisible = (row["ZENABLED"] as? Int ?? 1) != 0
                     layer.mcLayer = MCAdjLayer(dictionary: row)
                     layer.mcLayer?.layerKey = String(rowID)
+                    let fields = NativeLocalAdjustments.fields(from: row)
+                    layer.nativeLocalAdjustments = fields
+                    variant.savedLocalAdjustments[layer.id] = .init(rowID: Int64(rowID), fields: fields)
                     layer.layerSelectPoint = Self.parseSelectPoint(row["ZLAYERSELECTPOINT"] as? String)
                     hydrateMask(layer)
                     // PARKED on real fixtures, schema measured: the spot payloads live
@@ -158,11 +178,16 @@ public enum DatabaseImageLoader {
                 variant.layers = [background] + localLayers
                 model.layers = [background.mcLayer].compactMap { $0 } + localLayers.compactMap(\.mcLayer)
                 variant.mcVariant = model
+                if let keywords = metadata["ZCONTENT_KEYWORDS"] as? String {
+                    variant.applySynchronizedMetadata(["ZCONTENT_KEYWORDS": keywords])
+                }
                 return variant
             }
             return image
         }
     }
+
+    private static let layerIdentityKeys: Set<String> = ["Z_ENT", "Z_PK", "Z_OPT", "ZINDEX", "ZVARIANT", "ZMETADATA"]
 
     /// ZLAYERSELECTPOINT's measured form: two doubles separated by ";", six
     /// decimals ("4512.303223;2191.478760" from the real Sarah document's

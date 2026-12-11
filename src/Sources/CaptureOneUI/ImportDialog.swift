@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import AppCoreShared
+import ImageCore
 
 /// Reconstructed high-fidelity Import Dialog (CORE-007 / UI-008).
 /// Based on disassembly of ImporterWindowController.
@@ -319,11 +320,14 @@ struct ImportSettingsSidebar: View {
                             .font(.system(size: 11))
                         Toggle("Include TIFF", isOn: $importer.settings.includeTIFF)
                             .font(.system(size: 11))
+                        Toggle("Include Photoshop Files", isOn: $importer.settings.includePhotoshop)
+                            .font(.system(size: 11))
                         Toggle("Include Video", isOn: $importer.settings.includeVideo)
                             .font(.system(size: 11))
                         .onChange(of: importer.settings.includeRAW) { _ in importer.rescanSource() }
                         .onChange(of: importer.settings.includeJPEG) { _ in importer.rescanSource() }
                         .onChange(of: importer.settings.includeTIFF) { _ in importer.rescanSource() }
+                        .onChange(of: importer.settings.includePhotoshop) { _ in importer.rescanSource() }
                         .onChange(of: importer.settings.includeVideo) { _ in importer.rescanSource() }
                         
                         Divider().background(Color.white.opacity(0.05))
@@ -533,6 +537,7 @@ public struct ImportThumbnailCell: View {
     @ObservedObject public var pickedState: ImporterPickedState
     public let selectedURL: URL?
     public let onSelect: (URL) -> Void
+    @State private var photoshopThumbnail: NSImage?
     
     public init(url: URL, pickedState: ImporterPickedState, selectedURL: URL?, onSelect: @escaping (URL) -> Void) {
         self.url = url
@@ -545,7 +550,7 @@ public struct ImportThumbnailCell: View {
         VStack {
             ZStack(alignment: .topLeading) {
                 Group {
-                    if let image = NSImage(contentsOf: url) {
+                    if let image = thumbnail {
                         Image(nsImage: image)
                             .resizable()
                             .scaledToFill()
@@ -581,6 +586,20 @@ public struct ImportThumbnailCell: View {
                 .padding(.top, 2)
         }
         .frame(width: 120)
+        .task(id: url) {
+            guard PhotoshopImageDocument.matchesExtension(url) else { return }
+            photoshopThumbnail = nil
+            let image = await withCheckedContinuation { continuation in
+                ThumbnailManager.shared.requestThumbnail(for: url.path, size: CGSize(width: 240, height: 240)) {
+                    continuation.resume(returning: $0)
+                }
+            }
+            if !Task.isCancelled { photoshopThumbnail = image }
+        }
+    }
+
+    private var thumbnail: NSImage? {
+        PhotoshopImageDocument.matchesExtension(url) ? photoshopThumbnail : NSImage(contentsOf: url)
     }
 
     private var isSelected: Bool {

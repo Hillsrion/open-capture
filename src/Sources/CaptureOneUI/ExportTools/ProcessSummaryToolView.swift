@@ -67,7 +67,7 @@ public struct ProcessSummaryToolView: View {
                 case .jpeg: formatFactor = max(0.08, Double(recipe.jpegQuality) / 250.0)
                 case .png: formatFactor = 0.8
                 case .tiff: formatFactor = recipe.bitsPerChannel > 8 ? 2.0 : 1.2
-                case .psd: formatFactor = 2.2
+                case .psd, .psb: formatFactor = 2.2
                 case .dng: formatFactor = 1.1
                 }
                 let scaleFactor = recipe.scaleType == .percentage

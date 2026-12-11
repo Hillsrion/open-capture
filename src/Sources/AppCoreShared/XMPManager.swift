@@ -1,5 +1,7 @@
 import Foundation
 import DataCore
+import ImageCore
+import ImageIO
 
 /// Reconstructed XMP Sidecar Manager (MET-002).
 /// Responsible for reading and writing .xmp files next to images.
@@ -10,11 +12,133 @@ public class XMPManager {
     private init() {}
     
     /// Locates the XMP sidecar for a given image path.
-    /// Original C1 logic: image.arw -> image.arw.xmp or image.xmp
+    /// The native sidecar replaces the extension. Older reconstructed documents
+    /// may already have sidecars written with the full filename as their stem.
     public func xmpURL(for imagePath: String) -> URL {
-        let imageURL = URL(fileURLWithPath: imagePath)
-        // Capture One usually appends .xmp to the full filename
-        return imageURL.appendingPathExtension("xmp")
+        let candidates = candidateURLs(for: URL(fileURLWithPath: imagePath))
+        return candidates.first { FileManager.default.fileExists(atPath: $0.path) } ?? candidates[0]
+    }
+
+    public func candidateURLs(for imageURL: URL) -> [URL] {
+        let sidecar = nativeSidecarURL(for: imageURL)
+        let legacy = imageURL.appendingPathExtension("xmp")
+        return sidecar == legacy ? [sidecar] : [sidecar, legacy]
+    }
+
+    func nativeSidecarURL(for imageURL: URL) -> URL {
+        imageURL.deletingPathExtension().appendingPathExtension("xmp")
+    }
+
+    public static let preferSidecarDefaultsKey = "PreferSidecarXmpOverEmbeddedMetadata"
+
+    public var prefersSidecarMetadata: Bool {
+        UserDefaults.standard.bool(forKey: Self.preferSidecarDefaultsKey)
+    }
+
+    public func readOriginalMetadata(at url: URL) -> MetadataSynchronizer.OriginalMetadata? {
+        guard let source = OriginalImageInput.imageSource(at: url),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] else { return nil }
+        return readOriginalMetadata(source: source, properties: properties)
+    }
+
+    /// Captures the embedded, sidecar and live variant metadata for a rendered export.
+    func exportPacket(for variant: VariantBase) -> Data? {
+        guard let path = variant.image?.path, !path.isEmpty else { return nil }
+        let url = URL(fileURLWithPath: path)
+        let embedded = OriginalImageInput.imageSource(at: url)
+            .flatMap { CGImageSourceCopyMetadataAtIndex($0, 0, nil) }
+            .flatMap { CGImageMetadataCreateXMPData($0, nil) as Data? }
+        let sidecar = try? Data(contentsOf: xmpURL(for: path))
+        let base = prefersSidecarMetadata
+            ? XMPNamespacePreserver.mergePackets(primary: sidecar, secondary: embedded)
+            : XMPNamespacePreserver.mergePackets(primary: embedded, secondary: sidecar)
+
+        let properties = variant.mcVariant?.properties ?? [:]
+        var fields = Set<String>()
+        func value(_ field: VariantBase.MetadataField, xmp: String) -> String? {
+            guard let fieldValue = properties[field.rawValue] as? String else { return nil }
+            fields.insert(xmp)
+            return fieldValue
+        }
+        let creator = value(.creator, xmp: "creator")
+        let rating = properties["ZRATING"] as? Int ?? properties["ZBASIC_RATING"] as? Int
+        if rating != nil { fields.insert("Rating") }
+        let color = properties["ZCOLOR_TAG"] == nil
+            ? properties["ZBASIC_LABEL"] as? String : Self.exportLabel(for: variant.colorTag)
+        if color != nil { fields.insert("Label") }
+        let storedKeywords = properties["ZCONTENT_KEYWORDS"] as? String
+        let paths = storedKeywords.map { payload in
+            payload.split(separator: ",").compactMap {
+                let path = $0.components(separatedBy: "||")[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                return path.isEmpty ? nil : path
+            }
+        } ?? variant.keywords.map(VariantBase.keywordPath)
+        if storedKeywords != nil || !paths.isEmpty { fields.formUnion(["subject", "hierarchicalSubject"]) }
+        var seen = Set<String>()
+        let keywords = paths.compactMap { $0.split(separator: "|").last.map(String.init) }
+            .filter { seen.insert($0).inserted }
+
+        let metadata = XMPMetadata(
+            rating: rating, colorLabel: color,
+            creators: creator?.split(separator: ",").map(String.init) ?? [],
+            copyright: value(.copyright, xmp: "rights"),
+            description: value(.description, xmp: "description"),
+            title: value(.title, xmp: "title"),
+            headline: value(.headline, xmp: "Headline"),
+            jobIdentifier: value(.jobIdentifier, xmp: "TransmissionReference"),
+            keywords: keywords, hierarchicalKeywords: paths,
+            city: value(.city, xmp: "City"), state: value(.state, xmp: "State"),
+            country: value(.country, xmp: "Country"), countryCode: properties["ZIMAGE_ISOCOUNTRYCODE"] as? String,
+            location: value(.location, xmp: "Location")
+        )
+        if metadata.countryCode != nil { fields.insert("CountryCode") }
+        guard !fields.isEmpty else { return base }
+        let packet = XMPNamespacePreserver.generateXMPPreservingForeignNamespaces(
+            metadata: metadata, existingData: base, properties: fields, includeTimestamps: false
+        )
+        return Data(packet.utf8)
+    }
+
+    private static func exportLabel(for tag: VariantBase.ColorTag) -> String {
+        tag == .none ? "" : String(describing: tag).capitalized
+    }
+
+    public func containedOriginalModificationDate(at url: URL) -> Date? {
+        guard url.pathExtension.lowercased() == "eip" else { return nil }
+        return try? EIPManager.shared.originalModificationDate(at: url)
+    }
+
+    func readOriginalMetadata(source: CGImageSource, properties: [String: Any]) -> MetadataSynchronizer.OriginalMetadata {
+        let exposure = RawImageRep.ExposureMetadata(imageProperties: properties)
+        var image = ImageBase.exposureProperties(exposure)
+        if let width = properties[kCGImagePropertyPixelWidth as String] as? Int, width > 0 { image["ZWIDTH"] = width }
+        if let height = properties[kCGImagePropertyPixelHeight as String] as? Int, height > 0 { image["ZHEIGHT"] = height }
+        if let date = ImageBase.extractEXIFCaptureDate(from: properties) { image["ZEXP_DATE"] = date.timeIntervalSince1970 }
+
+        let iptc = properties[kCGImagePropertyIPTCDictionary as String] as? [String: Any] ?? [:]
+        var fields: [String: Any] = [:]
+        let tags: [(String, CFString)] = [
+            ("copyright", kCGImagePropertyIPTCCopyrightNotice), ("description", kCGImagePropertyIPTCCaptionAbstract),
+            ("title", kCGImagePropertyIPTCObjectName), ("headline", kCGImagePropertyIPTCHeadline),
+            ("jobIdentifier", kCGImagePropertyIPTCOriginalTransmissionReference), ("city", kCGImagePropertyIPTCCity),
+            ("state", kCGImagePropertyIPTCProvinceState), ("country", kCGImagePropertyIPTCCountryPrimaryLocationName),
+            ("countryCode", kCGImagePropertyIPTCCountryPrimaryLocationCode), ("location", kCGImagePropertyIPTCSubLocation)
+        ]
+        for (field, tag) in tags { fields[field] = iptc[tag as String] as? String }
+        for (field, tag) in [("creators", kCGImagePropertyIPTCByline), ("keywords", kCGImagePropertyIPTCKeywords)] {
+            if let values = iptc[tag as String] as? [String] {
+                fields[field] = values
+            } else if let value = iptc[tag as String] as? String {
+                fields[field] = [value]
+            }
+        }
+
+        if let metadata = CGImageSourceCopyMetadataAtIndex(source, 0, nil),
+           let packet = CGImageMetadataCreateXMPData(metadata, nil) as Data?,
+           let parsed = try? XMPParser().parseThrowing(xmp: packet) {
+            fields.merge(parsed) { _, embedded in embedded }
+        }
+        return MetadataSynchronizer.OriginalMetadata(imageProperties: image, fields: fields)
     }
     
     /// Reads IPTC metadata from an XMP file.
@@ -101,34 +225,39 @@ public class XMPManager {
     /// while the ignore window is active).
     public static let metadataSyncingDefaultsKey = "MetadataSyncing"
 
-    private var autoSyncForVariantsIgnored = false
-
     /// XMP is loaded from sidecars into the document automatically.
     public var autoloadEnabled: Bool {
-        !autoSyncForVariantsIgnored
-            && UserDefaults.standard.integer(forKey: Self.metadataSyncingDefaultsKey) > 0
+        MetadataSynchronizationManager.shared.autoloadEnabled
     }
 
     /// The document is also written back to XMP automatically.
     public var autosyncEnabled: Bool {
-        !autoSyncForVariantsIgnored
-            && UserDefaults.standard.integer(forKey: Self.metadataSyncingDefaultsKey) > 1
+        MetadataSynchronizationManager.shared.autosyncEnabled
     }
 
     /// Suppresses both auto policies (measured: ignoreAutoSyncForVariants has no
     /// arguments - it opens a window during which the getters report disabled).
     public func ignoreAutoSync() {
-        autoSyncForVariantsIgnored = true
+        MetadataSynchronizationManager.shared.ignoreAutoSyncForVariants()
     }
 
     /// Ends the suppression window (measured: acknowledgeAutoSyncForVariants).
     public func acknowledgeAutoSync() {
-        autoSyncForVariantsIgnored = false
+        MetadataSynchronizationManager.shared.acknowledgeAutoSyncForVariants()
+        NotificationCenter.default.post(name: .COXMPPolicyDidChange, object: self)
     }
 
     /// The policy tri-state as stored: 0 off, 1 load only, 2 load and sync.
     public var policyValue: Int {
         get { UserDefaults.standard.integer(forKey: Self.metadataSyncingDefaultsKey) }
-        set { UserDefaults.standard.set(newValue, forKey: Self.metadataSyncingDefaultsKey) }
+        set {
+            guard newValue != policyValue else { return }
+            UserDefaults.standard.set(newValue, forKey: Self.metadataSyncingDefaultsKey)
+            NotificationCenter.default.post(name: .COXMPPolicyDidChange, object: self)
+        }
     }
+}
+
+public extension Notification.Name {
+    static let COXMPPolicyDidChange = Notification.Name("COXMPPolicyDidChange")
 }

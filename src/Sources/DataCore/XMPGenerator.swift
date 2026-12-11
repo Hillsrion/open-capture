@@ -54,17 +54,23 @@ public struct XMPMetadata: Equatable, Sendable {
 
 /// Generates Adobe-compatible RDF/XMP without interpolating unescaped user metadata.
 public enum XMPGenerator {
-    public static func generateXMP(metadata: XMPMetadata, timestamp: Date = Date()) -> String {
-        let date = ISO8601DateFormatter().string(from: timestamp)
-        var attributes = [
-            "xmp:MetadataDate=\"\(escape(date, attribute: true))\"",
-            "xmp:ModifyDate=\"\(escape(date, attribute: true))\"",
-            "photoshop:DateCreated=\"\(escape(date, attribute: true))\""
-        ]
+    public static func generateXMP(
+        metadata: XMPMetadata, timestamp: Date = Date(), explicitCollections: Set<String> = [],
+        includeTimestamps: Bool = true
+    ) -> String {
+        var attributes: [String] = []
+        if includeTimestamps {
+            let date = escape(ISO8601DateFormatter().string(from: timestamp), attribute: true)
+            attributes = [
+                "xmp:MetadataDate=\"\(date)\"",
+                "xmp:ModifyDate=\"\(date)\"",
+                "photoshop:DateCreated=\"\(date)\""
+            ]
+        }
         if let rating = metadata.rating {
             attributes.append("xmp:Rating=\"\(rating)\"")
         }
-        if let label = nonEmpty(metadata.colorLabel) {
+        if let label = metadata.colorLabel {
             attributes.append("xmp:Label=\"\(escape(label, attribute: true))\"")
         }
 
@@ -75,6 +81,15 @@ public enum XMPGenerator {
         appendAlternative(name: "dc:title", value: metadata.title, to: &body)
         appendBag(name: "dc:subject", values: metadata.keywords, to: &body)
         appendBag(name: "lr:hierarchicalSubject", values: metadata.hierarchicalKeywords, to: &body)
+        if metadata.creators.isEmpty, explicitCollections.contains("creator") {
+            body.append("<dc:creator><rdf:Seq/></dc:creator>")
+        }
+        if metadata.keywords.isEmpty, explicitCollections.contains("subject") {
+            body.append("<dc:subject><rdf:Bag/></dc:subject>")
+        }
+        if metadata.hierarchicalKeywords.isEmpty, explicitCollections.contains("hierarchicalSubject") {
+            body.append("<lr:hierarchicalSubject><rdf:Bag/></lr:hierarchicalSubject>")
+        }
         appendElement(name: "photoshop:Headline", value: metadata.headline, to: &body)
         appendElement(name: "photoshop:TransmissionReference", value: metadata.jobIdentifier, to: &body)
         appendElement(name: "photoshop:City", value: metadata.city, to: &body)
@@ -134,12 +149,12 @@ public enum XMPGenerator {
     }
 
     private static func appendAlternative(name: String, value: String?, to body: inout [String]) {
-        guard let value = nonEmpty(value) else { return }
+        guard let value else { return }
         body.append("<\(name)><rdf:Alt><rdf:li xml:lang=\"x-default\">\(escape(value))</rdf:li></rdf:Alt></\(name)>")
     }
 
     private static func appendElement(name: String, value: String?, to body: inout [String]) {
-        guard let value = nonEmpty(value) else { return }
+        guard let value else { return }
         body.append("<\(name)>\(escape(value))</\(name)>")
     }
 

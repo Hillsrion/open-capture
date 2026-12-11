@@ -193,17 +193,21 @@ public class DatabaseWriter {
         
         return try performTransaction {
             let locationID = try imagePathLocationID(path: finalPath)
+            let database = try requireDatabase()
             let supportedImageKeys = [
+                "ZISO", "ZEXP_APERTURE", "ZEXP_SHUTTERSPEED", "ZEXP_FOCALLENGTH",
                 "ZMULTISHOT_SEQUENCEID", "ZMULTISHOT_TYPE", "ZMULTISHOT_COUNT", "ZMULTISHOT_TOTAL"
             ]
-            let metadataKeys = supportedImageKeys.filter { imageProperties[$0] != nil }
+            let metadataKeys = supportedImageKeys.filter { key in
+                imageProperties[key] != nil
+                    && sqlite3_table_column_metadata(database, "main", "ZIMAGE", key, nil, nil, nil, nil, nil) == SQLITE_OK
+            }
             let columns = [
                 "Z_ENT", "ZIMAGEUUID", "ZSIDECARPATH", "ZDISPLAYNAME", "ZIMAGEFILENAME",
                 "ZRAWMETADATAMODIFICATIONDATE", "ZIMAGELOCATION", "ZISINSIDECATALOG"
             ] + metadataKeys
             let placeholders = Array(repeating: "?", count: columns.count).joined(separator: ", ")
             let query = "INSERT INTO ZIMAGE (\(columns.joined(separator: ", "))) VALUES (\(placeholders));"
-            let database = try requireDatabase()
             let statement = try prepare(query, code: 5)
             defer { sqlite3_finalize(statement) }
 
@@ -317,7 +321,8 @@ public class DatabaseWriter {
         fileName: String? = nil, isTrashed: Bool? = nil
     ) throws {
         try performTransaction {
-            let image = try DatabaseReader(database: requireDatabase()).fetchImageSettings(uuid: uuid)
+            let reader = DatabaseReader(database: try requireDatabase())
+            let image = try reader.fetchImageSettings(uuid: uuid)
             guard !image.isEmpty else {
                 throw NSError(domain: "DataCore", code: 7,
                               userInfo: [NSLocalizedDescriptionKey: "Image not found in the open document."])
@@ -326,9 +331,19 @@ public class DatabaseWriter {
             let sidecar = image["ZSIDECARPATH"] as? String
             // Older reconstructed documents used ZSIDECARPATH for the original's path.
             // Keep that mirror in sync, but never replace C1's actual sidecar path with a RAW.
-            let isLegacyMirror = sidecar.map {
+            var isLegacyMirror = sidecar.map {
                 ($0 as NSString).lastPathComponent == (image["ZIMAGEFILENAME"] as? String)
             } ?? false
+            if isLegacyMirror, let sidecar, !(sidecar as NSString).isAbsolutePath,
+               try reader.fetchSessionInfo()["ZDOCUMENTTYPE"] as? Int == 1 {
+                // A native catalog stem also ends with the original's name.
+                // Only a relative path resolving to the old original is a mirror.
+                let root = try documentFolderURL()
+                let row = try reader.fetchPathLocationRows().first { $0["Z_PK"] as? Int == image["ZIMAGELOCATION"] as? Int }
+                let folder = row.flatMap { PathLocationResolver.resolve($0, documentFolder: root) }
+                let original = folder?.appendingPathComponent(image["ZIMAGEFILENAME"] as? String ?? "").standardizedFileURL
+                isLegacyMirror = original != nil && root?.appendingPathComponent(sidecar).standardizedFileURL == original
+            }
             var fields: [(String, Any?)] = [
                 ("ZIMAGELOCATION", locationID),
                 ("ZIMAGEFILENAME", fileName ?? (path as NSString).lastPathComponent),
@@ -358,6 +373,25 @@ public class DatabaseWriter {
             // document bundle, not the original. Substituting the original's path
             // here would corrupt both - the legacy-mirror sync above is the only
             // safe rewrite.
+        }
+    }
+
+    /// Commits the catalog mask stem under the same SQL transaction as its layer bindings.
+    package func assignCatalogMaskSidecar(_ path: String, imageID: Int, counter: Int?) throws {
+        let statement = try prepare("UPDATE ZIMAGE SET ZSIDECARPATH = ? WHERE Z_PK = ?;", code: 7)
+        defer { sqlite3_finalize(statement) }
+        bindText(path, to: statement, at: 1)
+        sqlite3_bind_int64(statement, 2, Int64(imageID))
+        try executeDone(statement, code: 7)
+        guard sqlite3_changes(try requireDatabase()) == 1 else {
+            throw NSError(domain: "DataCore", code: 7, userInfo: [NSLocalizedDescriptionKey: "The mask image no longer exists."])
+        }
+        // Existing reconstructed catalogs may predate the native counter column.
+        if let counter, try tableColumns("ZDOCUMENTCONTENT").contains("ZIMPORTCONFLICTCOUNTER") {
+            let update = try prepare("UPDATE ZDOCUMENTCONTENT SET ZIMPORTCONFLICTCOUNTER = ? WHERE ZDOCUMENTTYPE = 1;", code: 7)
+            defer { sqlite3_finalize(update) }
+            sqlite3_bind_int64(update, 1, Int64(counter))
+            try executeDone(update, code: 7)
         }
     }
 
@@ -896,12 +930,22 @@ public class DatabaseWriter {
     
     /// Reconstructed logic for creating a variant for an image.
     public func createVariant(uuid: String, imagePK: Int) throws {
-        let query = "INSERT INTO ZVARIANT (Z_ENT, ZVARIANTUUID, ZIMAGE, ZISMODIFIED) VALUES (15, ?, ?, ?);"
+        _ = try insertVariant(uuid: uuid, imagePK: imagePK, index: nil, engine: nil)
+    }
+
+    private func insertVariant(uuid: String, imagePK: Int, index: Int?, engine: Int?) throws
+        -> (variant: Int, defaults: Int, adjustments: Int, combined: Int) {
+        let query = index == nil
+            ? "INSERT INTO ZVARIANT (Z_ENT, ZVARIANTUUID, ZIMAGE, ZISMODIFIED) VALUES (15, ?, ?, 0);"
+            : "INSERT INTO ZVARIANT (Z_ENT, ZVARIANTUUID, ZIMAGE, ZISMODIFIED, ZINDEX, ZPROCESSINGENGINE) VALUES (15, ?, ?, 0, ?, ?);"
         let database = try requireDatabase()
         let statement = try prepare(query, code: 6)
         bindText(uuid, to: statement, at: 1)
         sqlite3_bind_int64(statement, 2, sqlite3_int64(imagePK))
-        sqlite3_bind_int(statement, 3, 0)
+        if let index {
+            bindValue(index, to: statement, at: 3)
+            bindValue(engine, to: statement, at: 4)
+        }
         do {
             try executeDone(statement, code: 6)
         } catch {
@@ -923,11 +967,46 @@ public class DatabaseWriter {
             adjustmentLayerPK: adjustmentLayerPK,
             combinedLayerPK: combinedLayerPK
         )
+        return (variantPK, defaultLayerPK, adjustmentLayerPK, combinedLayerPK)
+    }
+
+    package func createRestoredVariant(
+        uuid: String, imagePK: Int, index: Int, engine: Int?, defaults: [String: Any],
+        adjustments: [String: Any], styles: [[String: Any]], locals: [(LocalLayerRecord, [String: Any])]
+    ) throws {
+        let layers = try insertVariant(uuid: uuid, imagePK: imagePK, index: index, engine: engine)
+        let supported = try tableColumns("ZVARIANTLAYER")
+        func available(_ settings: [String: Any]) -> [String: Any] {
+            settings.filter { supported.contains($0.key) }
+        }
+        try updateLayerSettings(available(defaults), layerPK: layers.defaults)
+        try updateLayerSettings(available(adjustments), layerPK: layers.adjustments)
+        let combined = ([adjustments] + styles).reduce(defaults) { current, next in
+            current.merging(next) { _, later in later }
+        }
+        try updateLayerSettings(available(combined), layerPK: layers.combined)
+
+        for (index, style) in styles.enumerated() {
+            let row = try createVariantLayer(variantPK: layers.variant, entityType: 19)
+            var settings = available(style)
+            settings["ZINDEX"] = index
+            try updateLayerSettings(settings, layerPK: row)
+        }
+
+        let rowIDs = try synchronizeLocalLayers(variantUUID: uuid, layers: locals.map { $0.0 }, isModified: true)
+        for (rowID, local) in zip(rowIDs, locals) {
+            try updateLayerSettings(available(local.1), layerPK: Int(rowID))
+        }
     }
 
     /// Reconciles only user-visible local layers; the three technical variant layers are immutable here.
     /// Capture One 16.7 stores local opacity on a 0...100 scale and uses Z_ENT = 23.
     public func synchronizeLocalLayers(variantUUID: String, layers: [LocalLayerRecord], isModified: Bool) throws -> [Int64] {
+        try synchronizeLocalLayers(variantUUID: variantUUID, layers: layers, isModified: isModified, adjustmentUpdates: [:])
+    }
+
+    package func synchronizeLocalLayers(variantUUID: String, layers: [LocalLayerRecord], isModified: Bool,
+                                        adjustmentUpdates: [Int: [String: Any]]) throws -> [Int64] {
         try performTransaction {
             let database = try requireDatabase()
             let variantQuery = "SELECT Z_PK, ZDEFAULTLAYER, ZADJUSTMENTLAYER, ZCOMBINEDSETTINGS FROM ZVARIANT WHERE ZVARIANTUUID = ? LIMIT 1;"
@@ -942,7 +1021,9 @@ public class DatabaseWriter {
             let internalIDs = Set((1...3).map { sqlite3_column_int64(variantStatement, Int32($0)) })
             sqlite3_finalize(variantStatement)
 
-            let existingStatement = try prepare("SELECT Z_PK FROM ZVARIANTLAYER WHERE ZVARIANT = ?;", code: 25)
+            let existingStatement = try prepare("""
+                SELECT Z_PK FROM ZVARIANTLAYER WHERE ZVARIANT = ? AND COALESCE(Z_ENT, 0) <> 19;
+                """, code: 25)
             sqlite3_bind_int64(existingStatement, 1, variantID)
             var existing = Set<Int64>()
             while true {
@@ -957,6 +1038,7 @@ public class DatabaseWriter {
             }
             sqlite3_finalize(existingStatement)
 
+            let columns = adjustmentUpdates.isEmpty ? [] : try tableColumns("ZVARIANTLAYER")
             var retained = Set<Int64>()
             var resolvedIDs: [Int64] = []
             for layer in layers {
@@ -1000,6 +1082,13 @@ public class DatabaseWriter {
                     try executeDone(statement, code: 25)
                     rowID = sqlite3_last_insert_rowid(database)
                 }
+                if let fields = adjustmentUpdates[layer.index] {
+                    guard Set(fields.keys).isSubset(of: columns) else {
+                        throw NSError(domain: "DataCore", code: 25,
+                                      userInfo: [NSLocalizedDescriptionKey: "The local adjustment columns are unavailable in the open document."])
+                    }
+                    try updateLayerSettings(fields, layerPK: Int(rowID))
+                }
                 retained.insert(rowID)
                 resolvedIDs.append(rowID)
             }
@@ -1032,6 +1121,10 @@ public class DatabaseWriter {
 
     /// Applies the adjustment vocabulary currently represented by the reconstructed layer schema.
     public func applyStyleAdjustments(variantUUID: String, adjustments: [String: Any]) throws {
+        try applyStyleAdjustments(variantUUID: variantUUID, adjustments: adjustments, toRestoredVariant: false)
+    }
+
+    package func applyStyleAdjustments(variantUUID: String, adjustments: [String: Any], toRestoredVariant: Bool) throws {
         guard let defaultLayerPK = try fetchDefaultLayerPK(variantUUID: variantUUID) else { return }
         
         // Map supported adjustments directly onto ZVARIANTLAYER columns.
@@ -1179,7 +1272,43 @@ public class DatabaseWriter {
             return
         }
         
-        let sortedKeys = filtered.keys.sorted()
+        if toRestoredVariant {
+            let row = try DatabaseReader(database: requireDatabase()).fetchVariantRow(uuid: variantUUID)
+            let editablePK = row["ZADJUSTMENTLAYER"] as? Int ?? defaultLayerPK
+            try updateLayerSettings(filtered, layerPK: editablePK)
+            if let combinedPK = row["ZCOMBINEDSETTINGS"] as? Int, combinedPK != editablePK {
+                try updateLayerSettings(filtered, layerPK: combinedPK)
+            }
+        } else {
+            try updateLayerSettings(filtered, layerPK: defaultLayerPK)
+        }
+
+        let modifiedQuery = "UPDATE ZVARIANT SET ZISMODIFIED = 1 WHERE ZVARIANTUUID = ?;"
+        let modifiedStatement = try prepare(modifiedQuery, code: 13)
+        defer { sqlite3_finalize(modifiedStatement) }
+        bindText(variantUUID, to: modifiedStatement, at: 1)
+        try executeDone(modifiedStatement, code: 13)
+    }
+
+    package func updateScalarAdjustmentLayers(variantUUID: String, updates: [Int: [String: Any]]) throws {
+        let reader = DatabaseReader(database: try requireDatabase())
+        let variant = try reader.fetchVariantRow(uuid: variantUUID)
+        let styles = try reader.fetchVariantLayerRows(variantUUID: variantUUID).filter { $0["Z_ENT"] as? Int == 19 }
+        let editable = Set(styles.compactMap { $0["Z_PK"] as? Int }
+                           + ["ZADJUSTMENTLAYER", "ZCOMBINEDSETTINGS"].compactMap { variant[$0] as? Int })
+        let columns = try tableColumns("ZVARIANTLAYER")
+        for (row, fields) in updates {
+            guard editable.contains(row), Set(fields.keys).isSubset(of: columns) else {
+                throw NSError(domain: "DataCore", code: 13,
+                              userInfo: [NSLocalizedDescriptionKey: "The adjustment columns or layers are unavailable in the open document."])
+            }
+            try updateLayerSettings(fields, layerPK: row)
+        }
+    }
+
+    private func updateLayerSettings(_ values: [String: Any], layerPK: Int) throws {
+        guard !values.isEmpty else { return }
+        let sortedKeys = values.keys.sorted()
         let assignments = sortedKeys.map { "\($0) = ?" }.joined(separator: ", ")
         let query = "UPDATE ZVARIANTLAYER SET \(assignments) WHERE Z_PK = ?;"
         let statement = try prepare(query, code: 13)
@@ -1187,17 +1316,11 @@ public class DatabaseWriter {
 
         var bindIndex: Int32 = 1
         for key in sortedKeys {
-            bindValue(filtered[key], to: statement, at: bindIndex)
+            bindValue(values[key], to: statement, at: bindIndex)
             bindIndex += 1
         }
-        sqlite3_bind_int64(statement, bindIndex, sqlite3_int64(defaultLayerPK))
+        sqlite3_bind_int64(statement, bindIndex, sqlite3_int64(layerPK))
         try executeDone(statement, code: 13)
-
-        let modifiedQuery = "UPDATE ZVARIANT SET ZISMODIFIED = 1 WHERE ZVARIANTUUID = ?;"
-        let modifiedStatement = try prepare(modifiedQuery, code: 13)
-        defer { sqlite3_finalize(modifiedStatement) }
-        bindText(variantUUID, to: modifiedStatement, at: 1)
-        try executeDone(modifiedStatement, code: 13)
     }
 
     /// Applies metadata overrides to the variant metadata table.
@@ -1294,14 +1417,24 @@ public class DatabaseWriter {
     /// Applies smart adjustment deltas to the default layer (exposure + white balance).
     /// The white balance format is preserved as a semicolon-separated triplet.
     public func applySmartAdjustmentDeltas(variantUUID: String, exposureDelta: Double?, kelvinDelta: Double?, tintDelta: Double?) throws {
+        try applySmartAdjustmentDeltas(variantUUID: variantUUID, exposureDelta: exposureDelta,
+                                       kelvinDelta: kelvinDelta, tintDelta: tintDelta, toRestoredVariant: false)
+    }
+
+    package func applySmartAdjustmentDeltas(
+        variantUUID: String, exposureDelta: Double?, kelvinDelta: Double?, tintDelta: Double?, toRestoredVariant: Bool
+    ) throws {
         guard let defaultLayerPK = try fetchDefaultLayerPK(variantUUID: variantUUID) else { return }
+        let layerPK = toRestoredVariant
+            ? try DatabaseReader(database: requireDatabase()).fetchVariantRow(uuid: variantUUID)["ZCOMBINEDSETTINGS"] as? Int
+            : defaultLayerPK
 
         let query = "SELECT ZEXPOSURE, ZWHITEBALANCE FROM ZVARIANTLAYER WHERE Z_PK = ?;"
         var currentExposure: Double = 0.0
         var currentWhiteBalance: String?
 
         let statement = try prepare(query, code: 20)
-        sqlite3_bind_int64(statement, 1, sqlite3_int64(defaultLayerPK))
+        sqlite3_bind_int64(statement, 1, sqlite3_int64(layerPK ?? defaultLayerPK))
         let result = sqlite3_step(statement)
         if result == SQLITE_ROW {
             if sqlite3_column_type(statement, 0) != SQLITE_NULL {
@@ -1347,7 +1480,7 @@ public class DatabaseWriter {
         }
 
         guard !adjustments.isEmpty else { return }
-        try applyStyleAdjustments(variantUUID: variantUUID, adjustments: adjustments)
+        try applyStyleAdjustments(variantUUID: variantUUID, adjustments: adjustments, toRestoredVariant: toRestoredVariant)
     }
 
     private func parseWhiteBalance(_ value: String?) -> [Double] {
@@ -1478,7 +1611,9 @@ public class DatabaseWriter {
         try performTransaction {
             do {
                 let metadata = try prepare("""
-                    UPDATE ZVARIANTMETADATA SET ZBASIC_RATING = ?, ZCOLOR_TAG_INDEX = ?
+                    UPDATE ZVARIANTMETADATA SET ZBASIC_RATING = ?,
+                        ZBASIC_LABEL = CASE WHEN COALESCE(ZCOLOR_TAG_INDEX, 0) != ? THEN NULL ELSE ZBASIC_LABEL END,
+                        ZCOLOR_TAG_INDEX = ?
                     WHERE Z_PK = (
                         SELECT ZMETADATA FROM ZVARIANTLAYER
                         WHERE Z_PK = (SELECT ZDEFAULTLAYER FROM ZVARIANT WHERE ZVARIANTUUID = ?)
@@ -1487,7 +1622,8 @@ public class DatabaseWriter {
                 defer { sqlite3_finalize(metadata) }
                 sqlite3_bind_int(metadata, 1, Int32(rating))
                 sqlite3_bind_int(metadata, 2, Int32(colorTag))
-                bindText(uuid, to: metadata, at: 3)
+                sqlite3_bind_int(metadata, 3, Int32(colorTag))
+                bindText(uuid, to: metadata, at: 4)
                 try executeDone(metadata, code: 10)
             }
             guard sqlite3_changes(try requireDatabase()) == 1 else {

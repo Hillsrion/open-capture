@@ -16,6 +16,7 @@ public class COAdjustmentResetService {
     
     public func reset(_ variant: VariantBase, mode: ResetMode) {
         guard let mc = variant.mcVariant else { return }
+        if case .tool(let id) = mode, resetNativeTool(variant, id: id) { return }
 
         COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Reset") {
             switch mode {
@@ -33,6 +34,60 @@ public class COAdjustmentResetService {
 
         // Notify of changes
         NotificationCenter.default.post(name: .COVariantAdjustmentsDidReset, object: variant)
+    }
+
+    @discardableResult
+    package func resetNativeTool(_ variant: VariantBase, id: String) -> Bool {
+        guard let mc = variant.mcVariant, var state = variant.nativeScalarAdjustments else { return false }
+        let isGlobalTool = id == "White Balance" || id == "WhiteBalance" || id == "BaseCharacteristics"
+        let local = isGlobalTool ? nil : variant.activeLayer.flatMap { $0.type == .adjustment ? $0 : nil }
+        guard isGlobalTool || local != nil || variant.activeLayer == nil
+                || variant.activeLayer?.type == .background else { return false }
+        let readKeys = toolKeys(id)
+        let columns = Set(readKeys.map { nativeLayerColumnsByToolKey[$0] ?? $0 })
+        let available = local == nil ? NativeScalarAdjustments.storedColumns : NativeLocalAdjustments.columns
+        let keys = Set(available.compactMap { columns.contains($0.value) ? $0.key : nil })
+        guard !keys.isEmpty, id != "Crop", id != "Rotation", id != "Keystone" else { return false }
+        guard !variant.isReadOnly else { return true }
+
+        let before = COVariantHistorySnapshot(variant: variant)
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Reset") {
+            if let local {
+                var fields = local.nativeLocalAdjustments ?? NativeLocalAdjustments.fields(from: local.mcLayer?.properties ?? [:])
+                for key in keys {
+                    fields[key] = NativeLocalAdjustments.defaultBackedKeys.contains(key) ? state.defaults.fields[key] : nil
+                }
+                local.nativeLocalAdjustments = fields
+                // Reset clears each translated key or supplies its camera default.
+                for key in Set(readKeys).union(keys.compactMap { available[$0] }) {
+                    local.mcLayer?.setObject(nil, forKey: key)
+                }
+                for key in keys {
+                    if let column = available[key], let value = fields[key].flatMap(Double.init) {
+                        local.mcLayer?.setObject(value, forKey: column)
+                    }
+                }
+            } else {
+                for key in readKeys { mc.setObject(nil, forKey: key) }
+                state.reset(keys)
+                for key in keys {
+                    if let column = available[key] {
+                        mc.setObject(NativeScalarAdjustments.databaseValue(state.effectiveValue(for: key), for: key),
+                                     forKey: column)
+                    }
+                }
+            }
+            variant.isModified = true
+            do {
+                try LayerStackPersistence.saveScalarState(state, on: variant)
+            } catch {
+                before.apply(to: variant)
+                NotificationCenter.default.post(name: .COLayerPersistenceDidFail, object: variant,
+                                                userInfo: ["message": error.localizedDescription])
+            }
+        }
+        NotificationCenter.default.post(name: .COVariantAdjustmentsDidReset, object: variant)
+        return true
     }
 
     /// The measured Reset All law (AppCoreShared 0xd90b8 MOVariant.resetToDefaults ->
@@ -76,37 +131,37 @@ public class COAdjustmentResetService {
     }
     
     private func resetTool(_ mc: MCVariant, toolID: String) {
-        // Map toolID to properties keys
-        let keys: [String]
+        for key in toolKeys(toolID) { mc.setObject(nil, forKey: key) }
+    }
+
+    private func toolKeys(_ toolID: String) -> [String] {
         switch toolID {
         case "Exposure":
-            keys = ["ZEXPOSURE", "ZCONTRAST", "ZBRIGHTNESS", "ZSATURATION"]
-        case "White Balance":
-            keys = ["ZKELVIN", "ZTINT"]
-        case "High Dynamic Range", "HDR":
-            keys = ["ZHIGHLIGHTS", "ZSHADOWS", "ZWHITES", "ZBLACKS"]
+            return ["ZEXPOSURE", "ZCONTRAST", "ZBRIGHTNESS", "ZSATURATION"]
+        case "White Balance", "WhiteBalance":
+            return ["ZKELVIN", "ZTINT", "ZWHITEBALANCE"]
+        case "High Dynamic Range", "HDR", "ShadowHighlight":
+            return ["ZHIGHLIGHTS", "ZSHADOWS", "ZWHITES", "ZBLACKS"]
         case "Clarity":
-            keys = ["ZCLARITY_AMOUNT", "ZSTRUCTURE_AMOUNT", "ZCLARITY_METHOD"]
+            return ["ZCLARITY_AMOUNT", "ZSTRUCTURE_AMOUNT", "ZCLARITY_METHOD"]
         case "Sharpening":
-            keys = ["ZSHARP_AMOUNT", "ZSHARP_RADIUS", "ZSHARP_THRESHOLD", "ZSHARP_HALO"]
+            return ["ZSHARP_AMOUNT", "ZSHARP_RADIUS", "ZSHARP_THRESHOLD", "ZSHARP_HALO"]
         case "Noise Reduction", "Noise":
-            keys = ["ZNR_LUMINANCE", "ZNR_DETAILS", "ZNR_COLOR", "ZNR_SINGLE_PIXEL"]
+            return ["ZNR_LUMINANCE", "ZNR_DETAILS", "ZNR_COLOR", "ZNR_SINGLE_PIXEL"]
         case "Vignetting":
-            keys = ["ZVIGNETTING_AMOUNT", "ZVIGNETTING_METHOD"]
+            return ["ZVIGNETTING_AMOUNT", "ZVIGNETTING_METHOD"]
         case "Dehaze":
-            keys = ["ZDEHAZE_AMOUNT", "ZDEHAZE_SHADOW_HUE"]
+            return ["ZDEHAZE_AMOUNT", "ZDEHAZE_SHADOW_HUE"]
+        case "BaseCharacteristics":
+            return ["ZICC_PROFILE", "ZTONE_CURVE"]
         case "Crop":
-            keys = ["ZCROP_RECT", "ZCROP", "ZCROP_RATIO", "ZCROP_GRID"]
+            return ["ZCROP_RECT", "ZCROP", "ZCROP_RATIO", "ZCROP_GRID"]
         case "Rotation":
-            keys = ["ZROTATION_ANGLE", "ZROTATION"]
+            return ["ZROTATION_ANGLE", "ZROTATION"]
         case "Keystone":
-            keys = ["ZKEYSTONE_TILTX", "ZKEYSTONE_TILTY", "ZKEYSTONE_AMOUNT", "ZKEYSTONE_ASPECT", "ZKEYSTONE_SKEW"]
+            return ["ZKEYSTONE_TILTX", "ZKEYSTONE_TILTY", "ZKEYSTONE_AMOUNT", "ZKEYSTONE_ASPECT", "ZKEYSTONE_SKEW"]
         default:
-            keys = []
-        }
-        
-        for key in keys {
-            mc.setObject(nil, forKey: key)
+            return []
         }
     }
 }

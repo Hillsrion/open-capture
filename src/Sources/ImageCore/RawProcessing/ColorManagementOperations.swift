@@ -60,7 +60,7 @@ internal final class FilmCurveOperation: ImageOperation {
     private let filter = CIFilter(name: "CIToneCurve")!
     
     func execute(input: CIImage, settings: IC_ProcessSettings, parameters: SImageOperationAllParameters) -> CIImage {
-        let preset = FilmCurvePresets.preset(for: settings.toneCurveID)
+        let preset = FilmCurvePresets.preset(for: CaptureOneFilmCurveID.displayName(settings.toneCurveID))
         filter.setValue(input, forKey: kCIInputImageKey)
         filter.setValue(CIVector(x: preset.p0.x, y: preset.p0.y), forKey: "inputPoint0")
         filter.setValue(CIVector(x: preset.p1.x, y: preset.p1.y), forKey: "inputPoint1")

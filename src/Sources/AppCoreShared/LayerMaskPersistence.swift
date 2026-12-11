@@ -14,22 +14,63 @@ enum LayerMaskPersistence {
     }
     struct Plan {
         let bindings: [Binding]
-        let file: NativeMaskFileUpdate?
+        let files: [NativeMaskFileUpdate]
+        let catalogStem: String?
+        let marksVariantModified: Bool
+
+        func publish() throws {
+            for file in files { try file.publish() }
+        }
+
+        func rollback() throws {
+            var failure: Error?
+            for file in files.reversed() {
+                do { try file.rollback() } catch { failure = failure ?? error }
+            }
+            if let failure { throw failure }
+        }
     }
 
-    static func prepare(variant: VariantBase, locals: [LayerBase], reader: DatabaseReader,
+    static func usesSessionSettings(_ variant: VariantBase, documentType: Int?) -> Bool {
+        guard documentType == 0, let original = variant.image?.maskingImageURL else { return false }
+        if original.pathExtension.lowercased() == "eip" || FileManager.default.fileExists(atPath: original.path) { return true }
+        // The native session writer resolves the COS from the image path. An
+        // existing settings sidecar remains writable with the original offline.
+        return NativeImageSettings.settingsFolder(for: original) != nil
+    }
+
+    static func prepare(variant: VariantBase, locals: [LayerBase], reader: DatabaseReader, writer: DatabaseWriter,
                         databaseURL: URL, documentType: Int?, canonicalizingDrawingLayers: Set<String> = [],
                         rasterizingDrawingLayers: Set<String> = [], cleaningAIMetadataLayers: Set<String> = [],
                         nativePrimitiveReplacements: [String: NativeMaskArchive] = [:],
-                        expectedStack: LayerStackPersistenceExpectation? = nil) throws -> Plan {
-        guard !nativePrimitiveReplacements.isEmpty || locals.contains(where: {
+                        expectedStack: LayerStackPersistenceExpectation? = nil,
+                        previousAdjustments: NativeScalarAdjustments? = nil,
+                        localAdjustmentKeys: [String: Set<String>] = [:]) throws -> Plan {
+        let sessionSettings = usesSessionSettings(variant, documentType: documentType)
+        let needsMasks = !nativePrimitiveReplacements.isEmpty || locals.contains(where: {
             $0.mask != nil || $0.linearGradient != nil || $0.radialGradient != nil || $0.nativeMaskAsset != nil
-        }) else {
-            return Plan(bindings: [], file: nil)
+        })
+        let internalIDs = Set([variant.defaultLayerRowID, variant.adjustmentLayerRowID, variant.combinedSettingsRowID].map(Int.init))
+        let rows = sessionSettings ? try NativeLocalAdjustments.rows(reader.fetchVariantLayerRows(variantUUID: variant.variantUUID),
+                                                                     excluding: internalIDs) : []
+        let stackChanged = sessionSettings && localStackChanged(locals, rows: rows)
+        let adjustmentsChanged = sessionSettings && (previousAdjustments != nil || !localAdjustmentKeys.isEmpty)
+        guard stackChanged || needsMasks || adjustmentsChanged else {
+            return Plan(bindings: [], files: [], catalogStem: nil, marksVariantModified: false)
         }
-        let location = try location(variant: variant, reader: reader, databaseURL: databaseURL, documentType: documentType)
+        let location = try location(variant: variant, reader: reader, databaseURL: databaseURL,
+                                    documentType: documentType, catalogWriter: writer, sessionSettings: sessionSettings)
         let file = try NativeMaskFileUpdate(location: location)
         var archive = try file.originalBytes.map(NativeMaskArchive.init(data:))
+        if let legacy = location.fallbackFile, !file.needsCopy {
+            let previous = try NativeMaskArchive(data: PersistedMaskLoader.read(legacy))
+            for mask in previous.masks {
+                guard let archive, archive.masks.contains(where: { $0.id == mask.id }),
+                      try archive.isolatingMask(mask.id).serialized() == previous.isolatingMask(mask.id).serialized() else {
+                    throw failure("The current session archive cannot preserve all roots from its previous Settings folder.")
+                }
+            }
+        }
         try expectedStack?.validateNativeRoots(in: archive)
         var bindings: [Binding] = []
         var changed = false
@@ -217,10 +258,58 @@ enum LayerMaskPersistence {
             bindings.append(Binding(layer: layer, id: id.uuidString, raster: raster, parameters: parameters))
             changed = true
         }
-        if changed, let archive { try file.stage(archive.serialized()) }
+        let saveSettings = sessionSettings && (changed || stackChanged || adjustmentsChanged)
+        let copyingMask = file.needsCopy && (saveSettings || location.fallbackPackage != nil)
+        let maskBytes = changed ? try archive?.serialized() : (copyingMask ? file.originalBytes : nil)
+        var files: [NativeMaskFileUpdate] = []
+        var settings: Data?
+        var cosFile: NativeMaskFileUpdate?
+        if saveSettings {
+            let maskIDs = Dictionary(uniqueKeysWithValues: bindings.map { ($0.layer.id, $0.id) })
+            let slots = Dictionary(uniqueKeysWithValues: rows.enumerated().compactMap { index, row -> (Int64, EIPVariantExport.LocalSlot)? in
+                guard let rowID = row["Z_PK"] as? Int else { return nil }
+                return (Int64(rowID), .init(index: index, name: row["ZNAME"] as? String, maskID: row["ZMASKUUID"] as? String))
+            })
+            guard let snapshot = EIPVariantExport(variant: variant, maskBindings: maskIDs,
+                                                  localSlots: slots, localAdjustmentKeys: localAdjustmentKeys) else {
+                throw failure("Cannot serialize the working variant's settings.")
+            }
+            if !location.embedded {
+                let path = (location.relativePath as NSString).deletingPathExtension + ".cos"
+                let cosLocation = PersistedMaskLoader.Location(rootURL: location.rootURL, relativePath: path,
+                                                               fallbackFile: location.legacySettings)
+                cosFile = try NativeMaskFileUpdate(location: cosLocation, maximumSize: EIPManager.AdjustmentKind.settings.maximumSize)
+            }
+            settings = try snapshot.settingsData(prior: cosFile?.originalBytes ?? file.originalSettings,
+                                                 preservingOtherVariants: true, previousAdjustments: previousAdjustments)
+        }
+        if maskBytes != nil || (location.embedded && settings != nil) {
+            try file.stage(maskBytes, settings: location.embedded ? settings : nil)
+            files.append(file)
+        }
+        // Publish the companion mask roots before COS can point to them.
+        if let cosFile, let settings {
+            try cosFile.stage(settings)
+            files.append(cosFile)
+        }
         // TODO(native parity): collect obsolete root versions only once no live layer,
         // retouch reference or undo/history state owns them. Never drop unrelated roots.
-        return Plan(bindings: bindings, file: changed ? file : nil)
+        // Updating the COS for an Undo/Redo snapshot preserves that snapshot's
+        // dirty flag. New roots and first catalog mask saves mark a variant dirty.
+        return Plan(bindings: bindings, files: files, catalogStem: location.catalogStem,
+                    marksVariantModified: changed || (copyingMask && location.fallbackPackage != nil))
+    }
+
+    private static func localStackChanged(_ locals: [LayerBase], rows: [[String: Any]]) -> Bool {
+        guard rows.count == locals.count else { return true }
+        return zip(rows, locals).contains { row, layer in
+            (row["Z_PK"] as? Int).map(Int64.init) != layer.databaseRowID
+                || row["ZNAME"] as? String != layer.name
+                || row["ZMASKUUID"] as? String != layer.maskUUID
+                || Float(((row["ZOPACITY"] as? NSNumber)?.doubleValue ?? 100) / 100) != layer.opacity
+                || ((row["ZENABLED"] as? Int ?? 1) != 0) != layer.isVisible
+                || DatabaseImageLoader.parseSelectPoint(row["ZLAYERSELECTPOINT"] as? String) != layer.layerSelectPoint
+        }
     }
 
     static func drawingAllocation(layer: LayerBase, variant: VariantBase, matching raster: NativeMaskArchive.Raster) throws
@@ -229,7 +318,7 @@ enum LayerMaskPersistence {
         guard let databaseURL = DataCoreManager.shared.documentURL else { throw failure("The native mask document is no longer open.") }
         let location = try location(variant: variant, reader: DataCoreManager.shared.reader(), databaseURL: databaseURL,
                                     documentType: DataCoreManager.shared.documentType.map(Int.init))
-        let archive = try NativeMaskArchive(data: PersistedMaskLoader.read(location.fileURL))
+        let archive = try NativeMaskArchive(data: PersistedMaskLoader.read(location))
         // A changed pixel producer has already rasterized its source. Otherwise
         // retain the native allocation flags, including referenced all-zero blocks.
         guard try archive.proceduralParameters(for: id) == nil else { return nil }
@@ -258,7 +347,7 @@ enum LayerMaskPersistence {
         }
         let location = try location(variant: variant, reader: reader, databaseURL: databaseURL,
                                     documentType: DataCoreManager.shared.documentType.map(Int.init))
-        let archive = try NativeMaskArchive(data: PersistedMaskLoader.read(location.fileURL))
+        let archive = try NativeMaskArchive(data: PersistedMaskLoader.read(location))
         guard try archive.compositeMask(for: id) == nil, try archive.lumaRangeParameters(for: id) == nil else {
             throw failure("The native graph descriptor is missing; reload this layer before editing it.")
         }
@@ -309,7 +398,7 @@ enum LayerMaskPersistence {
               }) else { throw failure("The native repair layer binding changed; reload it before editing.") }
         let location = try location(variant: variant, reader: reader, databaseURL: databaseURL,
                                     documentType: DataCoreManager.shared.documentType.map(Int.init))
-        let current = try NativeMaskArchive(data: PersistedMaskLoader.read(location.fileURL))
+        let current = try NativeMaskArchive(data: PersistedMaskLoader.read(location))
         guard try current.isolatingMask(asset.id).serialized() == asset.data else {
             throw failure("The native repair source changed on disk; reload it before editing.")
         }
@@ -321,14 +410,15 @@ enum LayerMaskPersistence {
         }
         let location = try location(variant: variant, reader: DataCoreManager.shared.reader(), databaseURL: databaseURL,
                                     documentType: DataCoreManager.shared.documentType.map(Int.init))
-        return try NativeMaskArchive(data: PersistedMaskLoader.read(location.fileURL))
+        return try NativeMaskArchive(data: PersistedMaskLoader.read(location))
     }
 
-    private static func location(variant: VariantBase, reader: DatabaseReader, databaseURL: URL, documentType: Int?) throws
+    private static func location(variant: VariantBase, reader: DatabaseReader, databaseURL: URL,
+                                 documentType: Int?, catalogWriter: DatabaseWriter? = nil, sessionSettings: Bool = false) throws
         -> PersistedMaskLoader.Location {
-        guard let variantRow = try reader.fetchVariantRows().first(where: { $0["ZVARIANTUUID"] as? String == variant.variantUUID }),
-              let imageID = variantRow["ZIMAGE"] as? Int,
-              let imageRow = try reader.fetchImageRows().first(where: { $0["Z_PK"] as? Int == imageID }) else {
+        let variantRow = try reader.fetchVariantRow(uuid: variant.variantUUID)
+        guard let imageID = variantRow["ZIMAGE"] as? Int,
+              var imageRow = try reader.fetchImageRow(id: imageID) else {
             throw failure("Mask variant does not have a persisted image owner.")
         }
         let locations = try reader.fetchPathLocationRows().reduce(into: [Int: URL]()) { result, row in
@@ -336,7 +426,24 @@ enum LayerMaskPersistence {
                 result[id] = url
             }
         }
-        let original = DatabaseImageLoader.resolveImagePath(imageRow, root: databaseURL.deletingLastPathComponent(), locations: locations)
+        let catalog = databaseURL.deletingLastPathComponent()
+        let original = DatabaseImageLoader.resolveImagePath(imageRow, root: catalog, locations: locations)
+        if sessionSettings, original.pathExtension.lowercased() != "eip" {
+            return try PersistedMaskLoader.sessionWriteLocation(for: original)
+        }
+        if let writer = catalogWriter, documentType == 1, original.pathExtension.lowercased() == "eip",
+           PersistedMaskLoader.nativeCatalogStem(imageRow["ZSIDECARPATH"] as? String, originalURL: original, catalog: catalog) == nil {
+            let date = (imageRow["ZIMPORTDATE"] as? Double).flatMap { interval in
+                interval.isFinite && interval != 0 ? Date(timeIntervalSince1970: interval) : nil
+            } ?? Date()
+            let counter = try reader.fetchSessionInfo()["ZIMPORTCONFLICTCOUNTER"] as? Int
+            let allocation = try CatalogExportPathPlanner.allocateSidecarPath(
+                for: original, managed: (imageRow["ZISINSIDECATALOG"] as? Int) == 1, package: catalog, date: date,
+                counter: counter, occupied: reader.fetchImageRows().compactMap { $0["ZSIDECARPATH"] as? String }
+            )
+            try writer.assignCatalogMaskSidecar(allocation.path, imageID: imageID, counter: allocation.counter)
+            imageRow["ZSIDECARPATH"] = allocation.path
+        }
         return try PersistedMaskLoader.location(imageRow: imageRow, originalURL: original,
                                                 databaseURL: databaseURL, documentType: documentType, requiresMask: false)
     }

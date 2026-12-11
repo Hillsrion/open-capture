@@ -1,4 +1,5 @@
 import Compression
+import CoreImage
 import Foundation
 import XCTest
 @testable import ImageCore
@@ -119,6 +120,51 @@ final class NativeHealGainAnalysisTests: XCTestCase {
             drawing: drawing, zone: zone, bounds: bounds,
             source: .init(x: 96, y: 24), destination: .init(x: 24, y: 24)))
         XCTAssertEqual(result.gain(atRawPixel: .init(40, 40)).x, 1.5, accuracy: 0.01)
+    }
+
+    func testLargeSparseArrowMatchesOneGlobalFitAcrossReadbackBlocks() throws {
+        let w = 3072, h = 2304
+        let dabs = [(32..<80, 32..<88), (1460..<1512, 1376..<1440), (2928..<2976, 2216..<2272)]
+        var pixels = [UInt8](repeating: 0, count: w * h)
+        for (columns, rows) in dabs {
+            for y in rows {
+                for x in columns { pixels[y * w + x] = 128 }
+            }
+        }
+        let drawing = NativeMaskArchive.Raster(width: w, height: h, pixels: pixels)
+        let zone = try XCTUnwrap(NativeRepairSimpleZone(drawing: drawing))
+        let bounds = zone.bounds
+        XCTAssertGreaterThan(bounds.width * bounds.height, NativeRepairReadback.maximumPatchPixels)
+
+        let ordinary = SIMD3<Float>(0.25, 0.375, 0.5)
+        let colored = SIMD3<Float>(0.5, 0.25, 0.375)
+        let stripes = [176..<256, 1610..<1684, 2990..<w]
+        func solid(_ value: SIMD3<Float>) throws -> CIImage {
+            let color = try XCTUnwrap(CIColor(red: CGFloat(value.x), green: CGFloat(value.y), blue: CGFloat(value.z),
+                alpha: 1, colorSpace: NativeRepairReadback.colorSpace))
+            return CIImage(color: color)
+        }
+        var image = try solid(ordinary).cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
+        for stripe in stripes {
+            image = try solid(colored).cropped(to: CGRect(x: stripe.lowerBound, y: 0, width: stripe.count, height: h))
+                .composited(over: image)
+        }
+        // The shifted source reflects at the right edge. The center dab also
+        // supplies evidence on both sides of a readback boundary.
+        let source = NativeCoverArrow.Point(x: 216, y: 64), destination = NativeCoverArrow.Point(x: 56, y: 64)
+        let expected = try XCTUnwrap(NativeHealGainAnalysis.build(pixel: { x, _ in
+            let rgb = stripes.contains { $0.contains(x) } ? colored : ordinary
+            return .init(UInt16(rgb.x * 65535), UInt16(rgb.y * 65535), UInt16(rgb.z * 65535))
+        }, drawing: drawing, zone: zone, bounds: bounds, source: source, destination: destination))
+        let tiled = try XCTUnwrap(NativeHealAnalysisPreparation.analyze(image: image, drawing: drawing,
+            zone: zone, bounds: bounds, source: source, destination: destination)?.gain)
+        XCTAssertLessThan(tiled.gain(atRawPixel: .init(56, 64)).x, 0.8)
+        for y in Swift.stride(from: bounds.y, through: bounds.y + bounds.height + 31, by: 32) {
+            for x in Swift.stride(from: bounds.x, through: bounds.x + bounds.width + 31, by: 32) {
+                let point = SIMD2(Float(x), Float(y))
+                XCTAssertEqual(tiled.gain(atRawPixel: point), expected.gain(atRawPixel: point), "Gain at \(point)")
+            }
+        }
     }
 
     private func analyze(_ rgb: [UInt16], drawing: NativeMaskArchive.Raster,

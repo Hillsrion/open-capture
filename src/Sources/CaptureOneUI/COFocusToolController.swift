@@ -3,61 +3,71 @@ import AppCoreShared
 import ImageCore
 import Combine
 
-/// Dedicated controller for the Focus Tool sharpness verification (UI-203).
-/// Decompiled: _TtC10CaptureOne21COFocusToolController
-public class COFocusToolController: ObservableObject {
+/// Focus and the Viewer picker share one point in cropped image coordinates.
+public final class COFocusToolController: ObservableObject {
     public static let shared = COFocusToolController()
-    
-    @Published public var focusPoint: CGPoint = CGPoint(x: 0.5, y: 0.5)
-    @Published public var zoomIndex: Int = 0 // 0: 100%, 1: 200%, 2: 400%
-    @Published public var aiMode: Int = 0 // 0: Manual, 1: Eye, 2: Face
-    @Published public var isDetecting: Bool = false
-    
-    private var cancellables = Set<AnyCancellable>()
-    
-    private init() {
-        // Sync with AdjustmentToolController if needed
-        AdjustmentToolController.shared.$focusPoint
-            .assign(to: &$focusPoint)
-        
-        AdjustmentToolController.shared.$focusZoomIndex
-            .assign(to: &$zoomIndex)
-            
-        AdjustmentToolController.shared.$focusAIMode
-            .assign(to: &$aiMode)
-            
-        // When our properties change, update the shared controller
-        $focusPoint
-            .dropFirst()
-            .sink { AdjustmentToolController.shared.focusPoint = $0 }
-            .store(in: &cancellables)
-            
-        $zoomIndex
-            .dropFirst()
-            .sink { AdjustmentToolController.shared.focusZoomIndex = $0 }
-            .store(in: &cancellables)
-            
-        $aiMode
-            .dropFirst()
-            .sink { AdjustmentToolController.shared.focusAIMode = $0 }
-            .store(in: &cancellables)
+    private static let zoomKey = "OpenC1.FocusZoomIndex"
+    private let adjustments: AdjustmentToolController
+    private let defaults: UserDefaults
+    private var detectionID: UUID?
+    private var changes: AnyCancellable?
+
+    public var focusPoint: CGPoint {
+        get { adjustments.focusPoint }
+        set { adjustments.focusPoint = newValue }
     }
-    
-    public func syncFocusPoint() {
-        AdjustmentToolController.shared.syncFocusPoint()
+    public var aiMode: Int {
+        get { adjustments.focusAIMode }
+        set { adjustments.focusAIMode = newValue }
     }
-    
-    public func centerToEye() {
-        guard let variant = AdjustmentToolController.shared.currentVariant,
-              let image = variant.image?.previewImage else { return } // Using previewImage for speed
-        
+    @Published public private(set) var isDetecting = false
+    @Published private var storedZoom: Int
+    public var zoomIndex: Int {
+        get { storedZoom }
+        set {
+            storedZoom = min(2, max(0, newValue))
+            defaults.set(storedZoom, forKey: Self.zoomKey)
+        }
+    }
+
+    init(adjustments: AdjustmentToolController = .shared, defaults: UserDefaults = .standard) {
+        self.adjustments = adjustments
+        self.defaults = defaults
+        storedZoom = min(2, max(0, defaults.integer(forKey: Self.zoomKey)))
+        changes = adjustments.$focusPoint.map { _ in () }
+            .merge(with: adjustments.$focusAIMode.map { _ in () })
+            .sink { [weak self] in self?.objectWillChange.send() }
+    }
+
+    @MainActor public func syncFocusPoint() {
+        adjustments.syncFocusPoint()
+    }
+
+    public func centerToEye() { detect(mode: 1) }
+
+    func detect(mode: Int) {
+        detectionID = nil
+        isDetecting = false
+        guard mode == 1 || mode == 2, let variant = adjustments.currentVariant,
+              let frame = adjustments.viewerInspection.frame,
+              variant.image?.path == frame.path else { return }
+        let id = UUID()
+        detectionID = id
         isDetecting = true
-        COEyeDetector.shared.detectEyes(in: image) { [weak self] points in
-            DispatchQueue.main.async {
-                self?.isDetecting = false
-                if let firstEye = points.first {
-                    self?.focusPoint = firstEye
-                }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result: CGPoint? = autoreleasepool {
+                guard let image = frame.preview(), !image.extent.isEmpty else { return nil }
+                let scale = min(1, 1500 / max(image.extent.width, image.extent.height))
+                let preview = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                guard let bitmap = RawImageEngine.shared.makeCGImage(from: preview) else { return nil }
+                return COEyeDetector.shared.focusPoint(in: bitmap, eye: mode == 1)
+            }
+            DispatchQueue.main.async { [weak self, weak variant] in
+                guard let self, self.detectionID == id else { return }
+                self.isDetecting = false
+                guard let variant, self.adjustments.currentVariant === variant,
+                      variant.image?.path == frame.path, let result else { return }
+                self.focusPoint = result
             }
         }
     }

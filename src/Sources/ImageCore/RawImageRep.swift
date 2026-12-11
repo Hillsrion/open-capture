@@ -17,18 +17,42 @@ public class RawImageRep {
         self.cameraModel = model
         self.sensorSize = size
     }
-    
-    /// Reconstructed logic for extracting EXIF from a file URL.
-    public func extractMetadata(from url: URL) {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return }
-        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] else { return }
-        
-        if let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any] {
-            self.iso = (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [Int])?.first ?? 0
-            self.aperture = exif[kCGImagePropertyExifFNumber as String] as? Double ?? 0.0
-            self.shutterSpeed = exif[kCGImagePropertyExifExposureTime as String] as? Double ?? 0.0
-            self.focalLength = exif[kCGImagePropertyExifFocalLength as String] as? Int ?? 0
+
+    public struct ExposureMetadata {
+        public let iso: Int?
+        public let aperture: Double?
+        public let shutterSpeed: Double?
+        public let focalLength: Double?
+
+        public init(imageProperties: [String: Any]) {
+            let exif = imageProperties[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
+            func positive(_ value: Any?) -> Double? {
+                guard let number = (value as? NSNumber)?.doubleValue, number > 0, number.isFinite else { return nil }
+                return number
+            }
+            let ratings = exif[kCGImagePropertyExifISOSpeedRatings as String]
+            iso = (positive((ratings as? [Any])?.first) ?? positive(ratings)
+                ?? positive(exif[kCGImagePropertyExifRecommendedExposureIndex as String])
+                ?? positive(exif[kCGImagePropertyExifISOSpeed as String])).flatMap { Int(exactly: $0) }
+            aperture = positive(exif[kCGImagePropertyExifFNumber as String])
+            shutterSpeed = positive(exif[kCGImagePropertyExifExposureTime as String])
+            focalLength = positive(exif[kCGImagePropertyExifFocalLength as String])
         }
+
+        public init(contentsOf url: URL) {
+            let properties = OriginalImageInput.imageSource(at: url).flatMap {
+                CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [String: Any]
+            }
+            self.init(imageProperties: properties ?? [:])
+        }
+    }
+
+    public func extractMetadata(from url: URL) {
+        let exposure = ExposureMetadata(contentsOf: url)
+        iso = exposure.iso ?? 0
+        aperture = exposure.aperture ?? 0
+        shutterSpeed = exposure.shutterSpeed ?? 0
+        focalLength = exposure.focalLength.flatMap { Int(exactly: $0.rounded()) } ?? 0
     }
     
     /// Returns the color conversion matrix for the given settings.

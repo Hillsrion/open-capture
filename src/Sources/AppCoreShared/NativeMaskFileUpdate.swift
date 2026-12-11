@@ -1,19 +1,26 @@
 import Darwin
 import Foundation
+import ImageCore
 
 /// One reversible, descriptor-bound mask publication. The database owns the commit
 /// boundary; copy-on-write roots keep old SQL bindings valid even across a crash.
 final class NativeMaskFileUpdate {
     let originalBytes: Data?
+    let originalSettings: Data?
     private let directory: Int32
     private let name: String
+    private let embedded: Bool
+    private let seed: (url: URL, info: stat)?
+    private let maximumSize: Int
     private let temporaryName = ".mask-\(UUID().uuidString).stage"
     private var original: stat?
     private var temporary: stat?
     private var published = false
     private var committed = false
 
-    init(location: PersistedMaskLoader.Location) throws {
+    init(location: PersistedMaskLoader.Location, maximumSize: Int = EIPManager.AdjustmentKind.mask.maximumSize) throws {
+        embedded = location.embedded
+        self.maximumSize = maximumSize
         let parts = location.relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard !parts.isEmpty, !location.relativePath.contains("\0"),
               parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
@@ -35,40 +42,63 @@ final class NativeMaskFileUpdate {
             }
             name = parts.last!
             let descriptor = openat(folder, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+            var seed: (url: URL, info: stat)?
+            var settings: Data?
             if descriptor < 0 {
-                guard errno == ENOENT else { throw Self.posix("Cannot read native mask") }
-                original = nil; originalBytes = nil
+                guard errno == ENOENT, !embedded else { throw Self.posix("Cannot read native mask storage") }
+                original = nil
+                if let sourceURL = location.fallbackPackage ?? location.fallbackFile {
+                    let source = open(sourceURL.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+                    guard source >= 0 else { throw Self.posix("Cannot read the previous adjustment file") }
+                    defer { close(source) }
+                    let before = try Self.info(source)
+                    let handle = FileHandle(fileDescriptor: source, closeOnDealloc: false)
+                    if location.fallbackPackage != nil {
+                        originalBytes = try EIPManager.shared.adjustmentData(in: EIPZIPDirectory(file: handle), kind: .mask)
+                    } else {
+                        originalBytes = try Self.read(handle, info: before, maximumSize: maximumSize)
+                    }
+                    guard Self.same(before, try Self.info(source)) else {
+                        throw Self.failure("The previous adjustment file changed while being read.")
+                    }
+                    seed = (sourceURL, before)
+                } else {
+                    originalBytes = nil
+                }
             } else {
                 defer { close(descriptor) }
                 let before = try Self.info(descriptor)
-                guard before.st_mode & S_IFMT == S_IFREG, before.st_size >= 0, before.st_size <= 64 * 1024 * 1024 else {
-                    throw Self.failure("Native mask is not a bounded regular file.")
+                let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
+                if embedded {
+                    let zip = try EIPZIPDirectory(file: handle)
+                    originalBytes = try EIPManager.shared.adjustmentData(in: zip, kind: .mask)
+                    settings = try EIPManager.shared.adjustmentData(in: zip, kind: .settings)
+                } else {
+                    originalBytes = try Self.read(handle, info: before, maximumSize: maximumSize)
                 }
-                var bytes = Data(), buffer = [UInt8](repeating: 0, count: 1024 * 1024)
-                while true {
-                    let count = buffer.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
-                    if count < 0 { if errno == EINTR { continue }; throw Self.posix("Cannot read native mask") }
-                    if count == 0 { break }
-                    guard bytes.count + count <= 64 * 1024 * 1024 else { throw Self.failure("Native mask exceeds the read limit.") }
-                    bytes.append(contentsOf: buffer.prefix(count))
-                }
-                guard Self.same(before, try Self.info(descriptor)), bytes.count == before.st_size else {
+                guard Self.same(before, try Self.info(descriptor)) else {
                     throw Self.failure("Native mask changed while it was read.")
                 }
-                original = before; originalBytes = bytes
+                original = before
             }
             directory = folder
+            self.seed = seed
+            originalSettings = settings
         } catch { close(folder); throw error }
     }
+
+    var needsCopy: Bool { seed != nil && originalBytes != nil }
 
     deinit {
         if !published || committed { removeTemporaryIfOwned() }
         close(directory)
     }
 
-    func stage(_ bytes: Data) throws {
+    func stage(_ bytes: Data?, settings: Data? = nil) throws {
         guard temporary == nil, !published else { throw Self.failure("Mask update was already staged.") }
-        guard bytes.count <= 64 * 1024 * 1024 else {
+        guard bytes != nil || (embedded && settings != nil) else { throw Self.failure("No adjustment payload was staged.") }
+        guard (bytes?.count ?? 0) <= maximumSize,
+              (settings?.count ?? 0) <= EIPManager.AdjustmentKind.settings.maximumSize else {
             throw Self.failure("Native mask exceeds the application's archive read limit.")
         }
         if let original, original.st_mode & 0o222 == 0 { throw Self.failure("Native mask is read-only.") }
@@ -76,19 +106,22 @@ final class NativeMaskFileUpdate {
         guard descriptor >= 0 else { throw Self.posix("Cannot reserve mask staging file") }
         defer { temporary = try? Self.info(descriptor); close(descriptor) }
         temporary = try Self.info(descriptor)
-        try bytes.withUnsafeBytes { buffer in
-            var offset = 0
-            while offset < buffer.count {
-                let count = Darwin.write(descriptor, buffer.baseAddress!.advanced(by: offset), buffer.count - offset)
-                if count < 0 { if errno == EINTR { continue }; throw Self.posix("Cannot write native mask") }
-                guard count > 0 else { throw Self.failure("Native mask write made no progress.") }
-                offset += count
-            }
+        let target = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
+        if !embedded, let bytes {
+            try target.write(contentsOf: bytes)
         }
         if let original {
             let source = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
             guard source >= 0 else { throw Self.posix("Cannot preserve native mask metadata") }
             defer { close(source) }
+            guard Self.same(original, try Self.info(source)) else {
+                throw Self.failure("Native mask storage changed before staging.")
+            }
+            if embedded {
+                try EIPManager.shared.stageSessionAdjustments(mask: bytes, settings: settings,
+                                                             from: FileHandle(fileDescriptor: source, closeOnDealloc: false),
+                                                             into: target)
+            }
             guard Self.same(original, try Self.info(source)),
                   fcopyfile(source, descriptor, nil, copyfile_flags_t(COPYFILE_XATTR | COPYFILE_ACL)) == 0,
                   fchmod(descriptor, original.st_mode & 0o777) == 0 else {
@@ -102,6 +135,14 @@ final class NativeMaskFileUpdate {
     func publish() throws {
         guard let staged = temporary, !published else { throw Self.failure("Native mask was not staged.") }
         guard Self.same(staged, try at(temporaryName)) else { throw Self.failure("Mask staging file changed.") }
+        if let seed {
+            let source = open(seed.url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+            guard source >= 0 else { throw Self.posix("Cannot recheck the previous adjustment file") }
+            defer { close(source) }
+            guard Self.same(seed.info, try Self.info(source)) else {
+                throw Self.failure("The previous adjustment file changed before publication.")
+            }
+        }
         if let original {
             guard Self.same(original, try at(name)) else { throw Self.failure("Native mask changed before publication.") }
             guard renameatx_np(directory, temporaryName, directory, name, UInt32(RENAME_SWAP)) == 0 else {
@@ -174,6 +215,15 @@ final class NativeMaskFileUpdate {
             throw Self.failure("Mask file is not a regular file.")
         }
         return info
+    }
+
+    private static func read(_ handle: FileHandle, info: stat, maximumSize: Int) throws -> Data {
+        guard info.st_size >= 0, info.st_size <= maximumSize else {
+            throw failure("Native adjustment file exceeds its read limit.")
+        }
+        let bytes = try PersistedMaskLoader.read(handle, limit: maximumSize)
+        guard bytes.count == info.st_size else { throw failure("Native adjustment file changed while being read.") }
+        return bytes
     }
 
     private static func sameContentIdentity(_ left: stat, _ right: stat) -> Bool {

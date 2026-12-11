@@ -25,13 +25,12 @@ public class SmartAdjustmentsHelper {
         // non-optional API stays until every caller can surface that failure.
         let mc = variant.mcVariant
         let exp = (mc?.objectForKey("ZEXPOSURE") as? Double) ?? 0.0
-        let kelvin = (mc?.objectForKey("ZKELVIN") as? Double) ?? 5000.0
-        let tint = (mc?.objectForKey("ZTINT") as? Double) ?? 0.0
+        let whiteBalance = VariantWhiteBalance.values(for: variant)
 
         return SmartAdjustmentsReference(
             exposure: exp,
-            kelvin: kelvin,
-            tint: tint
+            kelvin: Double(whiteBalance.kelvin),
+            tint: Double(whiteBalance.tint)
         )
     }
 }

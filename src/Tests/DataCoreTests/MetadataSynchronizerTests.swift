@@ -74,6 +74,27 @@ final class MetadataSynchronizerTests: XCTestCase {
         ), 0)
     }
 
+    func testSyncToExistingSidecarKeepsThirdPartyMetadata() throws {
+        try DatabaseWriter(database: database).applyVariantMetadataOverrides(
+            variantUUID: variantUUID, metadata: ["ZBASIC_RATING": 4]
+        )
+        let sidecarURL = tempDirectory.appendingPathComponent("source.CR3.xmp")
+        let existing = """
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:custom="urn:studio" custom:Status="Approved"/>
+        </rdf:RDF>
+        """
+        try existing.write(to: sidecarURL, atomically: true, encoding: .utf8)
+
+        try MetadataSynchronizer(database: database).syncToSidecar(imageUUID: imageUUID, xmpPath: sidecarURL.path)
+
+        let data = try Data(contentsOf: sidecarURL)
+        let document = try XMLDocument(data: data)
+        let description = try XCTUnwrap(document.rootElement()?.elements(forName: "rdf:Description").first)
+        XCTAssertEqual(description.attribute(forLocalName: "Status", uri: "urn:studio")?.stringValue, "Approved")
+        XCTAssertEqual(try XMPParser().parseThrowing(xmp: data)["rating"] as? Int, 4)
+    }
+
     func testSyncFromSidecarUpdatesPresentFieldsWithoutClearingOmittedMetadata() throws {
         let writer = DatabaseWriter(database: database)
         try writer.applyVariantMetadataOverrides(variantUUID: variantUUID, metadata: [
@@ -127,6 +148,56 @@ final class MetadataSynchronizerTests: XCTestCase {
         ))
         let metadata = try DatabaseReader(database: database).fetchVariantMetadata(uuid: variantUUID)
         XCTAssertEqual(metadata["ZBASIC_RATING"] as? Int, 3)
+    }
+
+    func testAutomaticMergeRespectsSourcePreferenceAndKeepsHistoricalUnixTimestamps() throws {
+        let original = tempDirectory.appendingPathComponent("source.CR3")
+        let sidecar = tempDirectory.appendingPathComponent("source.xmp")
+        let originalDate = Date(timeIntervalSince1970: 946_080_000)
+        try Data("fixture".utf8).write(to: original)
+        try FileManager.default.setAttributes([.modificationDate: originalDate], ofItemAtPath: original.path)
+        let xmp = XMPGenerator.generateXMP(metadata: XMPMetadata(
+            rating: 0, creators: ["Same", "Sidecar"], keywords: ["shared", "sidecar"], city: "", state: "Sidecar state"
+        ))
+        try xmp.write(to: sidecar, atomically: true, encoding: .utf8)
+
+        let synchronizer = MetadataSynchronizer(database: database)
+        var originalReads = 0
+        let readOriginal: (URL) -> MetadataSynchronizer.OriginalMetadata? = { _ in
+            originalReads += 1
+            return .init(imageProperties: ["ZISO": 100], fields: [
+                "rating": 3, "creators": ["Same", "Embedded"], "keywords": ["shared", "embedded"], "city": "Embedded city"
+            ])
+        }
+        let first = try synchronizer.synchronizeAutomatically(
+            imageUUID: imageUUID, originalURL: original, sidecarURL: sidecar, writeEnabled: false,
+            preferSidecar: false, readOriginal: readOriginal
+        )
+        XCTAssertEqual(first.variant["ZBASIC_RATING"] as? Int, 3)
+        XCTAssertEqual(first.variant["ZCONTACT_CREATOR"] as? String, "Same,Sidecar,Embedded")
+        XCTAssertEqual(first.variant["ZCONTENT_KEYWORDS"] as? String, "shared, sidecar, embedded")
+        XCTAssertEqual(first.variant["ZIMAGE_STATE"] as? String, "Sidecar state")
+        XCTAssertEqual(try scalarDouble(
+            "SELECT ZRAWMETADATAMODIFICATIONDATE FROM ZIMAGE WHERE ZIMAGEUUID = 'image-''quoted';"
+        ), originalDate.timeIntervalSince1970)
+        let unchanged = try synchronizer.synchronizeAutomatically(
+            imageUUID: imageUUID, originalURL: original, sidecarURL: sidecar, writeEnabled: false,
+            preferSidecar: false, readOriginal: readOriginal
+        )
+        XCTAssertTrue(unchanged.isEmpty)
+        XCTAssertEqual(originalReads, 1)
+
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSinceNow: 2)], ofItemAtPath: sidecar.path
+        )
+        let changed = try synchronizer.synchronizeAutomatically(
+            imageUUID: imageUUID, originalURL: original, sidecarURL: sidecar, writeEnabled: false,
+            preferSidecar: true, readOriginal: readOriginal
+        )
+        XCTAssertEqual(changed.variant["ZBASIC_RATING"] as? Int, 0)
+        XCTAssertEqual(changed.variant["ZCONTACT_CREATOR"] as? String, "Same,Embedded,Sidecar")
+        XCTAssertEqual(changed.variant["ZIMAGE_CITY"] as? String, "Embedded city")
+        XCTAssertEqual(originalReads, 2)
     }
 
     private func execute(_ sql: String) throws {

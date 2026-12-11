@@ -44,6 +44,35 @@ final class BrowserSelectionTests: XCTestCase {
                        ["third-variant"])
     }
 
+    func testCommandClickDeselectsWithoutSendingTheRemovedVariantToTheViewer() throws {
+        let original = image("one")
+        let first = try XCTUnwrap(original.primaryVariant)
+        let second = VariantBase(variantUUID: "same-original-second", image: original, context: nil)
+        let third = VariantBase(variantUUID: "same-original-third", image: original, context: nil)
+        original.variants.append(contentsOf: [second, third])
+        let interactor = ImageBrowserInteractor()
+        interactor.updateVariants([first, second, third])
+
+        var current = interactor.selectFromBrowser(first, current: nil, modifiers: [])
+        current = interactor.selectFromBrowser(second, current: current, modifiers: .command)
+        XCTAssertTrue(current === second)
+        current = interactor.selectFromBrowser(first, current: current, modifiers: .command)
+        XCTAssertTrue(current === second)
+        XCTAssertEqual(interactor.selectedVariants, [second.variantUUID])
+
+        current = interactor.selectFromBrowser(third, current: current, modifiers: .shift)
+        XCTAssertTrue(current === third)
+        XCTAssertEqual(interactor.actionVariants(for: third).map(\.variantUUID), [second.variantUUID, third.variantUUID])
+        current = interactor.selectFromBrowser(third, current: current, modifiers: .command)
+        XCTAssertTrue(current === second)
+        XCTAssertEqual(interactor.primaryVariantUUID, second.variantUUID)
+
+        current = interactor.selectFromBrowser(second, current: current, modifiers: .command)
+        XCTAssertNil(current)
+        XCTAssertNil(interactor.primaryVariantUUID)
+        XCTAssertTrue(interactor.selectedVariants.isEmpty)
+    }
+
     private func image(_ uuid: String) -> ImageBase {
         let image = ImageBase(imageUUID: uuid, path: "/tmp/\(uuid).nef", context: nil)
         image.variants = [VariantBase(variantUUID: "\(uuid)-variant", image: image, context: nil)]

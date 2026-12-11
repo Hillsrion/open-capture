@@ -102,10 +102,8 @@ public enum COMaskRefinementEngine {
         // and geometry; the RGB adapter above also uses the native pixel radius.
         // IC_MaskRefine 0x11d6ae8 obtains the full-resolution RGB guide through
         // ProcessHighresImage(type 20), disabling the current and later layers.
-        // TODO(original RAW parity): MaskRefineGuideRenderer implements the recovered
-        // type-20 settings/layer/profile contract using Apple's decoder and the
-        // reconstructed development chain. Native CFA, prepass and ICC bit parity
-        // remain unverified; luminanceData cannot replace its three RGB channels.
+        // MaskRefineGuideRenderer produces the source-grid RGB16 guide. Its
+        // development fidelity is verified separately from the Refine raster stage.
         return result
     }
 

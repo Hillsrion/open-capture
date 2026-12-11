@@ -16,6 +16,25 @@ public enum ScalingMode: Int, Codable {
     case shortEdge = 4
 }
 
+/// Dimension units used by the original recipe scale controls.
+public enum ExportScaleUnit: Int, CaseIterable {
+    case pixels = 0
+    case inches = 1
+    case millimeters = 2
+    case centimeters = 3
+    case points = 4
+
+    func dimension(fromPixels pixels: Double, dpi: Double) -> Double {
+        switch self {
+        case .pixels: return pixels
+        case .inches: return pixels / dpi
+        case .millimeters: return (pixels / dpi) * 25.4
+        case .centimeters: return (pixels / dpi) * 2.54
+        case .points: return (pixels / dpi) * 72
+        }
+    }
+}
+
 /// Reconstructed "Process Recipe" model (EXP-002).
 /// Mimics ZENABLEDOUTPUTRECIPE from DataCore.
 public struct ExportRecipe: Identifiable, Codable {

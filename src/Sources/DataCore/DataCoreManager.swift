@@ -46,6 +46,8 @@ public class DataCoreManager {
 
             do {
                 try self.writer().applyVariantMetadataOverrides(variantUUID: uuid, metadata: metadata)
+                NotificationCenter.default.post(name: .DCVariantMetadataDidPersist,
+                                                object: notification.object, userInfo: userInfo)
             } catch {
                 print("[DataCore] Error persisting IPTC metadata: \(error.localizedDescription)")
             }

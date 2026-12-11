@@ -1,20 +1,22 @@
 import SwiftUI
 import AppCoreShared
+import ImageCore
 
 
 
 /// Reconstructed high-fidelity White Balance tool.
 public struct WhiteBalanceToolView: View {
-    @Binding var kelvin: Float
-    @Binding var tint: Float
-    @State private var mode: String = "Shot"
-    
-    public init(kelvin: Binding<Float>, tint: Binding<Float>) {
-        self._kelvin = kelvin
-        self._tint = tint
+    @ObservedObject private var controller: AdjustmentToolController
+    @ObservedObject private var commands = AppCommandCenter.shared
+
+    public init(controller: AdjustmentToolController) {
+        self.controller = controller
     }
     
     public var body: some View {
+        let variant = controller.currentVariant
+        let presets = variant.map(VariantWhiteBalance.presets(for:)) ?? []
+        let currentMode = variant.flatMap(VariantWhiteBalance.mode(for:))
         COToolSection("White Balance", toolID: "WhiteBalance") {
             VStack(spacing: 8) {
                 // Mode Selector and Picker
@@ -22,8 +24,7 @@ public struct WhiteBalanceToolView: View {
                     Text("Mode").font(.system(size: 11))
                     Spacer()
                     
-                    // Eyedropper icon (CursorToolControl)
-                    Button(action: {}) {
+                    Button { commands.setPickerTool("WB") } label: {
                         Image(systemName: "eyedropper")
                             .font(.system(size: 10))
                             .padding(4)
@@ -31,24 +32,31 @@ public struct WhiteBalanceToolView: View {
                             .cornerRadius(3)
                     }
                     .buttonStyle(PlainButtonStyle())
+                    .accessibilityLabel("Pick White Balance")
+                    .disabled(variant == nil || variant?.isReadOnly == true)
                     
                     Menu {
-                        Button("Shot") { mode = "Shot" }
-                        Button("Auto") { mode = "Auto" }
-                        Button("Custom") { mode = "Custom" }
+                        Button("As Shot") { controller.selectWhiteBalancePreset(.shot) }
+                        ForEach(presets.map(\.mode).filter { $0 != .shot }, id: \.self) { mode in
+                            Button(label(for: mode)) { controller.selectWhiteBalancePreset(mode) }
+                        }
                     } label: {
                         HStack {
-                            Text(mode).font(.system(size: 11)).foregroundColor(.white)
+                            Text(currentMode.map(label(for:)) ?? "Custom").font(.system(size: 11)).foregroundColor(.white)
                             Image(systemName: "chevron.up.chevron.down").font(.system(size: 8))
                         }
                     }
-                    .frame(width: 80)
+                    .disabled(variant == nil || variant?.isReadOnly == true)
                 }
                 
-                COToolValueSlider(label: "Kelvin", value: $kelvin, range: 2000...50000, decimalPlaces: 0)
-                COToolValueSlider(label: "Tint", value: $tint, range: -150...150, decimalPlaces: 1)
+                COToolValueSlider(label: "Kelvin", value: $controller.kelvin, range: 2000...50000, decimalPlaces: 0)
+                COToolValueSlider(label: "Tint", value: $controller.tint, range: -150...150, decimalPlaces: 1)
             }
         }
+    }
+
+    private func label(for mode: CameraWhiteBalancePreset.Mode) -> String {
+        mode == .shot ? "As Shot" : mode.rawValue.capitalized
     }
 }
 
@@ -165,41 +173,47 @@ public struct StyleInspectorTool: View {
 /// Reconstructed high-fidelity Histogram tool (ENG-204).
 /// Displays real-time POHistogram with channel overlays.
 public struct HistogramToolView: View {
-    @ObservedObject var controller = AdjustmentToolController.shared
-    @ObservedObject var commands = AppCommandCenter.shared
-    @State private var showChannels: Bool = true
-    
-    public init() {}
-    
+    @ObservedObject private var controller: AdjustmentToolController
+    @ObservedObject private var histogram: ViewerHistogram
+    @ObservedObject private var commands = AppCommandCenter.shared
+    @State private var showChannels = true
+
+    public init(controller: AdjustmentToolController = .shared) {
+        self.controller = controller
+        self.histogram = controller.viewerHistogram
+    }
+
     public var body: some View {
         COToolSection("Histogram", toolID: "Histogram") {
             VStack(spacing: 6) {
-                // Exposure info header (Mock metadata for now)
-                HStack {
-                    Text("ISO 400").font(.system(size: 9))
-                    Spacer()
-                    Text("f/2.8").font(.system(size: 9))
-                    Spacer()
-                    Text("1/125").font(.system(size: 9))
+                if let image = controller.currentVariant?.image {
+                    HStack {
+                        Text(image.exifISO > 0 ? "ISO \(image.exifISO)" : "—")
+                        Spacer()
+                        Text(image.aperture > 0 ? "f/\(ExposureMetadata.formatExposure(image.aperture))" : "—")
+                        Spacer()
+                        Text(ExposureMetadata.formatShutter(image.shutter))
+                    }
+                    .font(.system(size: 9))
+                    .foregroundColor(CaptureOneTheme.Colors.textSecondary)
                 }
-                .foregroundColor(CaptureOneTheme.Colors.textSecondary)
-                
+
                 // Dynamic Histogram Canvas
                 ZStack {
                     CaptureOneTheme.Colors.histogramBackground
                         .cornerRadius(2)
                     
                     // Luma Channel (Gray)
-                    HistogramPath(data: controller.currentHistogram.luminance)
+                    HistogramPath(data: histogram.value.luminance)
                         .fill(Color.gray.opacity(0.4))
                     
                     if showChannels {
                         // RGB Overlays
-                        HistogramPath(data: controller.currentHistogram.red)
+                        HistogramPath(data: histogram.value.red)
                             .stroke(Color.red.opacity(0.6), lineWidth: 1)
-                        HistogramPath(data: controller.currentHistogram.green)
+                        HistogramPath(data: histogram.value.green)
                             .stroke(Color.green.opacity(0.6), lineWidth: 1)
-                        HistogramPath(data: controller.currentHistogram.blue)
+                        HistogramPath(data: histogram.value.blue)
                             .stroke(Color.blue.opacity(0.6), lineWidth: 1)
                     }
                 }

@@ -10,9 +10,13 @@ internal final class ProxyCache: MemoryEvictable {
         let url: URL
         let usesRawAxes: Bool
         var fullSourceVersion: RawImageEngine.SourceVersion? = nil
+        var previewSourceVersion: RawImageEngine.SourceVersion? = nil
+        var usesPhotoshopTiles = false
         var requiresUprightEXIF = false
         var requiresRAW = false
         var requiresHealCoverBasis = false
+        var whiteBalance: RAWWhiteBalance?
+        var usesCameraRGB = false
     }
 
     private struct MemoryItem {
@@ -41,34 +45,37 @@ internal final class ProxyCache: MemoryEvictable {
     }
     
     func pipeline(for key: Key, context: CIContext, loader: () -> CIImage?) -> RawImageEngine.RenderPipeline? {
+        pipeline(for: key) {
+            // A full source proves its pixel grid through the decoder.
+            let usesDiskCache = key.fullSourceVersion == nil && !PhotoshopImageDocument.matchesExtension(key.url)
+            let diskImage = usesDiskCache ? diskStore.loadImage(for: key) : nil
+            guard let image = diskImage ?? loader() else { return nil }
+            if diskImage == nil, usesDiskCache {
+                diskStore.storeImage(image, for: key)
+            }
+            return RawImageEngine.RenderPipeline(sourceImage: image, context: context,
+                                                hasFullRawSource: key.requiresRAW && key.usesRawAxes && key.fullSourceVersion != nil,
+                                                hasHealCoverBasis: key.requiresHealCoverBasis && key.fullSourceVersion != nil)
+        }
+    }
+
+    func pipeline(for key: Key, create: () -> RawImageEngine.RenderPipeline?) -> RawImageEngine.RenderPipeline? {
         if let existing = memoryPipeline(for: key) {
             return existing
         }
-        
-        // A full source proves the pixel grid only if it was decoded as such,
-        // not loaded from a thumbnail or a disk proxy representation.
-        let diskImage = key.fullSourceVersion == nil ? diskStore.loadImage(for: key) : nil
-        let sourceImage = diskImage ?? loader()
-        guard let image = sourceImage else { return nil }
-        
-        let pipeline = queue.sync { () -> RawImageEngine.RenderPipeline in
+        guard let pipeline = create() else { return nil }
+
+        return queue.sync {
             if let existing = memory[key] {
                 touch(key)
                 return existing.pipeline
             }
-            let pipeline = RawImageEngine.RenderPipeline(sourceImage: image, context: context,
-                                                         hasFullRawSource: key.requiresRAW && key.fullSourceVersion != nil,
-                                                         hasHealCoverBasis: key.requiresHealCoverBasis && key.fullSourceVersion != nil)
-            let cost = estimateCost(for: image)
+            // Photoshop detail retains a file and up to four row-offset tables. It loads pixels only for a render request.
+            let cost = key.usesPhotoshopTiles ? Int(pipeline.sourceImage.extent.height) * 32 + 4 * 1024 * 1024
+                : estimateCost(for: pipeline.sourceImage)
             insert(key: key, pipeline: pipeline, cost: cost)
             return pipeline
         }
-        
-        if diskImage == nil, key.fullSourceVersion == nil {
-            diskStore.storeImage(image, for: key)
-        }
-        
-        return pipeline
     }
     
     private func memoryPipeline(for key: Key) -> RawImageEngine.RenderPipeline? {

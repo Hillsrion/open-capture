@@ -1,7 +1,7 @@
 import DataCore
 import Foundation
 
-/// Decodes the verified single-condition subset of Capture One's MatchOperator XML.
+/// Reads and writes Capture One’s saved MatchOperator criteria.
 public enum CaptureOneSmartCriteriaParser {
     /// Emits only the criterion forms verified against the original session XML.
     public static func xml(from predicate: COFilterPredicate) -> String? {
@@ -21,93 +21,88 @@ public enum CaptureOneSmartCriteriaParser {
     }
 
     public static func predicate(from xml: String?) -> COFilterPredicate? {
-        guard let xml, !xml.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return COFilterPredicate()
-        }
-        guard let data = xml.data(using: .utf8) else { return nil }
-        let collector = ConditionCollector()
-        let parser = XMLParser(data: data)
-        parser.delegate = collector
-        guard parser.parse(), collector.conditions.count == 1,
-              let condition = collector.conditions.first,
-              condition.operatorCode == 0,
-              let criterion = Int(condition.criterion) else {
-            return nil
-        }
-        switch condition.key {
-        case "IB_I_BASIC_RATING":
-            return COFilterPredicate(minRating: criterion, maxRating: criterion)
-        case "IB_I_COLOR_TAG_INDEX":
-            return COFilterPredicate(colorTags: [criterion])
-        default:
-            // Measured BLOCKED(original parity): the complete taxonomy is not
-            // statically recoverable. The native XML schema is fully measured -
-            // FilterXMLConverter deserializes nested MatchOperator groups
-            // (Kind AND/OR via _groupOperatorFromXML: 0x8a1cc, recursion through
-            // _filterGroupFromXML: 0x8a428) with per-Condition
-            // Enabled/Key/Operator/Criterion children (0x8a25c) and builds filters
-            // through filterWithModelKey:filterOperator:serializedCriterion:,
-            // mapping serializable keys to model keys via +[FilterKey
-            // modelKeyForSerializableKey:] 0x84bac over the dispatch_once-built
-            // MOVariant(Defaults) key tables (modelKeysForImgCoreKeys 0x8ddfc).
-            // The serializable-key namespace measured in AppCoreShared covers the
-            // IB_I_* settings vocabulary (BASIC_RATING, WIDTH, HEIGHT, ISO, LENSID,
-            // MULTISHOT_*, USER_CROP_*, EXP_*, plus the *_DEFAULT processing keys),
-            // but the smart-album UI's criteria registry is Main-side stripped.
-            // The port fails closed on unmeasurable shapes rather than guessing a
-            // decode; the verified single-condition subset matches the only real
-            // native sample (the Sarah document's "Cinq étoiles" album), and its
-            // empty-criteria form matches the session All-Images smart collection.
-            return nil
+        criteria(from: xml).flatMap(legacyPredicate(from:))
+    }
+
+    static func legacyPredicate(from criteria: SmartAlbumCriteria) -> COFilterPredicate? {
+        let rules = criteria.groups.flatMap(\.rules).filter(\.enabled)
+        if rules.isEmpty { return COFilterPredicate() }
+        guard rules.count == 1, let rule = rules.first, rule.comparison == .equal,
+              let value = Int(rule.value) else { return nil }
+        switch rule.field {
+        case .rating: return COFilterPredicate(minRating: value, maxRating: value)
+        case .colorTag: return COFilterPredicate(colorTags: [value])
+        default: return nil
         }
     }
 
-    private final class ConditionCollector: NSObject, XMLParserDelegate {
-        struct Condition {
-            let key: String
-            let operatorCode: Int
-            let criterion: String
+    public static func criteria(from xml: String?) -> SmartAlbumCriteria? {
+        guard let xml, !xml.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return SmartAlbumCriteria()
         }
-
-        var conditions: [Condition] = []
-        private var enabled = false
-        private var currentElement = ""
-        private var key = ""
-        private var operatorText = ""
-        private var criterion = ""
-
-        func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
-                    qualifiedName qName: String?, attributes attributeDict: [String: String]) {
-            if elementName == "Condition" {
-                enabled = attributeDict["Enabled"]?.uppercased() != "NO"
-                key = ""
-                operatorText = ""
-                criterion = ""
-            }
-            currentElement = elementName
-        }
-
-        func parser(_ parser: XMLParser, foundCharacters string: String) {
-            guard enabled else { return }
-            switch currentElement {
-            case "Key": key += string
-            case "Operator": operatorText += string
-            case "Criterion": criterion += string
-            default: break
+        guard let document = try? XMLDocument(xmlString: xml, options: [.nodeLoadExternalEntitiesNever]),
+              document.dtd == nil, let root = document.rootElement(), let join = join(of: root) else { return nil }
+        var groups: [SmartAlbumCriteria.Group] = []
+        for child in elements(in: root) {
+            if child.name == "Condition", let rule = rule(from: child) {
+                // The native reader wraps a root condition in a single-filter OR group.
+                groups.append(.init(join: .any, rules: [rule]))
+            } else if let groupJoin = Self.join(of: child) {
+                let children = elements(in: child)
+                let rules = children.compactMap(rule(from:))
+                guard rules.count == children.count else { return nil }
+                groups.append(.init(join: groupJoin, rules: rules))
+            } else {
+                return nil
             }
         }
+        return SmartAlbumCriteria(join: join, groups: groups)
+    }
 
-        func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?,
-                    qualifiedName qName: String?) {
-            if elementName == "Condition", enabled,
-               let code = Int(operatorText.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                conditions.append(Condition(
-                    key: key.trimmingCharacters(in: .whitespacesAndNewlines),
-                    operatorCode: code,
-                    criterion: criterion.trimmingCharacters(in: .whitespacesAndNewlines)
-                ))
-            }
-            currentElement = ""
+    public static func xml(from criteria: SmartAlbumCriteria) -> String? {
+        guard criteria.isValid else { return nil }
+        let groups = criteria.groups.filter { !$0.rules.isEmpty }
+        if groups.isEmpty { return "" }
+        let body = groups.map { group in
+            let conditions = group.rules.map { rule in
+                let key = FilterKey.serializableKey(forModelKey: rule.field.rawValue)
+                let value = XMLElement(name: "Criterion", stringValue: rule.value).xmlString
+                let enabled = rule.enabled ? "YES" : "NO"
+                return "<Condition Enabled=\"\(enabled)\"><Key>\(key)</Key><Operator>\(rule.comparison.rawValue)</Operator>\(value)</Condition>"
+            }.joined()
+            return "<MatchOperator Kind=\"\(group.join.rawValue)\">\(conditions)</MatchOperator>"
+        }.joined()
+        return "<?xml version=\"1.0\"?><MatchOperator Kind=\"\(criteria.join.rawValue)\">\(body)</MatchOperator>"
+    }
+
+    private static func join(of element: XMLElement) -> SmartAlbumCriteria.Join? {
+        guard element.name == "MatchOperator", let kind = element.attribute(forName: "Kind")?.stringValue else {
+            return nil
         }
+        return SmartAlbumCriteria.Join(rawValue: kind.uppercased())
+    }
+
+    private static func rule(from element: XMLElement) -> SmartAlbumCriteria.Rule? {
+        guard element.name == "Condition" else { return nil }
+        let fields = elements(in: element)
+        guard fields.count == 3, Set(fields.compactMap(\.name)) == ["Key", "Operator", "Criterion"],
+              fields.allSatisfy({ elements(in: $0).isEmpty }),
+              let key = element.elements(forName: "Key").first?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let operation = element.elements(forName: "Operator").first?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let code = Int(operation), let comparison = SmartAlbumCriteria.Comparison(rawValue: code),
+              let value = element.elements(forName: "Criterion").first?.stringValue else { return nil }
+        // Older versions of the port stored this alias. Native serialization writes color_tag_index.
+        let modelKey = key == "IB_I_COLOR_TAG_INDEX" ? "color_tag_index" : FilterKey.modelKey(forSerializableKey: key)
+        guard let field = SmartAlbumCriteria.Field(rawValue: modelKey) else { return nil }
+        let rule = SmartAlbumCriteria.Rule(
+            field: field, comparison: comparison,
+            value: field == .imageName ? value : value.trimmingCharacters(in: .whitespacesAndNewlines),
+            enabled: element.attribute(forName: "Enabled")?.stringValue?.lowercased() != "no"
+        )
+        return rule.isValid ? rule : nil
+    }
+
+    private static func elements(in element: XMLElement) -> [XMLElement] {
+        (element.children ?? []).compactMap { $0 as? XMLElement }
     }
 }

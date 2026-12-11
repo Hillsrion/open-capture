@@ -225,12 +225,9 @@ internal func levelsAreNeutral(_ settings: IC_LevelsSettings) -> Bool {
 }
 
 internal final class ColorLUTOperation: ImageOperation {
-    private let filter = CIFilter(name: "CIColorCube")!
-    
     func execute(input: CIImage, settings: IC_ProcessSettings, parameters: SImageOperationAllParameters) -> CIImage {
-        guard let lut = ComputeLUTCache.shared.lut(for: settings, parameters: parameters) else {
-            return input
-        }
+        let lut = ComputeLUTCache.shared.lut(for: settings, parameters: parameters)
+        let filter = CIFilter(name: "CIColorCube")!
         filter.setValue(input, forKey: kCIInputImageKey)
         filter.setValue(lut.dimension, forKey: "inputCubeDimension")
         filter.setValue(lut.data, forKey: "inputCubeData")
@@ -269,7 +266,7 @@ internal final class ComputeLUTCache: MemoryEvictable {
         VRAMMonitor.shared.register(cache: self, priority: 50)
     }
     
-    func lut(for settings: IC_ProcessSettings, parameters: SImageOperationAllParameters) -> ColorLUT? {
+    func lut(for settings: IC_ProcessSettings, parameters: SImageOperationAllParameters) -> ColorLUT {
         let key = Key(lutKey: LUTKey(settings: settings),
                       quality: parameters.quality,
                       viewportBucket: viewportBucket(for: parameters.viewport, settings: settings))
@@ -291,31 +288,18 @@ internal final class ComputeLUTCache: MemoryEvictable {
         }
         
         let lut: ColorLUT
-        if let metalBuilder = metalBuilder, levelsAreNeutral(settings.levels) {
-            // Async GPU generation
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                metalBuilder.buildAsync(settings: settings) { metalLUT in
-                    guard let self = self, let finalLUT = metalLUT else { return }
-                    self.queue.sync {
-                        let now = Date()
-                        self.entries[key] = Entry(lut: finalLUT, timestamp: now, lastAccess: now, accessCount: 1)
-                        self.touch(key)
-                        self.enforceLimits()
-                        // In a real app, we would post a Notification here to trigger a UI refresh
-                    }
-                }
-            }
-            return nil // Return nil immediately so the render pipeline doesn't block
+        if levelsAreNeutral(settings.levels), let metalLUT = metalBuilder?.build(settings: settings) {
+            lut = metalLUT
         } else {
             lut = builder.build(settings: settings)
-            queue.sync {
-                let now = Date()
-                entries[key] = Entry(lut: lut, timestamp: now, lastAccess: now, accessCount: 1)
-                touch(key)
-                enforceLimits()
-            }
-            return lut
         }
+        queue.sync {
+            let now = Date()
+            entries[key] = Entry(lut: lut, timestamp: now, lastAccess: now, accessCount: 1)
+            touch(key)
+            enforceLimits()
+        }
+        return lut
     }
     
     private func viewportBucket(for rect: CGRect?, settings: IC_ProcessSettings) -> Int {
@@ -835,57 +819,6 @@ kernel void compute_3d_lut(
             print("[MetalColorLUTBuilder] Embedded kernel compilation failed: \(error)")
             return nil
         }
-    }
-    
-    func buildAsync(settings: IC_ProcessSettings, completion: @escaping (ColorLUT?) -> Void) {
-        let params = ComputeLUTParams(settings: settings)
-        
-        guard let outTexture = create3DTexture(),
-              let curveX = createCurveTexture(CurvesKernels.generateLUT(from: settings.gradationCurves.curveX.points, count: Int(settings.gradationCurves.curveX.count))),
-              let curveL = createCurveTexture(CurvesKernels.generateLUT(from: settings.gradationCurves.curveL.points, count: Int(settings.gradationCurves.curveL.count))),
-              let curveR = createCurveTexture(CurvesKernels.generateLUT(from: settings.gradationCurves.curveR.points, count: Int(settings.gradationCurves.curveR.count))),
-              let curveG = createCurveTexture(CurvesKernels.generateLUT(from: settings.gradationCurves.curveG.points, count: Int(settings.gradationCurves.curveG.count))),
-              let curveB = createCurveTexture(CurvesKernels.generateLUT(from: settings.gradationCurves.curveB.points, count: Int(settings.gradationCurves.curveB.count))),
-              let commandBuffer = commandQueue.makeCommandBuffer(),
-              let encoder = commandBuffer.makeComputeCommandEncoder() else {
-            completion(nil)
-            return
-        }
-        
-        encoder.setComputePipelineState(pipelineState)
-        encoder.setTexture(outTexture, index: 0)
-        
-        var paramsCopy = params
-        encoder.setBytes(&paramsCopy, length: MemoryLayout<ComputeLUTParams>.size, index: 0)
-        
-        encoder.setTexture(curveX, index: 1)
-        encoder.setTexture(curveL, index: 2)
-        encoder.setTexture(curveR, index: 3)
-        encoder.setTexture(curveG, index: 4)
-        encoder.setTexture(curveB, index: 5)
-        
-        let threadgroupSize = MTLSize(width: 8, height: 8, depth: 8)
-        let threadgroups = MTLSize(width: (dimension + threadgroupSize.width - 1) / threadgroupSize.width,
-                                   height: (dimension + threadgroupSize.height - 1) / threadgroupSize.height,
-                                   depth: (dimension + threadgroupSize.depth - 1) / threadgroupSize.depth)
-        
-        encoder.dispatchThreadgroups(threadgroups, threadsPerThreadgroup: threadgroupSize)
-        encoder.endEncoding()
-        
-        commandBuffer.addCompletedHandler { [weak self] commandBuffer in
-            guard let self = self else { return }
-            guard commandBuffer.status == .completed else {
-                if let error = commandBuffer.error {
-                    print("[MetalColorLUTBuilder] GPU command failed: \(error)")
-                }
-                completion(nil)
-                return
-            }
-            let lut = self.readBack(texture: outTexture)
-            completion(lut)
-        }
-        
-        commandBuffer.commit()
     }
     
     func build(settings: IC_ProcessSettings) -> ColorLUT? {

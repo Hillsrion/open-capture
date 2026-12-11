@@ -443,16 +443,98 @@ final class LibraryToolViewTests: XCTestCase {
         let exactFive = COFilterPredicate(minRating: 5, maxRating: 5, colorTags: [4])
         let view = COImageBrowserView(browser: browser, predicate: .constant(exactFive),
                                      selectedVariant: .constant(nil))
-        XCTAssertEqual(view.filteredImages.map(\.imageUUID), ["one"])
+        XCTAssertEqual(view.filteredItems.map(\.id), ["one-variant"])
 
         let textView = COImageBrowserView(
             browser: browser, predicate: .constant(COFilterPredicate(searchText: "land")),
             selectedVariant: .constant(nil)
         )
-        XCTAssertEqual(textView.filteredImages.map(\.imageUUID), ["two"])
+        XCTAssertEqual(textView.filteredItems.map(\.id), ["two-variant"])
 
         SearchManager.shared.criteria.minRating = 4
-        XCTAssertTrue(textView.filteredImages.isEmpty)
+        XCTAssertTrue(textView.filteredItems.isEmpty)
+    }
+
+    @MainActor
+    func testSmartAlbumShowsAndNavigatesMatchingVariantsOfTheSameOriginal() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let databaseURL = directory.appendingPathComponent("Variants.cocatalogdb")
+        let manager = DataCoreManager.shared
+        let commands = AppCommandCenter.shared
+        let originalBrowser = commands.browser
+        let originalSession = commands.session
+        let controller = AdjustmentToolController.shared
+        let originalSelection = controller.currentVariant
+        let originalCriteria = SearchManager.shared.criteria
+        let originalExportSelection = commands.selectedVariantsForExport
+        defer {
+            manager.closeDatabase()
+            commands.browser = originalBrowser
+            commands.session = originalSession
+            controller.currentVariant = originalSelection
+            commands.selectedVariantsForExport = originalExportSelection
+            SearchManager.shared.criteria = originalCriteria
+            try? FileManager.default.removeItem(at: directory)
+        }
+        SearchManager.shared.resetFilters()
+        try manager.createDatabase(at: databaseURL, for: 1)
+        let writer = manager.writer()
+        let imageRow = try writer.registerImportedImage(uuid: "original", path: directory.appendingPathComponent("Portrait.jpg").path,
+                                                        fileName: "Portrait.jpg", copyIntoCatalog: false)
+        func addVariant(_ uuid: String, rating: Int, tag: Int) throws {
+            try writer.createVariant(uuid: uuid, imagePK: imageRow)
+            try writer.updateVariantMetadata(uuid: uuid, rating: rating, colorTag: tag)
+        }
+        try addVariant("primary", rating: 1, tag: 4)
+        try addVariant("second", rating: 4, tag: 4)
+        try addVariant("third", rating: 5, tag: 1)
+
+        let session = SessionBase(documentUUID: "variant-browser", type: 1, context: ObjectContext())
+        let album = try XCTUnwrap(try session.addUserAlbum(name: "Selected Variants", isSmart: true) as? MOSmartCollection)
+        let criteria = SmartAlbumCriteria(groups: [.init(rules: [.init(field: .rating, comparison: .atLeast, value: "4")])])
+        let xml = try XCTUnwrap(CaptureOneSmartCriteriaParser.xml(from: criteria))
+        try writer.updateSmartAlbumCriteria(uuid: album.uuid, name: "Selected Variants", criteriaXML: xml)
+        album.loadAlbumCriteria(xml: xml)
+        commands.browser = CImageBrowser()
+        commands.configure(session: session, recipeManager: OutputRecipeManager.shared, batchQueue: BatchQueue())
+        commands.selectCollection(album)
+        commands.refreshCollectionsFromDocument()
+
+        let items = commands.browser.items
+        XCTAssertEqual(album.itemCount, 2)
+        XCTAssertEqual(commands.browser.dataSource.map(\.imageUUID), ["original"])
+        XCTAssertEqual(commands.browser.dataSource.first?.primaryVariant?.variantUUID, "primary")
+        XCTAssertEqual(items.map(\.id), ["second", "third"])
+        XCTAssertEqual(items.map(\.variantNumber), [2, 3])
+        XCTAssertEqual(try album.fetchVariants(), items.map(\.id))
+        XCTAssertEqual(controller.currentVariant?.variantUUID, "second")
+        commands.selectNextVariant()
+        XCTAssertEqual(controller.currentVariant?.variantUUID, "third")
+        commands.selectPreviousVariant()
+        XCTAssertEqual(controller.currentVariant?.variantUUID, "second")
+
+        let scoped = COImageBrowserView(browser: commands.browser, predicate: .constant(.init(colorTags: [1])),
+                                        selectedVariant: .constant(nil))
+        XCTAssertEqual(scoped.filteredItems.map(\.id), ["third"])
+        let interactor = ImageBrowserInteractor()
+        interactor.updateVariants(items.map(\.variant))
+        XCTAssertEqual(interactor.selectItems(["primary", "second"])?.variantUUID, "second")
+        XCTAssertEqual(interactor.selectedVariants, ["second"])
+        let third = try XCTUnwrap(items.last?.variant)
+        interactor.select(variant: third, isMultiSelect: false, isRangeSelect: true)
+        XCTAssertEqual(interactor.actionVariants(for: third).map(\.variantUUID), ["second", "third"])
+
+        commands.updateSelectedVariantsForExport(from: ["primary", "second", "third"])
+        XCTAssertEqual(commands.selectedVariantsForExport.map(\.variantUUID), ["second", "third"])
+        try XCTUnwrap(controller.currentVariant).rating = 2
+        XCTAssertEqual(commands.browser.items.map(\.id), ["third"])
+        XCTAssertEqual(controller.currentVariant?.variantUUID, "third")
+        XCTAssertEqual(commands.selectedVariantsForExport.map(\.variantUUID), ["third"])
+        XCTAssertEqual(album.itemCount, 1)
+
+        commands.selectAllDocumentImages()
+        XCTAssertEqual(commands.browser.items.map(\.id), ["primary"])
+        XCTAssertFalse(commands.browser.content.showsVariants)
     }
 
     @MainActor
@@ -512,6 +594,22 @@ final class LibraryToolViewTests: XCTestCase {
         commands.selectCollection(colorSmart)
         XCTAssertTrue(commands.browser.dataSource.isEmpty)
         variant.colorTag = .green
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+        XCTAssertEqual(colorSmart.itemCount, 1)
+        XCTAssertEqual(commands.browser.dataSource.first?.primaryVariant?.variantUUID, uuid)
+
+        let grouped = SmartAlbumCriteria(groups: [.init(rules: [
+            .init(field: .colorTag, value: "4"),
+            .init(field: .rating, comparison: .atLeast, value: "4"),
+        ])])
+        let groupedXML = try XCTUnwrap(CaptureOneSmartCriteriaParser.xml(from: grouped))
+        try DataCoreManager.shared.writer().updateSmartAlbumCriteria(
+            uuid: colorSmart.uuid, name: "Green and rated", criteriaXML: groupedXML
+        )
+        colorSmart.loadAlbumCriteria(xml: groupedXML)
+        commands.refreshCollectionsFromDocument()
+        XCTAssertTrue(commands.browser.dataSource.isEmpty)
+        variant.rating = 4
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
         XCTAssertEqual(colorSmart.itemCount, 1)
         XCTAssertEqual(commands.browser.dataSource.first?.primaryVariant?.variantUUID, uuid)

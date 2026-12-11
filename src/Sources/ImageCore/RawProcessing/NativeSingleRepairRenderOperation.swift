@@ -19,7 +19,8 @@ final class NativeCoverRenderOperation: ImageOperation {
     static func apply(input: CIImage,
                       repairs: [(input: NativeRepairRenderInput, opacity: Float, owner: UUID?)],
                       analysisSource: CIImage,
-                      preview: (id: UUID, repair: NativeRepairRenderInput, priorities: [Float])? = nil) -> CIImage? {
+                      preview: (id: UUID, repair: NativeRepairRenderInput, priorities: [Float])? = nil,
+                      usesCameraRGB: Bool = false) -> CIImage? {
         guard !repairs.isEmpty else { return nil }
         var current = input
         for layer in repairs {
@@ -33,7 +34,8 @@ final class NativeCoverRenderOperation: ImageOperation {
                 priorities = nil
             }
             guard let image = Self.apply(input: current, repair: repair, opacity: layer.opacity,
-                                         analysisSource: analysisSource, previewPriorities: priorities),
+                                         analysisSource: analysisSource, previewPriorities: priorities,
+                                         usesCameraRGB: usesCameraRGB),
                   image.extent == current.extent else { return nil }
             current = image
         }
@@ -41,20 +43,21 @@ final class NativeCoverRenderOperation: ImageOperation {
     }
 
     static func apply(input: CIImage, repair: NativeRepairRenderInput, opacity: Float, analysisSource: CIImage,
-                      previewPriorities: [Float]? = nil) -> CIImage? {
+                      previewPriorities: [Float]? = nil, usesCameraRGB: Bool = false) -> CIImage? {
         if let zoned = repair.zoned {
             return NativeZonedRepairRenderOperation.apply(input: input, repair: zoned, opacity: opacity,
-                analysisSource: analysisSource, previewPriorities: previewPriorities)
+                analysisSource: analysisSource, previewPriorities: previewPriorities, usesCameraRGB: usesCameraRGB)
         }
         guard let single = repair.single else { return nil }
         return NativeSingleRepairRenderOperation.apply(input: input, repair: single, opacity: opacity,
-            analysisSource: analysisSource, unanalysedPreview: previewPriorities != nil)
+            analysisSource: analysisSource, unanalysedPreview: previewPriorities != nil, usesCameraRGB: usesCameraRGB)
     }
 }
 
 enum NativeSingleRepairRenderOperation {
     static func apply(input: CIImage, repair: NativeSingleRepairInput, opacity: Float,
-                      analysisSource: CIImage? = nil, unanalysedPreview: Bool = false) -> CIImage? {
+                      analysisSource: CIImage? = nil, unanalysedPreview: Bool = false,
+                      usesCameraRGB: Bool = false) -> CIImage? {
         let imageWidth = repair.raster.width, imageHeight = repair.raster.height
         let extent = CGRect(x: 0, y: 0, width: imageWidth, height: imageHeight)
         guard input.extent == extent, opacity.isFinite, (0...1).contains(opacity) else { return nil }
@@ -62,7 +65,8 @@ enum NativeSingleRepairRenderOperation {
         // The original CloneBlend reads the shifted source from the immutable
         // base, not from the layer-modified output. Without an explicit base
         // the caller is a single-layer test where input is the base.
-        guard let sourceBase = analysisSource ?? input as CIImage?, sourceBase.extent == extent else { return nil }
+        let sourceBase = analysisSource ?? input
+        guard sourceBase.extent == extent else { return nil }
 
         let box = repair.coveredPixels
         let gain: NativeHealGainGrid?
@@ -83,6 +87,21 @@ enum NativeSingleRepairRenderOperation {
         } else {
             gain = nil
         }
+        let regions = box.area <= NativeRepairReadback.maximumPatchPixels
+            ? [box] : box.occupiedRegions(in: repair.raster, side: 256)
+        var result = input
+        for region in regions {
+            guard let patch = renderPatch(input: input, sourceBase: sourceBase, repair: repair, box: region,
+                opacity: opacity, gain: gain, usesCameraRGB: usesCameraRGB) else { return nil }
+            result = patch.composited(over: result)
+        }
+        return result.cropped(to: extent)
+    }
+
+    private static func renderPatch(input: CIImage, sourceBase: CIImage, repair: NativeSingleRepairInput,
+                                    box: NativeRepairReadback.RawRect, opacity: Float, gain: NativeHealGainGrid?,
+                                    usesCameraRGB: Bool) -> CIImage? {
+        let imageWidth = repair.raster.width, imageHeight = repair.raster.height
         let width = box.width, height = box.height
         let sourceX = (box.left..<box.right).map {
             NativeSimpleClone.reflected(Int32($0) &+ repair.shiftX, limit: imageWidth - 1)
@@ -132,9 +151,8 @@ enum NativeSingleRepairRenderOperation {
         }
         let destinationRect = box.bitmapRect(rawHeight: imageHeight)
         let bytes = destination.withUnsafeBytes { Data($0) }
-        let patch = CIImage(bitmapData: bytes, bytesPerRow: width * 16, size: destinationRect.size,
-                            format: .RGBAf, colorSpace: NativeRepairReadback.colorSpace).transformed(by: .init(
+        return CIImage(bitmapData: bytes, bytesPerRow: width * 16, size: destinationRect.size,
+                            format: .RGBAf, colorSpace: usesCameraRGB ? nil : NativeRepairReadback.colorSpace).transformed(by: .init(
                                 translationX: destinationRect.minX, y: destinationRect.minY))
-        return patch.composited(over: input).cropped(to: extent)
     }
 }

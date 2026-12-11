@@ -453,8 +453,11 @@ public struct NativeMaskArchive {
         }
 
         var hasStoredAnalysis: Bool { hasZoneMap || !cachedGains.isEmpty }
-        package var supportsExplicitRepairStroke: Bool { supportsHomogeneousRepair(options: 0x10) }
-        var supportsRepairSourcePlacement: Bool { supportsHomogeneousRepair(options: 0x14) }
+        // A resolved automatic Heal Vec keeps bit 0x08 through editing.
+        // A manual placement adds 0x10, and only the drag adds transient 0x04.
+        private var persistedPlacementOptions: UInt32 { type == 2 ? 0x18 : 0x10 }
+        package var supportsRepairEditing: Bool { supportsHomogeneousRepair(options: persistedPlacementOptions) }
+        var supportsRepairPlacement: Bool { supportsHomogeneousRepair(options: persistedPlacementOptions | 0x04) }
 
         private func supportsHomogeneousRepair(options: UInt32) -> Bool {
             (type == 1 || type == 2) && arrows.allSatisfy { $0.rawType == type && $0.options & ~options == 0 }
@@ -565,7 +568,7 @@ public struct NativeMaskArchive {
                 // (heal-destination-move-dng; TODO(native parity) only for
                 // whether a destination move can ever reshape the zone
                 // topology on strokes wider than the probe's).
-                guard metadata.hasZoneMap, metadata.supportsRepairSourcePlacement,
+                guard metadata.hasZoneMap, metadata.supportsRepairPlacement,
                       source.x.isFinite, source.y.isFinite,
                       destination.x.isFinite, destination.y.isFinite,
                       try storedRepairZoneMap(for: id) != nil else { throw RasterError.unsupportedRaster }
@@ -576,7 +579,7 @@ public struct NativeMaskArchive {
     }
 
     private func deletingWeightedRepairArrow(_ index: Int, for id: UUID, metadata: CoverMetadata) throws -> NativeMaskArchive {
-        guard metadata.supportsExplicitRepairStroke, let stored = try storedRepairZoneMap(for: id)
+        guard metadata.supportsRepairEditing, let stored = try storedRepairZoneMap(for: id)
         else { throw RasterError.unsupportedRaster }
         let oldDrawing = try coveredDrawingRaster(for: id)
         let removed = NativeRepairZoneRemoval.remove(index, from: stored, drawing: oldDrawing)
@@ -598,7 +601,7 @@ public struct NativeMaskArchive {
     /// shared drawing blocks and unrelated roots in the source remain untouched.
     public func clearingCoverDrawing(for id: UUID) throws -> NativeMaskArchive {
         guard let cover = try coverMetadata(for: id),
-              !cover.hasStoredAnalysis || (cover.hasZoneMap && cover.supportsExplicitRepairStroke)
+              !cover.hasStoredAnalysis || (cover.hasZoneMap && cover.supportsRepairEditing)
         else { throw RasterError.unsupportedRaster }
         let owned = try isolatingMask(id)
         let original = try owned.maskChunk(for: id)
@@ -729,23 +732,25 @@ public struct NativeMaskArchive {
                                               rate: Int32 = 0, maximumPixels: Int = 64 * 1024 * 1024) throws -> NativeMaskArchive {
         guard let cover = try coverMetadata(for: id) else { throw RasterError.unsupportedRaster }
         let selected: Int
+        var assignUnzonedDrawing = true
         var arrows = cover.arrows
         switch edit {
         case let .append(source, destination):
             // The append composes a NEW cover-typed arrow; the
             // homogeneous requirement stays (a mixed cover's append
             // is not probe-verified).
-            guard cover.supportsExplicitRepairStroke,
+            guard cover.supportsRepairEditing,
                   [source.x, source.y, destination.x, destination.y].allSatisfy(\.isFinite)
             else { throw RasterError.unsupportedRaster }
             selected = arrows.count
             arrows.append(.init(rawType: cover.type, sourceXBits: source.xBits, sourceYBits: source.yBits,
                                 destinationXBits: destination.xBits, destinationYBits: destination.yBits))
         case let .autoAppend(source, destination):
-            guard cover.supportsExplicitRepairStroke,
+            guard cover.type == 2, cover.supportsRepairEditing,
                   [source.x, source.y, destination.x, destination.y].allSatisfy(\.isFinite)
             else { throw RasterError.unsupportedRaster }
             selected = arrows.count
+            assignUnzonedDrawing = !arrows.isEmpty
             // The auto-resolved Vec keeps options 0x08 (the golden's
             // refit arrow), where an explicit placement keeps 0x10.
             arrows.append(.init(rawType: cover.type, sourceXBits: source.xBits, sourceYBits: source.yBits,
@@ -759,7 +764,7 @@ public struct NativeMaskArchive {
             // regenerates it separately). The mixed extend therefore
             // routes to the RAW path in the transaction, and this
             // explicit path requires the homogeneous cover.
-            guard cover.supportsExplicitRepairStroke,
+            guard cover.supportsRepairEditing,
                   arrows.indices.contains(index) else { throw RasterError.malformedRaster }
             selected = index
         }
@@ -772,7 +777,7 @@ public struct NativeMaskArchive {
         guard drawingChanged || !replay.tiles.isEmpty else { return self }
         let previous = try storedRepairZoneMap(for: id)
         let zone = try NativeRepairZoneAuthoring.paint(drawing: drawing, previous: previous, replay: replay,
-                                                       arrowCount: arrows.count, selected: selected)
+            arrowCount: arrows.count, selected: selected, assignUnzonedDrawing: assignUnzonedDrawing)
         if !drawingChanged, arrows == cover.arrows, zone.boxes == previous?.boxes, zone.tiles == previous?.tiles {
             return self
         }
@@ -796,7 +801,7 @@ public struct NativeMaskArchive {
                                              seed: UInt32, rate: Int32 = 0,
                                              maximumPixels: Int = 64 * 1024 * 1024) throws
                                              -> NativeMaskArchive {
-        guard let cover = try coverMetadata(for: id), cover.supportsExplicitRepairStroke
+        guard let cover = try coverMetadata(for: id), cover.supportsRepairEditing
         else { throw RasterError.unsupportedRaster }
         guard !samples.isEmpty else { return self }
         let before = try coveredDrawingRaster(for: id, maximumPixels: maximumPixels)

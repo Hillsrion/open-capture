@@ -1,9 +1,12 @@
 import SwiftUI
 import AppCoreShared
+import UniformTypeIdentifiers
 
 /// Reconstructed high-fidelity Export Recipes tool (TD-601).
 public struct ExportRecipesToolView: View {
     @ObservedObject var recipeManager: OutputRecipeManager
+    @State private var importError = ""
+    @State private var showingImportError = false
     
     public init(recipeManager: OutputRecipeManager) {
         self.recipeManager = recipeManager
@@ -41,10 +44,43 @@ public struct ExportRecipesToolView: View {
                         }
                     }) { Image(systemName: "minus").font(.system(size: 10, weight: .bold)).frame(width: 24, height: 20) }
                     Spacer()
+                    Button("Import XML…", action: importRecipe)
+                        .font(.system(size: 11))
+                        .padding(.horizontal, 8)
                 }
                 .buttonStyle(.plain)
                 .background(Color.white.opacity(0.02))
+                if let recipe = recipeManager.primaryRecipe, !recipe.importNotes.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(recipe.importNotes, id: \.self) { note in
+                            Text(note).font(.system(size: 10))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .foregroundStyle(.secondary)
+                    .padding(8)
+                }
             }
+        }
+        .alert("Recipe Import Failed", isPresented: $showingImportError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(importError)
+        }
+    }
+
+    private func importRecipe() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.xml]
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Import"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            recipeManager.primaryRecipe = try recipeManager.importRecipe(from: url)
+        } catch {
+            importError = error.localizedDescription
+            showingImportError = true
         }
     }
     

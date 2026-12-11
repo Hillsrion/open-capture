@@ -26,8 +26,15 @@ public struct COViewerView: View {
     
     @State private var renderedImage: NSImage?
     @State private var sourceImage: NSImage?
+    /// The comparison tool's developed Before (the variant with its
+    /// adjustments reset) for the software Viewer.
+    @State private var beforeImage: NSImage?
     @State private var maskImage: NSImage?
     @State private var lastLoadedURL: URL? = nil
+    @State private var displayedProxyURL: URL?
+    @State private var displayedSourceDetail = false
+    @State private var viewerSize: CGSize = .zero
+    @Environment(\.displayScale) private var displayScale
     @State private var renderPublication = ViewerRenderPublication()
     private var renderGeneration: UInt64 { renderPublication.generation }
     @State private var publishedNativeFrame: PublishedNativeFrame?
@@ -43,6 +50,7 @@ public struct COViewerView: View {
     private enum PointerOwner { case nativeRepair, legacyRetouch, other }
     @State private var pointerOwner: PointerOwner?
     @GestureState private var viewerDragActive = false
+    @GestureState private var holdingBefore = false
     
     @State private var dragStartOrigin: CGPoint? = nil
     @State private var activeCropZone: CropRectHitboxCalculator.InteractionZone = .none
@@ -87,11 +95,13 @@ public struct COViewerView: View {
         VStack(spacing: 0) {
             GeometryReader { geo in
                 focusableRenderingArea(size: geo.size)
+                    .onAppear { viewerSize = geo.size }
+                    .onChange(of: geo.size) { viewerSize = $0 }
             }
             COViewerBarView(zoomLevel: Binding(
                 get: { adjustmentController.zoomLevel },
                 set: { adjustmentController.zoomLevel = $0 }
-            ))
+            ), actualPixelZoom: actualPixelZoom)
         }
         .onAppear {
             isFocused = true
@@ -147,8 +157,13 @@ public struct COViewerView: View {
             cancelNativeRepairDrag()
             cancelNativeRepairNudge()
         }
-        .onChange(of: beforeAfter.isEnabled) { _ in invalidateNativePresentation() }
-        .onChange(of: beforeAfter.isLongPressingBefore) { _ in invalidateNativePresentation() }
+        .onChange(of: comparisonActive) { _ in comparisonPresentationDidChange() }
+        .onChange(of: holdingBefore) { held in beforeAfter.isLongPressingBefore = held }
+        .onChange(of: adjustmentController.zoomLevel) { _ in constrainViewerViewport() }
+        .onChange(of: actualPixelZoom) { _ in
+            constrainViewerViewport()
+            if image != nil { requestCoalescedRender(forceQuality: .render) }
+        }
         .onChange(of: viewerDragActive) { active in
             if !active {
                 cancelNativeRepairDrag()
@@ -166,6 +181,7 @@ public struct COViewerView: View {
             clearNativeRepairSelection()
         }
         .onDisappear {
+            if holdingBefore { beforeAfter.isLongPressingBefore = false }
             cancelGradientInteraction()
             clearNativeRepairSelection()
             legacyRetouch.cancelInteraction()
@@ -193,9 +209,6 @@ public struct COViewerView: View {
                 requestCoalescedRender(forceQuality: nil)
             }
         }
-        .onReceive(beforeAfter.objectWillChange) { _ in
-             // Trigger re-render or UI update if needed, though SwiftUI should handle it
-        }
     }
 
     @ViewBuilder
@@ -218,17 +231,14 @@ public struct COViewerView: View {
     
     @ViewBuilder
     private func mainRenderingArea(size: CGSize) -> some View {
-        let preview = beforeAfter.isEnabled || beforeAfter.isLongPressingBefore ? nil : nativeRepairPreview.image
+        let preview = comparisonActive ? nil : nativeRepairPreview.image
         let displayCI = preview == nil ? renderedCIImage : preview?.coreImage
         let displayNS = preview == nil ? renderedImage : preview?.bitmap
         ZStack {
             CaptureOneTheme.Colors.applicationBackground.ignoresSafeArea()
             
-            if let sourceImage {
-                imageContent(sourceNS: sourceImage, renderedNS: displayNS, renderedCI: displayCI, size: size)
-                overlays(size: size)
-            } else if publishedNativeFrame != nil && !beforeAfter.isLongPressingBefore && !beforeAfter.isEnabled {
-                viewerImageView(nsImage: displayNS, ciImage: displayCI, size: size)
+            if displayCI != nil || displayNS != nil || sourceImage != nil {
+                imageContent(renderedNS: displayNS, renderedCI: displayCI, size: size)
                 overlays(size: size)
             } else {
                 COViewerEmptyStateView()
@@ -250,11 +260,19 @@ public struct COViewerView: View {
         .simultaneousGesture(longPressGesture)
         .onHover(perform: handleHover)
         .contextMenu { viewerContextMenu }
-        .onTapGesture(count: 2) {
-            if commands.selectedCursorToolID == "Crop" {
+        .background {
+            if image != nil {
+                ViewerZoomInput { command, point in applyZoom(command, at: point) }
+            }
+        }
+        .onTapGesture(count: 2, coordinateSpace: .local) { point in
+            let tool = commands.selectedCursorToolID
+            if tool == "Crop" {
                 adjustmentController.cropRect = .zero
-            } else {
-                toggleZoom()
+            } else if tool == "Pan" || tool == "Select" {
+                let current = adjustmentController.zoomLevel
+                applyZoom(current <= 0 || abs(current - 1) < 0.000001 ? .actual : .fit,
+                          at: point, centering: true)
             }
         }
         .gesture(dragGesture(size: size))
@@ -269,20 +287,19 @@ public struct COViewerView: View {
     }
     
     @ViewBuilder
-    private func imageContent(sourceNS: NSImage, renderedNS: NSImage?, renderedCI: CIImage?, size: CGSize) -> some View {
-        if beforeAfter.isEnabled && !beforeAfter.isLongPressingBefore {
+    private func imageContent(renderedNS: NSImage?, renderedCI: CIImage?, size: CGSize) -> some View {
+        if comparisonActive, let frames = ViewerComparisonFrames(
+            beforeCI: beforeCIImage, afterCI: renderedCI, beforeBitmap: beforeImage, afterBitmap: renderedNS
+        ) {
             COViewerComparisonRenderer(
-                beforeImage: sourceNS,
-                afterImage: renderedNS ?? sourceNS,
-                afterCIImage: renderedCI,
-                viewerSize: size
+                frames: frames,
+                presentation: viewerPresentation(size: size),
+                viewerSize: size,
+                drawableSize: drawableSize(size),
+                softwareRenderer: Self.softwareRenderer(viewSize: size)
             )
         } else {
-            if beforeAfter.isLongPressingBefore {
-                viewerImageView(nsImage: sourceNS, ciImage: nil, size: size)
-            } else {
-                viewerImageView(nsImage: renderedNS, ciImage: renderedCI, size: size)
-            }
+            viewerImageView(nsImage: renderedNS ?? sourceImage, ciImage: renderedCI, size: size)
         }
     }
     
@@ -390,18 +407,21 @@ public struct COViewerView: View {
     
     private var longPressGesture: some Gesture {
         LongPressGesture(minimumDuration: 0.1)
-            .onChanged { value in
-                if nativeRepairLayer == nil && pointerOwner != .nativeRepair {
-                    beforeAfter.isLongPressingBefore = value
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .updating($holdingBefore) { value, state, _ in
+                if case .second(true, _) = value, nativeRepairLayer == nil,
+                   pointerOwner != .nativeRepair, commands.selectedCursorToolID == "Select",
+                   gradientDrag == nil, !beforeAfter.isEnabled {
+                    state = true
                 }
             }
-            .onEnded { _ in beforeAfter.isLongPressingBefore = false }
     }
     
     private func handleHover(inside: Bool) {
         if inside {
             let tool = commands.selectedCursorToolID
             if tool == "Pan" { NSCursor.openHand.push() }
+            else if tool == "ZoomIn" || tool == "ZoomOut" { NSCursor.crosshair.push() }
             else if tool == "MoveOverlay" { NSCursor.resizeUpDown.push() }
             else if ["DrawLinearGradient", "DrawRadialGradient", "Annotate", "Crop", "Rotate", "DrawMask", "EraseMask", "BlemishProtectionBrush", "BlemishProtectionEraser"].contains(where: { tool.contains($0) }) || tool.contains("Picker") {
                 NSCursor.crosshair.push()
@@ -430,10 +450,56 @@ public struct COViewerView: View {
         }
     }
     
-    private func toggleZoom() {
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-            adjustmentController.zoomLevel = adjustmentController.zoomLevel > 0.1 ? 0.0 : 1.0
-        }
+    private func applyZoom(_ command: ViewerZoomCommand, at point: CGPoint?, centering: Bool = false) {
+        guard let actual = actualPixelZoom, let canvas = viewerCanvasSize else { return }
+        let current = adjustmentController.zoomLevel
+        let next = command.zoom(current: current, actual: actual)
+        let anchor = point ?? CGPoint(x: viewerSize.width / 2, y: viewerSize.height / 2)
+        let center = viewerPresentation(size: viewerSize).zoomCenter(
+            at: anchor, in: viewerSize, image: canvas, to: next, centering: centering
+        )
+        adjustmentController.zoomLevel = next
+        let size = adjustmentController.viewportRect.size
+        adjustmentController.viewportRect = CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
+                                                    width: size.width, height: size.height)
+    }
+
+    private var viewerCanvasSize: CGSize? {
+        guard let image else { return nil }
+        var settings = adjustmentController.toProcessSettings()
+        if commands.selectedCursorToolID == "Crop" { settings.geometry.cropRect = .zero }
+        let size = image.viewerInputSize(using: settings)
+        guard size.width > 0, size.height > 0 else { return nil }
+        return ICGeometryMapping(sourceSize: size, settings: settings).outputSize
+    }
+
+    private var actualPixelZoom: Double? {
+        guard let canvas = viewerCanvasSize else { return nil }
+        return ViewerViewportPresentation.pixelZoom(
+            image: canvas,
+            drawable: drawableSize(viewerSize)
+        )
+    }
+
+    private func constrainedViewerViewport(_ rect: CGRect, zoom: Double) -> CGRect {
+        guard let canvas = viewerCanvasSize else { return rect }
+        let pose = ViewerViewportPresentation(zoom: zoom, center: CGPoint(x: rect.midX, y: rect.midY))
+        let center = pose.visibleCenter(image: canvas, drawable: viewerSize)
+        return CGRect(x: center.x - rect.width / 2, y: center.y - rect.height / 2,
+                      width: rect.width, height: rect.height)
+    }
+
+    private func constrainViewerViewport() {
+        let current = adjustmentController.viewportRect
+        let next = constrainedViewerViewport(current, zoom: adjustmentController.zoomLevel)
+        if next != current { adjustmentController.viewportRect = next }
+    }
+
+    private var comparisonActive: Bool { beforeAfter.isEnabled || beforeAfter.isLongPressingBefore }
+
+    private func comparisonPresentationDidChange() {
+        invalidateNativePresentation()
+        requestCoalescedRender(forceQuality: .render)
     }
     
     private func dragGesture(size: CGSize) -> some Gesture {
@@ -496,7 +562,12 @@ public struct COViewerView: View {
                 } else if tool == "Crop" {
                     handleCropDrag(gesture: gesture, size: size)
                 } else if tool == "FocusPicker" {
-                    adjustmentController.focusPoint = CGPoint(x: max(0, min(1, gesture.location.x / size.width)), y: max(0, min(1, gesture.location.y / size.height)))
+                    if let frame = adjustmentController.viewerInspection.frame,
+                       frame.path == image?.path, let point = frame.geometry.imagePoint(
+                        gesture.location, in: size, pose: viewerPresentation(size: size)
+                       ) {
+                        adjustmentController.focusPoint = point
+                    }
                 } else if tool == "DehazePicker" {
                     adjustmentController.dehazeColor = .cyan
                 } else if tool == "DrawLinearGradient" || tool == "DrawRadialGradient" || tool == "Select" {
@@ -529,6 +600,13 @@ public struct COViewerView: View {
                     // Finalize Direct Color Edit
                 } else {
                     let tool = commands.selectedCursorToolID
+                    if tool == "ZoomIn" || tool == "ZoomOut" {
+                        let increase = (tool == "ZoomIn") != NSEvent.modifierFlags.contains(.option)
+                        applyZoom(increase ? .increase : .decrease, at: gesture.location)
+                    }
+                    if tool == "Picker_WB" {
+                        pickWhiteBalance(at: gesture.location, viewerSize: size)
+                    }
                     if tool == "DrawMagicBrush" || tool == "EraseMagicBrush" {
                         if let variant = adjustmentController.currentVariant {
                             COMagicBrushController.shared.handleMouseUp(
@@ -554,6 +632,16 @@ public struct COViewerView: View {
                 }
             }
     }
+
+    private func pickWhiteBalance(at point: CGPoint, viewerSize: CGSize) {
+        guard let image, let variant = adjustmentController.currentVariant, variant.image === image,
+              lastLoadedURL == image.maskingImageURL, renderedCIImage != nil || renderedImage != nil,
+              let mapping = geometryMapping(for: image),
+              let geometry = GradientMaskViewerGeometry(mapping: mapping, viewerSize: viewerSize,
+                  zoomLevel: adjustmentController.zoomLevel, viewportRect: adjustmentController.viewportRect),
+              let rawPoint = geometry.sourcePoint(point, requireImageHit: true) else { return }
+        adjustmentController.pickWhiteBalance(at: rawPoint, in: variant, sourceSize: mapping.sourceSize)
+    }
     
     private func handlePanDrag(gesture: DragGesture.Value, size: CGSize) {
         if dragStartOrigin == nil {
@@ -568,10 +656,11 @@ public struct COViewerView: View {
             let current = adjustmentController.viewportRect
             let newX = max(0, min(1.0 - current.width, start.x - deltaX))
             let newY = max(0, min(1.0 - current.height, start.y - deltaY))
+            let next = constrainedViewerViewport(CGRect(x: newX, y: newY, width: current.width, height: current.height), zoom: zoom)
             if adjustmentController.multiViewPanning == true {
-                AdjustmentToolController.shared.viewportRect.origin = CGPoint(x: newX, y: newY)
+                AdjustmentToolController.shared.viewportRect = next
             } else {
-                adjustmentController.viewportRect.origin = CGPoint(x: newX, y: newY)
+                adjustmentController.viewportRect = next
             }
         }
     }
@@ -588,7 +677,7 @@ public struct COViewerView: View {
     }
     
     private var canEditGradient: Bool {
-        guard sourceImage != nil, let image,
+        guard sourceImage != nil || displayedSourceDetail, let image,
               let variant = adjustmentController.currentVariant,
               variant.image === image, variant.isAlive, !variant.isReadOnly,
               variant.activeLayer?.type == .adjustment else { return false }
@@ -805,6 +894,9 @@ public struct COViewerView: View {
     }
     
     @State private var renderedCIImage: CIImage? = nil
+    /// The comparison tool's developed Before graph (the variant with its
+    /// adjustments reset), kept lazy like the rendered graph.
+    @State private var beforeCIImage: CIImage? = nil
 
     private var legacyRetouchMode: CORetouchBrushController.RetouchMode? {
         switch commands.selectedCursorToolID {
@@ -1405,21 +1497,41 @@ public struct COViewerView: View {
         cancelNativeRepairNudge()
         let generation = renderPublication.beginRequest()
         guard let image = image else {
+            adjustmentController.viewerHistogram.clear()
+            adjustmentController.viewerInspection.frame = nil
             publishedNativeFrame = nil
-            renderedImage = nil; renderedCIImage = nil; sourceImage = nil; lastLoadedURL = nil; return
+            displayedProxyURL = nil
+            displayedSourceDetail = false
+            renderedImage = nil; renderedCIImage = nil; sourceImage = nil; lastLoadedURL = nil
+            beforeCIImage = nil; beforeImage = nil
+            return
         }
         let documentGeneration = DataCoreManager.shared.databaseGeneration
         let url = URL(fileURLWithPath: image.path)
         let viewport = adjustmentController.viewportRect
+        let zoom = adjustmentController.zoomLevel
         let variant = adjustmentController.currentVariant
         let nativeLayer = nativeRepairLayer
         let nativeAsset = nativeLayer?.nativeMaskAsset
         let nativeSize = nativeLayer == nil ? nil : image.size
         var settings = adjustmentController.toProcessSettings()
+        // The comparison tool's Before (the measured
+        // CompareBeforeSettingsProvider law): the variant's defaults plus
+        // its geometry keys. The long press can run while the Crop tool is
+        // active, so both images share the Crop tool's uncropped view.
+        var beforeSettings: IC_ProcessSettings?
+        if comparisonActive {
+            if let variant, variant.image === image {
+                beforeSettings = VariantProcessSettingsBuilder.makeBeforeSettings(for: variant)
+            } else {
+                beforeSettings = IC_ProcessSettings()
+            }
+        }
         if commands.selectedCursorToolID == "Crop" {
             // Capture One keeps the rotated source visible behind the crop mask while
             // editing, then applies the crop when the tool is left.
             settings.geometry.cropRect = .zero
+            beforeSettings?.geometry.cropRect = .zero
         }
         let isInteracting = dragStartOrigin != nil
             || activeCropZone != .none
@@ -1434,8 +1546,10 @@ public struct COViewerView: View {
                                nativeAsset: nativeAsset,
                                nativeSize: nativeSize,
                                settings: settings,
+                               beforeSettings: beforeSettings,
                                quality: quality,
                                viewport: viewport,
+                               zoom: zoom,
                                documentGeneration: documentGeneration,
                                generation: generation)
         }
@@ -1457,8 +1571,10 @@ public struct COViewerView: View {
                                nativeAsset: NativeMaskAsset?,
                                nativeSize: CGSize?,
                                settings: IC_ProcessSettings,
+                               beforeSettings: IC_ProcessSettings?,
                                quality: IC_ProcessQuality,
                                viewport: CGRect,
+                               zoom: Double,
                                documentGeneration: UUID,
                                generation: UInt64) {
         func isCurrent() -> Bool {
@@ -1466,35 +1582,100 @@ public struct COViewerView: View {
                 && variant === adjustmentController.currentVariant
                 && url.path == image.path && documentGeneration == DataCoreManager.shared.databaseGeneration
         }
+        guard isCurrent() else { return }
+        let engine = RawImageEngine.shared
+        let useDetail = Self.viewerDetailRequested(zoom: zoom, pixelZoom: actualPixelZoom)
+        // The comparison tool and the long press take the same full
+        // resolution path: they are Viewer overlays on the canvas above.
+        let detail = useDetail && nativeSize == nil
+            ? engine.developViewerDetail(at: url, with: settings, viewport: viewport) : nil
+        func publishInspection(_ graph: CIImage?, fullSize: Bool, offline: Bool = false) {
+            guard let graph else {
+                adjustmentController.viewerHistogram.clear()
+                adjustmentController.viewerInspection.frame = nil
+                return
+            }
+            // Sample the entire developed crop, independent of pan, zoom,
+            // split comparison and overlays. Never flatten a tiled PSB here.
+            let preview: () -> CIImage? = {
+                if fullSize && !offline {
+                    return engine.developImage(at: url, with: settings)
+                }
+                return graph
+            }
+            adjustmentController.viewerHistogram.submit(preview)
+            guard quality != .display else { return }
+            guard let canvas = viewerCanvasSize,
+                  let geometry = ViewerInspectionGeometry(image: canvas, drawable: drawableSize(viewerSize)) else {
+                adjustmentController.viewerInspection.frame = nil
+                return
+            }
+            adjustmentController.viewerInspection.frame = .init(path: url.path, geometry: geometry, preview: preview, detail: {
+                if fullSize || offline { return graph }
+                return engine.developViewerDetail(at: url, with: settings, viewport: viewport)
+            })
+        }
+        func bitmap(_ image: CIImage) -> NSImage? {
+            Self.sharedContext.createCGImage(image, from: image.extent).map { NSImage(cgImage: $0, size: image.extent.size) }
+        }
+        func publishBefore(_ before: CIImage?, softwareDetail: Bool) {
+            guard let before else {
+                beforeCIImage = nil
+                beforeImage = nil
+                return
+            }
+            // Metal and the software detail path keep the lazy graph: only
+            // the tiles the Viewer shows are decoded.
+            if COMTRView.supportsMetal || softwareDetail {
+                beforeCIImage = before
+                beforeImage = nil
+            } else {
+                beforeCIImage = nil
+                beforeImage = bitmap(before)
+            }
+        }
         func publish(using thumb: NSImage?) {
             guard isCurrent(), renderPublication.publish(generation, final: quality != .display) else { return }
             publishedNativeFrame = nil
+            displayedProxyURL = nil
+            displayedSourceDetail = detail != nil
             sourceImage = thumb
-            lastLoadedURL = thumb == nil ? nil : url
-            let engine = RawImageEngine.shared
+            lastLoadedURL = thumb != nil || detail != nil ? url : nil
+            if let detail {
+                renderedCIImage = detail
+                renderedImage = nil
+                publishInspection(detail, fullSize: true)
+                publishBefore(beforeSettings.flatMap {
+                    engine.developViewerDetail(at: url, with: $0, viewport: viewport)
+                }, softwareDetail: true)
+                return
+            }
             let native = (quality == .render && variant?.image === image)
                 ? nativeSize.flatMap { engine.developNativeViewerFrame(at: url, expectedRawSize: $0, with: settings) } : nil
             guard thumb != nil || native != nil else {
                 renderedCIImage = nil; renderedImage = nil
+                publishInspection(nil, fullSize: false)
+                publishBefore(nil, softwareDetail: false)
                 return
             }
             let developed = native?.image ?? engine.developImage(at: url, with: settings,
                                                                  isLiveDrag: quality == .display, viewport: viewport)
             guard isCurrent() else { return }
+            publishInspection(developed, fullSize: native != nil)
             let published: Bool
             if let developed, COMTRView.supportsMetal {
                 renderedCIImage = developed
                 renderedImage = nil
                 published = true
             } else {
-                let nsImage = developed.flatMap { result in
-                    Self.sharedContext.createCGImage(result, from: result.extent)
-                        .map { NSImage(cgImage: $0, size: result.extent.size) }
-                }
+                let nsImage = developed.flatMap(bitmap)
                 renderedImage = nsImage ?? thumb
                 renderedCIImage = nil
                 published = nsImage != nil
             }
+            publishBefore(beforeSettings.flatMap {
+                engine.developImage(at: url, with: $0, isLiveDrag: quality == .display, viewport: viewport)
+            }, softwareDetail: false)
             if published, let native, let variant, let nativeLayer, let nativeAsset {
                 publishedNativeFrame = PublishedNativeFrame(frame: native, generation: generation,
                     image: ObjectIdentifier(image), variant: ObjectIdentifier(variant), layer: nativeLayer,
@@ -1503,8 +1684,37 @@ public struct COViewerView: View {
                     asset: nativeAsset, settings: settings)
             }
         }
-        guard isCurrent() else { return }
-        if sourceImage == nil || lastLoadedURL != url {
+        if detail != nil {
+            publish(using: lastLoadedURL == url ? sourceImage : nil)
+            return
+        }
+        if !FileManager.default.fileExists(atPath: url.path), let variant, variant.image === image,
+           let proxyURL = VariantWhiteBalance.cachedProxy(for: variant) {
+            let engine = RawImageEngine.shared
+            if let frame = engine.developOfflinePreview(at: proxyURL, rawSize: image.size, with: settings,
+                                                        quality: quality, viewport: viewport) {
+                guard isCurrent(), renderPublication.publish(generation, final: quality != .display) else { return }
+                publishedNativeFrame = nil
+                displayedSourceDetail = false
+                if sourceImage == nil || lastLoadedURL != url || displayedProxyURL != proxyURL {
+                    sourceImage = engine.developOfflinePreview(at: proxyURL, rawSize: image.size, with: IC_ProcessSettings(),
+                                                              quality: .display, viewport: nil)
+                        .flatMap { engine.makeCGImage(from: $0) }.map { NSImage(cgImage: $0, size: .zero) }
+                }
+                displayedProxyURL = proxyURL
+                lastLoadedURL = url
+                publishInspection(frame, fullSize: false, offline: true)
+                renderedCIImage = COMTRView.supportsMetal ? frame : nil
+                renderedImage = COMTRView.supportsMetal ? nil : engine.makeCGImage(from: frame)
+                    .map { NSImage(cgImage: $0, size: .zero) }
+                publishBefore(beforeSettings.flatMap {
+                    engine.developOfflinePreview(at: proxyURL, rawSize: image.size, with: $0,
+                                                 quality: quality, viewport: viewport)
+                }, softwareDetail: false)
+                return
+            }
+        }
+        if sourceImage == nil || lastLoadedURL != url || displayedProxyURL != nil {
             ThumbnailManager.shared.requestThumbnail(for: image.path, size: CGSize(width: 2000, height: 2000),
                                                      completion: publish(using:))
         } else {
@@ -1570,26 +1780,55 @@ public struct COViewerView: View {
         adjustmentController.rotationAngle += Double(deltaAngle) * 0.1
     }
 
+    private func viewerPresentation(size: CGSize) -> ViewerViewportPresentation {
+        let viewport = adjustmentController.viewportRect
+        return ViewerViewportPresentation(
+            zoom: adjustmentController.zoomLevel, center: CGPoint(x: viewport.midX, y: viewport.midY),
+            keepsImageVisible: viewerCanvasSize != nil
+        )
+    }
+
+    private func drawableSize(_ size: CGSize) -> CGSize {
+        CGSize(width: (size.width * displayScale).rounded(), height: (size.height * displayScale).rounded())
+    }
+
+    /// Renders an already presented frame of the software Viewer: the
+    /// comparison tool hands over its composed split frame.
+    static func softwareRenderer(viewSize: CGSize) -> (CIImage, CGSize) -> NSImage? {
+        { image, drawable in
+            Self.sharedContext.createCGImage(image, from: CGRect(origin: .zero, size: drawable))
+                .map { NSImage(cgImage: $0, size: viewSize) }
+        }
+    }
+
+    static func viewerDetailRequested(zoom: Double, pixelZoom: Double?) -> Bool {
+        let scale = zoom > 0 ? zoom : 1
+        return scale > 1 || pixelZoom.map { scale >= $0 } == true
+    }
+
     @ViewBuilder
     private func viewerImageView(nsImage: NSImage?, ciImage: CIImage?, size: CGSize) -> some View {
-        let zoom = adjustmentController.zoomLevel
-        let viewport = adjustmentController.viewportRect
-        let offsetX = (0.5 - (viewport.origin.x + viewport.width / 2)) * size.width * zoom
-        let offsetY = (0.5 - (viewport.origin.y + viewport.height / 2)) * size.height * zoom
-        
+        let presentation = viewerPresentation(size: size)
         Group {
             if let ciImage = ciImage, COMTRView.supportsMetal {
-                COMTRView(image: ciImage, didPresent: publishedNativeFrame != nil && ciImage === renderedCIImage
+                COMTRView(image: ciImage, presentation: presentation,
+                          didPresent: publishedNativeFrame != nil && ciImage === renderedCIImage
                     ? noteMetalPresentation : nil)
-            } else if let nsImage = nsImage {
-                Image(nsImage: nsImage).resizable().aspectRatio(contentMode: .fit)
-            } else if let ciImage = ciImage, let fallback = ciImage.toNSImage() {
-                Image(nsImage: fallback).resizable().aspectRatio(contentMode: .fit)
+            } else if let ciImage, displayedSourceDetail {
+                let drawable = drawableSize(size)
+                if let bitmap = Self.softwareRenderer(viewSize: size)(presentation.frame(ciImage, in: drawable), drawable) {
+                    Image(nsImage: bitmap).resizable()
+                }
             } else {
-                Color.clear
+                Group {
+                    if let nsImage = nsImage ?? ciImage?.toNSImage() {
+                        ViewerBitmapSurface(image: nsImage, presentation: presentation, viewerSize: size)
+                    } else {
+                        Color.clear
+                    }
+                }
             }
         }
-        .scaleEffect(zoom).offset(x: offsetX, y: offsetY)
         .frame(width: size.width, height: size.height)
         .clipped()
     }
@@ -1616,14 +1855,24 @@ public struct COViewerView: View {
 /// Reconstructed Bottom Bar for the Viewer.
 struct COViewerBarView: View {
     @Binding var zoomLevel: Double
+    let actualPixelZoom: Double?
     @ObservedObject private var adjustmentController = AdjustmentToolController.shared
 
     var body: some View {
         HStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundColor(.gray)
-                Slider(value: $zoomLevel, in: 0.1...4.0).frame(width: 100)
-                Text("\(Int(zoomLevel * 100))%").font(.system(size: 10, design: .monospaced)).foregroundColor(.white).frame(width: 36, alignment: .trailing)
+                if let actual = actualPixelZoom {
+                    Button("Fit") { zoomLevel = 1 }
+                    Button("1:1") { zoomLevel = actual }
+                }
+                let actual = actualPixelZoom ?? 1
+                let magnification = (zoomLevel > 0 ? zoomLevel : 1) / actual
+                Slider(value: Binding(get: { log2(magnification) }, set: { zoomLevel = exp2($0) * actual }),
+                       in: min(log2(0.001), log2(1 / actual))...max(4, log2(1 / actual)))
+                    .frame(width: 100)
+                Text(String(format: magnification < 0.1 ? "%.1f%%" : "%.0f%%", magnification * 100))
+                    .font(.system(size: 10, design: .monospaced)).foregroundColor(.white).frame(minWidth: 36, alignment: .trailing)
             }
             .padding(.horizontal, 8)
             Divider().frame(height: 16)
