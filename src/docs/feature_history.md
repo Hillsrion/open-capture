@@ -100,3 +100,7 @@ A Viewer refresh now reads the adjusted model once per main queue turn. Concurre
 ### 2026-12-12 · EOS R Focus Mask without a cache · ID-40
 
 For a supported EOS R original, the Viewer and Browser can now recover the 1000 × 667 signal from the RAW data when the .cof is absent. Existing caches still take precedence. The in-memory JPEG uses the same quality as the reference. See [the numerical checks and remaining sensor coverage](viewer_focus.md).
+
+### 2026-12-12 · Tool availability · ID-22
+
+The registry flags six disconnected tools as unavailable. Annotations and Layers now prompt for an image when selection is empty. The [mounted panel check](tool_registry.md) includes hidden tabs without changing the order of the visible ones.

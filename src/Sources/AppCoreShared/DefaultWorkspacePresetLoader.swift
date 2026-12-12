@@ -116,14 +116,26 @@ public final class DefaultWorkspacePresetLoader {
         return mapped.count >= 4 ? ToolbarConfiguration(itemIDs: mapped) : .defaultConfiguration
     }
 
-    private func parsePalettes(for windowKind: WorkspaceWindowKind, root: [String: Any]) -> [WorkspacePaletteDefinition] {
+    /// Also includes palettes available for customization but absent from
+    /// tabConfiguration, such as the session's export tab.
+    package func allPalettes(for windowKind: WorkspaceWindowKind) throws -> [WorkspacePaletteDefinition] {
+        parsePalettes(for: windowKind, root: try loadRootDictionary(), includeHidden: true)
+    }
+
+    private func parsePalettes(for windowKind: WorkspaceWindowKind, root: [String: Any],
+                               includeHidden: Bool = false) -> [WorkspacePaletteDefinition] {
         let fixedRoot = (windowKind.toolsKey.flatMap { root[$0] as? [String: Any] }) ?? [:]
         let scrolledRoot = (windowKind.scrolledToolsKey.flatMap { root[$0] as? [String: Any] }) ?? [:]
 
-        let paletteIDs =
+        var paletteIDs =
             (fixedRoot["tabConfiguration"] as? [String]) ??
             (scrolledRoot["tabConfiguration"] as? [String]) ??
             fixedRoot.keys.filter { !$0.hasPrefix("tool-") && $0 != "tabConfiguration" }.sorted()
+
+        if includeHidden {
+            let extra = Set(fixedRoot.keys).union(scrolledRoot.keys).subtracting(paletteIDs)
+            paletteIDs += extra.filter { $0 != "tabConfiguration" && !$0.hasPrefix("tool-") }.sorted()
+        }
 
         return paletteIDs.map { paletteID in
             let fixedTools = parseToolConfigurations(rawPalette: fixedRoot[paletteID])

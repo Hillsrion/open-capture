@@ -77,12 +77,8 @@ public enum ToolRegistry {
             return .implemented { context in AnyView(NextCaptureMetadataToolView(config: context.config)) }
         case "NextCaptureKeywords":
             return .implemented { context in AnyView(NextCaptureKeywordsToolView(config: context.config)) }
-        case "LivePreviewComposition":
-            return .implemented { _ in AnyView(UnavailableToolView(toolID: "LivePreviewComposition")) }
-        case "LivePreviewAdjustments":
-            return .implemented { _ in AnyView(UnavailableToolView(toolID: "LivePreviewAdjustments")) }
-        case "LivePreviewInfoTool":
-            return .implemented { _ in AnyView(UnavailableToolView(toolID: "LivePreviewInfoTool")) }
+        case "LivePreviewComposition", "LivePreviewAdjustments", "LivePreviewInfoTool", "CameraFocus":
+            return .unavailable(toolID)
         case "AdjustmentsClipboard":
             return .implemented { context in AnyView(AdjustmentsClipboardToolView(config: context.config)) }
         case "NegativeFilm":
@@ -92,10 +88,9 @@ public enum ToolRegistry {
         case "NextCaptureBackup":
             return .implemented { context in AnyView(NextCaptureBackupToolView(config: context.config)) }
         case "Overlay":
-            return .implemented { context in AnyView(OverlayToolView()) }        case "LiveForStudio":
+            return .implemented { _ in AnyView(OverlayToolView()) }
+        case "LiveForStudio":
             return .implemented { _ in AnyView(LiveForStudioToolView()) }
-        case "CameraFocus":
-            return .implemented { context in AnyView(UnavailableToolView(toolID: "CameraFocus")) }
         case "ExposureEvaluation":
             return .implemented { context in AnyView(ExposureEvaluationToolView(adjustmentController: context.adjustmentController, config: context.config)) }
         case "Histogram":
@@ -103,7 +98,11 @@ public enum ToolRegistry {
         case "ColorReadouts":
             return .implemented { _ in AnyView(ColorReadoutsToolView()) }
         case "LocalAdjustments":
-            return .implemented { context in AnyView(LocalAdjustmentsToolView(context: context)) }
+            return .implemented { context in
+                AnyView(VariantInspector(controller: context.adjustmentController, toolID: toolID, title: "Layers") {
+                    LayerInspectorView(variant: $0)
+                })
+            }
         case "FocusMask":
             return .implemented { _ in AnyView(FocusMaskToolView()) }
         case "StyleBrushes":
@@ -241,10 +240,9 @@ public enum ToolRegistry {
             return .implemented { context in AnyView(MoireToolView(controller: context.adjustmentController)) }
         case "Annotations":
             return .implemented { context in
-                if let variant = context.adjustmentController.currentVariant {
-                    return AnyView(AnnotationsInspectorTool(variant: variant))
-                }
-                return AnyView(UnavailableToolView(toolID: "Annotations"))
+                AnyView(VariantInspector(controller: context.adjustmentController, toolID: toolID, title: "Annotations") {
+                    AnnotationsInspectorTool(variant: $0)
+                })
             }
         case "ExportDialogRecipeList":
             return .implemented { context in AnyView(ExportRecipesToolView(recipeManager: context.recipeManager)) }
@@ -268,9 +266,7 @@ public enum ToolRegistry {
         case "OutputContentCredentials":
             return .implemented { _ in AnyView(ExportContentCredentialsToolView()) }
         case "OutputAdjustments", "ExportProcess":
-            return .implemented { context in
-                AnyView(UnavailableToolView(toolID: toolID))
-            }
+            return .unavailable(toolID)
         case "ImporterFilters":
             return .implemented { context in AnyView(ImporterFiltersToolView(config: context.config)) }
         case "ImportFileInfo":
@@ -304,6 +300,16 @@ private struct ToolEntry {
     }
 }
 
+/// Propagate the actual fallback through type-erased and nested inspectors.
+/// A collapsed tool still has this state even when its text is hidden.
+struct UnavailableToolIDs: PreferenceKey {
+    static var defaultValue: Set<String> { [] }
+
+    static func reduce(value: inout Set<String>, nextValue: () -> Set<String>) {
+        value.formUnion(nextValue())
+    }
+}
+
 public struct UnavailableToolView: View {
     let toolID: String
 
@@ -325,6 +331,7 @@ public struct UnavailableToolView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 4)
         }
+        .preference(key: UnavailableToolIDs.self, value: [toolID])
     }
 }
 
@@ -386,14 +393,23 @@ private struct CurvesInspectorToolView: View {
     }
 }
 
-private struct LocalAdjustmentsToolView: View {
-    let context: ToolRegistryContext
+private struct VariantInspector<Content: View>: View {
+    @ObservedObject var controller: AdjustmentToolController
+    let toolID: String
+    let title: String
+    let content: (VariantBase) -> Content
 
     var body: some View {
-        if let variant = context.adjustmentController.currentVariant {
-            LayerInspectorView(variant: variant)
+        if let variant = controller.currentVariant {
+            content(variant)
         } else {
-            UnavailableToolView(toolID: "LocalAdjustments")
+            COToolSection(title, toolID: toolID, showDefaultActions: false) {
+                Text("No image selected")
+                    .font(.system(size: 11))
+                    .foregroundColor(CaptureOneTheme.Colors.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
+            }
         }
     }
 }
