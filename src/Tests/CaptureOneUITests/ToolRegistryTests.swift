@@ -60,6 +60,9 @@ final class ToolRegistryTests: XCTestCase {
                                             "LivePreviewInfoTool", "OutputAdjustments", "ExportProcess"]))
         XCTAssertEqual(unavailable, ["CameraFocus", "LivePreviewAdjustments", "LivePreviewComposition",
                                      "LivePreviewInfoTool", "OutputAdjustments", "ExportProcess"])
+        let directory = try XCTUnwrap(COWorkspaceManager.persistenceDirectoryOverride)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [],
+                       "Opening an inspector must not save the workspace")
         print("Workspace tools", tools.count, "pending", unavailable.sorted())
     }
 
@@ -112,6 +115,88 @@ final class ToolRegistryTests: XCTestCase {
             session: context.session, recipeManager: context.recipeManager,
             batchQueue: context.batchQueue, keywordCache: context.keywordCache
         ))
+    }
+
+    @MainActor
+    func testOpeningFiltersRestoresSettingsWithoutRewritingTheWorkspace() throws {
+        let manager = COWorkspaceManager.shared
+        let directory = try XCTUnwrap(COWorkspaceManager.persistenceDirectoryOverride)
+        let file = directory.appendingPathComponent("RegistryFixture.coworkspace")
+        let config = ToolConfiguration(id: "ImporterFilters")
+        let importer = POImporter()
+        let panel = ImporterFiltersToolView(config: config, importer: importer)
+        _ = try unavailableIDs(in: AnyView(panel))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        manager.setToolStateValue("false", toolID: config.id, key: "includeRAW", autosave: false)
+        manager.setToolStateValue("true", toolID: config.id, key: "includeVideo", autosave: false)
+        manager.setToolStateValue("2", toolID: config.id, key: "duplicateHandling", autosave: false)
+        manager.setToolStateValue("unchanged", toolID: "Other", key: "marker")
+        let bytes = try Data(contentsOf: file)
+        let date = Date(timeIntervalSince1970: 1_600_000_000)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        for _ in 0..<2 {
+            _ = try unavailableIDs(in: AnyView(panel))
+            XCTAssertFalse(importer.settings.includeRAW)
+            XCTAssertTrue(importer.settings.includeVideo)
+            XCTAssertEqual(importer.settings.duplicateHandling, .rename)
+        }
+        panel.filter(.includeRAW).wrappedValue = false
+        panel.duplicateHandling.wrappedValue = .rename
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertEqual(try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, date)
+        panel.filter(.includeVideo).wrappedValue = false
+        panel.duplicateHandling.wrappedValue = .skip
+        manager.loadWorkspace(named: "RegistryFixture")
+        let reopened = POImporter()
+        reopened.settings.includeVideo = true
+        reopened.settings.duplicateHandling = .rename
+        _ = try unavailableIDs(in: AnyView(ImporterFiltersToolView(config: config, importer: reopened)))
+        XCTAssertFalse(reopened.settings.includeRAW)
+        XCTAssertFalse(reopened.settings.includeVideo)
+        XCTAssertEqual(reopened.settings.duplicateHandling, .skip)
+        XCTAssertEqual(manager.toolStateValue(toolID: "Other", key: "marker"), "unchanged")
+    }
+
+    @MainActor
+    func testFilterEditRescansButMountAndDuplicatePolicyKeepTheCurrentPicks() async throws {
+        let manager = COWorkspaceManager.shared
+        let directory = try XCTUnwrap(COWorkspaceManager.persistenceDirectoryOverride)
+        let folder = directory.appendingPathComponent("Capture", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        for name in ["a.CR3", "b.jpg", "c.tif", "d.mov", "notes.txt"] {
+            try Data().write(to: folder.appendingPathComponent(name))
+        }
+        let importer = POImporter()
+        let config = ToolConfiguration(id: "ImporterFilters")
+        let panel = ImporterFiltersToolView(config: config, importer: importer)
+        func checkScan(_ names: Set<String>) async throws {
+            for _ in 0..<200 {
+                if case .idle = importer.status { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            guard case .idle = importer.status else { return XCTFail("Scan did not complete") }
+            XCTAssertEqual(Set(importer.discoveredURLs.map(\.lastPathComponent)), names)
+            XCTAssertEqual(importer.pickedState.count, names.count)
+        }
+        importer.scanSource(url: folder)
+        try await checkScan(["a.CR3", "b.jpg", "c.tif"])
+        importer.pickedState.setPicked(false, for: folder.appendingPathComponent("b.jpg"))
+        manager.setToolStateValue("false", toolID: config.id, key: "includeRAW", autosave: false)
+        _ = try unavailableIDs(in: AnyView(panel))
+        XCTAssertTrue(importer.settings.includeRAW)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("RegistryFixture.coworkspace").path))
+        panel.duplicateHandling.wrappedValue = .rename
+        guard case .idle = importer.status else { return XCTFail("Unexpected scan") }
+        XCTAssertEqual(importer.settings.duplicateHandling, .rename)
+        XCTAssertEqual(importer.pickedState.count, 2)
+        XCTAssertFalse(importer.pickedState.isPicked(folder.appendingPathComponent("b.jpg")))
+        panel.filter(.includeRAW).wrappedValue = false
+        try await checkScan(["b.jpg", "c.tif"])
+        panel.filter(.includeVideo).wrappedValue = true
+        try await checkScan(["b.jpg", "c.tif", "d.mov"])
+        panel.filter(.includeJPEG).wrappedValue = false
+        panel.filter(.includeTIFF).wrappedValue = false
+        try await checkScan(["d.mov"])
     }
 
     private typealias Context = (

@@ -9,18 +9,21 @@ import ImageIO
 /// Decompiled: _TtC10CaptureOne28ImporterFiltersInspectorTool
 struct ImporterFiltersToolView: View {
     let config: ToolConfiguration
-    @ObservedObject private var importer = AppCommandCenter.shared.importer
-    @ObservedObject private var workspaceManager = COWorkspaceManager.shared
+    @ObservedObject var importer = AppCommandCenter.shared.importer
 
-    @State private var includeRAW = true
-    @State private var includeJPEG = true
-    @State private var includeTIFF = true
-    @State private var includePhotoshop = true
-    @State private var includeVideo = false
-    @State private var duplicateHandling: ImportSettings.DuplicateHandling = .skip
-    @State private var isRestoring = true
+    enum FileType: String, CaseIterable {
+        case includeRAW, includeJPEG, includeTIFF, includePhotoshop, includeVideo
 
-    private let toolID = "ImporterFilters"
+        var field: WritableKeyPath<ImportSettings, Bool> {
+            switch self {
+            case .includeRAW: return \.includeRAW
+            case .includeJPEG: return \.includeJPEG
+            case .includeTIFF: return \.includeTIFF
+            case .includePhotoshop: return \.includePhotoshop
+            case .includeVideo: return \.includeVideo
+            }
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -28,15 +31,15 @@ struct ImporterFiltersToolView: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundColor(.white)
 
-            Toggle("RAW Files", isOn: $includeRAW)
+            Toggle("RAW Files", isOn: filter(.includeRAW))
                 .font(.system(size: 11))
-            Toggle("JPEG Files", isOn: $includeJPEG)
+            Toggle("JPEG Files", isOn: filter(.includeJPEG))
                 .font(.system(size: 11))
-            Toggle("TIFF Files", isOn: $includeTIFF)
+            Toggle("TIFF Files", isOn: filter(.includeTIFF))
                 .font(.system(size: 11))
-            Toggle("Photoshop Files (PSD, PSB)", isOn: $includePhotoshop)
+            Toggle("Photoshop Files (PSD, PSB)", isOn: filter(.includePhotoshop))
                 .font(.system(size: 11))
-            Toggle("Video Files", isOn: $includeVideo)
+            Toggle("Video Files", isOn: filter(.includeVideo))
                 .font(.system(size: 11))
 
             Divider()
@@ -44,7 +47,7 @@ struct ImporterFiltersToolView: View {
             HStack {
                 Text("Duplicates").font(.system(size: 11)).foregroundColor(.gray)
                 Spacer()
-                Picker("", selection: $duplicateHandling) {
+                Picker("", selection: duplicateHandling) {
                     ForEach(ImportSettings.DuplicateHandling.allCases) { option in
                         Text(option.displayName).tag(option)
                     }
@@ -55,63 +58,46 @@ struct ImporterFiltersToolView: View {
         }
         .padding(10)
         .onAppear(perform: restoreState)
-        .onChange(of: includeRAW) { _ in applyFilterChanges() }
-        .onChange(of: includeJPEG) { _ in applyFilterChanges() }
-        .onChange(of: includeTIFF) { _ in applyFilterChanges() }
-        .onChange(of: includePhotoshop) { _ in applyFilterChanges() }
-        .onChange(of: includeVideo) { _ in applyFilterChanges() }
-        .onChange(of: duplicateHandling) { _ in applyDuplicateHandling() }
+    }
+
+    // Only binding setters represent edits. In particular, restoring saved
+    // values must not trigger an autosave or reselect every file in a scan.
+    func filter(_ type: FileType) -> Binding<Bool> {
+        Binding(get: { importer.settings[keyPath: type.field] }, set: { enabled in
+            guard importer.settings[keyPath: type.field] != enabled else { return }
+            importer.settings[keyPath: type.field] = enabled
+            COWorkspaceManager.shared.setToolStateValue(String(enabled), toolID: config.id, key: type.rawValue)
+            importer.rescanSource()
+        })
+    }
+
+    var duplicateHandling: Binding<ImportSettings.DuplicateHandling> {
+        Binding(get: { importer.settings.duplicateHandling }, set: { option in
+            guard importer.settings.duplicateHandling != option else { return }
+            importer.settings.duplicateHandling = option
+            COWorkspaceManager.shared.setToolStateValue(String(option.rawValue), toolID: config.id,
+                                                        key: "duplicateHandling")
+        })
     }
 
     private func restoreState() {
-        includeRAW = workspaceManager.toolStateValue(toolID: toolID, key: "includeRAW")
-            .map { $0 == "true" } ?? importer.settings.includeRAW
-        includeJPEG = workspaceManager.toolStateValue(toolID: toolID, key: "includeJPEG")
-            .map { $0 == "true" } ?? importer.settings.includeJPEG
-        includeTIFF = workspaceManager.toolStateValue(toolID: toolID, key: "includeTIFF")
-            .map { $0 == "true" } ?? importer.settings.includeTIFF
-        includePhotoshop = workspaceManager.toolStateValue(toolID: toolID, key: "includePhotoshop")
-            .map { $0 == "true" } ?? importer.settings.includePhotoshop
-        includeVideo = workspaceManager.toolStateValue(toolID: toolID, key: "includeVideo")
-            .map { $0 == "true" } ?? importer.settings.includeVideo
-        if let raw = workspaceManager.toolStateValue(toolID: toolID, key: "duplicateHandling"),
+        // If a folder is already selected the live settings describe its
+        // displayed files. Reopening this panel must preserve those choices.
+        guard importer.sourceURL == nil else { return }
+        let workspace = COWorkspaceManager.shared
+        var settings = importer.settings
+        for type in FileType.allCases {
+            if let raw = workspace.toolStateValue(toolID: config.id, key: type.rawValue),
+               let enabled = Bool(raw) {
+                settings[keyPath: type.field] = enabled
+            }
+        }
+        if let raw = workspace.toolStateValue(toolID: config.id, key: "duplicateHandling"),
            let value = Int(raw),
            let option = ImportSettings.DuplicateHandling(rawValue: value) {
-            duplicateHandling = option
-        } else {
-            duplicateHandling = importer.settings.duplicateHandling
+            settings.duplicateHandling = option
         }
-        syncSettings(rescan: false)
-        isRestoring = false
-    }
-
-    private func applyFilterChanges() {
-        guard !isRestoring else { return }
-        syncSettings(rescan: true)
-    }
-
-    private func applyDuplicateHandling() {
-        guard !isRestoring else { return }
-        importer.settings.duplicateHandling = duplicateHandling
-        workspaceManager.setToolStateValue(String(duplicateHandling.rawValue), toolID: toolID, key: "duplicateHandling")
-    }
-
-    private func syncSettings(rescan: Bool) {
-        importer.settings.includeRAW = includeRAW
-        importer.settings.includeJPEG = includeJPEG
-        importer.settings.includeTIFF = includeTIFF
-        importer.settings.includePhotoshop = includePhotoshop
-        importer.settings.includeVideo = includeVideo
-
-        workspaceManager.setToolStateValue(String(includeRAW), toolID: toolID, key: "includeRAW")
-        workspaceManager.setToolStateValue(String(includeJPEG), toolID: toolID, key: "includeJPEG")
-        workspaceManager.setToolStateValue(String(includeTIFF), toolID: toolID, key: "includeTIFF")
-        workspaceManager.setToolStateValue(String(includePhotoshop), toolID: toolID, key: "includePhotoshop")
-        workspaceManager.setToolStateValue(String(includeVideo), toolID: toolID, key: "includeVideo")
-
-        if rescan {
-            importer.rescanSource()
-        }
+        importer.settings = settings
     }
 }
 

@@ -104,3 +104,7 @@ For a supported EOS R original, the Viewer and Browser can now recover the 1000 
 ### 2026-12-12 · Tool availability · ID-22
 
 The registry flags six disconnected tools as unavailable. Annotations and Layers now prompt for an image when selection is empty. The [mounted panel check](tool_registry.md) includes hidden tabs without changing the order of the visible ones.
+
+### 2026-12-12 · Importer filter persistence · ID-43
+
+Opening the filter inspector no longer saves the workspace or rescans the source folder. The panel retains the current picks on reopen. Changing a file type updates discovery. A duplicate policy change preserves the list. See [the reproduction](tool_registry.md).
