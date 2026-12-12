@@ -175,7 +175,6 @@ public struct StyleInspectorTool: View {
 public struct HistogramToolView: View {
     @ObservedObject private var controller: AdjustmentToolController
     @ObservedObject private var histogram: ViewerHistogram
-    @ObservedObject private var commands = AppCommandCenter.shared
     @State private var showChannels = true
 
     public init(controller: AdjustmentToolController = .shared) {
@@ -224,26 +223,7 @@ public struct HistogramToolView: View {
                     }
                 }
                 
-                // Shadow & Highlight Warning Toggles
-                HStack {
-                    Button(action: { commands.showExposureWarning.toggle() }) {
-                        Image(systemName: "triangle.fill")
-                            .font(.system(size: 8))
-                            .rotationEffect(.degrees(180))
-                            .foregroundColor(commands.showExposureWarning ? .blue : .gray)
-                    }
-                    .buttonStyle(.plain)
-                    
-                    Spacer()
-                    
-                    Button(action: { commands.showExposureWarning.toggle() }) {
-                        Image(systemName: "triangle.fill")
-                            .font(.system(size: 8))
-                            .foregroundColor(commands.showExposureWarning ? .red : .gray)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 4)
+                ExposureWarningControls()
             }
         }
     }

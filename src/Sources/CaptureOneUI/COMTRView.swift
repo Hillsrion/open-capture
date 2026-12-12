@@ -6,13 +6,16 @@ struct ViewerViewportPresentation {
     let zoom: CGFloat
     let center: CGPoint
     let keepsImageVisible: Bool
+    let overlays: COClippingOverlayManager
 
     static let fit = ViewerViewportPresentation(zoom: 1, center: CGPoint(x: 0.5, y: 0.5))
 
-    init(zoom: Double, center: CGPoint, keepsImageVisible: Bool = false) {
+    init(zoom: Double, center: CGPoint, keepsImageVisible: Bool = false,
+         overlays: COClippingOverlayManager = .init()) {
         self.zoom = zoom.isFinite && zoom > 0 ? CGFloat(zoom) : 1
         self.center = center
         self.keepsImageVisible = keepsImageVisible
+        self.overlays = overlays
     }
 
     static func pixelZoom(image: CGSize, drawable: CGSize) -> Double? {
@@ -46,7 +49,7 @@ struct ViewerViewportPresentation {
         let atActualPixels = keepsImageVisible && abs(scale - 1) < 0.000_001
         let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
                                           tx: atActualPixels ? x.rounded() : x, ty: atActualPixels ? y.rounded() : y)
-        return image.transformed(by: transform)
+        return overlays.apply(to: image).transformed(by: transform)
     }
 
     func frame(_ image: CIImage, in drawable: CGSize) -> CIImage {

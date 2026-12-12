@@ -105,51 +105,48 @@ private struct GeneralPreferencesPane: View {
 }
 
 private struct ExposurePreferencesPane: View {
-    @ObservedObject private var controller = AdjustmentToolController.shared
-    
+    @ObservedObject private var preferences = COPreferenceManager.shared
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            Text("Exposure Warnings")
-                .font(.title3.weight(.semibold))
-            
-            VStack(alignment: .leading, spacing: 16) {
-                // Highlights
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Highlight Warning").font(.headline)
-                    HStack {
-                        Slider(value: $controller.exposureHighlightThreshold, in: 155...255)
-                            .accentColor(.red)
-                        Text("\(Int(controller.exposureHighlightThreshold))")
-                            .font(.system(size: 11, design: .monospaced))
-                            .frame(width: 30)
-                    }
-                    ColorPicker("Highlight Color", selection: $controller.exposureHighlightColor)
-                        .font(.system(size: 11))
-                }
-                
-                Divider().background(Color.white.opacity(0.1))
-                
-                // Shadows
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Shadow Warning").font(.headline)
-                    HStack {
-                        Slider(value: $controller.exposureShadowThreshold, in: 0...100)
-                            .accentColor(.blue)
-                        Text("\(Int(controller.exposureShadowThreshold))")
-                            .font(.system(size: 11, design: .monospaced))
-                            .frame(width: 30)
-                    }
-                    ColorPicker("Shadow Color", selection: $controller.exposureShadowColor)
-                        .font(.system(size: 11))
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("Exposure Warning").fontWeight(.semibold)
+                Rectangle().fill(Color.secondary.opacity(0.35)).frame(height: 1)
             }
-            .padding(16)
-            .background(Color.white.opacity(0.03))
-            .cornerRadius(8)
-            
+            warningRow("Highlight", color: $preferences.exposureSettings.highlightColor,
+                       level: $preferences.exposureSettings.highlightThreshold, range: 155...255)
+            Toggle("Enable Shadow Warning", isOn: $preferences.exposureSettings.showShadowWarning)
+            warningRow("Shadow", color: $preferences.exposureSettings.shadowColor,
+                       level: $preferences.exposureSettings.shadowThreshold, range: 0...100)
+                .disabled(!preferences.exposureSettings.showShadowWarning)
             Spacer()
+            HStack {
+                Spacer()
+                Button("Defaults") { preferences.exposureSettings = .init() }
+            }
         }
+        .font(.system(size: 12))
+        .controlSize(.small)
         .padding(20)
+    }
+
+    private func warningRow(_ label: String, color: Binding<Color>, level: Binding<Double>,
+                            range: ClosedRange<Double>) -> some View {
+        HStack(spacing: 10) {
+            ColorPicker("\(label) Color", selection: color, supportsOpacity: false)
+                .labelsHidden()
+                .accessibilityLabel("\(label) Color")
+            Slider(value: level, in: range, step: 1)
+                .accessibilityLabel("\(label) Threshold")
+            TextField("\(label) Threshold", value: Binding(
+                get: { level.wrappedValue },
+                set: { level.wrappedValue = min(range.upperBound, max(range.lowerBound, $0.rounded())) }
+            ), format: .number.precision(.fractionLength(0)))
+                .labelsHidden()
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .frame(width: 42)
+        }
     }
 }
 

@@ -19,6 +19,8 @@ public struct COViewerView: View {
     
     @ObservedObject var liveView = LiveViewEngine.shared
     @ObservedObject var commands = AppCommandCenter.shared
+    @ObservedObject private var preferences = COPreferenceManager.shared
+    @ObservedObject private var focusMask = COFocusMaskSettings.shared
     @ObservedObject var beforeAfter = COBeforeAfterToolController.shared
     @StateObject private var renderCoalescer = RenderCoalescer()
     @StateObject private var nativeRepairPreview = NativeRepairPreviewPresenter()
@@ -288,18 +290,21 @@ public struct COViewerView: View {
     
     @ViewBuilder
     private func imageContent(renderedNS: NSImage?, renderedCI: CIImage?, size: CGSize) -> some View {
+        let presentation = viewerPresentation(size: size)
+        let graph = presentation.overlays.graph(renderedCI, fallback: renderedNS ?? sourceImage)
         if comparisonActive, let frames = ViewerComparisonFrames(
-            beforeCI: beforeCIImage, afterCI: renderedCI, beforeBitmap: beforeImage, afterBitmap: renderedNS
+            beforeCI: presentation.overlays.graph(beforeCIImage, fallback: beforeImage),
+            afterCI: graph, beforeBitmap: beforeImage, afterBitmap: renderedNS
         ) {
             COViewerComparisonRenderer(
                 frames: frames,
-                presentation: viewerPresentation(size: size),
+                presentation: presentation,
                 viewerSize: size,
                 drawableSize: drawableSize(size),
                 softwareRenderer: Self.softwareRenderer(viewSize: size)
             )
         } else {
-            viewerImageView(nsImage: renderedNS ?? sourceImage, ciImage: renderedCI, size: size)
+            viewerImageView(nsImage: renderedNS ?? sourceImage, ciImage: graph, size: size, presentation: presentation)
         }
     }
     
@@ -310,21 +315,6 @@ public struct COViewerView: View {
                 ViewerModeBadge(text: beforeAfter.mode == .splitScreen ? "Split Screen" : "Before / After")
                     .padding(12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            }
-            
-            if commands.showExposureWarning {
-                ExposureWarningOverlay(image: renderedImage ?? sourceImage ?? NSImage())
-            }
-            
-            if commands.showFocusMask {
-                FocusMaskOverlay(
-                    image: renderedImage ?? sourceImage ?? NSImage(),
-                    ciImage: renderedCIImage,
-                    zoomLevel: adjustmentController.zoomLevel,
-                    viewportRect: adjustmentController.viewportRect
-                )
-                    .blendMode(.screen)
-                    .allowsHitTesting(false)
             }
             
             if adjustmentController.showMaskOverlay {
@@ -1784,7 +1774,12 @@ public struct COViewerView: View {
         let viewport = adjustmentController.viewportRect
         return ViewerViewportPresentation(
             zoom: adjustmentController.zoomLevel, center: CGPoint(x: viewport.midX, y: viewport.midY),
-            keepsImageVisible: viewerCanvasSize != nil
+            keepsImageVisible: viewerCanvasSize != nil,
+            overlays: COClippingOverlayManager(
+                exposure: commands.showExposureWarning ? preferences.exposureSettings.renderer : nil,
+                focus: commands.showFocusMask ? .init(threshold: focusMask.threshold / 100,
+                    opacity: focusMask.opacity / 100, color: focusMask.color) : nil
+            )
         )
     }
 
@@ -1807,14 +1802,14 @@ public struct COViewerView: View {
     }
 
     @ViewBuilder
-    private func viewerImageView(nsImage: NSImage?, ciImage: CIImage?, size: CGSize) -> some View {
-        let presentation = viewerPresentation(size: size)
+    private func viewerImageView(nsImage: NSImage?, ciImage: CIImage?, size: CGSize,
+                                 presentation: ViewerViewportPresentation) -> some View {
         Group {
             if let ciImage = ciImage, COMTRView.supportsMetal {
                 COMTRView(image: ciImage, presentation: presentation,
                           didPresent: publishedNativeFrame != nil && ciImage === renderedCIImage
                     ? noteMetalPresentation : nil)
-            } else if let ciImage, displayedSourceDetail {
+            } else if let ciImage {
                 let drawable = drawableSize(size)
                 if let bitmap = Self.softwareRenderer(viewSize: size)(presentation.frame(ciImage, in: drawable), drawable) {
                     Image(nsImage: bitmap).resizable()
@@ -1843,7 +1838,6 @@ public struct COViewerView: View {
     @ViewBuilder
     private var viewerStatusBadges: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if commands.showExposureWarning { ViewerModeBadge(text: "Exposure Warning") }
             if commands.showFocusMask { ViewerModeBadge(text: "Focus Mask") }
             if adjustmentController.isSoftProofingEnabled {
                 ViewerModeBadge(text: "Proofing: \(adjustmentController.proofingProfileID)")

@@ -41,7 +41,9 @@ public final class AppCommandCenter: ObservableObject {
     }
     @Published public var lastCursorToolID: String = "Select"
     @Published public var showGridOverlay: Bool = false
-    @Published public var showExposureWarning: Bool = false
+    @Published public var showExposureWarning = UserDefaults.standard.bool(forKey: "ExposureWarningsEnabled") {
+        didSet { UserDefaults.standard.set(showExposureWarning, forKey: "ExposureWarningsEnabled") }
+    }
     @Published public var showFocusMask: Bool = false
     @Published public var editSelectedOnly: Bool = true
     

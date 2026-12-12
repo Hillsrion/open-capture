@@ -74,3 +74,9 @@ This document provides a comprehensive historical overview of Capture One's evol
 ### Processing Engine
 - **Engine Versions:** Legacy support for older processing engines (e.g., Engine 9, 10, 11, 12).
 - **Hardware Acceleration:** Shift from OpenCL (legacy) to Metal (modern) GPU processing.
+
+## OpenC1 reconstruction
+
+### 2026-12-12 · Viewer exposure warnings · ID-20
+
+Exposure warnings use the developed crop on each side of Before/After. The Viewer compares the largest encoded RGB component with 16-bit boundaries, keeps shadows optional and restores the levels and colors from preferences. The macOS default shortcuts are ⌘E for warnings and ⇧⌘D for the export dialog. See [the calculation and verification procedure](viewer_exposure.md).

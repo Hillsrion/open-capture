@@ -300,7 +300,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Import Images...", action: #selector(importImages(_:)), keyEquivalent: "i").target = self
-        fileMenu.addItem(withTitle: "Export Images...", action: #selector(exportImages(_:)), keyEquivalent: "e").target = self
+        let exportImagesItem = fileMenu.addItem(withTitle: "Export Images...", action: #selector(exportImages(_:)), keyEquivalent: "d")
+        exportImagesItem.target = self
+        exportImagesItem.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(withTitle: "Print...", action: #selector(printImages(_:)), keyEquivalent: "p").target = self
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -336,7 +338,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let comparisonMode = viewMenu.addItem(withTitle: "Switch Before/After Mode", action: #selector(switchBeforeAfterMode(_:)), keyEquivalent: "y")
         comparisonMode.target = self
         comparisonMode.keyEquivalentModifierMask = .shift
-        viewMenu.addItem(withTitle: "Exposure Warning", action: #selector(toggleExposureWarning(_:)), keyEquivalent: "j").target = self
+        viewMenu.addItem(withTitle: "Exposure Warning", action: #selector(toggleExposureWarning(_:)), keyEquivalent: "e").target = self
         viewMenu.addItem(withTitle: "Focus Mask", action: #selector(toggleFocusMask(_:)), keyEquivalent: "m").target = self
         viewMenu.addItem(withTitle: "Recipe Proofing", action: #selector(toggleProofing(_:)), keyEquivalent: "r").target = self
         viewMenu.addItem(withTitle: "Grid Overlay", action: #selector(toggleGrid(_:)), keyEquivalent: "g").target = self
