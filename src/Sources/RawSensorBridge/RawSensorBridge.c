@@ -2,6 +2,7 @@
 #include <libraw/libraw.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { patch_radius = 2, demosaic_radius = 1 };
@@ -197,6 +198,50 @@ bool OpenC1ReadEOSRBayerMosaic(const char *path, const void *bytes, size_t byte_
     }
     libraw_close(raw);
     return matches;
+}
+
+bool OpenC1ReadEOSRFocus(const char *path, const void *bytes, size_t byte_count,
+                       uint8_t *output, size_t capacity) {
+    if (!output || capacity != 1000 * 667) return false;
+    libraw_data_t *raw = unpack_mosaic(path, bytes, byte_count);
+    if (!raw) return false;
+    BayerMosaic mosaic = {0};
+    uint16_t black;
+    if (strcmp(raw->idata.make, "Canon") || strcmp(raw->idata.model, "EOS R") ||
+        !describe_eos_r_mosaic(raw, &mosaic, &black)) {
+        libraw_close(raw);
+        return false;
+    }
+
+    // Sample the two greens of each RGGB cell in column order. The focus
+    // operation uses uncorrected 16-bit levels, including the black pedestal.
+    enum { step = 8, rows = eos_r_height / step, stride = eos_r_width + 80,
+           samples = stride * (rows + 80 / step), values = eos_r_width * rows };
+    const libraw_raw_inset_crop_t crop = raw->sizes.raw_inset_crops[0];
+    const float speed = raw->other.iso_speed;
+    const int iso = speed > 0 && speed <= 1000000 ? (int)speed : 1600;
+    uint16_t *green = malloc(samples * sizeof(uint16_t));
+    if (!green) {
+        libraw_close(raw);
+        return false;
+    }
+    for (int row = 0; row < rows + 80 / step; row++) {
+        int y = crop.ctop + step * reflect_coordinate(row - 40 / step, rows);
+        const uint16_t *source = mosaic.pixels + (size_t)y * mosaic.stride + crop.cleft;
+        for (int col = 0; col < stride; col++) {
+            int x = reflect_coordinate(col - 40, eos_r_width);
+            uint16_t value = source[x + (x % 2 ? 0 : mosaic.stride)];
+            green[row * stride + col] = scale_eos_r_sample(value);
+        }
+    }
+    libraw_close(raw);
+    uint16_t *response = malloc(values * sizeof(uint16_t));
+    bool ok = response && OpenC1FocusResponse(green, samples, eos_r_width, rows, step, 0,
+                                             iso, response, values);
+    free(green);
+    if (ok) ok = OpenC1ReduceEOSRFocus(response, values, output, capacity);
+    free(response);
+    return ok;
 }
 
 static bool develop_eos_r(libraw_data_t *raw, uint16_t *pixels) {

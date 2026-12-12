@@ -127,6 +127,23 @@ package struct OriginalImageInput {
         return success ? (pixels, blackLevel) : nil
     }
 
+    func eosRFocus() -> Data? {
+        guard extensionHint.lowercased() == "cr3" else { return nil }
+        var pixels = Data(count: 1000 * 667)
+        let success = pixels.withUnsafeMutableBytes { buffer in
+            let output = buffer.bindMemory(to: UInt8.self)
+            if let containedBytes {
+                return containedBytes.withUnsafeBytes { source in
+                    OpenC1ReadEOSRFocus(nil, source.baseAddress, source.count, output.baseAddress, output.count)
+                }
+            }
+            return url.withUnsafeFileSystemRepresentation { path in
+                OpenC1ReadEOSRFocus(path, nil, 0, output.baseAddress, output.count)
+            }
+        }
+        return success ? pixels : nil
+    }
+
     func eosRBayerMosaic() -> (pixels: [UInt16], blackLevel: UInt16)? {
         guard extensionHint.lowercased() == "cr3" else { return nil }
         let size = CaptureOneCameraProfile.eosRSize

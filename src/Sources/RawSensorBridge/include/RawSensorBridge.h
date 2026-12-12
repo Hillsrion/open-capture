@@ -33,4 +33,13 @@ bool OpenC1ReadSensorProxy(const char *path, const void *bytes, size_t byte_coun
                          int width, int height, int proxy_width, int proxy_height,
                          uint16_t *pixels, size_t pixel_values);
 
+/* Green samples include 40 horizontal and 40 / step vertical halo pixels per side. */
+bool OpenC1FocusResponse(const uint16_t *green, size_t count, int width, int height,
+                        int step, int gainShift, int iso, uint16_t *output, size_t capacity);
+
+/* 6720 x 560 high-frequency response to 1000 x 667 monochrome, before JPEG. */
+bool OpenC1ReduceEOSRFocus(const uint16_t *response, size_t count, uint8_t *output, size_t capacity);
+bool OpenC1ReadEOSRFocus(const char *path, const void *bytes, size_t byte_count,
+                       uint8_t *output, size_t capacity);
+
 #endif

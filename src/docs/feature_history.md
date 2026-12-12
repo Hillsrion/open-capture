@@ -96,3 +96,7 @@ The Viewer and Browser read the grayscale focus cache in sessions and catalogs. 
 ### 2026-12-12 · Thumbnail generation during batch import · ID-39
 
 A Viewer refresh now reads the adjusted model once per main queue turn. Concurrent Quick Look and ImageIO requests for the same file version and size share one decode. Replacing the file invalidates the earlier result. See [the reproduction and delivery rules](thumbnail_requests.md).
+
+### 2026-12-12 · EOS R Focus Mask without a cache · ID-40
+
+For a supported EOS R original, the Viewer and Browser can now recover the 1000 × 667 signal from the RAW data when the .cof is absent. Existing caches still take precedence. The in-memory JPEG uses the same quality as the reference. See [the numerical checks and remaining sensor coverage](viewer_focus.md).

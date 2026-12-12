@@ -23,8 +23,12 @@ package struct FocusMaskSignal: Sendable {
 
     static func decode(_ url: URL, orientation: Int32) -> Self? {
         guard let stamp = RawImageEngine.SourceVersion(at: url), stamp.byteCount <= 16_777_216,
-              let data = try? Data(contentsOf: url), data.count == stamp.byteCount, data.count > 4,
-              let decoder = tj3Init(Int32(TJINIT_DECOMPRESS.rawValue)) else { return nil }
+              let data = try? Data(contentsOf: url), data.count == stamp.byteCount else { return nil }
+        return decode(data, orientation: orientation, fromProxy: true)
+    }
+
+    private static func decode(_ data: Data, orientation: Int32, fromProxy: Bool) -> Self? {
+        guard data.count > 4, let decoder = tj3Init(Int32(TJINIT_DECOMPRESS.rawValue)) else { return nil }
         defer { tj3Destroy(decoder) }
         return data.withUnsafeBytes { buffer in
             guard let input = buffer.bindMemory(to: UInt8.self).baseAddress,
@@ -40,13 +44,38 @@ package struct FocusMaskSignal: Sendable {
                                Int32(w), Int32(TJPF_GRAY.rawValue)) == 0
             }
             guard success else { return nil }
-            return Self(bytes: output, width: w, height: h, orientation: orientation, fromProxy: true)
+            return Self(bytes: output, width: w, height: h, orientation: orientation, fromProxy: fromProxy)
         }
     }
 
-    // Approximation for an uncached original. The native high-frequency pass
-    // starts from the green mosaic. Never feed an adjusted variant into it.
+    // The proxy's lossy encoding affects threshold decisions. Keep the
+    // round trip in memory so Capture One's cache is never modified.
+    static func encodedSignal(_ pixels: Data, width: Int, height: Int, orientation: Int32) -> Self? {
+        guard (1...4096).contains(width), (1...4096).contains(height), pixels.count == width * height,
+              let encoder = tj3Init(Int32(TJINIT_COMPRESS.rawValue)) else { return nil }
+        var jpeg: UnsafeMutablePointer<UInt8>?
+        var length = 0
+        defer {
+            if let jpeg { tj3Free(jpeg) }
+            tj3Destroy(encoder)
+        }
+        guard tj3Set(encoder, Int32(TJPARAM_QUALITY.rawValue), 80) == 0,
+              tj3Set(encoder, Int32(TJPARAM_SUBSAMP.rawValue), Int32(TJSAMP_GRAY.rawValue)) == 0,
+              pixels.withUnsafeBytes({ source in
+                  tj3Compress8(encoder, source.bindMemory(to: UInt8.self).baseAddress, Int32(width),
+                               Int32(width), Int32(height), Int32(TJPF_GRAY.rawValue), &jpeg, &length)
+              }) == 0, let jpeg else { return nil }
+        return decode(Data(bytes: jpeg, count: length), orientation: orientation, fromProxy: false)
+    }
+
     static func estimate(_ input: OriginalImageInput, orientation: Int32, context: CIContext) -> Self? {
+        guard !Task.isCancelled else { return nil }
+        if let pixels = input.eosRFocus() {
+            guard !Task.isCancelled else { return nil }
+            return encodedSignal(pixels, width: 1000, height: 667, orientation: orientation)
+        }
+        // Other sensors still use an unsharpened camera decode.
+        guard !Task.isCancelled else { return nil }
         guard let raw = input.rawFilter(using: { CIRAWFilter(imageURL: $0) }),
               raw.decoderVersion != .none else { return nil }
         raw.orientation = .up
