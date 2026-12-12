@@ -44,7 +44,9 @@ public final class AppCommandCenter: ObservableObject {
     @Published public var showExposureWarning = UserDefaults.standard.bool(forKey: "ExposureWarningsEnabled") {
         didSet { UserDefaults.standard.set(showExposureWarning, forKey: "ExposureWarningsEnabled") }
     }
-    @Published public var showFocusMask: Bool = false
+    @Published public var showFocusMask = UserDefaults.standard.bool(forKey: "FocusMaskShow") {
+        didSet { UserDefaults.standard.set(showFocusMask, forKey: "FocusMaskShow") }
+    }
     @Published public var editSelectedOnly: Bool = true
     
     // Auto Adjust Configuration (UI-204) - Managed by COAutoAdjustManager

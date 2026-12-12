@@ -19,6 +19,11 @@ package enum VariantWhiteBalance {
     static func cachedProxy(for image: ImageBase) -> URL? {
         guard let original = image.maskingImageURL,
               original.pathExtension.lowercased() == "cr3" else { return nil }
+        return cachedFiles(for: image)?.files.first { $0.kind == .proxy }?.sourceURL
+    }
+
+    package static func cachedFiles(for image: ImageBase) -> CatalogExportAuxiliaries.Inventory? {
+        guard let original = image.maskingImageURL else { return nil }
         let database = DataCoreManager.shared
         let source: CatalogExportAuxiliaries.Source
         switch database.documentType {
@@ -35,8 +40,7 @@ package enum VariantWhiteBalance {
         default:
             return nil
         }
-        let inventory = try? CatalogExportAuxiliaries.inventory(originalURL: original, source: source, options: [.proxies])
-        return inventory?.files.first { $0.kind == .proxy }?.sourceURL
+        return try? CatalogExportAuxiliaries.inventory(originalURL: original, source: source, options: [.proxies])
     }
 
     package static func mode(for variant: VariantBase) -> CameraWhiteBalancePreset.Mode? {

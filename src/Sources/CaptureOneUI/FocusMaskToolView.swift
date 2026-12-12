@@ -5,8 +5,7 @@ import AppCoreShared
 /// Highlights sharp areas in the image based on local contrast.
 public struct FocusMaskToolView: View {
     @ObservedObject var commands = AppCommandCenter.shared
-    @ObservedObject private var settings = COFocusMaskSettings.shared
-    
+
     public init() {}
     
     public var body: some View {
@@ -20,32 +19,37 @@ public struct FocusMaskToolView: View {
                 
                 Divider().background(Color.white.opacity(0.1))
                 
-                focusSlider(label: "Threshold", value: $settings.threshold, range: 1...95)
-                focusSlider(label: "Opacity", value: $settings.opacity, range: 0...100)
-                
-                HStack {
-                    Text("Color")
-                        .font(.system(size: 11))
-                        .foregroundColor(CaptureOneTheme.Colors.textSecondary)
-                    Spacer()
-                    Picker("", selection: $settings.colorIndex) {
-                        Text("Green").tag(0)
-                        Text("Red").tag(1)
-                        Text("Blue").tag(2)
-                    }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
-                    .frame(width: 100)
-                }
+                FocusMaskControls()
             }
             .padding(.vertical, 4)
+        }
+    }
+}
+
+struct FocusMaskControls: View {
+    @ObservedObject private var settings = COFocusMaskSettings.shared
+
+    var body: some View {
+        VStack(spacing: 8) {
+            focusSlider(label: "Threshold", value: $settings.threshold, range: 200...500)
+            focusSlider(label: "Opacity", value: $settings.opacity, range: 0...100)
+
+            HStack {
+                Text("Color")
+                    .font(.system(size: 11))
+                    .foregroundColor(CaptureOneTheme.Colors.textSecondary)
+                Spacer()
+                ColorPicker("Focus Mask Color", selection: $settings.tint, supportsOpacity: false)
+                    .labelsHidden()
+                    .accessibilityLabel("Focus Mask Color")
+            }
         }
     }
     
     private func focusSlider(label: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
         HStack {
             Text(label).font(.system(size: 11)).foregroundColor(.gray).frame(width: 65, alignment: .leading)
-            Slider(value: value, in: range)
+            Slider(value: value, in: range, step: 1)
                 .accentColor(CaptureOneTheme.Colors.activeHighlight)
             Text("\(Int(value.wrappedValue))").font(.system(size: 10, design: .monospaced)).frame(width: 30, alignment: .trailing)
         }

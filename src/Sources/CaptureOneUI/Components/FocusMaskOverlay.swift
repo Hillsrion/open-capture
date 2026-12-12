@@ -3,7 +3,7 @@ import CoreImage
 import ImageCore
 import SwiftUI
 
-/// Renders deterministic high-frequency focus peaking over the displayed image.
+/// Edge peaking for a Live View frame.
 public struct FocusMaskOverlay: View {
     private static let context = CIContext(options: [.useSoftwareRenderer: false])
 
@@ -54,7 +54,7 @@ public struct FocusMaskOverlay: View {
             ciImageID: ciImage.map(ObjectIdentifier.init),
             threshold: settings.threshold,
             opacity: settings.opacity,
-            colorIndex: settings.colorIndex
+            tint: settings.tint
         )
     }
 
@@ -73,7 +73,7 @@ public struct FocusMaskOverlay: View {
         }
         guard let overlay = COFocusMaskRenderer.overlay(
             for: source,
-            threshold: settings.threshold / 100,
+            threshold: 0.01 + (settings.threshold - 200) * 0.94 / 300,
             opacity: settings.opacity / 100,
             color: settings.color
         ), let cgImage = Self.context.createCGImage(overlay, from: overlay.extent) else {
@@ -87,6 +87,6 @@ public struct FocusMaskOverlay: View {
         let ciImageID: ObjectIdentifier?
         let threshold: Double
         let opacity: Double
-        let colorIndex: Int
+        let tint: Color
     }
 }

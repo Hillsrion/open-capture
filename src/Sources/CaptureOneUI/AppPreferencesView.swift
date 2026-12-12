@@ -26,6 +26,15 @@ public struct AppPreferencesView: View {
                 case .exposure:
                     ExposurePreferencesPane()
                         .padding(16)
+                case .focus:
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text("Focus Mask").font(.title3.weight(.semibold))
+                        FocusMaskControls()
+                        Spacer()
+                        Button("Defaults") { COFocusMaskSettings.shared.reset() }
+                    }
+                    .frame(maxWidth: 420)
+                    .padding(20)
                 case .shortcuts:
                     ShortcutEditorView()
                         .padding(16)
@@ -59,6 +68,7 @@ public struct AppPreferencesView: View {
 private enum PreferencesSection: CaseIterable {
     case general
     case exposure
+    case focus
     case shortcuts
     case catalogAndSession
     case plugins
@@ -69,6 +79,8 @@ private enum PreferencesSection: CaseIterable {
             return "General"
         case .exposure:
             return "Exposure"
+        case .focus:
+            return "Focus"
         case .shortcuts:
             return "Shortcuts"
         case .catalogAndSession:

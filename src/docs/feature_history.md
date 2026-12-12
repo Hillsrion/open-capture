@@ -88,3 +88,7 @@ The Histogram panel can follow the selection while the Viewer is hidden. Levels 
 ### 2026-12-12 · Batch import and document switching · ID-38
 
 Each imported image and its restored variants are committed before the browser reads them. Opening a different document stops the previous batch. A same-path reopen also invalidates pending writes. See [SQLite ownership during import](import_database.md).
+
+### 2026-12-12 · RAW Focus Mask · ID-37
+
+The Viewer and Browser read the grayscale focus cache in sessions and catalogs. Threshold, color, opacity and visibility persist across launches. The same signal follows a variant's geometry independently of sharpening, with exposure warnings taking priority. An uncached RAW uses an approximate detector. See [the reference comparison and limits](viewer_focus.md).

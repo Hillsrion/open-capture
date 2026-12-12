@@ -33,8 +33,8 @@ public final class COPreferenceManager: ObservableObject {
             highlightThreshold = level("HighlightWarningLevel", 250, 155...255)
             shadowThreshold = level("ShadowWarningLevel", 0, 0...100)
             showShadowWarning = defaults.bool(forKey: "ShadowWarningEnabled")
-            highlightColor = Self.readColor(defaults.string(forKey: "HighlightWarningColorString")) ?? highlightColor
-            shadowColor = Self.readColor(defaults.string(forKey: "ShadowWarningColorString")) ?? shadowColor
+            highlightColor = DisplayColor.readColor(defaults.string(forKey: "HighlightWarningColorString")) ?? highlightColor
+            shadowColor = DisplayColor.readColor(defaults.string(forKey: "ShadowWarningColorString")) ?? shadowColor
         }
 
         fileprivate func save(changesFrom old: Self, to defaults: UserDefaults) {
@@ -48,10 +48,10 @@ public final class COPreferenceManager: ObservableObject {
                 defaults.set(showShadowWarning, forKey: "ShadowWarningEnabled")
             }
             if highlightColor != old.highlightColor {
-                defaults.set(Self.json(highlightColor), forKey: "HighlightWarningColorString")
+                defaults.set(DisplayColor.json(highlightColor), forKey: "HighlightWarningColorString")
             }
             if shadowColor != old.shadowColor {
-                defaults.set(Self.json(shadowColor), forKey: "ShadowWarningColorString")
+                defaults.set(DisplayColor.json(shadowColor), forKey: "ShadowWarningColorString")
             }
         }
 
@@ -59,38 +59,40 @@ public final class COPreferenceManager: ObservableObject {
             value.isFinite ? UInt8(max(0, min(255, value.rounded()))) : fallback
         }
 
-        // NSColor(CrossPlatformShim) colorWithJSON: and dictionary, 0x145f50 and 0x1460a0.
-        private static func readColor(_ string: String?) -> Color? {
-            guard let string,
-                  let fields = try? JSONSerialization.jsonObject(with: Data(string.utf8)) as? [String: Any]
-            else { return nil }
-            if let name = fields["name"] as? String {
-                guard let color = ["red": NSColor.red, "green": .green, "blue": .blue, "yellow": .yellow,
-                            "cyan": .cyan, "magenta": .magenta, "black": .black, "white": .white][name]
-                else { return nil }
-                return Color(nsColor: color)
-            }
-            guard let r = fields["red"] as? Double, let g = fields["green"] as? Double,
-                  let b = fields["blue"] as? Double else { return nil }
-            return Color(.sRGB, red: r, green: g, blue: b)
-        }
-
-        private static func components(_ color: Color) -> CIColor {
-            let rgb = NSColor(color).usingColorSpace(.sRGB) ?? .black
-            return CIColor(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent)
-        }
-
-        private static func json(_ color: Color) -> String? {
-            let c = components(color)
-            let fields: [String: CGFloat] = ["red": c.red, "green": c.green, "blue": c.blue, "alpha": 1]
-            return (try? JSONEncoder().encode(fields)).map { String(decoding: $0, as: UTF8.self) }
-        }
-
         public var renderer: COExposureWarningRenderer {
             COExposureWarningRenderer(
                 highlightLevel: Self.level(highlightThreshold, fallback: 250),
                 shadowLevel: showShadowWarning ? Self.level(shadowThreshold, fallback: 0) : nil,
-                highlightColor: Self.components(highlightColor), shadowColor: Self.components(shadowColor))
+                highlightColor: DisplayColor.components(highlightColor), shadowColor: DisplayColor.components(shadowColor))
         }
+    }
+}
+
+package enum DisplayColor {
+    // NSColor(CrossPlatformShim) colorWithJSON: and dictionary, 0x145f50 and 0x1460a0.
+    package static func readColor(_ string: String?) -> Color? {
+        guard let string,
+              let fields = try? JSONSerialization.jsonObject(with: Data(string.utf8)) as? [String: Any]
+        else { return nil }
+        if let name = fields["name"] as? String {
+            guard let color = ["red": NSColor.red, "green": .green, "blue": .blue, "yellow": .yellow,
+                        "cyan": .cyan, "magenta": .magenta, "black": .black, "white": .white][name]
+            else { return nil }
+            return Color(nsColor: color)
+        }
+        guard let r = fields["red"] as? Double, let g = fields["green"] as? Double,
+              let b = fields["blue"] as? Double else { return nil }
+        return Color(.sRGB, red: r, green: g, blue: b)
+    }
+
+    package static func components(_ color: Color) -> CIColor {
+        let rgb = NSColor(color).usingColorSpace(.sRGB) ?? .black
+        return CIColor(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent)
+    }
+
+    package static func json(_ color: Color) -> String? {
+        let c = components(color)
+        let fields: [String: CGFloat] = ["red": c.red, "green": c.green, "blue": c.blue, "alpha": 1]
+        return (try? JSONEncoder().encode(fields)).map { String(decoding: $0, as: UTF8.self) }
     }
 }

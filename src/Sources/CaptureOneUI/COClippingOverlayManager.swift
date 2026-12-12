@@ -6,6 +6,7 @@ import ImageCore
 /// graphs independently keeps the split, pan and crop in source coordinates.
 struct COClippingOverlayManager {
     struct Focus {
+        let signal: CIImage
         let threshold: Double
         let opacity: Double
         let color: CIColor
@@ -23,8 +24,8 @@ struct COClippingOverlayManager {
 
     func apply(to source: CIImage) -> CIImage {
         var result = source
-        if let focus, let overlay = COFocusMaskRenderer.overlay(
-            for: source, threshold: focus.threshold, opacity: focus.opacity, color: focus.color
+        if let focus, let overlay = COFocusMaskRenderer.rawOverlay(
+            signal: focus.signal, extent: source.extent, threshold: focus.threshold, opacity: focus.opacity, color: focus.color
         ) {
             result = overlay.composited(over: source).cropped(to: source.extent)
         }

@@ -1,6 +1,7 @@
 import SwiftUI
 import AppCoreShared
 import DataCore
+import ImageCore
 
 /// Reconstructed high-performance Multi-Mode Browser (WF-501).
 /// Matches Capture One 16.7.4 specifications for Grid, Filmstrip, and List modes.
@@ -779,6 +780,7 @@ public struct COImageBrowserCell: View {
     var useFullWidth: Bool = false
     var onTap: (() -> Void)? = nil
     
+    @ObservedObject private var commands = AppCommandCenter.shared
     @State private var thumbnail: NSImage?
     @State private var isEditingName = false
     @State private var editedName = ""
@@ -822,6 +824,11 @@ public struct COImageBrowserCell: View {
                     Image(nsImage: thumb)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
+                        .overlay {
+                            if commands.showFocusMask {
+                                BrowserFocusMask(image: image, size: thumb.size)
+                            }
+                        }
                         .padding(isPrimary ? 6 : 4)
                         .shadow(color: .black.opacity(0.3), radius: 2, x: 0, y: 1)
                 } else {
@@ -830,13 +837,6 @@ public struct COImageBrowserCell: View {
                 
                 // 3. Overlays
                 BrowserOverlayView(variant: variant, image: image)
-                
-                // 4. Focus peaking uses the same threshold and color as the Viewer.
-                if AppCommandCenter.shared.showFocusMask, let thumbnail {
-                    FocusMaskOverlay(image: thumbnail)
-                        .padding(isPrimary ? 6 : 4)
-                        .blendMode(.screen)
-                }
             }
             .frame(maxWidth: useFullWidth ? .infinity : size)
             .aspectRatio(1.0, contentMode: .fit)
@@ -912,8 +912,26 @@ public struct COImageBrowserCell: View {
     }
     
     private func loadThumbnail() {
-        ThumbnailManager.shared.requestThumbnail(for: image.path, size: CGSize(width: 512, height: 512)) { thumb in
-            self.thumbnail = thumb
+        thumbnail = nil
+        let path = image.path
+        let generation = DataCoreManager.shared.databaseGeneration
+        func publish(_ thumb: NSImage?) {
+            guard image.path == path, DataCoreManager.shared.databaseGeneration == generation else { return }
+            thumbnail = thumb
+        }
+        if !FileManager.default.fileExists(atPath: path), let proxy = VariantWhiteBalance.cachedProxy(for: variant) {
+            let rawSize = image.size
+            DispatchQueue.global(qos: .utility).async {
+                let engine = RawImageEngine.shared
+                let bitmap = engine.developOfflinePreview(at: proxy, rawSize: rawSize, with: IC_ProcessSettings(),
+                    quality: .display, viewport: nil).flatMap { image in
+                        let scale = min(1, 512 / max(image.extent.width, image.extent.height))
+                        return engine.makeCGImage(from: image.transformed(by: .init(scaleX: scale, y: scale)))
+                    }
+                DispatchQueue.main.async { publish(bitmap.map { NSImage(cgImage: $0, size: .zero) }) }
+            }
+        } else {
+            ThumbnailManager.shared.requestThumbnail(for: path, size: CGSize(width: 512, height: 512), completion: publish)
         }
     }
 }

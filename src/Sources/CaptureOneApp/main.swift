@@ -125,6 +125,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleFocusMask(_:)) {
+            menuItem.state = AppCommandCenter.shared.showFocusMask ? .on : .off
+        }
         if menuItem.action == #selector(zoomViewer(_:)) || menuItem.action == #selector(toggleBeforeAfter(_:))
             || menuItem.action == #selector(switchBeforeAfterMode(_:)) {
             return !(NSApp.keyWindow?.firstResponder is NSText)
@@ -339,7 +342,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         comparisonMode.target = self
         comparisonMode.keyEquivalentModifierMask = .shift
         viewMenu.addItem(withTitle: "Exposure Warning", action: #selector(toggleExposureWarning(_:)), keyEquivalent: "e").target = self
-        viewMenu.addItem(withTitle: "Focus Mask", action: #selector(toggleFocusMask(_:)), keyEquivalent: "m").target = self
+        viewMenu.addItem(withTitle: "Focus Mask", action: #selector(toggleFocusMask(_:)), keyEquivalent: "").target = self
         viewMenu.addItem(withTitle: "Recipe Proofing", action: #selector(toggleProofing(_:)), keyEquivalent: "r").target = self
         viewMenu.addItem(withTitle: "Grid Overlay", action: #selector(toggleGrid(_:)), keyEquivalent: "g").target = self
 

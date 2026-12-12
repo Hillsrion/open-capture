@@ -34,6 +34,20 @@ public struct COViewerView: View {
     @State private var maskImage: NSImage?
     @State private var lastLoadedURL: URL? = nil
     @State private var displayedProxyURL: URL?
+    @State private var focusSignal: (RawFocusRequest, FocusMaskSignal)?
+    @State private var displayedGeometry: IC_ProcessSettings?
+
+    private var focusRequest: RawFocusRequest? {
+        guard commands.showFocusMask, let url = lastLoadedURL, url == image?.maskingImageURL else { return nil }
+        return RawFocusRequest(image)
+    }
+
+    private var activeFocus: COClippingOverlayManager.Focus? {
+        guard let (request, data) = focusSignal, request == focusRequest, let displayedGeometry else { return nil }
+        return .init(signal: data.projected(settings: displayedGeometry), threshold: focusMask.threshold,
+                     opacity: focusMask.opacity / 100, color: focusMask.color)
+    }
+
     @State private var displayedSourceDetail = false
     @State private var viewerSize: CGSize = .zero
     @Environment(\.displayScale) private var displayScale
@@ -104,6 +118,12 @@ public struct COViewerView: View {
                 get: { adjustmentController.zoomLevel },
                 set: { adjustmentController.zoomLevel = $0 }
             ), actualPixelZoom: actualPixelZoom)
+        }
+        .task(id: focusRequest) {
+            focusSignal = nil
+            guard let request = focusRequest, let image, let signal = await request.load(image),
+                  !Task.isCancelled else { return }
+            focusSignal = (request, signal)
         }
         .onAppear {
             isFocused = true
@@ -1492,6 +1512,7 @@ public struct COViewerView: View {
             adjustmentController.viewerInspection.frame = nil
             publishedNativeFrame = nil
             displayedProxyURL = nil
+            displayedGeometry = nil
             displayedSourceDetail = false
             renderedImage = nil; renderedCIImage = nil; sourceImage = nil; lastLoadedURL = nil
             beforeCIImage = nil; beforeImage = nil
@@ -1632,6 +1653,7 @@ public struct COViewerView: View {
             displayedSourceDetail = detail != nil
             sourceImage = thumb
             lastLoadedURL = thumb != nil || detail != nil ? url : nil
+            displayedGeometry = settings
             if let detail {
                 renderedCIImage = detail
                 renderedImage = nil
@@ -1664,6 +1686,7 @@ public struct COViewerView: View {
                 renderedCIImage = nil
                 published = nsImage != nil
             }
+            if !published { displayedGeometry = IC_ProcessSettings() }
             publishBefore(beforeSettings.flatMap {
                 engine.developImage(at: url, with: $0, isLiveDrag: quality == .display, viewport: viewport)
             }, softwareDetail: false)
@@ -1693,6 +1716,7 @@ public struct COViewerView: View {
                         .flatMap { engine.makeCGImage(from: $0) }.map { NSImage(cgImage: $0, size: .zero) }
                 }
                 displayedProxyURL = proxyURL
+                displayedGeometry = settings
                 lastLoadedURL = url
                 publishInspection(frame, fullSize: false, offline: true)
                 renderedCIImage = COMTRView.supportsMetal ? frame : nil
@@ -1778,8 +1802,7 @@ public struct COViewerView: View {
             keepsImageVisible: viewerCanvasSize != nil,
             overlays: COClippingOverlayManager(
                 exposure: commands.showExposureWarning ? preferences.exposureSettings.renderer : nil,
-                focus: commands.showFocusMask ? .init(threshold: focusMask.threshold / 100,
-                    opacity: focusMask.opacity / 100, color: focusMask.color) : nil
+                focus: activeFocus
             )
         )
     }
@@ -1839,7 +1862,7 @@ public struct COViewerView: View {
     @ViewBuilder
     private var viewerStatusBadges: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if commands.showFocusMask { ViewerModeBadge(text: "Focus Mask") }
+            if focusSignal?.0 == focusRequest, focusRequest != nil { ViewerModeBadge(text: "Focus Mask") }
             if adjustmentController.isSoftProofingEnabled {
                 ViewerModeBadge(text: "Proofing: \(adjustmentController.proofingProfileID)")
             }
