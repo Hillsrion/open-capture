@@ -330,12 +330,13 @@ public struct UnavailableToolView: View {
 
 private struct LevelsInspectorToolView: View {
     @ObservedObject var controller: AdjustmentToolController
-
+    // Unlike Curves, Levels has no Luma tab. Changing tabs is a UI action.
+    @State private var channel = 0
     @ObservedObject private var histogram: ViewerHistogram
 
     init(controller: AdjustmentToolController) {
         self.controller = controller
-        histogram = controller.viewerHistogram
+        histogram = controller.levelsHistogram
     }
 
     var body: some View {
@@ -361,9 +362,11 @@ private struct LevelsInspectorToolView: View {
             targetBlackB: $controller.levelsTargetBlackB,
             targetWhiteB: $controller.levelsTargetWhiteB,
             histogram: .constant(histogram.value),
-            selectedChannel: $controller.curvesSelectedChannel,
+            selectedChannel: $channel,
             isNegative: controller.negativeFilmEnabled
         )
+        .modifier(HistogramSampler(controller: controller, histogram: histogram,
+                                   source: channel == 0 ? .commonLevels : .separateLevels))
     }
 }
 

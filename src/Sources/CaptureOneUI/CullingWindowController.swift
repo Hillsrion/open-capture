@@ -241,6 +241,8 @@ public struct CullingView: View {
                 COViewerView(image: adjustmentController.currentVariant?.image, adjustmentController: adjustmentController)
             } else {
                 Color.clear
+                    .modifier(HistogramSampler(controller: adjustmentController,
+                                               histogram: adjustmentController.viewerHistogram, source: .developed))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

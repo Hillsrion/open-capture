@@ -183,6 +183,7 @@ public struct COViewerView: View {
             clearNativeRepairSelection()
         }
         .onDisappear {
+            _ = renderPublication.beginRequest()
             if holdingBefore { beforeAfter.isLongPressingBefore = false }
             cancelGradientInteraction()
             clearNativeRepairSelection()
@@ -1593,7 +1594,7 @@ public struct COViewerView: View {
                 }
                 return graph
             }
-            adjustmentController.viewerHistogram.submit(preview)
+            adjustmentController.viewerHistogram.submit(isCurrent: isCurrent, preview)
             guard quality != .display else { return }
             guard let canvas = viewerCanvasSize,
                   let geometry = ViewerInspectionGeometry(image: canvas, drawable: drawableSize(viewerSize)) else {

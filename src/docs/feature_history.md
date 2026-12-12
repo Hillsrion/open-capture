@@ -80,3 +80,7 @@ This document provides a comprehensive historical overview of Capture One's evol
 ### 2026-12-12 · Viewer exposure warnings · ID-20
 
 Exposure warnings use the developed crop on each side of Before/After. The Viewer compares the largest encoded RGB component with 16-bit boundaries, keeps shadows optional and restores the levels and colors from preferences. The macOS default shortcuts are ⌘E for warnings and ⇧⌘D for the export dialog. See [the calculation and verification procedure](viewer_exposure.md).
+
+### 2026-12-12 · Histogram and Levels inputs · ID-36
+
+The Histogram panel can follow the selection while the Viewer is hidden. Levels samples its own input and keeps its RGB and individual channel tabs independent from Curves. See [sampler routing and validation](viewer_histogram.md).

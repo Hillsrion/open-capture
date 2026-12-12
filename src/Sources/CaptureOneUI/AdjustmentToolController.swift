@@ -79,6 +79,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         didSet {
             if oldValue !== currentVariant {
                 viewerHistogram.clear()
+                levelsHistogram.clear()
                 viewerInspection.frame = nil
                 restoreInspectionState(for: currentVariant)
                 pendingAdjustmentEdit = nil
@@ -196,6 +197,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     
     // Histogram State
     let viewerHistogram = ViewerHistogram()
+    let levelsHistogram = ViewerHistogram()
     public var currentHistogram: POHistogram { viewerHistogram.value }
     
     // Curves State
