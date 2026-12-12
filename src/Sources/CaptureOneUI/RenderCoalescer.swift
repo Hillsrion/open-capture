@@ -15,6 +15,33 @@ final class RenderCoalescer: ObservableObject {
         self.debounceInterval = debounceInterval
     }
     
+    // One refresh of the model can publish over a hundred property
+    // changes synchronously. Read the final state once after that turn.
+    private var queuedUpdate: (() -> Void)?
+
+    func enqueueModelUpdate(_ update: @escaping () -> Void) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.enqueueModelUpdate(update) }
+            return
+        }
+        let alreadyQueued = queuedUpdate != nil
+        queuedUpdate = update
+        guard !alreadyQueued else { return }
+        DispatchQueue.main.async { [weak self] in
+            let latest = self?.queuedUpdate
+            self?.queuedUpdate = nil
+            latest?()
+        }
+    }
+
+    // A forced frame also establishes the viewport. The first subsequent
+    // adjustment should not be mistaken for a pan or zoom.
+    func willRenderImmediately(viewport: CGRect) {
+        pendingFinal?.cancel()
+        pendingFinal = nil
+        lastViewport = viewport
+    }
+
     func submit(settings: IC_ProcessSettings,
                 viewport: CGRect,
                 isInteracting: Bool,
@@ -37,7 +64,7 @@ final class RenderCoalescer: ObservableObject {
             pendingFinal = work
             DispatchQueue.main.asyncAfter(deadline: .now() + debounceInterval, execute: work)
         } else {
-            pendingFinal?.cancel()
+            willRenderImmediately(viewport: viewport)
             render(settings, .render)
         }
     }

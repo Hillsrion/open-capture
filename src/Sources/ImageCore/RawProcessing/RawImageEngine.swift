@@ -229,13 +229,13 @@ public class RawImageEngine {
         }
     }
 
-    struct SourceVersion: Hashable {
-        let byteCount: UInt64
-        let modified: Date
-        let fileNumber: UInt64
-        let volume: UInt64
+    package struct SourceVersion: Hashable {
+        package let byteCount: UInt64
+        package let modified: Date
+        package let fileNumber: UInt64
+        package let volume: UInt64
 
-        init?(at url: URL) {
+        package init?(at url: URL) {
             guard url.isFileURL,
                   let values = try? FileManager.default.attributesOfItem(atPath: url.path),
                   values[.type] as? FileAttributeType == .typeRegular,

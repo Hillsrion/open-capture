@@ -228,7 +228,7 @@ public struct COViewerView: View {
             requestCoalescedRender(forceQuality: nil)
         }
         .onReceive(adjustmentController.objectWillChange) { _ in
-            DispatchQueue.main.async {
+            renderCoalescer.enqueueModelUpdate {
                 requestCoalescedRender(forceQuality: nil)
             }
         }
@@ -1567,6 +1567,7 @@ public struct COViewerView: View {
         }
         
         if let forced = forceQuality {
+            renderCoalescer.willRenderImmediately(viewport: viewport)
             renderBlock(settings, forced)
         } else {
             renderCoalescer.submit(settings: settings,

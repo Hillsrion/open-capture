@@ -92,3 +92,7 @@ Each imported image and its restored variants are committed before the browser r
 ### 2026-12-12 · RAW Focus Mask · ID-37
 
 The Viewer and Browser read the grayscale focus cache in sessions and catalogs. Threshold, color, opacity and visibility persist across launches. The same signal follows a variant's geometry independently of sharpening, with exposure warnings taking priority. An uncached RAW uses an approximate detector. See [the reference comparison and limits](viewer_focus.md).
+
+### 2026-12-12 · Thumbnail generation during batch import · ID-39
+
+A Viewer refresh now reads the adjusted model once per main queue turn. Concurrent Quick Look and ImageIO requests for the same file version and size share one decode. Replacing the file invalidates the earlier result. See [the reproduction and delivery rules](thumbnail_requests.md).
