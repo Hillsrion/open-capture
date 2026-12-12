@@ -1,3 +1,4 @@
+import Combine
 import SQLite3
 import XCTest
 import DataCore
@@ -23,6 +24,129 @@ final class POImporterEIPIntegrationTests: XCTestCase {
         DataCoreManager.shared.closeDatabase()
         try? FileManager.default.removeItem(at: temporaryDirectory)
         try super.tearDownWithError()
+    }
+
+    @MainActor
+    func testBurstPublishesCommittedVariantsAndMetadataBeforeTheNextAsset() throws {
+        let database = DataCoreManager.shared
+        let generation = database.databaseGeneration
+        XCTAssertNotNil(sqlite3_db_mutex(try XCTUnwrap(database.db)))
+        let source = try makeDirectory(named: "burst")
+        let importer = configuredImporter(destinationDirectory: try makeDirectory(named: "results"))
+        importer.settings.metadata.jobName = "Burst"
+        for i in 0..<12 {
+            let url = try writeFile(in: source, named: "frame-\(i).NEF", contents: Data("raw".utf8))
+            importer.pickedState.setPicked(true, for: url)
+        }
+        var ids = Set<String>()
+        let assets = NotificationCenter.default.publisher(for: .POImporterDidImportAsset).sink { note in
+            guard let asset = note.object as? ImportedAsset else { return }
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertEqual(note.userInfo?["databaseGeneration"] as? UUID, generation)
+            XCTAssertTrue(ids.insert(asset.imageUUID).inserted)
+            let reader = database.reader()
+            do {
+                XCTAssertEqual(sqlite3_get_autocommit(database.db), 1)
+                let variants = try reader.fetchVariantRows(imageUUID: asset.imageUUID)
+                XCTAssertEqual(variants.first?["ZVARIANTUUID"] as? String, asset.variantUUID)
+                let metadata = try reader.fetchVariantMetadata(uuid: asset.variantUUID)
+                XCTAssertEqual(metadata["ZSTATUS_JOBIDENTIFIER"] as? String, "Burst")
+                XCTAssertEqual(try reader.fetchImageRows().count, ids.count)
+            } catch { XCTFail("Could not read the committed import: \(error)") }
+        }
+        defer { assets.cancel() }
+        let completed = expectation(forNotification: .POImporterDidComplete, object: importer)
+        importer.startImport()
+        wait(for: [completed], timeout: 15)
+        XCTAssertEqual(ids.count, 12)
+        XCTAssertEqual(try importedImagePaths().count, 12)
+    }
+
+    @MainActor
+    func testSwitchDuringPublicationStopsBatchAndDoesNotNotifyNewDocument() throws {
+        let database = DataCoreManager.shared
+        let source = try makeDirectory(named: "switch")
+        let destination = try makeDirectory(named: "first-session")
+        let importer = configuredImporter(destinationDirectory: destination)
+        for name in ["first.NEF", "second.NEF"] {
+            let url = try writeFile(in: source, named: name, contents: Data("raw".utf8))
+            importer.pickedState.setPicked(true, for: url)
+        }
+        let next = temporaryDirectory.appendingPathComponent("next.cosessiondb")
+        let stopped = expectation(description: "Old session import stopped")
+        let status = importer.$status.sink { state in
+            if case .cancelled(let count) = state {
+                XCTAssertEqual(count, 1)
+                stopped.fulfill()
+            }
+        }
+        let assets = NotificationCenter.default.publisher(for: .POImporterDidImportAsset).sink { note in
+            XCTAssertEqual((note.object as? ImportedAsset)?.fileURL.lastPathComponent, "first.NEF")
+            do { try database.createDatabase(at: next, for: 0) }
+            catch { XCTFail("Could not switch documents: \(error)") }
+        }
+        let completion = NotificationCenter.default.publisher(for: .POImporterDidComplete).sink { _ in
+            XCTFail("A cancelled import must not refresh the replacement document")
+        }
+        defer { assets.cancel(); status.cancel(); completion.cancel() }
+        importer.startImport()
+        wait(for: [stopped], timeout: 15)
+        XCTAssertEqual(database.documentURL, next)
+        XCTAssertTrue(try importedImagePaths().isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.appendingPathComponent("second.NEF").path))
+        try database.openDatabase(at: databaseURL)
+        XCTAssertEqual(try importedImagePaths(), [destination.appendingPathComponent("first.NEF").path])
+    }
+
+    func testImportRejectsAReopenedHandleAndRollsBackBeforeUnlocking() throws {
+        enum Failure: Error { case rollback }
+        let database = DataCoreManager.shared
+        let generation = database.databaseGeneration
+        try database.openDatabase(at: databaseURL)
+        XCTAssertThrowsError(try database.performImportTransaction(in: generation) { _, _, _ in
+            XCTFail("An older request must never acquire the reopened document")
+        }) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertThrowsError(try database.performImportTransaction(in: database.databaseGeneration) { _, _, _ in
+            try database.execute(query: "CREATE TABLE import_rollback_probe (id INTEGER)")
+            throw Failure.rollback
+        }) { XCTAssertTrue($0 is Failure) }
+        XCTAssertEqual(sqlite3_get_autocommit(database.db), 1)
+        XCTAssertThrowsError(try database.execute(query: "SELECT * FROM import_rollback_probe"))
+    }
+
+    func testImportOwnsConnectionBetweenStatementsAndRejectsAnOuterTransaction() throws {
+        let database = DataCoreManager.shared
+        let generation = database.databaseGeneration
+        let attempted = DispatchSemaphore(value: 0)
+        let read = expectation(description: "Reader resumes after commit")
+        try database.performImportTransaction(in: generation) { _, _, _ in
+            try database.execute(query: "CREATE TABLE import_visibility (id INTEGER)")
+            DispatchQueue.global().async {
+                guard let mutex = sqlite3_db_mutex(database.db) else {
+                    XCTFail("Missing connection mutex")
+                    attempted.signal()
+                    read.fulfill()
+                    return
+                }
+                let result = sqlite3_mutex_try(mutex)
+                if result == SQLITE_OK { sqlite3_mutex_leave(mutex) }
+                XCTAssertEqual(result, SQLITE_BUSY)
+                attempted.signal()
+                do {
+                    try database.execute(query: "SELECT committed FROM import_visibility")
+                } catch { XCTFail("Reader observed partial schema: \(error)") }
+                read.fulfill()
+            }
+            XCTAssertEqual(attempted.wait(timeout: .now() + 5), .success)
+            try database.execute(query: "ALTER TABLE import_visibility ADD COLUMN committed INTEGER")
+        }
+        wait(for: [read], timeout: 5)
+        try database.execute(query: "BEGIN")
+        defer { try? database.execute(query: "ROLLBACK") }
+        XCTAssertThrowsError(try database.performImportTransaction(in: generation) { _, _, _ in
+            XCTFail("Unexpectedly joined an unrelated transaction")
+        })
+        XCTAssertEqual(sqlite3_get_autocommit(database.db), 0)
     }
 
     func testImportCopiesTheXMPSidecarAlongsideAUniquelyNamedOriginal() async throws {

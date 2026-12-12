@@ -165,8 +165,20 @@ public class POImporter: ObservableObject {
         guard !itemsToImport.isEmpty else { return }
         let importSettings = settings
         let importSourceURL = sourceURL
+        let database = DataCoreManager.shared
+        let generation = database.databaseGeneration
         // A pending discovery must not replace picks or status during/after ingestion.
         scanGeneration = UUID()
+        let hasDocument = database.db != nil
+        let smartReference = COSmartAdjustmentManager.shared.reference
+        let managedDestination: URL?
+        do {
+            managedDestination = importSettings.destinationFolderType == .insideCatalog
+                ? try database.importDestinationURL() : nil
+        } catch {
+            status = .failed(error: error)
+            return
+        }
         setCancellationRequested(false)
         status = .importing(progress: 0.0)
         
@@ -180,7 +192,7 @@ public class POImporter: ObservableObject {
             var sequence = 1
             
             for url in itemsToImport {
-                guard !self.isCancellationRequested else { break }
+                guard !self.isCancellationRequested, database.matchesDocumentGeneration(generation) else { break }
 
                 // Reconstructed EIP Ingest (CORE-006)
                 let isEIP = url.pathExtension.lowercased() == "eip"
@@ -233,6 +245,7 @@ public class POImporter: ObservableObject {
                         for: url,
                         fileName: fullFileName,
                         subfolderPath: subfolderPath,
+                        managedDestination: managedDestination,
                         settings: importSettings
                     )
                     // POImporter configures POFileManager to include sidecars
@@ -265,6 +278,12 @@ public class POImporter: ObservableObject {
                         destinationURL = self.uniqueURL(for: destinationURL, includesXMP: true)
                     }
 
+                    // A run which only skips duplicates never needs a database.
+                    guard hasDocument else {
+                        throw NSError(domain: "POImporter", code: 5,
+                                      userInfo: [NSLocalizedDescriptionKey: "Open a catalog or session before importing."])
+                    }
+                    guard database.matchesDocumentGeneration(generation) else { throw CancellationError() }
                     let directory = destinationURL.deletingLastPathComponent()
                     if !FileManager.default.fileExists(atPath: directory.path) {
                         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -340,10 +359,13 @@ public class POImporter: ObservableObject {
                         }
                     }
 
-                    let writer = DataCoreManager.shared.writer()
                     let imageUUID = UUID().uuidString
                     let (imageProperties, originalMetadata) = self.imageMetadata(from: materialSourceURL)
-                    let variantUUID = try writer.performTransaction {
+                    // Face analysis decodes the original. Do it once per file,
+                    // outside the SQLite lock, even when restoring many variants.
+                    let deltas = try self.importDeltas(for: materialSourceURL, reference: smartReference,
+                                                       settings: importSettings)
+                    let variantUUID = try database.performImportTransaction(in: generation) { writer, reader, handle in
                         let imagePK = try writer.registerImportedImage(
                             uuid: imageUUID,
                             path: destinationURL.path,
@@ -359,9 +381,9 @@ public class POImporter: ObservableObject {
                             )
                         }
                         let restored = try NativeImageSettings.createVariants(
-                            from: nativeSettings, imagePK: imagePK, writer: writer, reader: DataCoreManager.shared.reader()
+                            from: nativeSettings, imagePK: imagePK, writer: writer, reader: reader
                         )
-                        try MetadataSynchronizer(database: DataCoreManager.shared.db).initializeOriginalMetadata(
+                        try MetadataSynchronizer(database: handle).initializeOriginalMetadata(
                             imageUUID: imageUUID, original: originalMetadata, originalURL: destinationURL,
                             sidecarURL: xmp.xmpURL(for: destinationURL.path), preferSidecar: xmp.prefersSidecarMetadata,
                             containedOriginalDate: xmp.containedOriginalModificationDate(at: destinationURL)
@@ -373,7 +395,7 @@ public class POImporter: ObservableObject {
                                 try writer.applyVariantMetadataOverrides(variantUUID: variant.uuid, metadata: source.metadata)
                             }
                             try self.applyImportAdjustments(writer: writer, variant: variant,
-                                                            imageURL: materialSourceURL, settings: importSettings)
+                                                            deltas: deltas, settings: importSettings)
                             if !metadata.isEmpty {
                                 try writer.applyVariantMetadataOverrides(variantUUID: variant.uuid, metadata: metadata)
                             }
@@ -389,10 +411,14 @@ public class POImporter: ObservableObject {
                         fileURL: destinationURL,
                         imageProperties: imageProperties
                     )
-                    DispatchQueue.main.async {
+                    // Finish UI publication before starting another asset. The
+                    // transaction and its locks have been released at this point.
+                    DispatchQueue.main.sync {
+                        guard database.matchesDocumentGeneration(generation) else { return }
                         NotificationCenter.default.post(
                             name: .POImporterDidImportAsset,
-                            object: importedAsset
+                            object: importedAsset,
+                            userInfo: ["databaseGeneration": generation]
                         )
                     }
                     if let extractionDirectory {
@@ -420,6 +446,7 @@ public class POImporter: ObservableObject {
 
             if importedCount > 0,
                importSettings.ejectSourceOnCompletion,
+               database.matchesDocumentGeneration(generation),
                !self.isCancellationRequested,
                let sourceURL = importSourceURL {
                 do {
@@ -430,18 +457,20 @@ public class POImporter: ObservableObject {
             }
             
             DispatchQueue.main.async {
-                if self.isCancellationRequested {
+                let cancelled = self.isCancellationRequested || !database.matchesDocumentGeneration(generation)
+                if cancelled {
                     self.status = .cancelled(importedCount: importedCount)
                 } else if importedCount == 0, let firstError {
                     self.status = .failed(error: firstError)
                 } else {
                     self.status = .completed(importedCount: importedCount)
                 }
-                if importedCount > 0, !self.isCancellationRequested {
+                if importedCount > 0, !cancelled {
                     NotificationCenter.default.post(
                         name: .POImporterDidComplete,
                         object: self,
-                        userInfo: ["openCullView": importSettings.openCullViewOnCompletion]
+                        userInfo: ["openCullView": importSettings.openCullViewOnCompletion,
+                                   "databaseGeneration": generation]
                     )
                 }
             }
@@ -537,12 +566,14 @@ public class POImporter: ObservableObject {
         for sourceURL: URL,
         fileName: String,
         subfolderPath: String,
+        managedDestination: URL?,
         settings: ImportSettings
     ) throws -> URL {
         let root: URL
         switch settings.destinationFolderType {
         case .insideCatalog:
-            root = try DataCoreManager.shared.importDestinationURL()
+            guard let managedDestination else { throw CancellationError() }
+            root = managedDestination
         case .currentLocation:
             root = sourceURL.deletingLastPathComponent()
         case .customFolder:
@@ -602,14 +633,16 @@ public class POImporter: ObservableObject {
     }
 
     private func applyImportAdjustments(
-        writer: DatabaseWriter, variant: NativeImageSettings.ImportedVariant, imageURL: URL, settings: ImportSettings
+        writer: DatabaseWriter, variant: NativeImageSettings.ImportedVariant,
+        deltas: COFaceExposureNormalizer.FaceAdjustmentDeltas?, settings: ImportSettings
     ) throws {
         func styles() throws {
             try applyImportStyles(writer: writer, variantUUID: variant.uuid, settings: settings,
                                   toRestoredVariant: variant.source != nil)
         }
         func smartAdjustments() throws {
-            try applyImportSmartAdjustments(writer: writer, variantUUID: variant.uuid, imageURL: imageURL,
+            guard let deltas else { return }
+            try applyImportSmartAdjustments(writer: writer, variantUUID: variant.uuid, deltas: deltas,
                                             settings: settings, toRestoredVariant: variant.source != nil)
         }
         switch settings.adjustmentsStackingOrder {
@@ -661,26 +694,26 @@ public class POImporter: ObservableObject {
         // provenance tuple on the flattened default layer, so earlier style IDs are not preserved.
     }
 
-    private func applyImportSmartAdjustments(
-        writer: DatabaseWriter,
-        variantUUID: String,
-        imageURL: URL,
-        settings: ImportSettings,
-        toRestoredVariant: Bool
-    ) throws {
-        guard settings.smartAdjustmentsEnabled else { return }
+    private func importDeltas(
+        for imageURL: URL, reference: COFaceExposureNormalizer.FaceReference?, settings: ImportSettings
+    ) throws -> COFaceExposureNormalizer.FaceAdjustmentDeltas? {
+        guard settings.smartAdjustmentsEnabled, settings.adjustmentsStackingOrder != .stylesOnly else { return nil }
         guard let referenceID = settings.smartReferenceVariantUUID else {
             print("[POImporter] Smart Adjustments enabled but no reference set.")
-            return
+            return nil
         }
-        guard let reference = COSmartAdjustmentManager.shared.reference else {
+        guard let reference else {
             print("[POImporter] Smart Adjustments reference \(referenceID) missing analysis data.")
-            return
+            return nil
         }
-
         let targetFace = try COSmartAdjustmentManager.shared.analyzeImage(at: imageURL)
+        return COFaceExposureNormalizer().calculateDeltas(reference: reference, target: targetFace)
+    }
 
-        let deltas = COFaceExposureNormalizer().calculateDeltas(reference: reference, target: targetFace)
+    private func applyImportSmartAdjustments(
+        writer: DatabaseWriter, variantUUID: String, deltas: COFaceExposureNormalizer.FaceAdjustmentDeltas,
+        settings: ImportSettings, toRestoredVariant: Bool
+    ) throws {
         let opacityFactor = max(0.0, min(1.0, settings.adjustmentsOpacity / 100.0))
 
         let exposureDelta = settings.smartExposureEnabled ? deltas.exposure * opacityFactor : nil
@@ -694,7 +727,7 @@ public class POImporter: ObservableObject {
             tintDelta: tintDelta,
             toRestoredVariant: toRestoredVariant
         )
-        print("[POImporter] Applied Smart Adjustments (ref \(referenceID)) to \(variantUUID)")
+        print("[POImporter] Applied Smart Adjustments to \(variantUUID)")
     }
 
     private func splitAdjustments(_ adjustments: [String: Any]) -> (layer: [String: Any], metadata: [String: Any]) {

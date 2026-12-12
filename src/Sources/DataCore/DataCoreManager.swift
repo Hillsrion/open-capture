@@ -12,6 +12,9 @@ public class DataCoreManager {
     public var documentType: Int16? // 0 for Session, 1 for Catalog
     /// Invalidates deferred work even if SQLite reuses a handle when reopening the same document.
     public private(set) var databaseGeneration = UUID()
+    // Opening a document can close the old one. Keep an import's handle alive
+    // until its transaction finishes, including on a same-path reopen.
+    private let documentLock = NSRecursiveLock()
     
     private init() {
         observeNotifications()
@@ -58,6 +61,8 @@ public class DataCoreManager {
     // MARK: - Document Management
     
     public func createDatabase(at url: URL, for documentType: Int16) throws {
+        documentLock.lock()
+        defer { documentLock.unlock() }
         closeDatabase()
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),
@@ -82,9 +87,14 @@ public class DataCoreManager {
     }
     
     public func openDatabase(at url: URL) throws {
+        documentLock.lock()
+        defer { documentLock.unlock() }
         closeDatabase()
         self.documentURL = url
-        if sqlite3_open(url.path, &db) != SQLITE_OK {
+        // macOS can default to multi-thread mode, with no mutex on an individual
+        // connection. Readers in the UI and background writers share this one.
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        if sqlite3_open_v2(url.path, &db, flags, nil) != SQLITE_OK {
             let error = String(cString: sqlite3_errmsg(db))
             sqlite3_close(db)
             db = nil
@@ -104,6 +114,8 @@ public class DataCoreManager {
     }
     
     public func closeDatabase() {
+        documentLock.lock()
+        defer { documentLock.unlock() }
         databaseGeneration = UUID()
         if let db {
             sqlite3_close(db)
@@ -111,6 +123,34 @@ public class DataCoreManager {
         db = nil
         documentURL = nil
         documentType = nil
+    }
+
+    package func matchesDocumentGeneration(_ generation: UUID) -> Bool {
+        documentLock.withLock { generation == databaseGeneration }
+    }
+
+    /// Only call synchronous database work inside this scope. Never wait for
+    /// UI callbacks while holding the document or SQLite connection mutex.
+    package func performImportTransaction<T>(
+        in generation: UUID, _ work: (DatabaseWriter, DatabaseReader, OpaquePointer) throws -> T
+    ) throws -> T {
+        try documentLock.withLock {
+            guard databaseGeneration == generation, let db else { throw CancellationError() }
+            // FULLMUTEX serializes individual calls. Keep the recursive mutex
+            // through COMMIT so a reader cannot observe a partly restored asset.
+            guard let mutex = sqlite3_db_mutex(db) else {
+                throw NSError(domain: "DataCore", code: 30,
+                              userInfo: [NSLocalizedDescriptionKey: "The import requires a serialized database connection."])
+            }
+            sqlite3_mutex_enter(mutex)
+            defer { sqlite3_mutex_leave(mutex) }
+            let writer = DatabaseWriter(database: db)
+            guard sqlite3_get_autocommit(db) != 0 else {
+                throw NSError(domain: "DataCore", code: 31,
+                              userInfo: [NSLocalizedDescriptionKey: "Cannot import inside another transaction."])
+            }
+            return try writer.performTransaction { try work(writer, DatabaseReader(database: db), db) }
+        }
     }
     
     // MARK: - File Handling

@@ -111,6 +111,8 @@ public final class AppCommandCenter: ObservableObject {
         ) { [weak self] notification in
             guard let asset = notification.object as? ImportedAsset else { return }
             MainActor.assumeIsolated {
+                if let generation = notification.userInfo?["databaseGeneration"] as? UUID,
+                   !DataCoreManager.shared.matchesDocumentGeneration(generation) { return }
                 self?.appendImportedAsset(asset)
             }
         }
@@ -120,6 +122,8 @@ public final class AppCommandCenter: ObservableObject {
             queue: .main
         ) { [weak self] notification in
             MainActor.assumeIsolated {
+                if let generation = notification.userInfo?["databaseGeneration"] as? UUID,
+                   !DataCoreManager.shared.matchesDocumentGeneration(generation) { return }
                 self?.xmpSynchronization.reconcileTrackedOriginals()
                 self?.refreshCollectionsFromDocument()
                 if notification.userInfo?["openCullView"] as? Bool == true {

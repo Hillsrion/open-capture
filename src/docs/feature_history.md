@@ -84,3 +84,7 @@ Exposure warnings use the developed crop on each side of Before/After. The Viewe
 ### 2026-12-12 · Histogram and Levels inputs · ID-36
 
 The Histogram panel can follow the selection while the Viewer is hidden. Levels samples its own input and keeps its RGB and individual channel tabs independent from Curves. See [sampler routing and validation](viewer_histogram.md).
+
+### 2026-12-12 · Batch import and document switching · ID-38
+
+Each imported image and its restored variants are committed before the browser reads them. Opening a different document stops the previous batch. A same-path reopen also invalidates pending writes. See [SQLite ownership during import](import_database.md).
