@@ -108,3 +108,7 @@ The registry flags six disconnected tools as unavailable. Annotations and Layers
 ### 2026-12-12 · Importer filter persistence · ID-43
 
 Opening the filter inspector no longer saves the workspace or rescans the source folder. The panel retains the current picks on reopen. Changing a file type updates discovery. A duplicate policy change preserves the list. See [the reproduction](tool_registry.md).
+
+### 2026-12-12 · Black & White inspector · ID-45
+
+Changing the split toning wheels or restoring a variant no longer recursively republishes the same controls. The inspector follows undo and redo directly from the adjustment model. The [rendering check](black_and_white.md) records the remaining difference in the pixels.

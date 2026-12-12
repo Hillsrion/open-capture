@@ -414,10 +414,16 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
 
     @Published public var isInteracting: Bool = false
     
-    public lazy var blackAndWhiteController: COBlackAndWhiteToolController = {
-        COBlackAndWhiteToolController(adjustmentController: self)
-    }()
-    
+    // The inspector owns its model while mounted. A strong cache here
+    // would retain both controllers after the document is closed.
+    private weak var cachedBlackAndWhiteController: COBlackAndWhiteToolController?
+    public var blackAndWhiteController: COBlackAndWhiteToolController {
+        if let cachedBlackAndWhiteController { return cachedBlackAndWhiteController }
+        let controller = COBlackAndWhiteToolController(adjustmentController: self)
+        cachedBlackAndWhiteController = controller
+        return controller
+    }
+
     // Live Preview State (UI-010)
     private var originalSettings: [String: Any]?
     @Published public var previewingCOStyle: COStyle?
