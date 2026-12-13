@@ -125,7 +125,7 @@ private enum NativeOutputRecipe {
             notes.append("Review the output location. The native destination mode is unavailable.")
         }
         if let crop = fields["cropExportMethod"], !["0", "1"].contains(crop) {
-            notes.append("The native crop export mode is unavailable. The variant crop will be applied.")
+            notes.append(OutputRecipe.unsupportedCrop)
         }
         if let sharpening = fields["SharpeningOutputControl"],
            Int(sharpening).flatMap(ExportSharpening.Mode.init(rawValue:)) == nil {

@@ -265,8 +265,16 @@ public enum ToolRegistry {
             return .implemented { context in AnyView(ExportQueueToolView(batchQueue: context.batchQueue)) }
         case "OutputContentCredentials":
             return .implemented { _ in AnyView(ExportContentCredentialsToolView()) }
-        case "OutputAdjustments", "ExportProcess":
-            return .unavailable(toolID)
+        case "OutputAdjustments":
+            return .implemented { context in AnyView(ExportSharpeningToolView(recipeManager: context.recipeManager)) }
+        case "ExportProcess":
+            return .implemented { context in
+                AnyView(ExportProcessToolView(
+                    recipeManager: context.recipeManager,
+                    batchQueue: context.batchQueue,
+                    controller: context.adjustmentController
+                ))
+            }
         case "ImporterFilters":
             return .implemented { context in AnyView(ImporterFiltersToolView(config: context.config)) }
         case "ImportFileInfo":

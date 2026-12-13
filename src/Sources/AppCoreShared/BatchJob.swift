@@ -238,7 +238,7 @@ public class BatchQueue: ObservableObject {
         guard let image = job.variant.image else { throw BatchQueueError.missingSource }
         let rawURL = URL(fileURLWithPath: image.path)
         let archiveURL = URL(fileURLWithPath: job.destinationPath)
-        let configuredICC = job.recipe.iccProfile
+        let configuredICC = job.exportSettings.iccProfilePath ?? ""
         let iccURL = FileManager.default.fileExists(atPath: configuredICC)
             ? URL(fileURLWithPath: configuredICC)
             : nil

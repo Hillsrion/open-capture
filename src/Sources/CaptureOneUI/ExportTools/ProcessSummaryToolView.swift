@@ -18,32 +18,34 @@ public struct ProcessSummaryToolView: View {
     }
 
     public var body: some View {
-        COToolSection("Process Summary", toolID: "ProcessSummary") {
-            VStack(alignment: .leading, spacing: 8) {
-                summaryRow("Selected Variants", value: "\(variants.count)")
-                summaryRow("Output Recipes", value: "\(recipeManager.activeRecipes.count)")
-                summaryRow("Total Outputs", value: "\(totalOutputs)")
+        COToolSection("Process Summary", toolID: "ProcessSummary") { summary }
+    }
 
-                Divider().background(Color.white.opacity(0.1))
+    var summary: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            summaryRow("Selected Variants", value: "\(variants.count)")
+            summaryRow("Output Recipes", value: "\(recipeManager.activeRecipes.count)")
+            summaryRow("Total Outputs", value: "\(totalOutputs)")
 
-                summaryRow("Queued", value: "\(batchQueue.pendingJobs.count + (batchQueue.activeJob == nil ? 0 : 1))")
-                summaryRow("Completed", value: "\(completedCount)")
-                summaryRow("Failed", value: "\(failedCount)", emphasized: failedCount > 0)
+            Divider().background(Color.white.opacity(0.1))
 
-                if totalOutputs > 0 {
-                    HStack {
-                        Text("Estimated Output Size")
-                            .font(.system(size: 11))
-                            .foregroundColor(CaptureOneTheme.Colors.textSecondary)
-                        Spacer()
-                        Text(ByteCountFormatter.string(fromByteCount: estimatedBytes, countStyle: .file))
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(CaptureOneTheme.Colors.activeHighlight)
-                    }
+            summaryRow("Queued", value: "\(batchQueue.pendingJobs.count + (batchQueue.activeJob == nil ? 0 : 1))")
+            summaryRow("Completed", value: "\(completedCount)")
+            summaryRow("Failed", value: "\(failedCount)", emphasized: failedCount > 0)
+
+            if totalOutputs > 0 {
+                HStack {
+                    Text("Estimated Output Size")
+                        .font(.system(size: 11))
+                        .foregroundColor(CaptureOneTheme.Colors.textSecondary)
+                    Spacer()
+                    Text(ByteCountFormatter.string(fromByteCount: estimatedBytes, countStyle: .file))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(CaptureOneTheme.Colors.activeHighlight)
                 }
             }
-            .padding(.vertical, 4)
         }
+        .padding(.vertical, 4)
     }
 
     private var totalOutputs: Int {

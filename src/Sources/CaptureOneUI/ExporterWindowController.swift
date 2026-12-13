@@ -6,8 +6,8 @@ import AppCoreShared
 /// Reconstructs the dedicated window shell instead of using a sheet.
 public class ExporterWindowController: NSWindowController {
     
-    private var recipeManager: OutputRecipeManager
-    private var batchQueue: BatchQueue
+    let recipeManager: OutputRecipeManager
+    let batchQueue: BatchQueue
     private var selectedVariant: VariantBase?
     private var workspace: Workspace
     

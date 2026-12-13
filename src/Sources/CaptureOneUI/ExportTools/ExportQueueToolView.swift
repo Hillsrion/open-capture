@@ -29,7 +29,11 @@ public struct ExportQueueToolView: View {
                     .background(Color.white.opacity(0.05))
                     .cornerRadius(4)
                 } else {
-                    Text("No active exports").font(.system(size: 11)).foregroundColor(.gray).frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 12)
+                    Text(batchQueue.isPaused ? "Paused · \(batchQueue.pendingJobs.count) queued" : "No active exports")
+                        .font(.system(size: 11))
+                        .foregroundColor(.gray)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 12)
                 }
                 
                 HStack {
@@ -43,7 +47,6 @@ public struct ExportQueueToolView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .disabled(batchQueue.activeJob == nil && batchQueue.pendingJobs.isEmpty)
                     Button("Stop All") { batchQueue.stopAll() }
                         .buttonStyle(.bordered)
                         .controlSize(.small)

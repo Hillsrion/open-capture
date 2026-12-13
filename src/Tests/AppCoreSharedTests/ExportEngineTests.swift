@@ -747,13 +747,19 @@ final class ExportEngineTests: XCTestCase {
         XCTAssertEqual((tiff[kCGImagePropertyTIFFCompression] as? NSNumber)?.intValue, 8)
         XCTAssertEqual(variant.mcVariant?.objectForKey("ZCROP") as? String, originalCrop)
         XCTAssertEqual(job.exportSettings.outputSharpening, recipe.outputSharpening)
+        XCTAssertEqual(recipe.cropMethod, .ignore)
+        XCTAssertEqual(job.processSettings.geometry.cropRect, .zero)
+        recipe.cropMethod = .respect
         recipe.outputSharpening.mode = .disableAll
         let translated = ExportTranslator().translate(variant: variant, recipe: recipe)
+        XCTAssertNotEqual(translated.0.geometry.cropRect, .zero)
         XCTAssertEqual(translated.0.sharpening.amount, 0)
         XCTAssertEqual(translated.1.outputSharpening.mode, .disableAll)
         try restored.saveRecipes(to: plistURL)
         try manager.loadRecipes(from: plistURL, context: context)
         XCTAssertEqual(manager.primaryRecipe?.outputSharpening.mode, .disableAll)
+        XCTAssertEqual(manager.primaryRecipe?.cropMethod, .respect)
+        XCTAssertEqual(manager.primaryRecipe?.nativeFields["cropExportMethod"], "1")
     }
 
     func testNativeXMLRejectsUnsupportedAndInvalidRecipesWithoutChangingLibrary() throws {

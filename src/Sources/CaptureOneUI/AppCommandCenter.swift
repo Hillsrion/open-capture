@@ -77,6 +77,15 @@ public final class AppCommandCenter: ObservableObject {
     public let batchRenameController = COBatchRenameController()
     public var recipeManager: OutputRecipeManager = OutputRecipeManager.shared
     public var batchQueue: BatchQueue = BatchQueue()
+    private let documentQueues = NSMapTable<SessionBase, BatchQueue>.weakToStrongObjects()
+
+    func exportQueue(for document: SessionBase) -> BatchQueue {
+        if let queue = documentQueues.object(forKey: document) { return queue }
+        let queue = BatchQueue()
+        documentQueues.setObject(queue, forKey: document)
+        return queue
+    }
+
     public var session: SessionBase? {
         didSet {
             if oldValue !== session {
@@ -272,6 +281,8 @@ public final class AppCommandCenter: ObservableObject {
         batchQueue: BatchQueue
     ) {
         stopSelectedFolderObservation()
+        if self.session !== session { selectedVariantsForExport = [] }
+        documentQueues.setObject(batchQueue, forKey: session)
         self.session = session
         selectedCollection = nil
         selectedFolder = nil

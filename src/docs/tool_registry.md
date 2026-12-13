@@ -36,3 +36,7 @@ For an interactive check, redirect COWorkspaceManager.persistenceDirectoryOverri
 4. Repeat with a previously saved workspace. Check the bytes and modification time after opening and after assigning the same values. A control belonging to another tool should survive the edits.
 
 This check covers the inspector registered under ImporterFilters. The standalone ImportDialog has its own controls and needs separate validation.
+
+## Export inspectors after ID-28
+
+The mounted registry check now expects four unavailable identifiers. OutputAdjustments uses the primary OutputRecipe. ExportProcess uses the enabled recipes and the queue for its document. The two factories share their views with the standalone exporter. See [output adjustments and batch snapshots](export_adjustments.md) for the controls and output checks.

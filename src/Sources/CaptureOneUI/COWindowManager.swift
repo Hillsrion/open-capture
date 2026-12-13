@@ -26,7 +26,7 @@ public final class COWindowManager {
     private var viewerWindowController: NSWindowController?
     private var cullingWindowController: NSWindowController?
     private var importerWindowController: ImporterWindowController?
-    private var exporterWindowController: NSWindowController?
+    private var exporterWindowController: ExporterWindowController?
     private var printWindowController: NSWindowController?
     private var floatingToolControllers: [String: FloatingToolWindowController] = [:]
     private var floatingToolDelegates: [String: FloatingToolWindowDelegate] = [:]
@@ -97,7 +97,7 @@ public final class COWindowManager {
         let browser = AppCommandCenter.shared.browser
         let adjustmentController = AdjustmentToolController.shared
         let recipeManager = OutputRecipeManager.shared
-        let batchQueue = BatchQueue()
+        let batchQueue = AppCommandCenter.shared.exportQueue(for: session)
         
         let contentView = CullingView(
             browser: browser,
@@ -248,8 +248,11 @@ public final class COWindowManager {
 
     public func openExporterWindow(recipeManager: OutputRecipeManager, batchQueue: BatchQueue, selectedVariant: VariantBase?) {
         if let existingController = exporterWindowController {
-            existingController.window?.makeKeyAndOrderFront(nil)
-            return
+            if existingController.batchQueue === batchQueue && existingController.recipeManager === recipeManager {
+                existingController.window?.makeKeyAndOrderFront(nil)
+                return
+            }
+            existingController.close()
         }
 
         let controller = ExporterWindowController(recipeManager: recipeManager, batchQueue: batchQueue, selectedVariant: selectedVariant)

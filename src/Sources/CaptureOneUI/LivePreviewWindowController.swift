@@ -284,7 +284,7 @@ fileprivate struct LivePreviewRootView: View {
                                     adjustmentController: adjustmentController,
                                     session: session,
                                     recipeManager: OutputRecipeManager.shared,
-                                    batchQueue: BatchQueue(),
+                                    batchQueue: AppCommandCenter.shared.exportQueue(for: session),
                                     keywordCache: DocumentKeywordCache(session: session)
                                 ))
                             }

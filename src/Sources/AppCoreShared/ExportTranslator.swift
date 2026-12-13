@@ -13,8 +13,7 @@ public class ExportTranslator {
 
         // The recipe's output profile is the final transform after the variant's input profile.
         processSettings.outputProfileID = recipe.iccProfile
-        let nativeFields = recipe.nativeFields
-        if nativeFields["cropExportMethod"] == "1" {
+        if recipe.cropMethod == .ignore {
             processSettings.geometry.cropRect = .zero
         }
         exportSettings.outputSharpening = recipe.outputSharpening

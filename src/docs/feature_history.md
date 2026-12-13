@@ -112,3 +112,7 @@ Opening the filter inspector no longer saves the workspace or rescans the source
 ### 2026-12-12 · Black & White inspector · ID-45
 
 Changing the split toning wheels or restoring a variant no longer recursively republishes the same controls. The inspector follows undo and redo directly from the adjustment model. The [rendering check](black_and_white.md) records the remaining difference in the pixels.
+
+### 2026-12-14 · Output adjustments and export queue · ID-28
+
+The Export palette and the standalone window now share recipe controls and the process action. The selected recipe controls crop handling and screen or print sharpening. Checked recipes determine the jobs. The queue can be paused before the first job and is shared by the document's tools. Resampling extends the source at the edges before output sharpening. See [validation and remaining differences](export_adjustments.md).

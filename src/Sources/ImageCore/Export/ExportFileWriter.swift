@@ -106,7 +106,10 @@ public final class ExportFileWriter {
         let scaleX = outputSize.width / image.extent.width
         let scaleY = outputSize.height / image.extent.height
         if outputSize != image.extent.size {
+            // Lanczos samples beyond the outermost pixels. Extend the image
+            // there so sharpening cannot amplify a transparent border.
             image = image
+                .clampedToExtent()
                 .applyingFilter("CILanczosScaleTransform", parameters: [
                     kCIInputScaleKey: scaleY,
                     kCIInputAspectRatioKey: scaleX / scaleY

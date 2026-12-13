@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import ImageCore
 
 /// High-level wrapper for an export recipe.
@@ -8,6 +9,14 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
     internal static let unsupportedKeywordLibrary = "Keywords from selected Capture One libraries are omitted."
     public let id: String
     public let mcRecipe: MCRecipe
+
+    // MCRecipe is a property dictionary. Its writes are invisible to SwiftUI.
+    @Published private var revision: UInt = 0
+
+    public override func notifyChange() {
+        super.notifyChange()
+        revision &+= 1
+    }
 
     private enum Key {
         static let enabled = "MCRecipeKeyRecipeEnabled"
@@ -37,6 +46,7 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
         static let nativeFields = "ExportNativeRecipeFields"
         static let importNotes = "ExportNativeRecipeImportNotes"
         static let outputSharpening = "ExportOutputSharpening"
+        static let cropMethod = "ExportCropMethod"
     }
     
     public enum FileFormat: String, Codable, CaseIterable {
@@ -100,7 +110,8 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
     public var importNotes: [String] {
         let legacyMetadataNote = "Review metadata before sharing. Some native metadata options are unavailable."
         var notes = (mcRecipe.objectForKey(Key.importNotes) as? [String] ?? []).filter {
-            $0 != legacyMetadataNote && $0 != Self.unsupportedKeywordLibrary
+            $0 != legacyMetadataNote && $0 != Self.unsupportedKeywordLibrary &&
+            ($0 != Self.unsupportedCrop || mcRecipe.objectForKey(Key.cropMethod) == nil)
         }
         if mcRecipe.objectForKey(Key.metadataKeywords) == nil,
            let mode = nativeFields["MetadataIncludeKeywords"], !["0", "1"].contains(mode) {
@@ -116,6 +127,24 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
 
     internal var nativeFields: [String: String] {
         mcRecipe.objectForKey(Key.nativeFields) as? [String: String] ?? [:]
+    }
+
+    static let unsupportedCrop = "The native crop export mode is unavailable. The variant crop will be applied."
+
+    public enum CropMethod: Int {
+        case respect = 0
+        case ignore = 1
+    }
+
+    public var cropMethod: CropMethod {
+        get {
+            let raw = number(forKey: Key.cropMethod)?.intValue ?? nativeFields["cropExportMethod"].flatMap(Int.init)
+            return raw.flatMap(CropMethod.init(rawValue:)) ?? .respect
+        }
+        set {
+            mcRecipe.setObject(newValue.rawValue, forKey: Key.cropMethod)
+            notifyChange()
+        }
     }
 
     public var outputSharpening: ExportSharpening {
@@ -601,7 +630,13 @@ public class OutputRecipe: BaseObject, Identifiable, ExportRecipeInfo {
 public class OutputRecipeManager: ObservableObject {
     public static let shared = OutputRecipeManager() // Make it a singleton for easier access
     
-    @Published public var recipes: [OutputRecipe] = []
+    private var recipeChanges: AnyCancellable?
+    @Published public var recipes: [OutputRecipe] = [] {
+        didSet {
+            recipeChanges = Publishers.MergeMany(recipes.map(\.objectWillChange))
+                .sink { [weak self] _ in self?.objectWillChange.send() }
+        }
+    }
     
     // The "primary" recipe is the one that settings are being edited for (orange highlight)
     @Published public var primaryRecipe: OutputRecipe?
