@@ -7,6 +7,7 @@ import CaptureOneUI
 
 class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     var window: NSWindow!
+    @MainActor private lazy var workspaceController = WorkspaceMenuController()
     private var recipeLibraryURL: URL?
 
     @MainActor
@@ -37,6 +38,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // 2. Setup Context — context is now created per-document in newCatalog/newSession
         
         restoreRecipeLibrary()
+        do { try COWorkspaceManager.shared.restoreLastWorkspace() }
+        catch { NSLog("Could not restore the last workspace. %@", error.localizedDescription) }
         NSApp.mainMenu = buildMainMenu()
 
         // 3. Document Lifecycle parity (UI-211)
@@ -251,27 +254,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         Task { @MainActor in AppCommandCenter.shared.redo() }
     }
 
-    @MainActor
-    @objc func selectWorkspace(_ sender: NSMenuItem) {
-        let name = sender.title
-        Task { @MainActor in
-            COWorkspaceManager.shared.loadWorkspace(named: name)
-        }
-    }
-
-    @MainActor
-    @objc func saveWorkspace(_ sender: Any?) {
-        let panel = NSSavePanel()
-        panel.title = "Save Workspace"
-        panel.nameFieldStringValue = COWorkspaceManager.shared.activeWorkspace.name
-        if panel.runModal() == .OK, let name = panel.url?.lastPathComponent.replacingOccurrences(of: ".coworkspace", with: "") {
-            Task { @MainActor in
-                COWorkspaceManager.shared.activeWorkspace.name = name
-                COWorkspaceManager.shared.saveWorkspace()
-            }
-        }
-    }
-
     // MARK: - Menu Builder
 
     @MainActor
@@ -355,22 +337,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         windowMenu.addItem(.separator())
         
         let workspaceItem = NSMenuItem(title: "Workspace", action: nil, keyEquivalent: "")
-        let workspaceMenu = NSMenu(title: "Workspace")
-        workspaceItem.submenu = workspaceMenu
-        
-        // Populate with available workspaces (Mocked for now, in real app would list files in Application Support)
-        let defaultWS = ["Default", "Simplified", "Wedding", "Dual Monitor"]
-        for ws in defaultWS {
-            let item = workspaceMenu.addItem(withTitle: ws, action: #selector(selectWorkspace(_:)), keyEquivalent: "")
-            item.target = self
-            if COWorkspaceManager.shared.activeWorkspace.name == ws {
-                item.state = .on
-            }
-        }
-        
-        workspaceMenu.addItem(.separator())
-        workspaceMenu.addItem(withTitle: "Save Workspace...", action: #selector(saveWorkspace(_:)), keyEquivalent: "").target = self
-        
+        workspaceItem.submenu = workspaceController.menu
         windowMenu.addItem(workspaceItem)
         windowMenu.addItem(.separator())
         

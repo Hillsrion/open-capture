@@ -164,13 +164,13 @@
 		<key>browser-display-state</key>
 		<string>Shown</string>
 		<key>browser-height</key>
-		<real>184</real>
+		<real>184.0</real>
 		<key>browser-position</key>
 		<string>Portrait</string>
 		<key>browser-toolbar-shown</key>
 		<true/>
 		<key>browser-width</key>
-		<real>200</real>
+		<real>200.0</real>
 		<key>full-screen</key>
 		<false/>
 		<key>maximize-viewer</key>
@@ -184,7 +184,7 @@
 		<key>tools-position</key>
 		<string>Left</string>
 		<key>tools-width</key>
-		<real>305</real>
+		<real>305.0</real>
 		<key>viewer-labels</key>
 		<integer>1</integer>
 		<key>viewer-mode</key>
@@ -416,6 +416,14 @@
 			</array>
 			<array/>
 		</array>
+		<key>RetouchingToolTab</key>
+		<array>
+			<array>
+				<string>RetouchSelector</string>
+			</array>
+			<array/>
+			<array/>
+		</array>
 		<key>SettingsToolTab</key>
 		<array>
 			<array/>
@@ -441,6 +449,7 @@
 			<string>OrganizeToolTab</string>
 			<string>StylesToolTab</string>
 			<string>ExposureToolTab</string>
+			<string>RetouchingToolTab</string>
 		</array>
 		<key>tool-windows</key>
 		<array>
@@ -608,6 +617,16 @@
 				<dict/>
 				<dict/>
 			</array>
+		</array>
+		<key>RetouchingToolTab</key>
+		<array>
+			<array>
+				<string>RetouchFaceSkin</string>
+				<string>RetouchTeethWhitening</string>
+				<string>RetouchEyeBrightening</string>
+			</array>
+			<array/>
+			<array/>
 		</array>
 		<key>SettingsToolTab</key>
 		<array>
@@ -841,7 +860,7 @@
 				</dict>
 				<dict>
 					<key>FocusInspectorToolZoomSetting</key>
-					<real>1</real>
+					<real>1.0</real>
 					<key>sizeOption</key>
 					<integer>0</integer>
 				</dict>

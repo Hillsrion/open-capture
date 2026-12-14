@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.phaseone.captureone.sessionwindow</key>
+	<dict>
+		<key>browser-display-state</key>
+		<string>Shown</string>
+		<key>browser-height</key>
+		<real>184.0</real>
+		<key>browser-mode</key>
+		<integer>0</integer>
+		<key>browser-position</key>
+		<string>Portrait</string>
+		<key>browser-toolbar-shown</key>
+		<true/>
+		<key>browser-width</key>
+		<real>200.0</real>
+		<key>full-screen</key>
+		<false/>
+		<key>maximize-viewer</key>
+		<false/>
+		<key>proofMargin-toggled-on</key>
+		<false/>
+		<key>selected-tool-palette-id</key>
+		<string>OrganizeToolTab</string>
+		<key>tools-display-state</key>
+		<string>Shown</string>
+		<key>tools-position</key>
+		<string>Left</string>
+		<key>tools-width</key>
+		<real>434.0</real>
+		<key>viewer-labels</key>
+		<integer>1</integer>
+		<key>viewer-mode</key>
+		<false/>
+		<key>viewer-shown</key>
+		<true/>
+		<key>viewer-toolbar-shown</key>
+		<true/>
+		<key>viewer-zoom</key>
+		<real>0.0</real>
+	</dict>
+	<key>com.phaseone.captureone.sessionwindow.toolbar</key>
+	<dict>
+		<key>toolbarConfiguration</key>
+		<dict>
+			<key>TB Default Item Identifiers</key>
+			<array>
+				<string>ImportItem</string>
+				<string>ExportVariantsItem</string>
+				<string>CullingItem</string>
+				<string>NSToolbarSpaceItem</string>
+				<string>CaptureOneLiveToolbarItem</string>
+				<string>NSToolbarSpaceItem</string>
+				<string>ResetAdjustmentsItem</string>
+				<string>UndoRedoItem</string>
+				<string>AutoAdjustItem</string>
+				<string>NSToolbarFlexibleSpaceItem</string>
+				<string>CursorToolItem</string>
+				<string>ActivitiesProgressItem</string>
+				<string>NSToolbarFlexibleSpaceItem</string>
+				<string>NSToolbarSpaceItem</string>
+				<string>BeforeAfterItem</string>
+				<string>AlignmentItem</string>
+				<string>ExposureWarningItem</string>
+				<string>NSToolbarSpaceItem</string>
+				<string>AdjustmentsItem</string>
+				<string>NSToolbarSpaceItem</string>
+				<string>SelfServeItem</string>
+			</array>
+			<key>TB Display Mode</key>
+			<integer>1</integer>
+			<key>TB Icon Size Mode</key>
+			<integer>1</integer>
+			<key>TB Is Shown</key>
+			<true/>
+			<key>TB Item Identifiers</key>
+			<array>
+				<string>ImportItem</string>
+				<string>ExportVariantsItem</string>
+				<string>CullingItem</string>
+				<string>NSToolbarSpaceItem</string>
+				<string>CaptureOneLiveToolbarItem</string>
+				<string>NSToolbarSpaceItem</string>
+				<string>ResetAdjustmentsItem</string>
+				<string>UndoRedoItem</string>
+				<string>AutoNegativeItem</string>
+				<string>NSToolbarFlexibleSpaceItem</string>
+				<string>CursorToolItem</string>
+				<string>ActivitiesProgressItem</string>
+				<string>NSToolbarFlexibleSpaceItem</string>
+				<string>NSToolbarSpaceItem</string>
+				<string>RotateItem</string>
+				<string>GuidesItem</string>
+				<string>ExposureWarningItem</string>
+				<string>NSToolbarSpaceItem</string>
+				<string>AdjustmentsItem</string>
+				<string>NSToolbarSpaceItem</string>
+				<string>SelfServeItem</string>
+			</array>
+			<key>TB Size Mode</key>
+			<integer>1</integer>
+		</dict>
+	</dict>
+	<key>com.phaseone.captureone.sessionwindow.tools</key>
+	<dict>
+		<key>tabConfiguration</key>
+		<array>
+			<string>OrganizeToolTab</string>
+			<string>LensToolTab</string>
+			<string>NegativeScanToolTab</string>
+			<string>NegativeConvertToolTab</string>
+			<string>DetailsToolTab</string>
+		</array>
+		<key>tool-windows</key>
+		<array/>
+	</dict>
+	<key>minimum-number-of-monitors</key>
+	<integer>0</integer>
+</dict>
+</plist>

@@ -11,6 +11,8 @@ public enum WorkspaceStoredValue: Codable, Equatable, Hashable {
         switch value {
         case let value as String:
             self = .string(value)
+        case let value as NSNumber where CFGetTypeID(value) == CFBooleanGetTypeID():
+            self = .bool(value.boolValue)
         case let value as Int:
             self = .int(value)
         case let value as Double:

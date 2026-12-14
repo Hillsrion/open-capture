@@ -9,12 +9,10 @@ import DataCore
 public class ViewerWindowController: NSWindowController {
     
     private var session: SessionBase
-    private var workspace: Workspace
     
     public init(session: SessionBase) {
         self.session = session
-        self.workspace = COWorkspaceManager.createWorkspace(windowKind: .viewer, name: "Viewer")
-        
+
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1200, height: 850),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -30,7 +28,7 @@ public class ViewerWindowController: NSWindowController {
         
         super.init(window: window)
         
-        let contentView = ViewerRootView(session: session, workspace: workspace)
+        let contentView = ViewerRootView(session: session)
         window.contentView = NSHostingView(rootView: contentView)
     }
     
@@ -45,14 +43,14 @@ public class ViewerWindowController: NSWindowController {
 
 fileprivate struct ViewerRootView: View {
     let session: SessionBase
-    @State var workspace: Workspace
+    @ObservedObject private var manager = COWorkspaceManager.shared
+    private var workspace: Workspace { manager.workspace(for: .viewer) }
     @ObservedObject private var commands = AppCommandCenter.shared
     @StateObject private var adjustmentController = AdjustmentToolController.shared
     @StateObject private var keywordCache: DocumentKeywordCache
     
-    init(session: SessionBase, workspace: Workspace) {
+    init(session: SessionBase) {
         self.session = session
-        self.workspace = workspace
         self._keywordCache = StateObject(wrappedValue: DocumentKeywordCache(session: session))
     }
     
@@ -188,7 +186,7 @@ fileprivate struct ViewerRootView: View {
             HStack(spacing: 0) {
                 ForEach(workspace.palettes) { palette in
                     Button(action: {
-                        workspace.chromeState.selectedToolPaletteID = palette.id
+                        manager.setSecondaryPalette(palette.id, for: .viewer)
                     }) {
                         Image(systemName: palette.iconName)
                             .font(.system(size: 14))

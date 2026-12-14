@@ -1,4 +1,5 @@
 import Cocoa
+import Combine
 import SwiftUI
 import AppCoreShared
 import DataCore
@@ -34,7 +35,21 @@ public final class COWindowManager {
     private var floatingPaletteDelegates: [String: FloatingPaletteWindowDelegate] = [:]
     private var startWindow: NSWindow?
     
-    private init() {}
+    private var workspaceObserver: AnyCancellable?
+
+    private init() {
+        workspaceObserver = COWorkspaceManager.shared.$activeWorkspace
+            .map(\.toolbarConfiguration)
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] configuration in
+                guard let self else { return }
+                for window in self.documentWindows.values {
+                    window.toolbar = CONativeToolbar(configuration: configuration, commands: AppCommandCenter.shared)
+                }
+            }
+    }
     
     public func showStartWindow() {
         if let window = startWindow {

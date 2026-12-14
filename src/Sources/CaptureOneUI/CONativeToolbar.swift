@@ -21,7 +21,7 @@ public class CONativeToolbar: NSToolbar, NSToolbarDelegate {
         self.autosavesConfiguration = false
         
         // Map workspace config IDs to NSToolbarItem.Identifiers
-        self.itemIDs = configuration.itemIDs.map { id in
+        self.itemIDs = configuration.resolvedItemIDs.map { id in
             switch id {
             case "FLEXIBLE_SPACER": return .flexibleSpace
             case "FIXED_SPACER": return .space
@@ -57,6 +57,15 @@ public class CONativeToolbar: NSToolbar, NSToolbarDelegate {
             return makeCursorToolsGroup(identifier: itemIdentifier)
         case "UndoRedo":
             return makeUndoRedoGroup(identifier: itemIdentifier)
+        case "Adjustments":
+            return actionPair(itemIdentifier, "Adjustments", [
+                ("CopyAdjustments", "Copy Adjustments", "arrow.up.doc"),
+                ("ApplyAdjustments", "Apply Adjustments", "arrow.down.doc")
+            ])
+        case "Rotate90":
+            return actionPair(itemIdentifier, "Rotate", [
+                ("RotateLeft", "Rotate Left", "rotate.left"), ("RotateRight", "Rotate Right", "rotate.right")
+            ])
         case "Activity":
             return makeActivityItem(identifier: itemIdentifier)
         case "Proofing":
@@ -68,6 +77,23 @@ public class CONativeToolbar: NSToolbar, NSToolbarDelegate {
     
     // MARK: - Item Builders
     
+    private func actionPair(_ id: NSToolbarItem.Identifier, _ label: String,
+                            _ actions: [(String, String, String)]) -> NSToolbarItemGroup {
+        let group = NSToolbarItemGroup(itemIdentifier: id)
+        group.label = label
+        group.paletteLabel = label
+        group.selectionMode = .momentary
+        group.subitems = actions.map { action, name, icon in
+            let item = NSToolbarItem(itemIdentifier: NSToolbarItem.Identifier(action))
+            item.label = name
+            item.image = NSImage(systemSymbolName: icon, accessibilityDescription: name)
+            item.target = self
+            item.action = #selector(toolbarItemClicked(_:))
+            return item
+        }
+        return group
+    }
+
     private func makeStandardItem(identifier: NSToolbarItem.Identifier, id: String) -> NSToolbarItem? {
         guard let model = COToolbarItemRegistry.item(for: id) else { return nil }
         
@@ -163,10 +189,7 @@ public class CONativeToolbar: NSToolbar, NSToolbarDelegate {
     // MARK: - Actions
     
     @objc private func toolbarItemClicked(_ sender: NSToolbarItem) {
-        let id = sender.itemIdentifier.rawValue
-        Task { @MainActor in
-            self.commands.handleToolbarAction(id)
-        }
+        commands.handleToolbarAction(sender.itemIdentifier.rawValue)
     }
     
     @objc private func undoAction() {

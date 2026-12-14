@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 import SwiftUI
 @testable import CaptureOneUI
 import AppCoreShared
@@ -67,6 +68,42 @@ final class ToolRegistryTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [],
                        "Opening an inspector must not save the workspace")
         print("Workspace tools", tools.count, "pending", unavailable.sorted())
+    }
+
+    @MainActor
+    func testAllBundledPalettesAndAdditionalToolsBeyondDefault() throws {
+        var rows: [String] = []
+        var ids = Set<String>()
+        var baseline = Set<String>()
+        for name in DefaultWorkspacePresetLoader.presetNames {
+            let loader = try DefaultWorkspacePresetLoader(presetNamed: name)
+            for kind in [WorkspaceWindowKind.session, .viewer, .livePreview, .culling] {
+                let key = try XCTUnwrap(kind.toolsKey)
+                for palette in try loader.allPalettes(for: kind) {
+                    let fixed = palette.fixedTools.map(\.id).joined(separator: ",")
+                    let scrolled = palette.scrolledTools.map(\.id).joined(separator: ",")
+                    rows.append([name, key, palette.id, fixed, scrolled].joined(separator: "|"))
+                    ids.formUnion(palette.allTools.map(\.id))
+                }
+            }
+            if name == "Default" { baseline = ids }
+        }
+        let bytes = Data(rows.sorted().joined(separator: "\n").utf8)
+        XCTAssertEqual(rows.count, 213)
+        XCTAssertEqual(SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined(),
+                       "9fcc42492eb3d5cb69f3571ba60a6dc624124336b5bb78f7701b6bfea1b24d27")
+        XCTAssertEqual(ids.count, 79)
+        let additional = ids.subtracting(baseline)
+        XCTAssertEqual(additional, ["Process", "CaptureOneLive", "LivePreviewFocusMeterTool", "ImageServer"])
+        let context = makeContext()
+        var pending = Set<String>()
+        for id in additional {
+            let view = makeView(ToolConfiguration(id: id), context: context)
+            pending.formUnion(try unavailableIDs(in: view))
+        }
+        XCTAssertEqual(pending, ["LivePreviewFocusMeterTool", "ImageServer"])
+        let directory = try XCTUnwrap(COWorkspaceManager.persistenceDirectoryOverride)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
     }
 
     @MainActor

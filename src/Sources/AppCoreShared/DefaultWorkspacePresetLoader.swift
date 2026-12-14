@@ -9,38 +9,109 @@ extension Bundle {
 #endif
 
 public final class DefaultWorkspacePresetLoader {
-    public init() {}
+    // WorkspaceManager.defaultWorkspacesSortOrder, 0x10116f8b4.
+    public static let presetNames = [
+        "Default", "Default (Legacy)", "Simplified", "Wedding", "Migration",
+        "Dual Monitor - Large Browser", "Dual Monitor - Large Viewer", "Film Negative"
+    ]
 
-    public func makeWorkspace(windowKind: WorkspaceWindowKind, name: String = "Default") throws -> Workspace {
-        let root = try loadRootDictionary()
-        let chrome = parseChromeState(for: windowKind, root: root)
-        let toolbarConfiguration = parseToolbarConfiguration(for: windowKind, root: root)
-        let palettes = parsePalettes(for: windowKind, root: root)
+    private let configuration: [String: Any]?
+    private let presetName: String?
 
-        return Workspace(
-            name: name,
-            windowKind: windowKind,
-            palettes: palettes,
-            chromeState: chrome,
-            toolbarConfiguration: toolbarConfiguration
-        )
+    public init() {
+        configuration = nil
+        presetName = "Default"
     }
 
-    private func loadRootDictionary() throws -> [String: Any] {
-        // The application and other editions in the source checkout may each
-        // contain a Default.plist. Only use the preset shipped by this module.
+    public init(presetNamed name: String) throws {
+        guard Self.presetNames.contains(name) else { throw WorkspacePresetError.missingPlist }
+        configuration = try Self.bundledRoot(name)
+        presetName = name
+    }
+
+    package init(data: Data) throws {
+        configuration = try Self.readRoot(data)
+        presetName = nil
+    }
+
+    public func makeWorkspace(windowKind: WorkspaceWindowKind, name: String? = nil) throws -> Workspace {
+        let root = try loadRootDictionary()
+        let title = name ?? presetName ?? "Untitled"
+        var workspace = Workspace(
+            name: title,
+            windowKind: windowKind,
+            palettes: parsePalettes(for: windowKind, root: root),
+            chromeState: parseChromeState(for: windowKind, root: root),
+            toolbarConfiguration: parseToolbarConfiguration(for: windowKind, root: root),
+            isBundleWorkspace: title == presetName
+        )
+        if let data = root["OpenC1." + windowKind.rawValue] as? Data,
+           let extras = try? JSONDecoder().decode(WorkspaceExtras.self, from: data) {
+            workspace.toolState = extras.toolState
+            workspace.chromeState.windowFrame = extras.windowFrame
+            workspace.chromeState.browserLabelsShown = extras.labelsShown
+            workspace.chromeState.browserThumbnailAspectRatio = extras.aspectRatio
+            workspace.toolbarConfiguration = extras.toolbar
+        }
+        return workspace
+    }
+
+    private static func bundledRoot(_ name: String) throws -> [String: Any] {
         let bundle = Bundle.module
-        guard let url = bundle.url(forResource: "Default", withExtension: "plist", subdirectory: "Resources/Workspaces")
-            ?? bundle.url(forResource: "Default", withExtension: "plist", subdirectory: "Workspaces")
-            ?? bundle.url(forResource: "Default", withExtension: "plist")
+        guard let url = bundle.url(forResource: name, withExtension: "plist", subdirectory: "Resources/Workspaces")
+            ?? bundle.url(forResource: name, withExtension: "plist", subdirectory: "Workspaces")
+            ?? bundle.url(forResource: name, withExtension: "plist")
         else { throw WorkspacePresetError.missingPlist }
-        let data = try Data(contentsOf: url)
+        return try readRoot(Data(contentsOf: url))
+    }
+
+    private static func readRoot(_ data: Data) throws -> [String: Any] {
         guard let root = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
               let key = WorkspaceWindowKind.session.toolsKey,
               let tools = root[key] as? [String: Any],
-              let tabs = tools["tabConfiguration"] as? [String], !tabs.isEmpty
+              let tabs = tools["tabConfiguration"] as? [String], !tabs.isEmpty,
+              Set(tabs).count == tabs.count
         else { throw WorkspacePresetError.invalidPlist }
         return root
+    }
+
+    private static let defaultRoot = Result { try bundledRoot("Default") }
+
+    func loadRootDictionary() throws -> [String: Any] {
+        let defaults = try Self.defaultRoot.get()
+        guard var root = configuration else { return defaults }
+        // Film Negative specifies a tab list but no tool arrays. Borrow both
+        // zones only for tabs missing from both, preserving explicit empties.
+        for kind in [WorkspaceWindowKind.session, .viewer, .livePreview, .culling] {
+            guard let fixedKey = kind.toolsKey, let scrollKey = kind.scrolledToolsKey else { continue }
+            // The culling chrome key is also its pinned-tool key. Installing
+            // that dictionary alone would hide the missing scroll domain.
+            if kind.chromeKey != fixedKey && root[kind.chromeKey] == nil {
+                root[kind.chromeKey] = defaults[kind.chromeKey]
+            }
+            guard var fixed = root[fixedKey] as? [String: Any] else {
+                root[fixedKey] = defaults[fixedKey]
+                root[scrollKey] = defaults[scrollKey]
+                continue
+            }
+            var scroll = root[scrollKey] as? [String: Any] ?? [:]
+            let pinned = Self.definitions(fixed)
+            let scrolling = Self.definitions(scroll)
+            for tab in fixed["tabConfiguration"] as? [String] ?? [] where pinned[tab] == nil && scrolling[tab] == nil {
+                fixed[tab] = (defaults[fixedKey] as? [String: Any])?[tab]
+                scroll[tab] = (defaults[scrollKey] as? [String: Any])?[tab]
+            }
+            root[fixedKey] = fixed
+            root[scrollKey] = scroll
+        }
+        return root
+    }
+
+    private static func definitions(_ root: [String: Any]) -> [String: Any] {
+        let predefined = root.filter {
+            $0.key != "tabConfiguration" && !$0.key.hasPrefix("tool-") && $0.value is [Any]
+        }
+        return predefined.merging(root["customTabs"] as? [String: Any] ?? [:]) { _, custom in custom }
     }
 
     private func parseChromeState(for windowKind: WorkspaceWindowKind, root: [String: Any]) -> WorkspaceChromeState {
@@ -54,6 +125,9 @@ public final class DefaultWorkspacePresetLoader {
         chrome.browserPosition = WorkspaceBrowserPosition(rawValue: chromeDict["browser-position"] as? String ?? "") ?? chrome.browserPosition
         chrome.browserWidth = numberValue(for: "browser-width", in: chromeDict) ?? chrome.browserWidth
         chrome.browserHeight = numberValue(for: "browser-height", in: chromeDict) ?? chrome.browserHeight
+        if let mode = integerValue(chromeDict["browser-mode"]), (0...2).contains(mode) {
+            chrome.browserMode = mode
+        }
         chrome.viewerShown = chromeDict["viewer-shown"] as? Bool ?? chrome.viewerShown
         chrome.viewerToolbarShown = chromeDict["viewer-toolbar-shown"] as? Bool ?? chrome.viewerToolbarShown
         chrome.fullScreen = chromeDict["full-screen"] as? Bool ?? chrome.fullScreen
@@ -71,7 +145,7 @@ public final class DefaultWorkspacePresetLoader {
             return .defaultConfiguration
         }
 
-        let mapped = itemIDs.compactMap(normalizedToolbarIdentifier)
+        let mapped = ToolbarConfiguration(itemIDs: itemIDs).resolvedItemIDs
         return mapped.count >= 4 ? ToolbarConfiguration(itemIDs: mapped) : .defaultConfiguration
     }
 
@@ -86,19 +160,17 @@ public final class DefaultWorkspacePresetLoader {
         let fixedRoot = (windowKind.toolsKey.flatMap { root[$0] as? [String: Any] }) ?? [:]
         let scrolledRoot = (windowKind.scrolledToolsKey.flatMap { root[$0] as? [String: Any] }) ?? [:]
 
-        var paletteIDs =
-            (fixedRoot["tabConfiguration"] as? [String]) ??
-            (scrolledRoot["tabConfiguration"] as? [String]) ??
-            fixedRoot.keys.filter { !$0.hasPrefix("tool-") && $0 != "tabConfiguration" }.sorted()
+        let fixed = Self.definitions(fixedRoot)
+        let scrolled = Self.definitions(scrolledRoot)
+        let available = Set(fixed.keys).union(scrolled.keys)
+        var paletteIDs = (fixedRoot["tabConfiguration"] as? [String])
+            ?? (scrolledRoot["tabConfiguration"] as? [String]) ?? available.sorted()
 
-        if includeHidden {
-            let extra = Set(fixedRoot.keys).union(scrolledRoot.keys).subtracting(paletteIDs)
-            paletteIDs += extra.filter { $0 != "tabConfiguration" && !$0.hasPrefix("tool-") }.sorted()
-        }
+        if includeHidden { paletteIDs += available.subtracting(paletteIDs).sorted() }
 
         return paletteIDs.map { paletteID in
-            let fixedTools = parseToolConfigurations(rawPalette: fixedRoot[paletteID])
-            let scrolledTools = parseToolConfigurations(rawPalette: scrolledRoot[paletteID])
+            let fixedTools = parseToolConfigurations(rawPalette: fixed[paletteID])
+            let scrolledTools = parseToolConfigurations(rawPalette: scrolled[paletteID])
 
             let name: String
             let icon: String
@@ -150,9 +222,7 @@ public final class DefaultWorkspacePresetLoader {
 
     private func integerValue(_ value: Any?) -> Int? {
         if let value = value as? Int { return value }
-        if let value = value as? Double { return Int(value) }
-        if let value = value as? Float { return Int(value) }
-        if let value = value as? NSNumber { return value.intValue }
+        if let value = value as? NSNumber { return Int(exactly: value.doubleValue) }
         return nil
     }
 
@@ -168,6 +238,10 @@ public final class DefaultWorkspacePresetLoader {
         case "MetaDataToolTab", "MetadataToolTab": return ("Metadata", "info.circle.fill")
         case "ExportToolTab", "OutputToolTab": return ("Export", "arrow.up.doc.fill")
         case "QuickToolTab": return ("Quick", "bolt.fill")
+        case "FrequentToolTab": return ("Frequent", "star")
+        case "LayersToolTab": return ("Layers", "square.3.layers.3d")
+        case "CorrectionsToolTab": return ("Corrections", "wrench.and.screwdriver")
+        case "StylesToolTab": return ("Styles", "square.stack.3d.up")
         case "SettingsToolTab": return ("Style", "square.stack.3d.up")
         case "BlackWhiteToolTab": return ("Black & White", "circle.lefthalf.filled")
         case "CompositionToolTab": return ("Composition", "crop")
@@ -180,19 +254,9 @@ public final class DefaultWorkspacePresetLoader {
         }
     }
 
-    private func normalizedToolbarIdentifier(_ id: String) -> String? {
-        if id.contains("NSToolbarFlexibleSpaceItem") { return "FlexibleSpace" }
-        if id.contains("NSToolbarSpaceItem") { return "Space" }
-        
-        let components = id.components(separatedBy: ".")
-        return components.last
-    }
-
     private func numberValue(for key: String, in dict: [String: Any]) -> Double? {
-        if let val = dict[key] as? Double { return val }
-        if let val = dict[key] as? Float { return Double(val) }
-        if let val = dict[key] as? Int { return Double(val) }
-        return nil
+        guard let value = (dict[key] as? NSNumber)?.doubleValue, value.isFinite, value > 0 else { return nil }
+        return value
     }
 }
 

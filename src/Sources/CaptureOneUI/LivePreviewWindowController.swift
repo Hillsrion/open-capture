@@ -10,13 +10,10 @@ import UniformTypeIdentifiers
 public class LivePreviewWindowController: NSWindowController {
     
     private var session: SessionBase
-    private var workspace: Workspace
     
     public init(session: SessionBase) {
         self.session = session
-        // Request the specific live preview workspace preset
-        self.workspace = COWorkspaceManager.createWorkspace(windowKind: .livePreview, name: "Live Preview")
-        
+
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1000, height: 750),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -30,7 +27,7 @@ public class LivePreviewWindowController: NSWindowController {
         
         super.init(window: window)
         
-        let contentView = LivePreviewRootView(session: session, workspace: workspace)
+        let contentView = LivePreviewRootView(session: session)
         window.contentView = NSHostingView(rootView: contentView)
     }
     
@@ -45,7 +42,8 @@ public class LivePreviewWindowController: NSWindowController {
 
 fileprivate struct LivePreviewRootView: View {
     let session: SessionBase
-    @State var workspace: Workspace
+    @ObservedObject private var manager = COWorkspaceManager.shared
+    private var workspace: Workspace { manager.workspace(for: .livePreview) }
     @StateObject private var adjustmentController = AdjustmentToolController.shared
     @StateObject private var liveView = LiveViewEngine.shared
     @StateObject private var browser = PtpDeviceBrowser.shared
@@ -57,6 +55,10 @@ fileprivate struct LivePreviewRootView: View {
     
     var body: some View {
         HStack(spacing: 0) {
+            if workspace.chromeState.toolsDisplayState != .hidden && workspace.chromeState.toolsPosition == .left {
+                sidebar
+                Divider().background(Color.black)
+            }
             // Main Live Stream Area
             VStack(spacing: 0) {
                 // Live View Toolbar
@@ -195,105 +197,10 @@ fileprivate struct LivePreviewRootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             
-            Divider().background(Color.black)
-            
-            // Reconstructed Tool Sidebar based on workspace preset
-            VStack(spacing: 0) {
-                // Tab Selection
-                HStack(spacing: 0) {
-                    ForEach(workspace.palettes) { palette in
-                        Button(action: {
-                            COWorkspaceManager.shared.setSelectedPaletteID(palette.id, autosave: false)
-                            workspace.chromeState.selectedToolPaletteID = palette.id
-                        }) {
-                            Image(systemName: palette.iconName)
-                                .font(.system(size: 14))
-                                .foregroundColor(workspace.selectedPaletteID == palette.id ? CaptureOneTheme.Colors.activeHighlight : .gray)
-                                .frame(height: 36)
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.plain)
-                        .background(workspace.selectedPaletteID == palette.id ? Color.black.opacity(0.4) : Color.clear)
-                    }
-                }
-                .background(Color(NSColor.windowBackgroundColor))
-                
+            if workspace.chromeState.toolsDisplayState != .hidden && workspace.chromeState.toolsPosition == .right {
                 Divider().background(Color.black)
-                
-                // Dedicated Camera Control Panel & Focus Controls
-                ScrollView {
-                    VStack(spacing: 1) {
-                        if let camera = browser.availableCameras.first {
-                            // Dedicated Live View Camera Control Panel
-                            COToolSection("Live View Camera Controls", toolID: "LiveViewControls") {
-                                VStack(spacing: 12) {
-                                    // Exposure Settings
-                                    VStack(spacing: 1) {
-                                        ForEach(camera.properties.filter { ["Shutter", "Aperture", "ISO"].contains($0.id) }) { prop in
-                                            LiveViewPropertyRow(property: prop, camera: camera)
-                                        }
-                                    }
-                                    .background(Color.black.opacity(0.2))
-                                    .cornerRadius(4)
-                                    
-                                    // White Balance Picker
-                                    if let wbProp = camera.properties.first(where: { $0.id == "WB" }) {
-                                        VStack(spacing: 1) {
-                                            LiveViewPropertyRow(property: wbProp, camera: camera)
-                                        }
-                                        .background(Color.black.opacity(0.2))
-                                        .cornerRadius(4)
-                                    }
-                                    
-                                    // Focus Controls
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text("Focus Controls").font(.system(size: 11)).foregroundColor(.gray)
-                                        HStack(spacing: 8) {
-                                            Button(action: { camera.nudgeFocus(step: -2) }) {
-                                                Image(systemName: "chevron.backward.2").frame(width: 28, height: 24).background(Color.white.opacity(0.1)).cornerRadius(4)
-                                            }
-                                            Button(action: { camera.nudgeFocus(step: -1) }) {
-                                                Image(systemName: "chevron.backward").frame(width: 28, height: 24).background(Color.white.opacity(0.1)).cornerRadius(4)
-                                            }
-                                            Button(action: { camera.focusMode = 1 }) {
-                                                Text("AF")
-                                                    .font(.system(size: 11, weight: .bold))
-                                                    .frame(maxWidth: .infinity, minHeight: 24)
-                                                    .background(Color.white.opacity(0.1))
-                                                    .cornerRadius(4)
-                                            }
-                                            Button(action: { camera.nudgeFocus(step: 1) }) {
-                                                Image(systemName: "chevron.forward").frame(width: 28, height: 24).background(Color.white.opacity(0.1)).cornerRadius(4)
-                                            }
-                                            Button(action: { camera.nudgeFocus(step: 2) }) {
-                                                Image(systemName: "chevron.forward.2").frame(width: 28, height: 24).background(Color.white.opacity(0.1)).cornerRadius(4)
-                                            }
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                                .padding(.vertical, 8)
-                            }
-                        }
-                        
-                        // Active Toolkit from workspace
-                        if let activePalette = workspace.activePalette() {
-                            ForEach(activePalette.allTools) { toolConfig in
-                                ToolRegistry.view(for: toolConfig.id, context: ToolRegistryContext(
-                                    config: toolConfig,
-                                    adjustmentController: adjustmentController,
-                                    session: session,
-                                    recipeManager: OutputRecipeManager.shared,
-                                    batchQueue: AppCommandCenter.shared.exportQueue(for: session),
-                                    keywordCache: DocumentKeywordCache(session: session)
-                                ))
-                            }
-                        }
-                    }
-                }
+                sidebar
             }
-            .frame(width: workspace.sidebarWidth)
-            .background(CaptureOneTheme.Colors.applicationBackground)
         }
         .edgesIgnoringSafeArea(.top)
         .onAppear {
@@ -301,6 +208,103 @@ fileprivate struct LivePreviewRootView: View {
                 browser.startDiscovery()
             }
         }
+    }
+    private var sidebar: some View {
+        VStack(spacing: 0) {
+            // Tab Selection
+            HStack(spacing: 0) {
+                ForEach(workspace.palettes) { palette in
+                    Button(action: {
+                        manager.setSecondaryPalette(palette.id, for: .livePreview)
+                    }) {
+                        Image(systemName: palette.iconName)
+                            .font(.system(size: 14))
+                            .foregroundColor(workspace.selectedPaletteID == palette.id ? CaptureOneTheme.Colors.activeHighlight : .gray)
+                            .frame(height: 36)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.plain)
+                    .background(workspace.selectedPaletteID == palette.id ? Color.black.opacity(0.4) : Color.clear)
+                }
+            }
+            .background(Color(NSColor.windowBackgroundColor))
+
+            Divider().background(Color.black)
+
+            // Dedicated Camera Control Panel & Focus Controls
+            ScrollView {
+                VStack(spacing: 1) {
+                    if let camera = browser.availableCameras.first {
+                        // Dedicated Live View Camera Control Panel
+                        COToolSection("Live View Camera Controls", toolID: "LiveViewControls") {
+                            VStack(spacing: 12) {
+                                // Exposure Settings
+                                VStack(spacing: 1) {
+                                    ForEach(camera.properties.filter { ["Shutter", "Aperture", "ISO"].contains($0.id) }) { prop in
+                                        LiveViewPropertyRow(property: prop, camera: camera)
+                                    }
+                                }
+                                .background(Color.black.opacity(0.2))
+                                .cornerRadius(4)
+
+                                // White Balance Picker
+                                if let wbProp = camera.properties.first(where: { $0.id == "WB" }) {
+                                    VStack(spacing: 1) {
+                                        LiveViewPropertyRow(property: wbProp, camera: camera)
+                                    }
+                                    .background(Color.black.opacity(0.2))
+                                    .cornerRadius(4)
+                                }
+
+                                // Focus Controls
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Focus Controls").font(.system(size: 11)).foregroundColor(.gray)
+                                    HStack(spacing: 8) {
+                                        Button(action: { camera.nudgeFocus(step: -2) }) {
+                                            Image(systemName: "chevron.backward.2").frame(width: 28, height: 24).background(Color.white.opacity(0.1)).cornerRadius(4)
+                                        }
+                                        Button(action: { camera.nudgeFocus(step: -1) }) {
+                                            Image(systemName: "chevron.backward").frame(width: 28, height: 24).background(Color.white.opacity(0.1)).cornerRadius(4)
+                                        }
+                                        Button(action: { camera.focusMode = 1 }) {
+                                            Text("AF")
+                                                .font(.system(size: 11, weight: .bold))
+                                                .frame(maxWidth: .infinity, minHeight: 24)
+                                                .background(Color.white.opacity(0.1))
+                                                .cornerRadius(4)
+                                        }
+                                        Button(action: { camera.nudgeFocus(step: 1) }) {
+                                            Image(systemName: "chevron.forward").frame(width: 28, height: 24).background(Color.white.opacity(0.1)).cornerRadius(4)
+                                        }
+                                        Button(action: { camera.nudgeFocus(step: 2) }) {
+                                            Image(systemName: "chevron.forward.2").frame(width: 28, height: 24).background(Color.white.opacity(0.1)).cornerRadius(4)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 8)
+                        }
+                    }
+
+                    // Active Toolkit from workspace
+                    if let activePalette = workspace.activePalette() {
+                        ForEach(activePalette.allTools) { toolConfig in
+                            ToolRegistry.view(for: toolConfig.id, context: ToolRegistryContext(
+                                config: toolConfig,
+                                adjustmentController: adjustmentController,
+                                session: session,
+                                recipeManager: OutputRecipeManager.shared,
+                                batchQueue: AppCommandCenter.shared.exportQueue(for: session),
+                                keywordCache: DocumentKeywordCache(session: session)
+                            ))
+                        }
+                    }
+                }
+            }
+        }
+        .frame(width: workspace.sidebarWidth)
+        .background(CaptureOneTheme.Colors.applicationBackground)
     }
 }
 

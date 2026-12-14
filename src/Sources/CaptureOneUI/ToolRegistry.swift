@@ -130,6 +130,18 @@ public enum ToolRegistry {
             }
         case "SmartAdjustments":
             return .implemented { context in AnyView(SmartAdjustmentsToolView(controller: context.adjustmentController)) }
+        case "Process":
+            // Legacy Quick tab. ProcessInspectorTool.nib contains a summary
+            // table, distinct from ExportDialogProcessInspectorTool.
+            return .adapter { context in
+                AnyView(COToolSection("Process Summary", toolID: toolID) {
+                    ProcessSummaryToolView(
+                        recipeManager: context.recipeManager,
+                        batchQueue: context.batchQueue,
+                        variants: context.adjustmentController.currentVariant.map { [$0] } ?? []
+                    ).summary
+                })
+            }
         case "ProcessSummary":
             return .implemented { context in
                 AnyView(ProcessSummaryToolView(
@@ -334,6 +346,8 @@ public struct UnavailableToolView: View {
         switch toolID {
         case "RetouchSelector": return "Select Faces"
         case "CameraFocus": return "Camera Focus"
+        case "ImageServer": return "Capture Pilot"
+        case "LivePreviewFocusMeterTool": return "Focus Meter"
         case "LivePreviewComposition": return "Live View Composition"
         case "LivePreviewAdjustments": return "Live View Adjustments"
         case "LivePreviewInfoTool": return "Live View Info"

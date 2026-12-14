@@ -42,6 +42,26 @@ public struct ToolbarConfiguration: Codable, Hashable {
         self.itemIDs = itemIDs
     }
     
+    /// Also used when loading older JSON layouts that kept the native identifiers.
+    package var resolvedItemIDs: [String] {
+        itemIDs.compactMap { id in
+            guard let name = id.split(separator: ".").last.map(String.init) else { return nil }
+            switch name {
+            case "NSToolbarSpaceItem", "Space": return "FIXED_SPACER"
+            case "NSToolbarFlexibleSpaceItem", "FlexibleSpace": return "FLEXIBLE_SPACER"
+            case "ExportVariantsItem": return "Export"
+            case "ResetAdjustmentsItem": return "Reset"
+            case "AutoNegativeItem": return "ConvertNegative"
+            case "CursorToolItem": return "CursorTools"
+            case "ActivitiesProgressItem": return "Activity"
+            case "CaptureOneLiveToolbarItem": return "ShareOnline"
+            case "AlignmentItem": return "Grid"
+            case "RotateItem": return "Rotate90"
+            default: return name.hasSuffix("Item") ? String(name.dropLast(4)) : name
+            }
+        }
+    }
+
     public static var defaultConfiguration: ToolbarConfiguration {
         return ToolbarConfiguration(itemIDs: [
             "Import", "Export", "Capture", "FIXED_SPACER",
@@ -80,6 +100,9 @@ public struct COToolbarItemRegistry {
         COToolbarItem(id: "CursorTools", name: "Cursor Tools", iconName: "cursorarrow", type: .group),
         COToolbarItem(id: "Activity", name: "Activity", iconName: "clock.arrow.circlepath", type: .group),
         COToolbarItem(id: "BeforeAfter", name: "Before / After", iconName: "square.on.square"),
+        COToolbarItem(id: "Adjustments", name: "Adjustments", iconName: "doc.on.doc", type: .group),
+        COToolbarItem(id: "Rotate90", name: "Rotate", iconName: "rotate.right", type: .group),
+        COToolbarItem(id: "Guides", name: "Guides", iconName: "ruler"),
         COToolbarItem(id: "Grid", name: "Grid", iconName: "square.grid.3x3"),
         COToolbarItem(id: "ExposureWarning", name: "Exposure Warning", iconName: "exclamationmark.triangle"),
         COToolbarItem(id: "FocusMask", name: "Focus Mask", iconName: "scope"),

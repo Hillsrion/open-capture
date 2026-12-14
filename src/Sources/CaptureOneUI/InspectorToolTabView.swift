@@ -69,6 +69,7 @@ private struct PaletteTabItem: View {
                     Text(palette.name)
                         .font(.system(size: 9, weight: .semibold))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
             }
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 44)

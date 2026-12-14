@@ -124,3 +124,7 @@ The inspector now has Color Sensitivity and Split Tones tabs. Highlight and shad
 ### 2026-12-15 · Default workspace and Retouch tab · ID-44
 
 The bundled default session includes the seventh tab and the two hidden negative-film palettes. Existing custom layouts retain their own order. The sidebar can show all seven tab icons at 200 points. The controls for teeth and eyes open from the 16.7 identifiers. Resetting those panels or the skin controls preserves exposure and crop. See [the layout comparison and unavailable panels](tool_registry.md).
+
+### 2026-12-15 · Workspace selection and named copies · ID-53
+
+Window > Workspace lists all eight layouts in the 16.7 order and discovers saved layouts. Existing document toolbars and secondary palette selections follow the choice. An edit resumes separately from a named copy. Leaving a focused numeric field during a workspace switch preserves the original adjustment precision and photo history. See [workspace checks](tool_registry.md).

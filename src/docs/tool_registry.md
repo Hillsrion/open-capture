@@ -88,3 +88,67 @@ print(len(rows), sha256("\n".join(sorted(rows)).encode()).hexdigest())
 The expected result is 30 rows and `19e241b678eb0fff8b55f568bc4dfbed8656e30eb072140fb1511f1939fc1c14`. The loader tests check visible order separately. The registry suite mounts all 184 occurrences, including the hidden tabs.
 
 For the hosted check, place the executable and CaptureOneReconstructed_AppCoreShared.bundle in an isolated directory and check the resolved bundle URL. Set the workspace directory override **before** creating any views. Load a copy of a previously saved six-tab workspace and compare its decoded palettes, state, file bytes and modification date. Mount CullingView with the new session preset and a copied RAW in a 1200 × 800 window. Verify no file appears on mount. At the default width of 434 points, select Retouch, collapse the eye tool, load the saved workspace again and verify both states. At 200 points, select Refine then Retouch and check both the labels and the sliders inside the panel. Check the original six-tab copy again. The session window uses CullingView as its document surface. The separate culling preset is tested by the loader and the registry.
+
+## Choosing and saving a workspace · ID-53
+
+In the macOS 16.7.4.24 executable, WorkspaceManager.defaultWorkspacesSortOrder at 0x10116f8b4 loads eight entries from 0x101b14210. The menu at 0x101170b68 separates bundled entries from sorted user entries. Validation at 0x10116fdf8 uses the represented object. WorkspaceSavePanel.nib contains an editable name selector. KT5Qfqsn7zk, 03:57–04:24, shows the distinction between resuming an edit and saving a named workspace.
+
+| Menu order | Selected tab | Width (pt) | Session tabs | Toolbar slots |
+| --- | --- | ---: | ---: | ---: |
+| Default | Library | 434 | 7 | 21 |
+| Default (Legacy) | Adjust | 458 | 9 | 21 |
+| Simplified | Adjust | 305 | 4 | 21 |
+| Wedding | Composition | 418 | 8 | 20 |
+| Migration | Adjust | 380 | 6 | 22 |
+| Dual Monitor - Large Browser | Adjust | 333 | 8 | 21 |
+| Dual Monitor - Large Viewer | Adjust | 475 | 8 | 21 |
+| Film Negative | Library | 434 | 5 | 21 |
+
+The session toolbar counts include spacers and exclude an empty identifier in Simplified. Migration uses the list browser below the image and tools on the right. Both dual monitor definitions hide the main Viewer. Physical placement and automatic opening of the second display remain unverified. Viewer and Live View have separate palette selections. The production session uses CullingView. The independent culling configuration is checked at the loader boundary.
+
+### Reproducing the inventory
+
+Run the following check from the repository root. It compares all eight shipped dictionaries and hashes the two ordered lists per palette, including custom and hidden tabs. A missing window inherits both zones. A tab with no definition in either zone inherits the matching Default lists. This reconstructs the five Film Negative tabs. A zone explicitly set to empty stays empty.
+
+```python
+from hashlib import sha256
+from pathlib import Path
+import plistlib
+
+def definitions(zone):
+    items = {k: v for k, v in zone.items()
+             if isinstance(v, list) and k not in ("tabConfiguration", "tool-windows")}
+    items.update(zone.get("customTabs", {}))
+    return {k: v[0] if v else [] for k, v in items.items()}
+
+base = Path("Capture One.app/Contents/Resources/Workspaces")
+copies = Path("src/Sources/AppCoreShared/Resources/Workspaces")
+default = plistlib.loads((base / "Default.plist").read_bytes())
+rows = []
+for file in base.glob("*.plist"):
+    root = plistlib.loads(file.read_bytes())
+    assert root == plistlib.loads((copies / file.name).read_bytes())
+    for key in (k for k in default if k.endswith(".tools")):
+        scroll = key + ".scrolled"
+        window = root if key in root else default
+        fixed = definitions(window[key])
+        moved = definitions(window.get(scroll, {}))
+        for tab in window[key].get("tabConfiguration", []):
+            if tab not in fixed and tab not in moved:
+                fixed[tab] = definitions(default[key]).get(tab, [])
+                moved[tab] = definitions(default[scroll]).get(tab, [])
+        for tab in fixed.keys() | moved.keys():
+            rows.append("|".join([file.stem, key, tab, ",".join(fixed.get(tab, [])),
+                                  ",".join(moved.get(tab, []))]))
+print(len(rows), sha256("\n".join(sorted(rows)).encode()).hexdigest())
+```
+
+Expected 213 rows and `9fcc42492eb3d5cb69f3571ba60a6dc624124336b5bb78f7701b6bfea1b24d27`. There are 79 unique identifiers. ToolRegistryTests mounts the four additional panels. CaptureOneLive uses the existing sharing panel. Process adapts the summary table from ProcessInspectorTool.nib and has the estimate limitations tracked by ID-47. ImageServer (Capture Pilot, ID-56) and LivePreviewFocusMeterTool (ID-57) remain unavailable along with the six listed for Default.
+
+### Document and persistence checks
+
+Run `swift test --package-path src -c release --filter 'Workspace|ToolRegistryTests|ViewerExposureWarningTests'`. For a hosted run set COWorkspaceManager.persistenceDirectoryOverride to a fresh temporary directory before the singleton or any view is accessed. Use the isolated executable and copied RAW described above. Perform each NSMenu action in order. Verify a single checkmark, the selected tab, toolbar identifiers and the warning action. Switch from Wedding to Frequent. Cancel Save Workspace, then save a named copy. Select Composition, restore in a fresh manager and reselect the saved copy. Resume must select Composition and the named copy must select Frequent. Compare the saved bytes, the legacy workspace bytes and the RAW digest before and after.
+
+Repeat the eight choices in a document window via COWindowManager. On a fresh RAW wait for the pending adjustment timers and check the same variant UUID, zero adjustment fields, no modification flag and no undo entry after each choice. Before the focus fix, leaving Migration could write 145 fields. The AppKit regression test also focuses a 5100.375 K field with zero display decimals, leaves it untouched and then enters 5321. Only the explicit edit should reach the binding.
+
+OpenC1 reads user plist and legacy coworkspace files in the Capture One and CaptureOne workspace directories without editing them. Its own files live under Application Support/OpenC1/Workspaces. A named plist is a snapshot. Window changes update .current.json independently. Unreadable resume data is backed up before replacement. The editable name prompt rejects collisions. Other versions of Capture One reading OpenC1-specific state, full toolbar customization, numerical agreement of every tool and physical dual-display behavior require separate verification.

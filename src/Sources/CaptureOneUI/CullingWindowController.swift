@@ -36,7 +36,6 @@ public class CullingWindowController: NSWindowController {
     
     private func setupUI() {
         window?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1.0)
-        COWorkspaceManager.shared.activeWorkspace = COWorkspaceManager.createWorkspace(windowKind: .session, name: "Default")
         
         let context = ObjectContext()
         cullingCollection = MOFolderCollection(uuid: UUID().uuidString, context: context)
@@ -78,6 +77,7 @@ public struct CullingView: View {
     @ObservedObject var workspaceManager = COWorkspaceManager.shared
     @ObservedObject var commands = AppCommandCenter.shared
     @StateObject private var keywordCache: DocumentKeywordCache
+    @State private var shortcutMonitor: Any?
     
     public init(browser: CImageBrowser, adjustmentController: AdjustmentToolController, recipeManager: OutputRecipeManager, batchQueue: BatchQueue, session: SessionBase) {
         self.browser = browser
@@ -99,10 +99,16 @@ public struct CullingView: View {
             if recipeManager.recipes.isEmpty, let ctx = session.managedObjectContext {
                 recipeManager.addRecipe(OutputRecipe(name: "JPEG 80%", recipe: MCRecipe(dictionary: [:]), context: ctx))
             }
-            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard shortcutMonitor == nil else { return }
+            shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                guard !(event.window?.firstResponder is NSText) else { return event }
                 if handleShortcut(event) { return nil }
                 return event
             }
+        }
+        .onDisappear {
+            if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
+            shortcutMonitor = nil
         }
         .sheet(item: $commands.presentedSheet) { route in
             sheetView(for: route)
@@ -206,6 +212,12 @@ public struct CullingView: View {
     private var mainContentArea: some View {
         if workspaceManager.activeWorkspace.chromeState.browserDisplayState == .hidden {
             viewerPane
+        } else if !workspaceManager.activeWorkspace.chromeState.viewerShown {
+            // Both dual-monitor layouts dedicate the session to the browser.
+            browserPane
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .modifier(HistogramSampler(controller: adjustmentController,
+                                           histogram: adjustmentController.viewerHistogram, source: .developed))
         } else if workspaceManager.activeWorkspace.chromeState.browserPosition == .portrait {
             HStack(spacing: 0) {
                 viewerPane
@@ -216,7 +228,7 @@ public struct CullingView: View {
                     isReversed: true,
                     onResizeEnd: { workspaceManager.saveWorkspace() }
                 )
-                browserPanePortrait
+                browserPane.frame(width: workspaceManager.activeWorkspace.chromeState.browserWidth)
             }
             .animation(nil, value: workspaceManager.activeWorkspace.chromeState.browserWidth)
         } else {
@@ -229,7 +241,7 @@ public struct CullingView: View {
                     isReversed: true,
                     onResizeEnd: { workspaceManager.saveWorkspace() }
                 )
-                browserPaneLandscape
+                browserPane.frame(height: workspaceManager.activeWorkspace.chromeState.browserHeight)
             }
             .animation(nil, value: workspaceManager.activeWorkspace.chromeState.browserHeight)
         }
@@ -248,23 +260,14 @@ public struct CullingView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var browserPanePortrait: some View {
+    private var browserPane: some View {
         COImageBrowserView(
             browser: commands.browser,
             predicate: $adjustmentController.activePredicate,
             selectedVariant: $adjustmentController.currentVariant
         )
-        .frame(width: workspaceManager.activeWorkspace.chromeState.browserWidth)
     }
 
-    private var browserPaneLandscape: some View {
-        COImageBrowserView(
-            browser: commands.browser,
-            predicate: $adjustmentController.activePredicate,
-            selectedVariant: $adjustmentController.currentVariant
-        )
-        .frame(height: workspaceManager.activeWorkspace.chromeState.browserHeight)
-    }
     @ViewBuilder
     private func sheetView(for route: AppSheetRoute) -> some View {
         switch route {

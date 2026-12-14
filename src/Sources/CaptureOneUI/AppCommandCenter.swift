@@ -750,8 +750,21 @@ public final class AppCommandCenter: ObservableObject {
         case "EditSelected":
             editSelectedOnly.toggle()
         case "Culling":
-            workspaceManager.activeWorkspace.chromeState.browserDisplayState =
-                workspaceManager.activeWorkspace.chromeState.browserDisplayState == .hidden ? .shown : .hidden
+            openCullingWindow()
+        case "RotateLeft":
+            rotateLeft()
+        case "RotateRight":
+            rotateRight()
+        case "ShareOnline", "Guides":
+            guard let session else {
+                notice = AppNotice(title: "No Session", message: "Open a document to use this tool.")
+                return
+            }
+            let sharing = itemID == "ShareOnline"
+            COWindowManager.shared.openFloatingToolWindow(
+                toolID: sharing ? "CaptureOneLive" : "Guides",
+                toolName: sharing ? "Capture One Live" : "Guides", session: session
+            )
         case "Live":
             openLivePreview()
         case "SelfServe", "Tips":
@@ -1450,7 +1463,7 @@ public final class AppCommandCenter: ObservableObject {
         }
         
         switch toolID {
-        case "RetouchSelector", "LCC":
+        case "RetouchSelector", "LCC", "Process", "ProcessSummary", "ImageServer", "LivePreviewFocusMeterTool", "CaptureOneLive":
             // These panels have no adjustable controls yet.
             return
         case "RetouchTeethWhitening", "RetouchTeeth":

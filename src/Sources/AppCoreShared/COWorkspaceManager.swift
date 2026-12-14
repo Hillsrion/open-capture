@@ -14,14 +14,95 @@ public class COWorkspaceManager: ObservableObject, Codable {
     }
 
     public var allWorkspacesAsMenu: [Workspace] {
-        return allWorkspaces
+        systemWorkspacesAsMenu + workspaceReferences.filter { !$0.isPreset }.compactMap {
+            try? library.load($0).session
+        }
     }
 
-    private init() {
-        self.activeWorkspace = COWorkspaceManager.createDefaultWorkspace()
-        self.allWorkspaces = [self.activeWorkspace]
+    private var library: WorkspaceLibrary { WorkspaceLibrary(override: Self.persistenceDirectoryOverride) }
+    private var document: WorkspaceDocument?
+    private var unreadableDirectory: URL?
+    @Published public private(set) var selection: WorkspaceReference?
+    public var workspaceReferences: [WorkspaceReference] { library.references }
+
+    package init() {
+        self.activeWorkspace = Self.createDefaultWorkspace()
+        self.allWorkspaces = DefaultWorkspacePresetLoader.presetNames.compactMap {
+            try? DefaultWorkspacePresetLoader(presetNamed: $0).makeWorkspace(windowKind: .session)
+        }
     }
-    
+
+    /// Called once by the application, never implicitly by mounting an inspector.
+    public func restoreLastWorkspace() throws {
+        do {
+            try apply(library.resume() ?? library.load(.preset("Default")))
+            unreadableDirectory = nil
+        } catch {
+            unreadableDirectory = library.directory
+            throw error
+        }
+    }
+
+    /// The first frame notification after a failed launch can request a save.
+    /// Keep the original bytes before allowing any replacement, even then.
+    private func protectUnreadableState() throws {
+        if unreadableDirectory == library.directory {
+            try library.preserveResumeFile()
+            unreadableDirectory = nil
+        }
+    }
+
+    public func selectWorkspace(_ reference: WorkspaceReference) throws {
+        let next = try library.load(reference)
+        try protectUnreadableState()
+        try library.remember(next)
+        apply(next)
+    }
+
+    public func saveWorkspaceCopy(named name: String) throws {
+        try protectUnreadableState()
+        let copy = try library.saveCopy(try currentDocument(), named: name)
+        try library.remember(copy)
+        apply(copy)
+    }
+
+    public func workspace(for kind: WorkspaceWindowKind) -> Workspace {
+        if kind == .session { return activeWorkspace }
+        return document?.secondary[kind] ?? Self.createWorkspace(windowKind: kind)
+    }
+
+    public func setSecondaryPalette(_ identifier: String, for kind: WorkspaceWindowKind) {
+        guard kind != .session, var current = try? currentDocument(),
+              var secondary = current.secondary[kind],
+              secondary.palettes.contains(where: { $0.id == identifier }) else { return }
+        secondary.chromeState.selectedToolPaletteID = identifier
+        current.secondary[kind] = secondary
+        objectWillChange.send()
+        document = current
+        saveWorkspace()
+    }
+
+    private func currentDocument() throws -> WorkspaceDocument {
+        var current: WorkspaceDocument
+        if let document, document.session.id == activeWorkspace.id {
+            current = document
+        } else {
+            current = try WorkspaceDocument(reference: .preset("Default"))
+        }
+        current.session = activeWorkspace
+        return current
+    }
+
+    private func apply(_ next: WorkspaceDocument) {
+        document = next
+        activeWorkspace = next.session
+        selection = next.reference
+        if !next.reference.isPreset {
+            allWorkspaces.removeAll { !$0.isBundleWorkspace && $0.name == next.session.name }
+            allWorkspaces.append(next.session)
+        }
+    }
+
     enum CodingKeys: CodingKey {
         case activeWorkspace
         case allWorkspaces
@@ -41,42 +122,37 @@ public class COWorkspaceManager: ObservableObject, Codable {
 
     public func saveWorkspace() {
         do {
-            let data = try JSONEncoder().encode(activeWorkspace)
-            let url = getPersistenceURL(for: activeWorkspace.name)
-            try data.write(to: url)
-            print("[Workspace] Saved workspace: \(activeWorkspace.name)")
+            // An edit changes the current layout, never the chosen preset file.
+            if document?.session.id == activeWorkspace.id || activeWorkspace.isBundleWorkspace &&
+                DefaultWorkspacePresetLoader.presetNames.contains(activeWorkspace.name) {
+                try protectUnreadableState()
+                try library.remember(try currentDocument())
+                return
+            }
+            // Compatibility for clients that construct a named workspace
+            // directly and save it through the pre-library API.
+            guard WorkspaceLibrary.valid(activeWorkspace.name) else { throw WorkspaceLibraryError.invalidName }
+            let directory = library.directory
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = directory.appendingPathComponent(activeWorkspace.name).appendingPathExtension("coworkspace")
+            if FileManager.default.fileExists(atPath: file.path) {
+                let prior = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: file))
+                guard prior.id == activeWorkspace.id else { throw WorkspaceLibraryError.duplicateName }
+            }
+            try JSONEncoder().encode(activeWorkspace).write(to: file, options: .atomic)
         } catch {
             print("[Workspace] Failed to save workspace: \(error)")
         }
     }
 
-    private func getPersistenceURL(for name: String) -> URL {
-        let dir: URL
-        if let override = COWorkspaceManager.persistenceDirectoryOverride {
-            dir = override
-        } else {
-            let paths = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
-            dir = paths[0].appendingPathComponent("CaptureOne/Workspaces", isDirectory: true)
-        }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("\(name).coworkspace")
-    }
-
     public func loadWorkspace(named name: String) {
-        let url = getPersistenceURL(for: name)
-        guard let data = try? Data(contentsOf: url) else {
-            activeWorkspace = COWorkspaceManager.createDefaultWorkspace()
-            activeWorkspace.name = name
-            return
-        }
-
-        guard let decoded = try? JSONDecoder().decode(Workspace.self, from: data) else {
-            activeWorkspace = COWorkspaceManager.createDefaultWorkspace()
-            activeWorkspace.name = name
-            return
-        }
-
-        activeWorkspace = decoded
+        // Legacy callers name their saved JSON files directly. The menu uses
+        // typed references and can distinguish same-named system and user items.
+        let references = workspaceReferences
+        guard let reference = references.first(where: { !$0.isPreset && $0.name == name })
+            ?? references.first(where: { $0.name == name }) else { return }
+        do { try selectWorkspace(reference) }
+        catch { print("[Workspace] Failed to open workspace: \(error)") }
     }
 
     public func toolStateValue(toolID: String, key: String) -> String? {
@@ -265,7 +341,9 @@ public class COWorkspaceManager: ObservableObject, Codable {
 
     public static func createWorkspace(windowKind: WorkspaceWindowKind, name: String? = nil) -> Workspace {
         let workspaceName = name ?? "Default"
-        if let workspace = try? DefaultWorkspacePresetLoader().makeWorkspace(
+        let loader = workspaceName == "Default" ? DefaultWorkspacePresetLoader()
+            : (try? DefaultWorkspacePresetLoader(presetNamed: workspaceName)) ?? DefaultWorkspacePresetLoader()
+        if let workspace = try? loader.makeWorkspace(
             windowKind: windowKind,
             name: workspaceName
         ) {
@@ -276,16 +354,7 @@ public class COWorkspaceManager: ObservableObject, Codable {
     }
 
     public static func createSimplifiedWorkspace() -> Workspace {
-        let mainPalette = WorkspacePaletteDefinition(
-            id: "QuickToolTab",
-            name: "Quick",
-            iconName: "bolt.fill",
-            fixedTools: [ToolConfiguration(id: "Histogram")],
-            scrolledTools: [ToolConfiguration(id: "Exposure")]
-        )
-        var chrome = WorkspaceChromeState()
-        chrome.selectedToolPaletteID = mainPalette.id
-        return Workspace(name: "Simplified", windowKind: .viewer, palettes: [mainPalette], chromeState: chrome)
+        createWorkspace(windowKind: .session, name: "Simplified")
     }
 
     private static func fallbackWorkspace(windowKind: WorkspaceWindowKind, name: String) -> Workspace {

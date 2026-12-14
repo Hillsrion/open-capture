@@ -266,7 +266,10 @@ public struct COToolValueSlider: View {
     let range: ClosedRange<Double>
     let decimalPlaces: Int
     
-    @State private var textValue: String = ""
+    // A formatted readout can be coarser than the stored adjustment.
+    // Focus changes alone must never turn that readout into an edit.
+    @State private var draft: String?
+    private var formatted: String { String(format: "%.\(decimalPlaces)f", value) }
     @FocusState private var isFocused: Bool
     @State private var isHovered: Bool = false
     
@@ -309,7 +312,10 @@ public struct COToolValueSlider: View {
                     }
                 })
             
-            TextField("", text: $textValue)
+            TextField("", text: Binding(
+                get: { draft ?? formatted },
+                set: { draft = $0 == formatted ? nil : $0 }
+            ))
                 .textFieldStyle(.plain)
                 .font(.system(size: 11, design: .monospaced))
                 .multilineTextAlignment(.trailing)
@@ -327,23 +333,16 @@ public struct COToolValueSlider: View {
                 .onChange(of: isFocused) { focused in
                     if !focused { updateValueFromText() }
                 }
-                .background(
-                    Group {
-                        if isFocused {
-                            KeyEventView(onArrowKey: { key, isLarge in
-                                let stepCount = isLarge ? 10.0 : 1.0
-                                let stepValue = (range.upperBound - range.lowerBound) / 100.0
-                                let change = (key == .up ? 1.0 : -1.0) * stepValue * stepCount
-                                self.updateValue(value + change)
-                            })
-                        }
-                    }
-                )
+                .onMoveCommand { direction in
+                    guard isFocused, direction == .up || direction == .down else { return }
+                    let step = (range.upperBound - range.lowerBound) / 100
+                    let count = NSEvent.modifierFlags.contains(.shift) ? 10.0 : 1.0
+                    updateValue(value + (direction == .up ? step : -step) * count)
+                }
         }
-        .onAppear { syncText() }
-        .onChange(of: value) { _ in if !isFocused { syncText() } }
+        .onChange(of: value) { _ in draft = nil }
     }
-    
+
     private var sliderTrack: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
@@ -390,18 +389,18 @@ public struct COToolValueSlider: View {
     }
     
     private func updateValue(_ newValue: Double) {
-        self.value = min(max(newValue, range.lowerBound), range.upperBound)
+        draft = nil
+        guard newValue.isFinite else { return }
+        let clamped = min(max(newValue, range.lowerBound), range.upperBound)
+        if value != clamped { value = clamped }
     }
-    
-    private func syncText() {
-        textValue = String(format: "%.\(decimalPlaces)f", value)
-    }
-    
+
     private func updateValueFromText() {
-        if let newValue = Double(textValue) {
-            updateValue(newValue)
+        guard let draft else { return }
+        self.draft = nil
+        if let number = Double(draft), draft != formatted {
+            updateValue(number)
         }
-        syncText()
     }
 }
 
@@ -426,7 +425,9 @@ struct ScrollWheelRepresentable: NSViewRepresentable {
         return view
     }
     
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func updateNSView(_ nsView: NSView, context: Context) {
+        (nsView as? ScrollWheelView)?.action = action
+    }
 }
 
 class ScrollWheelView: NSView {
@@ -437,44 +438,6 @@ class ScrollWheelView: NSView {
     }
     
     override var acceptsFirstResponder: Bool { false }
-}
-
-struct KeyEventView: NSViewRepresentable {
-    enum ArrowKey { case up, down }
-    let onArrowKey: (ArrowKey, Bool) -> Void
-    
-    func makeNSView(context: Context) -> NSView {
-        let view = KeyCaptureView()
-        view.onArrowKey = onArrowKey
-        return view
-    }
-    
-    func updateNSView(_ nsView: NSView, context: Context) {}
-}
-
-class KeyCaptureView: NSView {
-    var onArrowKey: ((KeyEventView.ArrowKey, Bool) -> Void)?
-    
-    override var acceptsFirstResponder: Bool { true }
-    
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window != nil {
-            window?.makeFirstResponder(self)
-        }
-    }
-    
-    override func keyDown(with event: NSEvent) {
-        let isShift = event.modifierFlags.contains(.shift)
-        switch event.keyCode {
-        case 126: // Up
-            onArrowKey?(.up, isShift)
-        case 125: // Down
-            onArrowKey?(.down, isShift)
-        default:
-            super.keyDown(with: event)
-        }
-    }
 }
 
 /// The high-fidelity C1 Slider (Old version, kept for compatibility if needed)
