@@ -69,80 +69,90 @@ public struct COToolSection<Content: View, Actions: View>: View {
     
     public var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                Button(action: {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        workspaceManager.setToolCollapsed(isExpanded, for: toolID)
-                    }
-                }) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 8, weight: .bold))
-                            .rotationEffect(isExpanded ? .degrees(90) : .degrees(0))
-                            .foregroundColor(CaptureOneTheme.Colors.textSecondary)
-                        
-                        Text(title)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(CaptureOneTheme.Colors.textPrimary)
-                    }
-                    .padding(.leading, 8)
-                    .frame(maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(PlainButtonStyle())
-
-                Spacer()
-
-                // MARK: - Action Group (Aligned Right)
-                HStack(spacing: 0) {
-                    actions // Custom actions injected here
-                    
-                    if showDefaultActions {
-                        toolHeaderButton(systemName: "questionmark") {
-                            commands.showHelp(for: toolID)
-                        }
-
-                        toolHeaderButton(systemName: "wand.and.rays") {
-                            commands.autoAdjustTool(toolID)
-                        }
-
-                        toolHeaderButton(systemName: "arrow.up.left.and.arrow.down.right") {
-                            if let session = commands.session {
-                                COWindowManager.shared.openFloatingToolWindow(toolID: toolID, toolName: title, session: session)
-                            }
-                        }
-
-                        toolHeaderButton(systemName: "arrow.up.doc") {
-                            commands.copyAdjustmentsForTool(toolID)
-                        }
-
-                        toolHeaderButton(systemName: "arrow.down.doc") {
-                            commands.pasteAdjustmentsForTool(toolID)
-                        }
-
-                        toolHeaderButton(systemName: "arrow.uturn.backward") {
-                            let isAltHeld = NSEvent.modifierFlags.contains(.option)
-                            commands.resetTool(toolID, isAltHeld: isAltHeld)
-                        }
-
-                        presetMenu
-                    }
-
-                    ellipsisMenu
-                }
-                .padding(.trailing, 4)
+            ViewThatFits(in: .horizontal) {
+                header(compact: false)
+                header(compact: true)
             }
             .frame(height: 24)
             .background(Color.white.opacity(0.04))
-            
+
             if isExpanded {
                 content
                     .padding(.horizontal, 8)
                     .padding(.vertical, 10)
                     .background(CaptureOneTheme.Colors.applicationBackground)
             }
-            
+
             Divider().background(CaptureOneTheme.Colors.separator)
+        }
+    }
+
+    private func reset() {
+        commands.resetTool(toolID, isAltHeld: NSEvent.modifierFlags.contains(.option))
+    }
+
+    private func header(compact: Bool) -> some View {
+        HStack(spacing: 0) {
+            Button(action: {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    workspaceManager.setToolCollapsed(isExpanded, for: toolID)
+                }
+            }) {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8, weight: .bold))
+                        .rotationEffect(isExpanded ? .degrees(90) : .degrees(0))
+                        .foregroundColor(CaptureOneTheme.Colors.textSecondary)
+
+                    Text(title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(CaptureOneTheme.Colors.textPrimary)
+                }
+                .padding(.leading, 8)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PlainButtonStyle())
+
+            Spacer()
+
+            // MARK: - Action Group (Aligned Right)
+            HStack(spacing: 0) {
+                actions // Custom actions injected here
+
+                if showDefaultActions && !compact {
+                    toolHeaderButton(systemName: "questionmark") {
+                        commands.showHelp(for: toolID)
+                    }
+
+                    toolHeaderButton(systemName: "wand.and.rays") {
+                        commands.autoAdjustTool(toolID)
+                    }
+
+                    toolHeaderButton(systemName: "arrow.up.left.and.arrow.down.right") {
+                        if let session = commands.session {
+                            COWindowManager.shared.openFloatingToolWindow(toolID: toolID, toolName: title, session: session)
+                        }
+                    }
+
+                    toolHeaderButton(systemName: "arrow.up.doc") {
+                        commands.copyAdjustmentsForTool(toolID)
+                    }
+
+                    toolHeaderButton(systemName: "arrow.down.doc") {
+                        commands.pasteAdjustmentsForTool(toolID)
+                    }
+
+                    toolHeaderButton(systemName: "arrow.uturn.backward") {
+                        reset()
+                    }
+
+                    presetMenu
+                }
+
+                ellipsisMenu(compact: compact)
+            }
+            .padding(.trailing, 4)
         }
     }
 
@@ -161,14 +171,18 @@ public struct COToolSection<Content: View, Actions: View>: View {
         .foregroundColor(CaptureOneTheme.Colors.textSecondary)
     }
 
+    @ViewBuilder private var presetCommands: some View {
+        Button("Save User Preset...") { /* logic */ }
+        Button("Save as Style...") { /* logic */ }
+        Divider()
+        Button("Stack Presets") { /* logic */ }
+        Divider()
+        Button("Manage Presets...") { /* logic */ }
+    }
+
     private var presetMenu: some View {
         Menu {
-            Button("Save User Preset...") { /* logic */ }
-            Button("Save as Style...") { /* logic */ }
-            Divider()
-            Button("Stack Presets") { /* logic */ }
-            Divider()
-            Button("Manage Presets...") { /* logic */ }
+            presetCommands
         } label: {
             Image(systemName: "line.3.horizontal")
                 .font(.system(size: 10, weight: .bold))
@@ -176,9 +190,12 @@ public struct COToolSection<Content: View, Actions: View>: View {
                 .frame(width: 22, height: 22)
         }
         .menuStyle(BorderlessButtonMenuStyle())
+        .menuIndicator(.hidden)
+        .frame(width: 22)
+        .help("Presets")
     }
 
-    private var ellipsisMenu: some View {
+    private func ellipsisMenu(compact: Bool) -> some View {
         Menu {
             Button(isPinned ? "Move Tool to Scrollable Area" : "Move Tool to Pinned Area") {
                 workspaceManager.moveTool(toolID, toPinnedArea: !isPinned)
@@ -193,6 +210,12 @@ public struct COToolSection<Content: View, Actions: View>: View {
             Divider()
 
             if showDefaultActions {
+                if compact {
+                    Button("Help") { commands.showHelp(for: toolID) }
+                    Button("Auto Adjust") { commands.autoAdjustTool(toolID) }
+                    Menu("Presets") { presetCommands }
+                    Divider()
+                }
                 Button("Copy \(title) Adjustments") {
                     commands.copyAdjustmentsForTool(toolID)
                 }
@@ -200,7 +223,7 @@ public struct COToolSection<Content: View, Actions: View>: View {
                     commands.pasteAdjustmentsForTool(toolID)
                 }
                 Button("Reset \(title)") {
-                    commands.resetTool(toolID)
+                    reset()
                 }
                 Divider()
             }
@@ -229,6 +252,9 @@ public struct COToolSection<Content: View, Actions: View>: View {
                 .frame(width: 22, height: 22)
         }
         .menuStyle(BorderlessButtonMenuStyle())
+        .menuIndicator(.hidden)
+        .frame(width: 22)
+        .help("Tool Options")
     }
 }
 

@@ -1,11 +1,21 @@
 import XCTest
+import CryptoKit
 import AppCoreShared
 import DataCore
 
 final class WorkspacePresetLoaderTests: XCTestCase {
-    override func tearDown() {
-        WorkspaceManager.persistenceDirectoryOverride = nil
-        super.tearDown()
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let previous = WorkspaceManager.persistenceDirectoryOverride
+        WorkspaceManager.persistenceDirectoryOverride = directory
+        let saved = WorkspaceManager.shared.activeWorkspace
+        addTeardownBlock {
+            WorkspaceManager.shared.activeWorkspace = saved
+            WorkspaceManager.persistenceDirectoryOverride = previous
+            try FileManager.default.removeItem(at: directory)
+        }
     }
 
     func testSessionWorkspaceMatchesDecompiledTabOrder() throws {
@@ -19,10 +29,70 @@ final class WorkspacePresetLoaderTests: XCTestCase {
                 "LensToolTab",
                 "SettingsToolTab",
                 "ExposureToolTab",
+                "RetouchingToolTab",
                 "DetailsToolTab"
             ]
         )
         XCTAssertEqual(workspace.selectedPaletteID, "OrganizeToolTab")
+        XCTAssertEqual(workspace.sidebarWidth, 434)
+        let retouch = try XCTUnwrap(workspace.palettes.first { $0.id == "RetouchingToolTab" })
+        XCTAssertEqual(retouch.name, "Retouch")
+        XCTAssertEqual(retouch.fixedTools.map(\.id), ["RetouchSelector"])
+        XCTAssertEqual(retouch.scrolledTools.map(\.id),
+                       ["RetouchFaceSkin", "RetouchTeethWhitening", "RetouchEyeBrightening"])
+    }
+
+    func testVisibleAndHiddenToolsMatchAllFourWindowsOf167() throws {
+        let loader = DefaultWorkspacePresetLoader()
+        var rows: [String] = []
+        for kind in [WorkspaceWindowKind.session, .viewer, .livePreview, .culling] {
+            let key = try XCTUnwrap(kind.toolsKey)
+            let palettes = try loader.allPalettes(for: kind)
+            for palette in palettes {
+                let fixed = palette.fixedTools.map(\.id).joined(separator: ",")
+                let scrolled = palette.scrolledTools.map(\.id).joined(separator: ",")
+                rows.append([key, palette.id, fixed, scrolled].joined(separator: "|"))
+                XCTAssertFalse(palette.name.hasSuffix("ToolTab"), palette.id)
+            }
+        }
+        XCTAssertEqual(rows.count, 30)
+        // Independently enumerate the original 16.7.4.24 plist, including
+        // palettes found only under .tools.scrolled. See tool_registry.md.
+        let bytes = Data(rows.sorted().joined(separator: "\n").utf8)
+        XCTAssertEqual(SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined(),
+                       "19e241b678eb0fff8b55f568bc4dfbed8656e30eb072140fb1511f1939fc1c14")
+    }
+
+    func testCustomSixTabWorkspaceSurvivesBundledPresetChange() throws {
+        let manager = WorkspaceManager.shared
+        var old = try DefaultWorkspacePresetLoader().makeWorkspace(windowKind: .session, name: "Custom")
+        old.palettes.removeAll { $0.id == "RetouchingToolTab" }
+        old.palettes.swapAt(0, 3)
+        old.sidebarWidth = 362
+        old.chromeState.selectedToolPaletteID = "ExposureToolTab"
+        manager.activeWorkspace = old
+        manager.moveTool("ColorBalance", toPinnedArea: true, autosave: false)
+        manager.setToolStateValue("2", toolID: "Levels", key: "selectedLevelsType")
+        let original = manager.activeWorkspace
+        let file = try XCTUnwrap(WorkspaceManager.persistenceDirectoryOverride)
+            .appendingPathComponent("Custom.coworkspace")
+        let bytes = try Data(contentsOf: file)
+        let date = Date(timeIntervalSince1970: 1_600_000_000)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        func modificationDate() throws -> Date? {
+            try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+        }
+        XCTAssertEqual(try modificationDate(), date)
+        manager.activeWorkspace = WorkspaceManager.createDefaultWorkspace()
+        XCTAssertEqual(manager.activeWorkspace.palettes.count, 7)
+        manager.loadWorkspace(named: "Custom")
+        XCTAssertEqual(manager.activeWorkspace.id, original.id)
+        XCTAssertEqual(manager.activeWorkspace.palettes.count, 6)
+        XCTAssertEqual(manager.activeWorkspace.palettes, original.palettes)
+        XCTAssertEqual(manager.activeWorkspace.chromeState, original.chromeState)
+        XCTAssertEqual(manager.toolStateValue(toolID: "Levels", key: "selectedLevelsType"), "2")
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertEqual(try modificationDate(), date)
     }
 
     func testSessionWorkspacePreservesFixedVsScrolledTools() throws {
@@ -80,9 +150,6 @@ final class WorkspacePresetLoaderTests: XCTestCase {
     }
 
     func testSelectedPalettePersistsAcrossWorkspaceSaveLoad() {
-        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString, isDirectory: true)
-        WorkspaceManager.persistenceDirectoryOverride = tempDir
-
         let manager = WorkspaceManager.shared
         manager.activeWorkspace = WorkspaceManager.createWorkspace(windowKind: .session, name: "WorkspaceSelectionPersistence")
         manager.setSelectedPaletteID("ExposureToolTab", autosave: false)

@@ -27,61 +27,20 @@ public final class DefaultWorkspacePresetLoader {
     }
 
     private func loadRootDictionary() throws -> [String: Any] {
-        let data = try Data(contentsOf: try plistURL())
-        guard let plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
-            throw WorkspacePresetError.invalidPlist
-        }
-        return plist
-    }
-
-    private func plistURL() throws -> URL {
-        let sourceFileURL = URL(fileURLWithPath: #filePath)
-        let sourceRootURL = sourceFileURL
-            .deletingLastPathComponent() // AppCoreShared
-            .deletingLastPathComponent() // Sources
-            .deletingLastPathComponent() // src
-        let repositoryRootURL = sourceRootURL.deletingLastPathComponent()
-
-        // Several Capture One editions ship a Default.plist. Only the complete
-        // workspace preset contains the decompiled Organize-based session layout.
-        let candidates = [
-            Bundle.main.url(forResource: "Default", withExtension: "plist", subdirectory: "Workspaces"),
-            Bundle.main.url(forResource: "Default", withExtension: "plist", subdirectory: "Resources/Workspaces"),
-            sourceRootURL.appendingPathComponent("Contents/Resources/Workspaces/Default.plist"),
-            repositoryRootURL.appendingPathComponent("Capture One.app/Contents/Resources/Workspaces/Default.plist"),
-            Bundle.module.url(forResource: "Default", withExtension: "plist", subdirectory: "Resources/Workspaces"),
-            Bundle.module.url(forResource: "Default", withExtension: "plist", subdirectory: "Workspaces"),
-            Bundle.module.url(forResource: "Default", withExtension: "plist")
-        ].compactMap { $0 }
-
-        if let fullPresetURL = candidates.first(where: isFullWorkspacePreset) {
-            return fullPresetURL
-        }
-
-        throw WorkspacePresetError.missingPlist
-    }
-
-    private func isFullWorkspacePreset(at url: URL) -> Bool {
-        guard
-            let data = try? Data(contentsOf: url),
-            let root = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
-            let sessionTools = root[WorkspaceWindowKind.session.toolsKey ?? ""] as? [String: Any],
-            let tabs = sessionTools["tabConfiguration"] as? [String]
-        else {
-            return false
-        }
-
-        return tabs == [
-            "OrganizeToolTab",
-            "CaptureToolTab",
-            "LensToolTab",
-            "SettingsToolTab",
-            "ExposureToolTab",
-            "DetailsToolTab"
-        ]
-            && root[WorkspaceWindowKind.viewer.chromeKey] != nil
-            && root[WorkspaceWindowKind.livePreview.chromeKey] != nil
-            && root[WorkspaceWindowKind.culling.toolsKey ?? ""] != nil
+        // The application and other editions in the source checkout may each
+        // contain a Default.plist. Only use the preset shipped by this module.
+        let bundle = Bundle.module
+        guard let url = bundle.url(forResource: "Default", withExtension: "plist", subdirectory: "Resources/Workspaces")
+            ?? bundle.url(forResource: "Default", withExtension: "plist", subdirectory: "Workspaces")
+            ?? bundle.url(forResource: "Default", withExtension: "plist")
+        else { throw WorkspacePresetError.missingPlist }
+        let data = try Data(contentsOf: url)
+        guard let root = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+              let key = WorkspaceWindowKind.session.toolsKey,
+              let tools = root[key] as? [String: Any],
+              let tabs = tools["tabConfiguration"] as? [String], !tabs.isEmpty
+        else { throw WorkspacePresetError.invalidPlist }
+        return root
     }
 
     private func parseChromeState(for windowKind: WorkspaceWindowKind, root: [String: Any]) -> WorkspaceChromeState {
@@ -199,17 +158,24 @@ public final class DefaultWorkspacePresetLoader {
 
     private func paletteInfo(for id: String) -> (String, String) {
         switch id {
-        case "LibraryToolTab": return ("Library", "folder.fill")
-        case "CaptureToolTab": return ("Capture", "camera.fill")
-        case "ExposureToolTab": return ("Exposure", "sun.max.fill")
+        case "OrganizeToolTab", "LibraryToolTab": return ("Library", "folder.fill")
+        case "CaptureToolTab": return ("Tether", "camera.fill")
+        case "ExposureToolTab": return ("Adjust", "sun.max.fill")
         case "ColorToolTab": return ("Color", "paintpalette.fill")
-        case "DetailsToolTab": return ("Details", "magnifyingglass")
-        case "LensToolTab": return ("Lens", "scope")
+        case "DetailsToolTab": return ("Refine", "magnifyingglass")
+        case "LensToolTab": return ("Shape", "scope")
         case "LocalAdjustmentsToolTab": return ("Layers", "square.stack.3d.up.fill")
-        case "MetadataToolTab": return ("Metadata", "info.circle.fill")
-        case "OutputToolTab": return ("Output", "arrow.up.doc.fill")
+        case "MetaDataToolTab", "MetadataToolTab": return ("Metadata", "info.circle.fill")
+        case "ExportToolTab", "OutputToolTab": return ("Export", "arrow.up.doc.fill")
         case "QuickToolTab": return ("Quick", "bolt.fill")
-        case "RetouchToolTab": return ("Retouch", "face.smiling.fill")
+        case "SettingsToolTab": return ("Style", "square.stack.3d.up")
+        case "BlackWhiteToolTab": return ("Black & White", "circle.lefthalf.filled")
+        case "CompositionToolTab": return ("Composition", "crop")
+        case "NegativeScanToolTab": return ("Scan", "scanner")
+        case "NegativeConvertToolTab": return ("Negative", "film")
+        case "LivePreviewToolTab": return ("Live View", "viewfinder")
+        case "CullingWindowToolTab": return ("Cull", "rectangle.stack")
+        case "RetouchingToolTab", "RetouchToolTab": return ("Retouch", "face.smiling.fill")
         default: return (id, "wrench.fill")
         }
     }

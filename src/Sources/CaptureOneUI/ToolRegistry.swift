@@ -77,7 +77,8 @@ public enum ToolRegistry {
             return .implemented { context in AnyView(NextCaptureMetadataToolView(config: context.config)) }
         case "NextCaptureKeywords":
             return .implemented { context in AnyView(NextCaptureKeywordsToolView(config: context.config)) }
-        case "LivePreviewComposition", "LivePreviewAdjustments", "LivePreviewInfoTool", "CameraFocus":
+        case "LivePreviewComposition", "LivePreviewAdjustments", "LivePreviewInfoTool", "CameraFocus",
+             "RetouchSelector", "LCC":
             return .unavailable(toolID)
         case "AdjustmentsClipboard":
             return .implemented { context in AnyView(AdjustmentsClipboardToolView(config: context.config)) }
@@ -119,10 +120,14 @@ public enum ToolRegistry {
             return .implemented { context in AnyView(BlemishRemovalToolView(controller: context.adjustmentController)) }
         case "EvenSkin":
             return .implemented { context in AnyView(EvenSkinToolView(controller: context.adjustmentController)) }
-        case "RetouchTeeth":
-            return .implemented { context in AnyView(RetouchTeethToolView(controller: context.adjustmentController)) }
-        case "RetouchEyes":
-            return .implemented { context in AnyView(RetouchEyesToolView(controller: context.adjustmentController)) }
+        case "RetouchTeethWhitening", "RetouchTeeth":
+            return .adapter { context in
+                AnyView(RetouchTeethToolView(controller: context.adjustmentController, toolID: toolID))
+            }
+        case "RetouchEyeBrightening", "RetouchEyes":
+            return .adapter { context in
+                AnyView(RetouchEyesToolView(controller: context.adjustmentController, toolID: toolID))
+            }
         case "SmartAdjustments":
             return .implemented { context in AnyView(SmartAdjustmentsToolView(controller: context.adjustmentController)) }
         case "ProcessSummary":
@@ -325,19 +330,24 @@ public struct UnavailableToolView: View {
         self.toolID = toolID
     }
 
+    private var title: String {
+        switch toolID {
+        case "RetouchSelector": return "Select Faces"
+        case "CameraFocus": return "Camera Focus"
+        case "LivePreviewComposition": return "Live View Composition"
+        case "LivePreviewAdjustments": return "Live View Adjustments"
+        case "LivePreviewInfoTool": return "Live View Info"
+        default: return toolID
+        }
+    }
+
     public var body: some View {
-        COToolSection(toolID, toolID: toolID) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Restoration pending")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(.white)
-                Text("This tool is part of the decompiled workspace layout but does not have a dedicated SwiftUI implementation yet.")
-                    .font(.system(size: 10))
-                    .foregroundColor(CaptureOneTheme.Colors.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 4)
+        COToolSection(title, toolID: toolID, showDefaultActions: false) {
+            Text("Unavailable in this version of Open C1")
+                .font(.system(size: 11))
+                .foregroundColor(CaptureOneTheme.Colors.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .preference(key: UnavailableToolIDs.self, value: [toolID])
     }

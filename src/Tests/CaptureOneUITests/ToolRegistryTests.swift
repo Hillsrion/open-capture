@@ -58,12 +58,81 @@ final class ToolRegistryTests: XCTestCase {
         }
         XCTAssertTrue(tools.isSuperset(of: ["Library", "CameraFocus", "Levels", "FaceFocus",
                                             "LivePreviewInfoTool", "OutputAdjustments", "ExportProcess"]))
+        XCTAssertEqual(tools.count, 75)
+        XCTAssertTrue(tools.isSuperset(of: ["RetouchFaceSkin", "RetouchSelector", "RetouchEyeBrightening",
+                                            "RetouchTeethWhitening", "LCC"]))
         XCTAssertEqual(unavailable, ["CameraFocus", "LivePreviewAdjustments", "LivePreviewComposition",
-                                     "LivePreviewInfoTool"])
+                                     "LivePreviewInfoTool", "LCC", "RetouchSelector"])
         let directory = try XCTUnwrap(COWorkspaceManager.persistenceDirectoryOverride)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [],
                        "Opening an inspector must not save the workspace")
         print("Workspace tools", tools.count, "pending", unavailable.sorted())
+    }
+
+    @MainActor
+    func testRetouchHeadersResetOnlyTheirOwnValues() throws {
+        let controller = AdjustmentToolController.shared
+        let previous = controller.currentVariant
+        defer { controller.bind(to: previous) }
+        let context = makeContext()
+        let variant = try XCTUnwrap(context.adjustmentController.currentVariant)
+        controller.bind(to: variant)
+        controller.exposure = 0.75
+        controller.cropRect = CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
+        controller.retouchTeethBrightness = 35
+        controller.retouchTeethDesaturation = 41
+        controller.retouchEyesLeftIris = 22
+        controller.retouchEyesBothSclera = 18
+        controller.retouchEyesRightSclera = 19
+        controller.darkCirclesAmount = 27
+        controller.faceSculptingContouring = 12
+        controller.flushPendingAdjustments()
+        let crop = controller.cropRect
+        let commands = AppCommandCenter.shared
+        commands.resetTool("RetouchTeethWhitening")
+        XCTAssertEqual(controller.retouchTeethBrightness, 0)
+        XCTAssertEqual(controller.retouchTeethDesaturation, 0)
+        XCTAssertEqual(controller.retouchEyesLeftIris, 22)
+        COUndoRedoManager.shared.undo(for: variant)
+        XCTAssertEqual(controller.retouchTeethBrightness, 35)
+        COUndoRedoManager.shared.redo(for: variant)
+        XCTAssertEqual(controller.retouchTeethBrightness, 0)
+        commands.resetTool("RetouchEyeBrightening")
+        XCTAssertEqual(controller.retouchEyesLeftIris, 0)
+        XCTAssertEqual(controller.retouchEyesBothSclera, 0)
+        XCTAssertEqual(controller.retouchEyesRightSclera, 0)
+        XCTAssertEqual(controller.darkCirclesAmount, 27)
+        commands.resetTool("RetouchFaceSkin")
+        XCTAssertEqual(controller.darkCirclesAmount, 0)
+        XCTAssertEqual(controller.faceSculptingContouring, 0)
+        commands.resetTool("RetouchSelector")
+        commands.resetTool("LCC")
+        XCTAssertEqual(controller.exposure, 0.75)
+        XCTAssertEqual(controller.cropRect, crop)
+    }
+
+    @MainActor
+    func testRetouchPaletteFitsMinimumInspectorWidth() throws {
+        let context = makeContext()
+        let workspace = COWorkspaceManager.shared
+        workspace.setSelectedPaletteID("RetouchingToolTab", autosave: false)
+        let palette = try XCTUnwrap(workspace.activeWorkspace.activePalette())
+        XCTAssertEqual(palette.id, "RetouchingToolTab")
+        for config in palette.allTools {
+            let controller = NSHostingController(rootView: makeView(config, context: context))
+            let size = controller.sizeThatFits(in: CGSize(width: 200, height: 500))
+            XCTAssertLessThanOrEqual(size.width, 200, config.id)
+            XCTAssertGreaterThan(size.height, 24, config.id)
+        }
+    }
+
+    @MainActor
+    func testRetouchControlsMountWithBothSavedAndCurrentIdentifiers() throws {
+        let context = makeContext()
+        for id in ["RetouchTeethWhitening", "RetouchTeeth", "RetouchEyeBrightening", "RetouchEyes"] {
+            XCTAssertNotEqual(ToolRegistry.support(for: id), .unavailable)
+            XCTAssertTrue(try unavailableIDs(in: makeView(.init(id: id), context: context)).isEmpty, id)
+        }
     }
 
     @MainActor

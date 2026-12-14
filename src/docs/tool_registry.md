@@ -20,7 +20,7 @@ The selected preset has 58 distinct tools in visible palettes and 70 including h
 | LivePreviewAdjustments, LivePreviewComposition, LivePreviewInfoTool | ID-27 |
 | OutputAdjustments, ExportProcess | ID-28 |
 
-The preset used here comes from src/Contents version 16.5.9.7. The local 16.7.4.24 application adds a RetouchingToolTab to the default session. The old loader only accepts the earlier six-tab order. ID-44 tracks selection of the correct version and compatibility with saved workspaces. This registry check establishes the type of panel shown. Each tool's actual controls, data path and persistence need their own tests.
+The ID-22 audit ran against the six-tab preset in src/Contents version 16.5.9.7. These counts describe the old loader. Each tool's actual controls, data path and persistence need their own tests.
 
 ## Reading and editing importer filters
 
@@ -40,3 +40,51 @@ This check covers the inspector registered under ImporterFilters. The standalone
 ## Export inspectors after ID-28
 
 The mounted registry check now expects four unavailable identifiers. OutputAdjustments uses the primary OutputRecipe. ExportProcess uses the enabled recipes and the queue for its document. The two factories share their views with the standalone exporter. See [output adjustments and batch snapshots](export_adjustments.md) for the controls and output checks.
+
+## The 16.7 default workspace · ID-44
+
+AppCoreShared ships the 16.7.4.24 default configuration under Resources/Workspaces. The loader reads its module bundle. It no longer searches the build machine's checkout or requires exactly six tabs. The independent src/Contents tree retains its 16.5.9.7 data. Existing JSON workspaces still decode directly, including their tab order, width, pinned tools and selection. There is no load-time merge with the new default.
+
+| Window | Initially visible tabs | Defined palettes | Tool placements |
+| --- | ---: | ---: | ---: |
+| Session | 7 | 16 | 127 |
+| Viewer | 7 | 11 | 44 |
+| Culling | 1 | 1 | 4 |
+| Live preview | 2 | 2 | 9 |
+
+The four windows have 62 distinct tool identifiers in their visible palettes and 75 across all palettes. Retouch sits between Adjust and Refine. The labels follow the TOOL_TAB entries of LocalizableStrings.xml. The icons use system symbols. The label threshold of 48 points per tab is an OpenC1 layout choice. The tab strip keeps all seven icons visible down to the 200-point sidebar minimum. When the actions cannot fit beside a tool title, the options menu contains the commands.
+
+The fixed selector is separate from the skin tool. The scrolled panels use RetouchFaceSkin, RetouchTeethWhitening and RetouchEyeBrightening. The two latter panels also accept RetouchTeeth and RetouchEyes for saved configurations. Each header retains its actual configuration ID for pinning and collapse. A tool reset previously left teeth brightness at 35, changed exposure from 0.75 to zero and cleared the crop. ToolRegistryTests now exercises the three resets, undo and redo with unrelated adjustments. ID-52 covers per-face rendering and native persistence.
+
+Six tool identifiers are unavailable. CameraFocus and the three live preview tools are tracked by ID-26 and ID-27. RetouchSelector requires per-face targeting (ID-50). LCC appears in the hidden NegativeScanToolTab. Its earlier standalone view only changed a temporary menu selection and logged a creation request (ID-51). Unavailable panels have no adjustment actions.
+
+### Independent layout check
+
+Run the following from the repository root with the reference bundle present. The unit test stores the digest so subsequent tests can run without the reference application.
+
+```python
+from hashlib import sha256
+from pathlib import Path
+import plistlib
+
+def read(directory):
+    return plistlib.loads((Path(directory) / "Workspaces/Default.plist").read_bytes())
+
+root = read("Capture One.app/Contents/Resources")
+assert root == read("src/Sources/AppCoreShared/Resources")
+rows = []
+for key, fixed in root.items():
+    if not key.endswith(".tools"):
+        continue
+    scrolled = root[key + ".scrolled"]
+    for tab in (fixed.keys() | scrolled.keys()) - {"tabConfiguration", "tool-windows"}:
+        def tools(zone):
+            value = zone.get(tab)
+            return ",".join(value[0]) if value else ""
+        rows.append("|".join([key, tab, tools(fixed), tools(scrolled)]))
+print(len(rows), sha256("\n".join(sorted(rows)).encode()).hexdigest())
+```
+
+The expected result is 30 rows and `19e241b678eb0fff8b55f568bc4dfbed8656e30eb072140fb1511f1939fc1c14`. The loader tests check visible order separately. The registry suite mounts all 184 occurrences, including the hidden tabs.
+
+For the hosted check, place the executable and CaptureOneReconstructed_AppCoreShared.bundle in an isolated directory and check the resolved bundle URL. Set the workspace directory override **before** creating any views. Load a copy of a previously saved six-tab workspace and compare its decoded palettes, state, file bytes and modification date. Mount CullingView with the new session preset and a copied RAW in a 1200 × 800 window. Verify no file appears on mount. At the default width of 434 points, select Retouch, collapse the eye tool, load the saved workspace again and verify both states. At 200 points, select Refine then Retouch and check both the labels and the sliders inside the panel. Check the original six-tab copy again. The session window uses CullingView as its document surface. The separate culling preset is tested by the loader and the registry.

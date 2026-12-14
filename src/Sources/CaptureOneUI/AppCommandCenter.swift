@@ -1450,6 +1450,28 @@ public final class AppCommandCenter: ObservableObject {
         }
         
         switch toolID {
+        case "RetouchSelector", "LCC":
+            // These panels have no adjustable controls yet.
+            return
+        case "RetouchTeethWhitening", "RetouchTeeth":
+            guard let variant = adjustmentController.currentVariant, !variant.isReadOnly else { return }
+            adjustmentController.retouchTeethBrightness = 0
+            adjustmentController.retouchTeethDesaturation = 0
+            adjustmentController.flushPendingAdjustments()
+        case "RetouchEyeBrightening", "RetouchEyes":
+            guard let variant = adjustmentController.currentVariant, !variant.isReadOnly else { return }
+            adjustmentController.retouchEyesBothIris = 0
+            adjustmentController.retouchEyesBothSclera = 0
+            adjustmentController.retouchEyesLeftIris = 0
+            adjustmentController.retouchEyesLeftSclera = 0
+            adjustmentController.retouchEyesRightIris = 0
+            adjustmentController.retouchEyesRightSclera = 0
+            adjustmentController.flushPendingAdjustments()
+        case "RetouchFaceSkin", "RetouchFaces":
+            guard let variant = adjustmentController.currentVariant, !variant.isReadOnly else { return }
+            adjustmentController.darkCirclesAmount = 0
+            adjustmentController.faceSculptingContouring = 0
+            adjustmentController.flushPendingAdjustments()
         case "BlackAndWhite":
             guard let variant = adjustmentController.currentVariant, !variant.isReadOnly else { return }
             adjustmentController.blackAndWhiteEnabled = false

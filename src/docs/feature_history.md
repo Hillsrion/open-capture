@@ -120,3 +120,7 @@ The Export palette and the standalone window now share recipe controls and the p
 ### 2026-12-14 · Black & White split toning · ID-46
 
 The inspector now has Color Sensitivity and Split Tones tabs. Highlight and shadow settings affect the Viewer and file output. The settings stay on the variant when a local adjustment is selected. Reset preserves unrelated adjustments. See [the reference comparison and scope](black_and_white.md).
+
+### 2026-12-15 · Default workspace and Retouch tab · ID-44
+
+The bundled default session includes the seventh tab and the two hidden negative-film palettes. Existing custom layouts retain their own order. The sidebar can show all seven tab icons at 200 points. The controls for teeth and eyes open from the 16.7 identifiers. Resetting those panels or the skin controls preserves exposure and crop. See [the layout comparison and unavailable panels](tool_registry.md).

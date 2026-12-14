@@ -35,9 +35,14 @@ public struct InspectorToolTabView: View {
     }
 
     public var body: some View {
-        HStack(spacing: 0) {
-            ForEach(workspaceManager.activeWorkspace.palettes) { palette in
-                PaletteTabItem(palette: palette, context: context)
+        GeometryReader { geometry in
+            let palettes = workspaceManager.activeWorkspace.palettes
+            let compact = geometry.size.width < CGFloat(palettes.count) * 48
+            HStack(spacing: 0) {
+                ForEach(palettes) { palette in
+                    PaletteTabItem(palette: palette, context: context, compact: compact,
+                                   selectedTabID: $selectedTabID)
+                }
             }
         }
         .frame(height: 44)
@@ -48,26 +53,35 @@ public struct InspectorToolTabView: View {
 private struct PaletteTabItem: View {
     let palette: WorkspacePaletteDefinition
     let context: InspectorToolContext
+    let compact: Bool
+    @Binding var selectedTabID: String
     @ObservedObject var workspaceManager = COWorkspaceManager.shared
     
     var body: some View {
-        let isSelected = (workspaceManager.activeWorkspace.selectedPaletteID == palette.id)
-        VStack(spacing: 3) {
-            Image(systemName: palette.iconName)
-                .font(.system(size: 14))
-            Text(palette.name)
-                .font(.system(size: 8, weight: .semibold))
-                .lineLimit(1)
-
-            Rectangle()
-                .fill(isSelected ? CaptureOneTheme.Colors.activeHighlight : Color.clear)
-                .frame(height: 2)
+        let isSelected = selectedTabID == palette.id
+        Button {
+            if !isSelected { selectedTabID = palette.id }
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: palette.iconName)
+                    .font(.system(size: 14))
+                if !compact {
+                    Text(palette.name)
+                        .font(.system(size: 9, weight: .semibold))
+                        .lineLimit(1)
+                }
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 44)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(isSelected ? CaptureOneTheme.Colors.activeHighlight : Color.clear)
+                    .frame(height: 2)
+            }
+            .contentShape(Rectangle())
         }
-        .frame(width: 54, height: 44)
-        .background(Color.white.opacity(0.001))
-        .onTapGesture {
-            workspaceManager.setSelectedPaletteID(palette.id)
-        }
+        .buttonStyle(.plain)
+        .help(palette.name)
+        .accessibilityLabel(palette.name)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .foregroundColor(isSelected ? .white : .gray)
         .contextMenu {
             Button("Expand All Tools") {

@@ -5,12 +5,15 @@ public struct RetouchEyesToolView: View {
     @ObservedObject var controller: AdjustmentToolController
     @State private var selectedEye: Int = 0 // 0: Both, 1: Left, 2: Right
     
-    public init(controller: AdjustmentToolController) {
+    private let toolID: String
+
+    public init(controller: AdjustmentToolController, toolID: String = "RetouchEyes") {
+        self.toolID = toolID
         self.controller = controller
     }
     
     public var body: some View {
-        COToolSection("Retouch Eyes", toolID: "RetouchEyes") {
+        COToolSection("Retouch Eyes", toolID: toolID) {
             VStack(alignment: .leading, spacing: 12) {
                 Picker("", selection: $selectedEye) {
                     Text("Both").tag(0)
@@ -31,6 +34,7 @@ public struct RetouchEyesToolView: View {
                     retouchSlider(label: "Sclera", value: $controller.retouchEyesRightSclera, range: 0...100)
                 }
             }
+            .disabled(controller.currentVariant == nil || controller.currentVariant?.isReadOnly == true)
             .padding(.vertical, 4)
         }
     }

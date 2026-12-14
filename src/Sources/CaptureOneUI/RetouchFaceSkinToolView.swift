@@ -35,17 +35,8 @@ public struct RetouchFaceSkinToolView: View {
                     retouchSlider(label: "Dark circles", value: $controller.darkCirclesAmount, range: 0...100)
                     retouchSlider(label: "Contouring", value: $controller.faceSculptingContouring, range: -100...100)
                 }
-                
-                HStack {
-                    Image(systemName: "face.smiling.fill")
-                        .font(.system(size: 10))
-                        .foregroundColor(CaptureOneTheme.Colors.activeHighlight)
-                    Text("Vision face landmarks and pixel masks")
-                        .font(.system(size: 9))
-                        .foregroundColor(CaptureOneTheme.Colors.textSecondary)
-                }
-                .padding(.top, 4)
             }
+            .disabled(controller.currentVariant == nil || controller.currentVariant?.isReadOnly == true)
             .padding(.vertical, 4)
         }
     }

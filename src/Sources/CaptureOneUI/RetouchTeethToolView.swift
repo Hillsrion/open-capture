@@ -4,16 +4,20 @@ import AppCoreShared
 public struct RetouchTeethToolView: View {
     @ObservedObject var controller: AdjustmentToolController
     
-    public init(controller: AdjustmentToolController) {
+    private let toolID: String
+
+    public init(controller: AdjustmentToolController, toolID: String = "RetouchTeeth") {
+        self.toolID = toolID
         self.controller = controller
     }
     
     public var body: some View {
-        COToolSection("Retouch Teeth", toolID: "RetouchTeeth") {
+        COToolSection("Retouch Teeth", toolID: toolID) {
             VStack(spacing: 8) {
                 retouchSlider(label: "Brightness", value: $controller.retouchTeethBrightness, range: 0...100)
                 retouchSlider(label: "Desaturate", value: $controller.retouchTeethDesaturation, range: 0...100)
             }
+            .disabled(controller.currentVariant == nil || controller.currentVariant?.isReadOnly == true)
             .padding(.vertical, 4)
         }
     }
