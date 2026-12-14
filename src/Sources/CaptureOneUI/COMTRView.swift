@@ -1,5 +1,6 @@
 import SwiftUI
 import MetalKit
+import ImageCore
 import CoreImage
 
 struct ViewerViewportPresentation {
@@ -97,6 +98,7 @@ public struct COMTRView: NSViewRepresentable {
     private static let sharedDevice = MTLCreateSystemDefaultDevice()
     public static var supportsMetal: Bool { sharedDevice != nil }
     public var image: CIImage?
+    var hasSplitTone = false
     var presentation = ViewerViewportPresentation.fit
     /// When set, the image is the After of the comparison tool.
     var comparison: ViewerComparison?
@@ -107,10 +109,11 @@ public struct COMTRView: NSViewRepresentable {
     }
 
     init(image: CIImage?, presentation: ViewerViewportPresentation,
-         comparison: ViewerComparison? = nil, didPresent: ((CIImage) -> Void)?) {
+         comparison: ViewerComparison? = nil, hasSplitTone: Bool = false, didPresent: ((CIImage) -> Void)?) {
         self.image = image
         self.presentation = presentation
         self.comparison = comparison
+        self.hasSplitTone = hasSplitTone
         self.didPresent = didPresent
     }
     
@@ -120,7 +123,9 @@ public struct COMTRView: NSViewRepresentable {
         var comparison: ViewerComparison?
         var didPresent: ((CIImage) -> Void)?
         let commandQueue: MTLCommandQueue?
-        let context: CIContext
+        private let defaultContext: CIContext
+        var hasSplitTone = false
+        var context: CIContext { hasSplitTone ? SplitToneRendering.context : defaultContext }
         
         init(device: MTLDevice?) {
             self.commandQueue = device?.makeCommandQueue()
@@ -134,11 +139,11 @@ public struct COMTRView: NSViewRepresentable {
             ]
             
             if let device = device {
-                self.context = CIContext(mtlDevice: device, options: options)
+                self.defaultContext = CIContext(mtlDevice: device, options: options)
             } else {
                 var softwareOptions = options
                 softwareOptions[.useSoftwareRenderer] = true
-                self.context = CIContext(options: softwareOptions)
+                self.defaultContext = CIContext(options: softwareOptions)
             }
             super.init()
         }
@@ -191,6 +196,7 @@ public struct COMTRView: NSViewRepresentable {
     
     public func updateNSView(_ nsView: MTKView, context: Context) {
         context.coordinator.image = image
+        context.coordinator.hasSplitTone = hasSplitTone
         context.coordinator.presentation = presentation
         context.coordinator.comparison = comparison
         context.coordinator.didPresent = didPresent

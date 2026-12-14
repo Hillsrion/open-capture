@@ -116,3 +116,7 @@ Changing the split toning wheels or restoring a variant no longer recursively re
 ### 2026-12-14 · Output adjustments and export queue · ID-28
 
 The Export palette and the standalone window now share recipe controls and the process action. The selected recipe controls crop handling and screen or print sharpening. Checked recipes determine the jobs. The queue can be paused before the first job and is shared by the document's tools. Resampling extends the source at the edges before output sharpening. See [validation and remaining differences](export_adjustments.md).
+
+### 2026-12-14 · Black & White split toning · ID-46
+
+The inspector now has Color Sensitivity and Split Tones tabs. Highlight and shadow settings affect the Viewer and file output. The settings stay on the variant when a local adjustment is selected. Reset preserves unrelated adjustments. See [the reference comparison and scope](black_and_white.md).

@@ -500,7 +500,10 @@ public class RawImageEngine {
                     return current
                 }
 
-                if isLiveDrag || quality == .render || nativeRepair || (quality == .export && !canTile) {
+                // Keep the 16-bit split-tone lookup lazy through final readback.
+                // TileGPUExecutor stores intermediate textures in rgba16Float.
+                if isLiveDrag || quality == .render || nativeRepair || settings.blackAndWhite.hasSplitTone
+                    || (quality == .export && !canTile) {
                     // Export geometry can change the output extent. Let the
                     // writer read the full processed graph when the source-grid
                     // tiles cannot represent that geometry or the repair input.
@@ -755,6 +758,12 @@ public class RawImageEngine {
             hasher.combine(settings.blackAndWhite.cyan.bitPattern)
             hasher.combine(settings.blackAndWhite.blue.bitPattern)
             hasher.combine(settings.blackAndWhite.magenta.bitPattern)
+            if settings.blackAndWhite.enabled {
+                hasher.combine(settings.blackAndWhite.splitToneShadowHue.bitPattern)
+                hasher.combine(settings.blackAndWhite.splitToneShadowSaturation.bitPattern)
+                hasher.combine(settings.blackAndWhite.splitToneHighlightHue.bitPattern)
+                hasher.combine(settings.blackAndWhite.splitToneHighlightSaturation.bitPattern)
+            }
             if stage == .lut { return hasher.finalize() }
             
             // local dependencies (includes lut)
@@ -1034,6 +1043,32 @@ internal class ColorGradingOperation: ImageOperation {
 }
 
 internal final class BlackAndWhiteOperation: ImageOperation {
+    private let lock = NSLock()
+    private var lastTable: (curve: SplitTone, image: CIImage)?
+
+    private func table(for curve: SplitTone) -> CIImage {
+        lock.lock()
+        defer { lock.unlock() }
+        if let lastTable, lastTable.curve == curve { return lastTable.image }
+        let image = curve.lookupImage()
+        lastTable = (curve, image)
+        return image
+    }
+
+    private static let linear = CGColorSpace(name: CGColorSpace.linearSRGB)
+    private static let splitKernel = CIKernel(source: """
+        kernel vec4 splitTone(sampler gray, sampler table) {
+            vec4 source = sample(gray, samplerCoord(gray));
+            float y = clamp(unpremultiply(source).r, 0.0, 1.0);
+            float level = floor(y * 65535.0 + 0.5);
+            float row = floor(level / 256.0);
+            // Bitmap rows start at the top. Core Image coordinates start at the bottom.
+            vec2 position = vec2(level - row * 256.0, 255.0 - row) + vec2(0.5);
+            vec3 tint = sample(table, samplerTransform(table, position)).rgb;
+            return premultiply(vec4(tint, source.a));
+        }
+        """)
+
     private let kernel = CIColorKernel(source: """
         kernel vec4 captureOneBlackAndWhite(
             __sample pixel,
@@ -1071,13 +1106,9 @@ internal final class BlackAndWhiteOperation: ImageOperation {
         """)
 
     func execute(input: CIImage, settings: IC_ProcessSettings, parameters: SImageOperationAllParameters) -> CIImage {
-        guard let kernel else { return input }
         let blackAndWhite = settings.blackAndWhite
-        // Measured BLOCKED(original parity): the private engine's split toning is
-        // the compiled CImgOpBlackWhiteV8_splittone / CLKernelBlackWhiteV8_splittone
-        // pair running in its working color space; the falloff is not statically
-        // recoverable. This kernel preserves the recovered channel ordering.
-        return kernel.apply(extent: input.extent, arguments: [
+        guard blackAndWhite.enabled, let kernel else { return input }
+        let gray = kernel.apply(extent: input.extent, arguments: [
             input,
             blackAndWhite.red,
             blackAndWhite.yellow,
@@ -1086,6 +1117,13 @@ internal final class BlackAndWhiteOperation: ImageOperation {
             blackAndWhite.blue,
             blackAndWhite.magenta
         ]) ?? input
+        guard let curve = SplitTone(blackAndWhite), let linear = Self.linear,
+              let monochrome = gray.matchedFromWorkingSpace(to: linear),
+              let split = Self.splitKernel else { return gray }
+        let lookup = table(for: curve)
+        return split.apply(extent: gray.extent, roiCallback: { index, rect in
+            index == 0 ? rect : lookup.extent
+        }, arguments: [monochrome, lookup]) ?? gray
     }
 }
 

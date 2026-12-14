@@ -36,6 +36,7 @@ public struct COViewerView: View {
     @State private var displayedProxyURL: URL?
     @State private var focusSignal: (RawFocusRequest, FocusMaskSignal)?
     @State private var displayedGeometry: IC_ProcessSettings?
+    private var hasSplitTone: Bool { displayedGeometry?.blackAndWhite.hasSplitTone == true }
 
     private var focusRequest: RawFocusRequest? {
         guard commands.showFocusMask, let url = lastLoadedURL, url == image?.maskingImageURL else { return nil }
@@ -322,7 +323,8 @@ public struct COViewerView: View {
                 presentation: presentation,
                 viewerSize: size,
                 drawableSize: drawableSize(size),
-                softwareRenderer: Self.softwareRenderer(viewSize: size)
+                hasSplitTone: hasSplitTone,
+                softwareRenderer: Self.softwareRenderer(viewSize: size, hasSplitTone: hasSplitTone)
             )
         } else {
             viewerImageView(nsImage: renderedNS ?? sourceImage, ciImage: graph, size: size, presentation: presentation)
@@ -1626,10 +1628,11 @@ public struct COViewerView: View {
             adjustmentController.viewerInspection.frame = .init(path: url.path, geometry: geometry, preview: preview, detail: {
                 if fullSize || offline { return graph }
                 return engine.developViewerDetail(at: url, with: settings, viewport: viewport)
-            })
+            }, hasSplitTone: settings.blackAndWhite.hasSplitTone)
         }
         func bitmap(_ image: CIImage) -> NSImage? {
-            Self.sharedContext.createCGImage(image, from: image.extent).map { NSImage(cgImage: $0, size: image.extent.size) }
+            let context = settings.blackAndWhite.hasSplitTone ? SplitToneRendering.context : Self.sharedContext
+            return context.createCGImage(image, from: image.extent).map { NSImage(cgImage: $0, size: image.extent.size) }
         }
         func publishBefore(_ before: CIImage?, softwareDetail: Bool) {
             guard let before else {
@@ -1721,8 +1724,13 @@ public struct COViewerView: View {
                 lastLoadedURL = url
                 publishInspection(frame, fullSize: false, offline: true)
                 renderedCIImage = COMTRView.supportsMetal ? frame : nil
-                renderedImage = COMTRView.supportsMetal ? nil : engine.makeCGImage(from: frame)
-                    .map { NSImage(cgImage: $0, size: .zero) }
+                if COMTRView.supportsMetal {
+                    renderedImage = nil
+                } else if settings.blackAndWhite.hasSplitTone {
+                    renderedImage = bitmap(frame)
+                } else {
+                    renderedImage = engine.makeCGImage(from: frame).map { NSImage(cgImage: $0, size: .zero) }
+                }
                 publishBefore(beforeSettings.flatMap {
                     engine.developOfflinePreview(at: proxyURL, rawSize: image.size, with: $0,
                                                  quality: quality, viewport: viewport)
@@ -1814,9 +1822,10 @@ public struct COViewerView: View {
 
     /// Renders an already presented frame of the software Viewer: the
     /// comparison tool hands over its composed split frame.
-    static func softwareRenderer(viewSize: CGSize) -> (CIImage, CGSize) -> NSImage? {
-        { image, drawable in
-            Self.sharedContext.createCGImage(image, from: CGRect(origin: .zero, size: drawable))
+    static func softwareRenderer(viewSize: CGSize, hasSplitTone: Bool = false) -> (CIImage, CGSize) -> NSImage? {
+        let context = hasSplitTone ? SplitToneRendering.context : Self.sharedContext
+        return { image, drawable in
+            context.createCGImage(image, from: CGRect(origin: .zero, size: drawable))
                 .map { NSImage(cgImage: $0, size: viewSize) }
         }
     }
@@ -1831,12 +1840,13 @@ public struct COViewerView: View {
                                  presentation: ViewerViewportPresentation) -> some View {
         Group {
             if let ciImage = ciImage, COMTRView.supportsMetal {
-                COMTRView(image: ciImage, presentation: presentation,
+                COMTRView(image: ciImage, presentation: presentation, hasSplitTone: hasSplitTone,
                           didPresent: publishedNativeFrame != nil && ciImage === renderedCIImage
                     ? noteMetalPresentation : nil)
             } else if let ciImage {
                 let drawable = drawableSize(size)
-                if let bitmap = Self.softwareRenderer(viewSize: size)(presentation.frame(ciImage, in: drawable), drawable) {
+                if let bitmap = Self.softwareRenderer(viewSize: size, hasSplitTone: hasSplitTone)(
+                    presentation.frame(ciImage, in: drawable), drawable) {
                     Image(nsImage: bitmap).resizable()
                 }
             } else {

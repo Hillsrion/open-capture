@@ -39,7 +39,7 @@ public class COAdjustmentResetService {
     @discardableResult
     package func resetNativeTool(_ variant: VariantBase, id: String) -> Bool {
         guard let mc = variant.mcVariant, var state = variant.nativeScalarAdjustments else { return false }
-        let isGlobalTool = id == "White Balance" || id == "WhiteBalance" || id == "BaseCharacteristics"
+        let isGlobalTool = ["White Balance", "WhiteBalance", "BaseCharacteristics", "BlackAndWhite"].contains(id)
         let local = isGlobalTool ? nil : variant.activeLayer.flatMap { $0.type == .adjustment ? $0 : nil }
         guard isGlobalTool || local != nil || variant.activeLayer == nil
                 || variant.activeLayer?.type == .background else { return false }
@@ -140,6 +140,9 @@ public class COAdjustmentResetService {
             return ["ZEXPOSURE", "ZCONTRAST", "ZBRIGHTNESS", "ZSATURATION"]
         case "White Balance", "WhiteBalance":
             return ["ZKELVIN", "ZTINT", "ZWHITEBALANCE"]
+        case "BlackAndWhite":
+            return ["ZBW_ENABLED", "ZBW_RED", "ZBW_YELLOW", "ZBW_GREEN", "ZBW_CYAN", "ZBW_BLUE", "ZBW_MAGENTA",
+                    "ZBW_ST_HL_HUE", "ZBW_ST_HL_SAT", "ZBW_ST_SH_HUE", "ZBW_ST_SH_SAT"]
         case "High Dynamic Range", "HDR", "ShadowHighlight":
             return ["ZHIGHLIGHTS", "ZSHADOWS", "ZWHITES", "ZBLACKS"]
         case "Clarity":

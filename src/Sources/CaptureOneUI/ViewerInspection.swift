@@ -56,6 +56,7 @@ final class ViewerInspection: ObservableObject {
         let geometry: ViewerInspectionGeometry
         let preview: () -> CIImage?
         let detail: () -> CIImage?
+        var hasSplitTone = false
     }
     @Published var frame: Frame?
 }
@@ -77,8 +78,9 @@ struct InspectionSurface: View {
                 let pose = focus.map { geometry.presentation(center: $0, zoom: geometry.actual * magnification) }
                     ?? ViewerViewportPresentation.fit
                 if COMTRView.supportsMetal {
-                    COMTRView(image: graph, presentation: pose, didPresent: nil)
-                } else if let result = COViewerView.softwareRenderer(viewSize: size)(pose.frame(graph, in: drawable), drawable) {
+                    COMTRView(image: graph, presentation: pose, hasSplitTone: frame.hasSplitTone, didPresent: nil)
+                } else if let result = COViewerView.softwareRenderer(viewSize: size, hasSplitTone: frame.hasSplitTone)(
+                    pose.frame(graph, in: drawable), drawable) {
                     Image(nsImage: result).resizable()
                 }
             }

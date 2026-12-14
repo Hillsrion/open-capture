@@ -1276,10 +1276,10 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         updateIfChanged(&bwCyan, getVariantDouble(["ZBW_CYAN", "ZBWCYAN"], 0.0))
         updateIfChanged(&bwBlue, getVariantDouble(["ZBW_BLUE", "ZBWBLUE"], 0.0))
         updateIfChanged(&bwMagenta, getVariantDouble(["ZBW_MAGENTA", "ZBWMAGENTA"], 0.0))
-        updateIfChanged(&bwSplitToneHighlightHue, getDouble("ZBW_ST_HL_HUE", 0.0))
-        updateIfChanged(&bwSplitToneHighlightSaturation, getDouble("ZBW_ST_HL_SAT", 0.0))
-        updateIfChanged(&bwSplitToneShadowHue, getDouble("ZBW_ST_SH_HUE", 0.0))
-        updateIfChanged(&bwSplitToneShadowSaturation, getDouble("ZBW_ST_SH_SAT", 0.0))
+        updateIfChanged(&bwSplitToneHighlightHue, getVariantDouble(["ZBW_ST_HL_HUE"], 0))
+        updateIfChanged(&bwSplitToneHighlightSaturation, getVariantDouble(["ZBW_ST_HL_SAT"], 0))
+        updateIfChanged(&bwSplitToneShadowHue, getVariantDouble(["ZBW_ST_SH_HUE"], 0))
+        updateIfChanged(&bwSplitToneShadowSaturation, getVariantDouble(["ZBW_ST_SH_SAT"], 0))
         
         // The measured Z-forms come first; the CamelCase and legacy keys
         // stay as fallbacks for documents written by earlier builds.
@@ -1475,14 +1475,14 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     private func nativeGlobalToolValues() -> [String: Double] {
         var values: [String: Double] = [
             "BwEnabled": blackAndWhiteEnabled ? 1 : 0, "BwRed": bwRed, "BwYellow": bwYellow,
-            "BwGreen": bwGreen, "BwCyan": bwCyan, "BwBlue": bwBlue, "BwMagenta": bwMagenta
+            "BwGreen": bwGreen, "BwCyan": bwCyan, "BwBlue": bwBlue, "BwMagenta": bwMagenta,
+            "BwLightHue": bwSplitToneHighlightHue, "BwLightSaturation": bwSplitToneHighlightSaturation,
+            "BwDarkHue": bwSplitToneShadowHue, "BwDarkSaturation": bwSplitToneShadowSaturation
         ]
         if currentVariant?.activeLayer?.type == .background || currentVariant?.activeLayer == nil {
             values.merge(layerToolValues()) { _, current in current }
             values.merge([
                 "CnrAmount": nrColor, "CleanLongExposureAmount": nrSinglePixel,
-                "BwLightHue": bwSplitToneHighlightHue, "BwLightSaturation": bwSplitToneHighlightSaturation,
-                "BwDarkHue": bwSplitToneShadowHue, "BwDarkSaturation": bwSplitToneShadowSaturation,
                 "FilmGrainAmount": filmGrainAmount, "FilmGrainDensity": filmGrainDensity,
                 "FilmGrainGranularity": filmGrainGranularity, "FilmGrainType": Double(filmGrainType.rawValue)
             ]) { _, current in current }

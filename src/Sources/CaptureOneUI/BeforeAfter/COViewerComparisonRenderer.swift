@@ -34,6 +34,7 @@ public struct COViewerComparisonRenderer: View {
     let viewerSize: CGSize
     /// The drawable's pixel size, for the frame rendered without Metal.
     let drawableSize: CGSize
+    var hasSplitTone = false
     /// Renders a composed frame on the CPU for the software Viewer.
     var softwareRenderer: (CIImage, CGSize) -> NSImage? = { _, _ in nil }
 
@@ -57,7 +58,8 @@ public struct COViewerComparisonRenderer: View {
         case let .graphs(before, after) where COMTRView.supportsMetal:
             if let split {
                 COMTRView(image: after, presentation: presentation,
-                          comparison: ViewerComparison(before: before, split: split), didPresent: nil)
+                          comparison: ViewerComparison(before: before, split: split),
+                          hasSplitTone: hasSplitTone, didPresent: nil)
             } else {
                 COMTRView(image: before, presentation: presentation, didPresent: nil)
             }

@@ -1450,6 +1450,11 @@ public final class AppCommandCenter: ObservableObject {
         }
         
         switch toolID {
+        case "BlackAndWhite":
+            guard let variant = adjustmentController.currentVariant, !variant.isReadOnly else { return }
+            adjustmentController.blackAndWhiteEnabled = false
+            adjustmentController.blackAndWhiteController.resetToDefaults()
+            adjustmentController.flushPendingAdjustments()
         case "Exposure":
             adjustmentController.exposure = 0
             adjustmentController.contrast = 0

@@ -128,6 +128,7 @@ public final class ExportFileWriter {
         defer { try? FileManager.default.removeItem(at: temporaryURL) }
         let metadata = RenderedExportMetadata(source: source, sourceProperties: sourceProperties, settings: exportSettings)
         let colorSpace = outputColorSpace(for: exportSettings.iccProfilePath)
+        let context = processSettings.blackAndWhite.hasSplitTone ? SplitToneRendering.context : self.context
         if isPSB {
             let limit = CGFloat(PSBWriter.maximumDimension)
             guard (1...limit).contains(outputSize.width), (1...limit).contains(outputSize.height) else {

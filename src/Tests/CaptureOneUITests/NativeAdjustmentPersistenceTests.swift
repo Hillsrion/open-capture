@@ -133,6 +133,38 @@ final class NativeAdjustmentPersistenceTests: XCTestCase {
         XCTAssertNil(try loadCOS().adjustments["ZFILMCURVE"])
         XCTAssertNil(try loadCOS().adjustments["ZICCPROFILE"])
         XCTAssertEqual(try packages.adjustmentData(at: package, kind: .mask), maskData)
+
+        // Split tones remain a variant adjustment even with a local layer selected.
+        reopened.activeLayerIndex = 1
+        controller.refreshToolValues()
+        controller.blackAndWhiteEnabled = true
+        controller.bwRed = 22
+        controller.bwSplitToneHighlightHue = 37
+        controller.bwSplitToneHighlightSaturation = 8
+        controller.bwSplitToneShadowHue = 241
+        controller.bwSplitToneShadowSaturation = 8
+        controller.flushPendingAdjustments()
+        let tones = try loadCOS()
+        XCTAssertEqual(tones.adjustments["ZBWLIGHTTONEHUE"] as? Int, 37)
+        XCTAssertEqual(tones.adjustments["ZBWDARKTONEHUE"] as? Int, 241)
+        XCTAssertNil(tones.locals.last?.1["ZBWDARKTONEHUE"])
+        let reloaded = VariantProcessSettingsBuilder.makeSettings(for: try loadVariant()).blackAndWhite
+        XCTAssertTrue(reloaded.enabled)
+        XCTAssertEqual(reloaded.splitToneShadowSaturation, 8)
+        XCTAssertEqual(reloaded.splitToneHighlightSaturation, 8)
+        AppCommandCenter.shared.resetTool("BlackAndWhite")
+        XCTAssertFalse(controller.blackAndWhiteEnabled)
+        XCTAssertEqual(controller.bwSplitToneShadowHue, 0)
+        XCTAssertEqual(controller.bwRed, 0)
+        XCTAssertEqual(controller.highlights, 22)
+        XCTAssertNil(try loadCOS().adjustments["ZBWDARKTONEHUE"])
+        history.undo(for: reopened)
+        XCTAssertEqual(controller.bwSplitToneShadowHue, 241)
+        XCTAssertEqual(try loadCOS().adjustments["ZBWLIGHTTONEHUE"] as? Int, 37)
+        history.redo(for: reopened)
+        XCTAssertNil(try loadCOS().adjustments["ZBWLIGHTTONEHUE"])
+        XCTAssertEqual(try loadCOS().adjustments["ZEXPOSURE"] as? Double, 0.25)
+        XCTAssertEqual(try packages.adjustmentData(at: package, kind: .mask), maskData)
     }
 
     func testAscendingLegacyCOSPreservesDuplicateLayerEntriesWhenWritingNativeOrder() throws {
