@@ -4,6 +4,26 @@ import XCTest
 @testable import AppCoreShared
 
 final class RetouchFaceDetectionTests: XCTestCase {
+    func testCroppedPlacementReconstructsTheFullGridForAllExifPoses() {
+        typealias Detector = CORetouchFaceDetectionManager
+        let crop = CGRect(x: 2, y: 1, width: 2, height: 3)
+        let size = CGSize(width: 8, height: 5)
+        let patch = ICMaskResult(samples: [1, 2, 3, 4, 5, 6], width: 2, height: 3)
+        var pixels = [Float](repeating: 0, count: 40)
+        for i in patch.samples.indices { pixels[10 + (i / 2) * 8 + i % 2] = patch.samples[i] }
+        let full = ICMaskResult(samples: pixels, width: 8, height: 5)
+        for orientation in 1...8 {
+            let frame = Detector.placement(crop, in: size, orientation: orientation)
+            let raw = Detector.rawMask(patch, orientation: orientation)
+            var actual = [Float](repeating: 0, count: frame.width * frame.height)
+            for i in raw.samples.indices {
+                let index = (frame.y + i / raw.width) * frame.width + frame.x + i % raw.width
+                actual[index] = raw.samples[i]
+            }
+            XCTAssertEqual(actual, Detector.rawMask(full, orientation: orientation).samples)
+        }
+    }
+
     func testUprightFaceMaskReturnsToSensorAxesForAllExifPoses() {
         let mask = ICMaskResult(samples: [0, 1, 2, 3, 4, 5], width: 3, height: 2)
         let raw: [[Float]] = [

@@ -16,6 +16,7 @@ struct PortraitPersistence {
         let rect: CGRect
         let ratio: Double?
         let geometry: Data?
+        let hidden: Bool?
         let overrides: [String: Double]
     }
 
@@ -40,7 +41,8 @@ struct PortraitPersistence {
                 var overrides: [String: Double] = [:]
                 for key in columns.keys { overrides[key] = (row[key] as? NSNumber)?.doubleValue }
                 return Record(rect: rect, ratio: (row[Keys.faceSizeRatio] as? NSNumber)?.doubleValue,
-                              geometry: row[Detection.Geometry.key] as? Data, overrides: overrides)
+                              geometry: row[Detection.Geometry.key] as? Data,
+                              hidden: (row[Keys.hidden] as? Bool) == true ? true : nil, overrides: overrides)
             }
         }
 
@@ -56,6 +58,9 @@ struct PortraitPersistence {
                 if let data = record.geometry {
                     let geometry = try JSONDecoder().decode(Detection.Geometry.self, from: data)
                     let face = geometry.landmarks
+                    if let regions = face.regions, regions.decoded(for: geometry.imageSize) == nil {
+                        throw Failure.invalid
+                    }
                     let extras = [face.head, face.mouthLeft, face.mouthRight].compactMap { $0 }
                     let points = [face.leftEye, face.rightEye, face.nose, face.mouth] + face.blemishes + extras
                     guard (1...8).contains(geometry.exifOrientation), face.faceRect == record.rect,
@@ -79,6 +84,7 @@ struct PortraitPersistence {
                 var row: [String: Any] = [Keys.face: item.rect]
                 row[Keys.faceSizeRatio] = item.ratio
                 row[Detection.Geometry.key] = item.geometry
+                if item.hidden == true { row[Keys.hidden] = true }
                 for (column, value) in item.overrides {
                     if let key = columns[column] { row[column] = typed(key, value) }
                 }
@@ -140,6 +146,7 @@ struct PortraitPersistence {
         let file = try NativeMaskFileUpdate(location: location, maximumSize: Self.maximum)
         guard file.originalBytes == bytes else { throw Failure.conflict }
         let data = try JSONEncoder().encode(next)
+        guard data.count <= Self.maximum else { throw Failure.invalid }
         try file.stage(data)
         state = next
         bytes = data

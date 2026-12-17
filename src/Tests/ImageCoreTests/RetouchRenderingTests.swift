@@ -99,6 +99,40 @@ final class RetouchRenderingTests: XCTestCase {
         XCTAssertGreaterThan(renderRed(output, width: 2)[0], 0.5)
     }
 
+    func testCroppedPortraitCoverageMatchesFullGridBeforeAndAfterScaling() {
+        let tile: [Float] = [1, 0, 0.75, 0.25, 0, 1]
+        // Include a patch spanning the horizontal and vertical boundaries
+        // of a provider tile, with partial tiles on both outer edges.
+        for (columns, rows, x, y, scale) in [(8, 5, 2, 1, 1), (8, 5, 2, 1, 3), (533, 517, 255, 255, 1)] {
+            var full = [Float](repeating: 0, count: columns * rows)
+            for row in 0..<2 {
+                let i = (y + row) * columns + x
+                full.replaceSubrange(i..<(i + 3), with: tile[(3 * row)..<(3 * row + 3)])
+            }
+            let w = columns * scale, h = rows * scale
+            let input = makeImage(redValues: [Float](repeating: 0.35, count: w * h), width: w)
+            func render(cropped: Bool) -> [Float] {
+                var layer = IC_LocalAdjustCfg(layerId: 16)
+                layer.maskWidth = cropped ? 3 : columns
+                layer.maskHeight = cropped ? 2 : rows
+                layer.maskData = cropped ? tile : full
+                if cropped { layer.portraitPlacement = .init(x: x, y: y, width: columns, height: rows) }
+                layer.settings.retouching.teethWhiteningBrightness = 100
+                var settings = IC_ProcessSettings()
+                settings.portraitAdjustments = [layer]
+                let output = LocalAdjustmentsOperation().execute(
+                    input: input, settings: settings,
+                    parameters: SImageOperationAllParameters(settings: settings, quality: .render,
+                                                             fullSize: CGSize(width: w, height: h)))
+                return renderRed(output, width: w, height: h)
+            }
+            let reference = render(cropped: false)
+            let result = render(cropped: true)
+            XCTAssertGreaterThan(reference.max() ?? 0, 0.4)
+            XCTAssertTrue(result == reference, "Mask changed on a \(w) × \(h) render")
+        }
+    }
+
     func testEyeBrighteningAffectsOnlyTheLayerMask() {
         let input = makeImage(redValues: [0.25, 0.25])
         var settings = IC_ProcessSettings()

@@ -78,6 +78,7 @@ public final class CORetouchFaceDetectionManager {
         // POVariantSettingsFiller.fillRetouchingLayerProcessSettings
         // (AppCoreShared 0x119b4) - the render GATE.
         public static let retouchingLayers = "ZRETOUCHINGLAYERS"
+        package static let hidden = "OpenC1.PortraitHidden"
         package static func records(in model: MCVariant?) -> [[String: Any]]? {
             (model?.objectForKey(retouchingLayers) ?? model?.objectForKey("RetouchingLayers")) as? [[String: Any]]
         }
@@ -155,6 +156,7 @@ public final class CORetouchFaceDetectionManager {
         public var head: CGPoint?
         public var sizeRatio: CGFloat?
         public var confidence: Float?
+        var regions: PortraitRegions?
 
         public init(
             faceRect: CGRect,
@@ -176,11 +178,11 @@ public final class CORetouchFaceDetectionManager {
     // Geometry derived by OpenC1 is kept separate from native mask UUIDs.
     // It supports regeneration after a document is reopened without running
     // Vision again or allocating editable local-layer slots.
-    struct Geometry: Codable {
+    package struct Geometry: Codable {
         let landmarks: FaceLandmarks
         let imageSize: CGSize
         let exifOrientation: Int
-        static let key = "OpenC1.PortraitGeometry"
+        package static let key = "OpenC1.PortraitGeometry"
     }
 
     package static func makeRecords(faces: [FaceLandmarks], imageSize: CGSize, exifOrientation: Int = 1) -> [[String: Any]] {
@@ -211,7 +213,23 @@ public final class CORetouchFaceDetectionManager {
         return rawAxes ? rawMask(mask, orientation: geometry.exifOrientation) : mask
     }
 
-    /// Vision sees an upright thumbnail. With ZROTATION the local operation
+    static func placement(_ frame: CGRect, in size: CGSize, orientation: Int) -> IC_LocalAdjustCfg.PortraitPlacement {
+        let w = Int(size.width), h = Int(size.height)
+        let x = Int(frame.minX), y = Int(frame.minY)
+        let right = w - Int(frame.maxX), bottom = h - Int(frame.maxY)
+        switch orientation {
+        case 2: return .init(x: right, y: y, width: w, height: h)
+        case 3: return .init(x: right, y: bottom, width: w, height: h)
+        case 4: return .init(x: x, y: bottom, width: w, height: h)
+        case 5: return .init(x: y, y: x, width: h, height: w)
+        case 6: return .init(x: y, y: right, width: h, height: w)
+        case 7: return .init(x: bottom, y: right, width: h, height: w)
+        case 8: return .init(x: bottom, y: x, width: h, height: w)
+        default: return .init(x: x, y: y, width: w, height: h)
+        }
+    }
+
+    /// Detection sees an upright thumbnail. With ZROTATION the local operation
     /// runs on sensor axes, before the document's own crop, flip and rotation.
     static func rawMask(_ mask: ICMaskResult, orientation: Int) -> ICMaskResult {
         guard (2...8).contains(orientation) else { return mask }
@@ -264,6 +282,10 @@ public final class CORetouchFaceDetectionManager {
                             a.faceRect.midX < b.faceRect.midX
                     }
                     faces = Array(faces.prefix(32))
+                    if !faces.isEmpty, PortraitParser.available {
+                        let maps = try PortraitParser.regions(in: image, faces: faces.map(\.faceRect))
+                        for i in faces.indices { faces[i].regions = maps[i] }
+                    }
                 } catch {
                     DispatchQueue.main.async { completion(nil) }
                     return

@@ -443,6 +443,18 @@ public struct IC_LocalAdjustCfg {
     public var maskData: [Float]? // Reconstructed: Pointer/Buffer to the actual mask
     public var maskWidth: Int
     public var maskHeight: Int
+    // Top-down pixel origin and complete grid for cropped portrait maps.
+    // Ordinary layer masks continue to occupy the entire image.
+    package var portraitPlacement: PortraitPlacement?
+    package struct PortraitPlacement: Hashable {
+        package let x, y, width, height: Int
+        package init(x: Int, y: Int, width: Int, height: Int) {
+            self.x = x
+            self.y = y
+            self.width = width
+            self.height = height
+        }
+    }
     public var repairArrows: [IC_RepairArrow]
     package var nativeRepair: NativeRepairRenderInput? = nil
     package var nativeRepairOwner: UUID? = nil

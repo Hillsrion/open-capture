@@ -2071,6 +2071,42 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         return retouchTargets[index]
     }
 
+    // Per-face retouch records are independent of the sixteen editable
+    // adjustment layers. Hiding a record preserves all of its overrides.
+    private func portraitIndices(_ rows: [[String: Any]]) -> [Int] {
+        let targets = selectedTarget.map { [$0] } ?? retouchTargets
+        return targets.compactMap { target in
+            guard rows.indices.contains(target.id),
+                  rows[target.id][RetouchKeys.face] as? CGRect == target.rect,
+                  rows[target.id][CORetouchFaceDetectionManager.Geometry.key] is Data else { return nil }
+            return target.id
+        }
+    }
+
+    var retouchVisible: Bool? {
+        guard let rows = RetouchKeys.records(in: currentVariant?.mcVariant) else { return nil }
+        let indices = portraitIndices(rows)
+        guard !indices.isEmpty else { return nil }
+        return indices.contains { rows[$0][RetouchKeys.hidden] as? Bool != true }
+    }
+
+    func toggleRetouchVisibility() {
+        guard let variant = currentVariant, !variant.isReadOnly, let model = variant.mcVariant else { return }
+        flushPendingAdjustments()
+        guard let visible = retouchVisible, var rows = RetouchKeys.records(in: model) else { return }
+        let before = COVariantHistorySnapshot(variant: variant)
+        for i in portraitIndices(rows) {
+            if visible { rows[i][RetouchKeys.hidden] = true }
+            else { rows[i].removeValue(forKey: RetouchKeys.hidden) }
+        }
+        model.setObject(rows, forKey: RetouchKeys.retouchingLayers)
+        variant.isModified = true
+        guard persistNativeControls(on: variant, before: before) else { return }
+        restoreRetouchSelection(for: variant)
+        COUndoRedoManager.shared.pushState(for: variant, actionName: visible ? "Hide retouching" : "Show retouching")
+        NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
+    }
+
     private var selectedRetouchValues: [String: Any] {
         guard let target = selectedTarget,
               let rows = RetouchKeys.records(in: currentVariant?.mcVariant),

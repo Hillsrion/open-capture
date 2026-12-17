@@ -28,7 +28,7 @@ import Vision
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         let fm = FileManager.default
-        guard CommandLine.arguments.count == 2 else { throw CheckFailed("Expected a directory of CR3 copies") }
+        guard (2...3).contains(args.count) else { throw CheckFailed("Expected a directory of CR3 copies") }
         let d = URL(fileURLWithPath: CommandLine.arguments[1])
         let test = fm.temporaryDirectory.appendingPathComponent("OpenC1-ID50-" + UUID().uuidString)
         let root = test.appendingPathComponent("Capture")
@@ -48,6 +48,7 @@ import Vision
             RetouchSelectorToolView(controller: controller)
             RetouchFaceSkinToolView(controller: controller)
             RetouchTeethToolView(controller: controller)
+            RetouchEyesToolView(controller: controller)
             Spacer()
         }.background(Color(white: 0.15))
         let host = NSHostingView(rootView: panel.frame(width: 280, height: 800))
@@ -98,14 +99,27 @@ import Vision
 
         let queue = BatchQueue()
         let renderer = CIContext()
+        // Match ExportFileWriter's working space and precision for the
+        // full-size readback. The PNG comparison uses decoded sRGB.
+        let developmentRenderer = CIContext(options: [
+            .workingFormat: CIFormat.RGBAh, .workingColorSpace: CGColorSpaceCreateDeviceRGB(),
+            .cacheIntermediates: false
+        ])
         let rgb = CGColorSpace(name: CGColorSpace.sRGB)!
 
-        for id in ["2856", "2835", "2900"] {
+        let duos = ["2856", "2835", "2900"]
+        let single = args.count == 3 ? ["2418", "2482", "2575", "2600"] : []
+        for id in duos + single {
+            let duo = duos.contains(id)
+            let faceCount = duo ? 2 : 1
+            let copies = duo ? d : URL(fileURLWithPath: args[2])
             let src = root.appendingPathComponent(id + ".CR3")
-            try fm.copyItem(at: d.appendingPathComponent(id + ".CR3"), to: src)
+            try fm.copyItem(at: copies.appendingPathComponent(id + ".CR3"), to: src)
+            // Release each private RAW copy once its document has closed.
+            defer { try? fm.removeItem(at: src) }
 
             let db = DataCoreManager.shared
-            let kind: Int16 = id == "2835" ? 1 : 0
+            let kind: Int16 = ["2835", "2482", "2600"].contains(id) ? 1 : 0
             let file = test.appendingPathComponent(id + (kind == 0 ? ".cosessiondb" : ".cocatalogdb"))
             try db.createDatabase(at: file, for: kind)
             defer { db.closeDatabase() }
@@ -140,11 +154,13 @@ import Vision
             else { throw CheckFailed("Expected EXIF 8") }
             controller.bind(to: variant)
             tick()
-            while controller.isDetectingRetouchFaces && start.timeIntervalSinceNow > -12 { tick() }
+            // SwiftUI can schedule the tab's .task after the first run-loop tick.
+            while controller.retouchTargets.isEmpty && !controller.retouchPreviewFailed
+                && start.timeIntervalSinceNow > -12 { tick() }
             print(
                 id, "detected", controller.retouchTargets.count, Int(-1000 * start.timeIntervalSinceNow), "ms",
                 controller.retouchTargets.map { $0.rect })
-            guard controller.retouchTargets.count == 2, !variant.isModified,
+            guard controller.retouchTargets.count == faceCount, !variant.isModified,
                 initial.isEquivalent(to: COVariantHistorySnapshot(variant: variant))
             else { throw CheckFailed("Detection must only navigate") }
             tick()
@@ -159,6 +175,8 @@ import Vision
                 tick()
                 try snap("face", 280)
             }
+            var eyeBoxes: [CGRect] = []
+            var mouthBox = CGRect.null
             func export(_ name: String) throws -> ([UInt8], Int, Int) {
                 let time = Date()
                 let recipe = OutputRecipe(name: name, recipe: MCRecipe(dictionary: [:]), context: context)
@@ -171,9 +189,11 @@ import Vision
                 }
                 while !finished && time.timeIntervalSinceNow > -95 { tick() }
                 print("export", id, name, job.status, Int(-1000 * time.timeIntervalSinceNow), "ms")
-                guard job.status == .completed,
-                    let ci = CIImage(contentsOf: URL(fileURLWithPath: job.destinationPath))
+                let output = URL(fileURLWithPath: job.destinationPath).standardizedFileURL
+                guard job.status == .completed, output.deletingLastPathComponent().path == test.standardizedFileURL.path,
+                    let ci = CIImage(contentsOf: output)
                 else { throw CheckFailed("Export failed") }
+                defer { try? fm.removeItem(at: output) }
                 if name == "before" {
                     let request = VNDetectFaceLandmarksRequest()
                     try VNImageRequestHandler(ciImage: ci, orientation: .up).perform([request])
@@ -188,6 +208,21 @@ import Vision
                             throw CheckFailed("Thumbnail and export disagree about face location")
                         }
                     }
+                    // The detector under test and the mask share coordinates.
+                    // Independently locate the eyes and mouth on the PNG.
+                    let rect = controller.retouchTargets[0].rect
+                    guard let index = faces.firstIndex(where: { $0.contains(CGPoint(x: rect.midX, y: rect.midY)) }),
+                          let landmarks = request.results?[index].landmarks else {
+                        throw CheckFailed("No independent landmark reference")
+                    }
+                    func box(_ region: VNFaceLandmarkRegion2D?) -> CGRect {
+                        guard let region else { return .null }
+                        return region.pointsInImage(imageSize: ci.extent.size).reduce(CGRect.null) { area, p in
+                            area.union(CGRect(x: p.x, y: ci.extent.height - p.y, width: 0, height: 0))
+                        }
+                    }
+                    eyeBoxes = [box(landmarks.leftEye), box(landmarks.rightEye)]
+                    mouthBox = box(landmarks.innerLips)
                 }
                 let w = Int(ci.extent.width)
                 let h = Int(ci.extent.height)
@@ -197,59 +232,147 @@ import Vision
                 return (bytes, w, h)
             }
             let (original, w, hh) = try export("before")
-            controller.retouchTeethBrightness = 92
-            controller.flushPendingAdjustments()
-            let settings = VariantProcessSettingsBuilder.makeSettings(for: variant)
-            print("masks", settings.portraitAdjustments.count)
-            guard settings.portraitAdjustments.count == 1 else { throw CheckFailed("Expected exactly one mask") }
             guard w == 800, hh == 1200 else { throw CheckFailed("Wrong output size") }
-            let (after, wa, ha) = try export("after")
-            guard wa == w, ha == hh else { throw CheckFailed("Edit changed dimensions") }
-            controller.retouchTeethBrightness = 0
-            controller.flushPendingAdjustments()
-            let (before, _, _) = try export("zero")
-            controller.retouchTeethBrightness = 92
-            controller.flushPendingAdjustments()
-            print("zero changed vs original", zip(original, before).filter { $0 != $1 }.count)
-            print("changed channel samples", zip(after, before).filter { $0 != $1 }.count)
-            var changes = [0, 0, 0]
-            var maxDelta = [0, 0, 0]
-            var minX = w
-            var minY = hh
-            var maxX = 0
-            var maxY = 0
-            let rects = controller.retouchTargets.map { $0.rect }
-            for i in 0..<(w * hh) {
-                var diff = 0
-                for j in 0..<3 { diff = max(diff, abs(Int(before[4 * i + j]) - Int(after[4 * i + j]))) }
-                if diff == 0 { continue }
-                let x = i % w
-                let y = i / w
-                let point = CGPoint(x: (CGFloat(x) + 0.5) / CGFloat(w), y: (CGFloat(y) + 0.5) / CGFloat(hh))
-                let channel = rects.firstIndex(where: { $0.contains(point) }) ?? 2
-                changes[channel] += 1
-                maxDelta[channel] = max(maxDelta[channel], diff)
-                minX = min(minX, x)
-                maxX = max(maxX, x)
-                minY = min(minY, y)
-                maxY = max(maxY, y)
+            let undo = COUndoRedoManager.shared
+            func amount(_ value: Double) {
+                if duo { controller.retouchEyesBothIris = value }
+                else { controller.retouchTeethBrightness = value }
+                controller.flushPendingAdjustments()
             }
-            print("delta", id, w, hh, changes, maxDelta, "box", minX, minY, maxX, maxY)
-            guard before == original, changes[0] > 0, changes[1] == 0, changes[2] == 0 else {
-                throw CheckFailed("Change outside first face or nonzero reset")
+            func currentAmount() -> Double {
+                duo ? controller.retouchEyesBothIris : controller.retouchTeethBrightness
             }
-            controller.selectRetouchFace(1)
-            guard controller.retouchTeethBrightness == 0 else {
-                throw CheckFailed("Teeth adjustment leaked into sibling face")
+            func settings() -> [IC_LocalAdjustCfg] {
+                VariantProcessSettingsBuilder.makeSettings(for: variant).portraitAdjustments
             }
-            COUndoRedoManager.shared.undo(for: variant)
-            guard VariantProcessSettingsBuilder.makeSettings(for: variant).portraitAdjustments.isEmpty else {
-                throw CheckFailed("Undo failed")
+            let target = controller.retouchTargets[0].rect
+            func fullCrop() throws -> (bytes: [UInt8], rect: CGRect, size: CGSize) {
+                // Isolate mask interpolation before the downstream detail
+                // filters spread the change to adjacent pixels. BatchQueue
+                // still exercises all four settings at their real values.
+                var development = VariantProcessSettingsBuilder.makeSettings(for: variant)
+                development.sharpening.amount = 0
+                development.noiseReduction.luminance = 0
+                development.noiseReduction.color = 0
+                development.noiseReduction.singlePixel = 0
+                guard let image = RawImageEngine.shared.developImage(
+                    at: src, with: development, quality: .export
+                ) else { throw CheckFailed("Failed to develop before resizing") }
+                let size = image.extent.size
+                let region = target.applying(CGAffineTransform(scaleX: size.width, y: size.height))
+                    .insetBy(dx: -16, dy: -16).integral.intersection(CGRect(origin: .zero, size: size))
+                let bounds = CGRect(x: image.extent.minX + region.minX, y: image.extent.maxY - region.maxY,
+                                    width: region.width, height: region.height)
+                let rowBytes = Int(bounds.width) * 4
+                var bytes = [UInt8](repeating: 0, count: rowBytes * Int(bounds.height))
+                developmentRenderer.render(image, toBitmap: &bytes, rowBytes: rowBytes, bounds: bounds,
+                                           format: .RGBA8, colorSpace: rgb)
+                return (bytes, region, size)
             }
-            COUndoRedoManager.shared.redo(for: variant)
-            guard VariantProcessSettingsBuilder.makeSettings(for: variant).portraitAdjustments.count == 1 else {
-                throw CheckFailed("Redo failed")
+            let unscaled = try fullCrop()
+            func covered(_ point: CGPoint, _ masks: [IC_LocalAdjustCfg], radius: Int) -> Bool {
+                // Invert the captured 270-degree pose into each stored sensor crop.
+                masks.contains { op in
+                    guard let samples = op.maskData, let frame = op.portraitPlacement else { return false }
+                    let x = Int((1 - point.y) * CGFloat(frame.width)) - frame.x
+                    let y = Int(point.x * CGFloat(frame.height)) - frame.y
+                    let left = max(0, x - radius), right = min(op.maskWidth, x + radius + 1)
+                    let top = max(0, y - radius), bottom = min(op.maskHeight, y + radius + 1)
+                    guard left < right, top < bottom else { return false }
+                    for row in top..<bottom {
+                        for col in left..<right where samples[row * op.maskWidth + col] > 0 { return true }
+                    }
+                    return false
+                }
             }
+            func checkDelta(_ edited: [UInt8], _ label: String, expectChange: Bool) throws {
+                let masks = settings()
+                let unscaledAfter = try fullCrop()
+                guard unscaledAfter.rect == unscaled.rect, unscaledAfter.size == unscaled.size else {
+                    throw CheckFailed("Development extent changed")
+                }
+                var fullCount = 0, fullOutside = 0
+                let stride = Int(unscaled.rect.width)
+                for i in 0..<(unscaled.bytes.count / 4) {
+                    let k = 4 * i
+                    if unscaled.bytes[k] == unscaledAfter.bytes[k] && unscaled.bytes[k+1] == unscaledAfter.bytes[k+1]
+                        && unscaled.bytes[k+2] == unscaledAfter.bytes[k+2] { continue }
+                    fullCount += 1
+                    let point = CGPoint(x: (unscaled.rect.minX + CGFloat(i % stride) + 0.5) / unscaled.size.width,
+                                        y: (unscaled.rect.minY + CGFloat(i / stride) + 0.5) / unscaled.size.height)
+                    if !covered(point, masks, radius: 1) { fullOutside += 1 }
+                }
+                print("unscaled", id, label, unscaled.size, fullCount, "outside", fullOutside)
+                guard (fullCount > 0) == expectChange, fullOutside == 0 else { throw CheckFailed("Unscaled coverage") }
+                let rects = controller.retouchTargets.map { $0.rect }
+                var changed = [0, 0, 0], maximum = 0, outside = 0, fringe = 0, fringeMax = 0
+                var peak = CGPoint.zero
+                guard edited.count == original.count else { throw CheckFailed("Export dimensions changed") }
+                for i in 0..<(w * hh) {
+                    var diff = 0
+                    for j in 0..<3 { diff = max(diff, abs(Int(original[4 * i + j]) - Int(edited[4 * i + j]))) }
+                    if diff == 0 { continue }
+                    let point = CGPoint(x: (CGFloat(i % w) + 0.5) / CGFloat(w), y: (CGFloat(i / w) + 0.5) / CGFloat(hh))
+                    changed[rects.firstIndex { $0.contains(point) } ?? 2] += 1
+                    if diff > maximum {
+                        maximum = diff
+                        peak = CGPoint(x: point.x * CGFloat(w), y: point.y * CGFloat(hh))
+                    }
+                    // Keep the unscaled gate strict. At 1200 px, Lanczos
+                    // and mask interpolation also affect neighboring samples.
+                    if !covered(point, masks, radius: 3) {
+                        fringe += 1
+                        fringeMax = max(fringeMax, diff)
+                        if !covered(point, masks, radius: 5) && (diff > 1 || !covered(point, masks, radius: 6)) { outside += 1 }
+                    }
+                }
+                print("delta", id, label, changed, "max", maximum, "outside", outside, "masks", masks.count,
+                      "fringe", fringe, fringeMax)
+                if expectChange && label != "skin" {
+                    let features = label == "teeth" ? [mouthBox] : eyeBoxes
+                    print("landmark", id, label, peak, features)
+                    guard features.contains(where: { $0.contains(peak) }) else {
+                        throw CheckFailed("Peak change missed the independent landmark")
+                    }
+                }
+                guard (changed[0] > 0) == expectChange, changed[1] == 0, changed[2] == 0, outside == 0 else {
+                    throw CheckFailed("Unexpected changed pixels for " + label)
+                }
+            }
+
+            // Both eyes on three two-person portraits. One mouth on each
+            // single portrait, including a negative control with closed lips.
+            let expected = id != "2575"
+            amount(92)
+            let count = settings().count
+            guard let first = CORetouchFaceDetectionManager.SettingsKeys.records(in: variant.mcVariant)?.first,
+                  let encoded = first[CORetouchFaceDetectionManager.Geometry.key] as? Data,
+                  let geometry = try? JSONDecoder().decode(CORetouchFaceDetectionManager.Geometry.self, from: encoded),
+                  geometry.landmarks.regions != nil else { throw CheckFailed("Expected a persisted segmentation") }
+            print("geometry", id, encoded.count, "bytes")
+            guard count == (expected ? 1 : 0) else {
+                throw CheckFailed("Unexpected number of iris or teeth masks")
+            }
+            let (after, _, _) = try export("after")
+            try checkDelta(after, duo ? "iris" : "teeth", expectChange: expected)
+            amount(0)
+            let (zero, _, _) = try export("zero")
+            guard zero == original else { throw CheckFailed("Reset not neutral") }
+            amount(92)
+            if duo {
+                controller.selectRetouchFace(1)
+                guard currentAmount() == 0 else { throw CheckFailed("Sibling modified") }
+            }
+            undo.undo(for: variant)
+            guard settings().isEmpty else { throw CheckFailed("Undo failed") }
+            undo.redo(for: variant)
+            guard settings().count == count else { throw CheckFailed("Redo failed") }
+            controller.selectRetouchFace(0)
+            tick()
+            click(218, 12)
+            guard controller.retouchVisible == false, settings().isEmpty else { throw CheckFailed("Visibility") }
+            let (hidden, _, _) = try export("hidden")
+            guard hidden == original else { throw CheckFailed("Hidden correction affected the export") }
             controller.bind(to: nil)
             tick()
             db.closeDatabase()
@@ -260,33 +383,71 @@ import Vision
                 sibling.mcVariant?.objectForKey("ZRETOUCHINGLAYERS") == nil
             else { throw CheckFailed("Edit leaked into another variant") }
             controller.bind(to: variant)
-            guard controller.retouchTargets.count == 2, controller.selectedRetouchFaceIndex == nil else {
+            guard controller.retouchTargets.count == faceCount, controller.selectedRetouchFaceIndex == nil else {
                 throw CheckFailed("Unexpected restored selection")
             }
             controller.selectRetouchFace(0)
-            guard controller.retouchTeethBrightness == 92 else {
-                print("unexpected value", controller.retouchTeethBrightness)
-                throw CheckFailed("Per-face value missing")
+            guard currentAmount() == 92, controller.retouchVisible == false, settings().isEmpty else {
+                throw CheckFailed("Per-face value or visibility missing")
             }
+            controller.toggleRetouchVisibility()
             let (reopened, _, _) = try export("reopened")
-            guard reopened == after else {
-                print("reopen delta", zip(reopened, after).filter { $0 != $1 }.count)
-                throw CheckFailed("Pixels changed on reopen")
-            }
+            guard reopened == after else { throw CheckFailed("Pixels changed on reopen") }
             print("reopened", id, file.pathExtension, "equal")
-            controller.blemishAmount = 34
-            controller.selectRetouchFace(1)
-            controller.evenSkinAmount = 61
-            controller.evenSkinTexture = 22
-            controller.exposure = 0.3
-            controller.selectRetouchFace(0)
-            guard controller.blemishAmount == 34, controller.evenSkinAmount == 0,
-                controller.retouchTeethBrightness == 92
-            else { throw CheckFailed("Blemish edit lost") }
-            controller.resetIndividualRetouch()
-            controller.selectRetouchFace(1)
-            guard controller.evenSkinAmount == 61, controller.evenSkinTexture == 22, controller.blemishAmount == 0
-            else { throw CheckFailed("Individual reset crossed faces") }
+            if duo {
+                amount(0)
+                controller.retouchEyesBothSclera = 85
+                controller.flushPendingAdjustments()
+                let (sclera, _, _) = try export("sclera")
+                try checkDelta(sclera, "sclera", expectChange: true)
+                guard sclera != after else { throw CheckFailed("Identical iris and sclera") }
+                controller.retouchEyesBothSclera = 0
+                if id == "2835" || id == "2900" {
+                    // Resolve each side through the production controls.
+                    // A shared slider plus one side must saturate only that eye.
+                    controller.retouchEyesBothIris = 60
+                    controller.retouchEyesLeftIris = 60
+                    controller.flushPendingAdjustments()
+                    let folded = settings().map { $0.settings.retouching.eyeBrightBothIrisAmount }
+                    guard folded.sorted() == [60, 100] else { throw CheckFailed("Per-eye clamp") }
+                    amount(0)
+                    controller.retouchEyesLeftIris = 92
+                    controller.flushPendingAdjustments()
+                    let (left, _, _) = try export("left")
+                    try checkDelta(left, "left", expectChange: true)
+                    controller.retouchEyesLeftIris = 0
+                    controller.retouchEyesRightIris = 92
+                    controller.flushPendingAdjustments()
+                    let (right, _, _) = try export("right")
+                    try checkDelta(right, "right", expectChange: true)
+                    for i in stride(from: 0, to: original.count, by: 4) {
+                        let pixel = i..<(i + 4)
+                        let a = left[pixel] != original[pixel], b = right[pixel] != original[pixel]
+                        guard !(a && b), after[pixel] == (a ? left[pixel] : right[pixel]) else {
+                            throw CheckFailed("Independent eye exports do not reconstruct Both")
+                        }
+                    }
+                    controller.retouchEyesRightIris = 0
+                }
+                controller.evenSkinAmount = 80
+                controller.flushPendingAdjustments()
+                let (skin, _, _) = try export("skin")
+                try checkDelta(skin, "skin", expectChange: true)
+                controller.evenSkinAmount = 0
+                controller.blemishAmount = 34
+                controller.selectRetouchFace(1)
+                controller.evenSkinAmount = 61
+                controller.evenSkinTexture = 22
+                controller.exposure = 0.3
+                controller.selectRetouchFace(0)
+                guard controller.blemishAmount == 34, controller.evenSkinAmount == 0 else {
+                    throw CheckFailed("Blemish edit lost")
+                }
+                controller.resetIndividualRetouch()
+                controller.selectRetouchFace(1)
+                guard controller.evenSkinAmount == 61, controller.evenSkinTexture == 22, controller.blemishAmount == 0
+                else { throw CheckFailed("Individual reset crossed faces") }
+            }
             controller.bind(to: nil)
             tick()
             withExtendedLifetime(base) {}

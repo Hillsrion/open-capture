@@ -270,21 +270,62 @@ public enum VariantProcessSettingsBuilder {
         guard let rows = (source.value("ZRETOUCHINGLAYERS") ?? source.value("RetouchingLayers")) as? [[String: Any]]
         else { return [] }
         var result: [IC_LocalAdjustCfg] = []
-        for record in rows.prefix(32) {
+        for record in rows.prefix(32) where record[Detection.SettingsKeys.hidden] as? Bool != true {
             guard let data = record[Detection.Geometry.key] as? Data,
                   let geometry = try? JSONDecoder().decode(Detection.Geometry.self, from: data),
                   let face = settings.faces.first(where: { $0.rect == geometry.landmarks.faceRect }) else { continue }
             let effective = settings.resolving(face)
-            for role in Detection.FeatureRole.allCases {
-                var values = retouching(effective, for: role)
-                guard !values.isNeutral, let mask = Detection.renderMask(for: role, geometry: geometry, rawAxes: rawAxes) else { continue }
+            guard !effective.isNeutral else { continue }
+            var placement: IC_LocalAdjustCfg.PortraitPlacement?
+            func append(_ settingsForPart: IC_RetouchingSettings, _ coverage: @autoclosure () -> ICMaskResult?) {
+                guard !settingsForPart.isNeutral, let mask = coverage() else { return }
+                var values = settingsForPart
                 values.blemishProtectionMask = settings.blemishProtectionMask
                 var cfg = IC_LocalAdjustCfg(layerId: UInt32(16 + result.count))
                 cfg.settings.retouching = values
                 cfg.maskWidth = mask.width
                 cfg.maskHeight = mask.height
                 cfg.maskData = mask.samples
+                cfg.portraitPlacement = placement
                 result.append(cfg)
+            }
+            if let regions = geometry.landmarks.regions {
+                guard let decoded = regions.decoded(for: geometry.imageSize) else { continue }
+                placement = Detection.placement(decoded.frame, in: geometry.imageSize,
+                                                 orientation: rawAxes ? geometry.exifOrientation : 1)
+                func mask(_ part: PortraitRegions.Part) -> ICMaskResult? {
+                    guard let map = decoded.mask(part, face: face.rect) else { return nil }
+                    return rawAxes ? Detection.rawMask(map, orientation: geometry.exifOrientation) : map
+                }
+                append(retouching(effective, for: .faceSkin), mask(.skin))
+                append(retouching(effective, for: .darkCircles), mask(.underEyes))
+                append(retouching(effective, for: .teeth), mask(.teeth))
+                append(retouching(effective, for: .neck), mask(.neck))
+                // Equal doses share one filter pass. A second sharpening
+                // pass otherwise rounds pixels from the first eye again.
+                func eyes(_ common: WritableKeyPath<IC_RetouchingSettings, Float>,
+                          left: Float, right: Float, parts: (PortraitRegions.Part, PortraitRegions.Part, PortraitRegions.Part)) {
+                    let a = min(100, max(0, effective[keyPath: common] + left))
+                    let b = min(100, max(0, effective[keyPath: common] + right))
+                    var eye = IC_RetouchingSettings()
+                    eye[keyPath: common] = a
+                    if a == b {
+                        append(eye, mask(parts.2))
+                    } else {
+                        append(eye, mask(parts.0))
+                        eye[keyPath: common] = b
+                        append(eye, mask(parts.1))
+                    }
+                }
+                eyes(\.eyeBrightBothIrisAmount, left: effective.eyeBrightLeftIrisAmount,
+                     right: effective.eyeBrightRightIrisAmount, parts: (.leftIris, .rightIris, .bothIrises))
+                eyes(\.eyeBrightBothScleraAmount, left: effective.eyeBrightLeftScleraAmount,
+                     right: effective.eyeBrightRightScleraAmount, parts: (.leftSclera, .rightSclera, .bothSclerae))
+            } else {
+                // Keep earlier documents stable, including their geometry.
+                for role in Detection.FeatureRole.allCases {
+                    append(retouching(effective, for: role), Detection.renderMask(for: role, geometry: geometry, rawAxes: rawAxes))
+                }
             }
         }
         return result

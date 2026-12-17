@@ -11,13 +11,13 @@ The 16.7.4.24 bundle contains the numbered thumbnail strip and All option in `en
 1. The fixed panel requests an oriented thumbnail with a 1600-pixel maximum edge. The 16.7 face models run off the main thread with a Vision fallback when inference is unavailable. An empty successful prediction remains empty. A response belongs to a request ID, a database generation, a variant, an image and a path. A changed owner invalidates the response.
 2. The UI presents up to 32 targets ordered by horizontal center. Each retains its original record index. The selected rectangle belongs to the variant's transient inspection state. Opening the panel or clicking a thumbnail leaves history, adjustment fields and files untouched.
 3. At the first adjustment the controller stores geometry. Changing targets flushes pending edits on the old target. Comparing the edited fields against the last displayed values prevents a change to exposure from replacing independent skin or teeth amounts. All updates the changed field across faces. Reset individual removes the selected record's overrides so group values take effect again.
-4. The builder resolves record values before group values and emits the active mask roles separately. The resulting operations accompany the sixteen editable local slots. Before excludes these operations. The two eye-specific amounts sum with the common value and clamp at 100. The current mask generator uses landmark ellipses, so the teeth region can include lips.
+4. The builder resolves record values before group values and emits the active mask roles separately. The resulting operations accompany the sixteen editable local slots. Before excludes these operations. The two eye-specific amounts sum with the common value and clamp at 100. New face records contain label maps when FaceMaskingModel is installed. Hiding a face skips its operations without resetting amounts or changing the other faces. All hides every visible face or restores the group when all are hidden. The eye icon and the visibility field are OpenC1 choices.
 5. The camera conversion feeds a common Core Image intermediate for masked and unmasked Canon frames. Before this change, enabling a mask changed the rounding of unmasked pixels by up to 2/255. The intermediate can also change rounding on an unedited frame relative to the preceding build. Native mask guide destinations keep their own precision path.
 6. With a saved pose, the Canon decoder and cached proxy provide top-down sensor rows. Both require a rotation sign conversion and a vertical reflection of the raw crop center for Core Image. The mask is transformed from the upright preview into sensor coordinates before the stored geometry. In the absence of a stored pose, the online decoder already applies EXIF. The offline proxy supplies its own EXIF fallback.
 
 ## OpenC1 document companion
 
-The two inspected session schemas and 648 legacy settings files did not establish a native 16.7 per-face record encoding. Each edited variant uses a versioned JSON file at `.<database filename>.OpenC1/Portraits/<SHA-256 of variant UUID>.json` next to the database. Move this directory with its database and keep their names paired. Geometry includes normalized facial landmarks. Treat the companion as sensitive photo data. It contains no RAW or thumbnail bytes.
+The two inspected session schemas and 648 legacy settings files did not establish a native 16.7 per-face record encoding. Each edited variant uses a versioned JSON file at `.<database filename>.OpenC1/Portraits/<SHA-256 of variant UUID>.json` next to the database. Move this directory with its database and keep their names paired. Geometry includes normalized facial landmarks and optional LZFSE-compressed label maps, capped at 24 KiB per face. The companion including base64 overhead is limited to 2 MiB. The reader checks the decompressed byte count and coordinates before accepting the record. Treat the companion as sensitive photo data. It contains no RAW or thumbnail bytes.
 
 The loader accepts the expected version, variant, field set, range and geometry. An unreadable companion surfaces a warning while other images remain accessible. The transaction verifies the original bytes, stages the new payload and publishes it alongside mask and settings changes. A failed SQL write rolls back the file. Undo and redo publish the restored snapshot using the latest successful file revision. This protects against observed edit conflicts and write errors. A process crash between file publication and database commit still needs a recovery protocol. Native document interchange, catalog packaging and renaming do not yet transfer the companion automatically.
 
@@ -30,7 +30,15 @@ swift test --package-path src -c release --filter 'Portrait|Retouch|VariantCanva
 bash src/Tools/RetouchSelectorCheck/run.sh "$COPIES"
 ```
 
-The [hosted check](../Tools/RetouchSelectorCheck/main.swift) isolates the workspace before opening an offscreen AppKit window. Each copy is imported into a fresh working document with two variants. The test clicks the first thumbnail, changes teeth brightness from 0 to 92, exports via BatchQueue, resets to zero and checks undo and redo. Vision independently locates the faces in the baseline PNG. The test compares decoded sRGB pixels at 800 × 1200, then closes and reopens the database, exports again and checks the other variant. Finally it exercises the transcript's two-person edit sequence and an individual reset.
+To include the teeth checks, pass a second folder with copies of 0D2A2418, 0D2A2482, 0D2A2575 and 0D2A2600 named as below. Use the same EXIF orientation as the duos.
+
+```sh
+bash src/Tools/RetouchSelectorCheck/run.sh "$COPIES" "$SINGLES"
+```
+
+The [hosted check](../Tools/RetouchSelectorCheck/main.swift) isolates the workspace before opening an offscreen AppKit window. Each copy is imported into a fresh working document with two variants. The test clicks the first thumbnail, sets both irises to 92 on duos or tooth brightness to 92 on singles, exports via BatchQueue, resets to zero and checks undo and redo. It clicks the visibility button, verifies the neutral output, closes and reopens the database, checks the other variant, shows the correction and compares all pixels with the edited export. It then tests the whites of the eyes at 85 and Even Skin at 80 on duos, followed by the transcript's two-person edit sequence and an individual reset. The other controls are driven through the production controller. Each temporary PNG is discarded after decoding.
+
+### Previous milestones
 
 Baseline on d3bbbcb8 with Vision and elliptical masks
 
@@ -64,3 +72,38 @@ The optional additional inputs are four copied 0D2A frames and 65 JPEG thumbnail
 The Release comparison on Apple silicon found 85 detections across 72 images, with no difference in any of 1,615 fields. Ten inputs had empty results. This measures agreement with the reference, including its false positives. Median detection time on the 65 thumbnails was 68.71 ms for the original API and 32.32 ms for Swift. On the first three CR3s those times were 192.13, 289.62 and 35.35 ms for the original and 176.91, 309.26 and 39.81 ms for Swift. Timings exclude ImageIO, include different bitmap preparation work and depend on model warmup.
 
 The selector check changed 418, 393 and 185 pixels inside the selected face after replacing Vision. No changes were observed on the other face or the background. Resets, undo, redo and reopen passed. Face localization alone does not establish correct segmentation of teeth, eyes or skin.
+
+## Semantic masks and per-face visibility
+
+[PortraitParser](../Sources/ImageCore/AI/PortraitParser.swift) uses the local FaceMaskingModel.mlmodelc. Missing model resources and old companions keep the earlier geometric masks, including the risk of whitening lips. An empty region in a valid segmentation stays empty. This distinction matters for closed mouths. Stored masks work without a model on reopen.
+
+The ImageCore disassembly for FaceMasks, roi_tanh_polar_warp and roi_tanh_polar_restore provides the square region of side 5/4 times the larger face dimension and radius equal to its side divided by √π. The model samples 513 angles and 513 radial steps with an inverse hyperbolic tangent. RGB input is normalized by dividing by 128 and subtracting one. ParseFace supplies fifteen zero ROI values. ParseOutput chooses the first maximum across fourteen channels. The SimpleFacePart table at 0x1ad34d4 groups skin with the nose (0x42), separates eyes (0x10 and 0x20), and isolates the mouth interior (0x100) from lips (0x280). TeethMask at 0x106d070 applies a second HSV gate. The constants at 0x1ad4830 and 0x1ad4840 are in degrees and percent.
+
+OpenC1 samples directly from the 1600-pixel preview. The original prepares a padded 1024-pixel face raster, samples a separate high-resolution render for color and applies upscaleRefine. The Otsu split between iris and sclera, the under-eye strip, the neck class and the skin edge fade remain estimates. An inward transition of up to six preview samples protects the skin crop edge. Native full-resolution masks, render curves and the resulting pixel differences still need measurement. An independent landmark check only locates the strongest change. It cannot certify every tooth or pupil boundary.
+
+[PortraitRegions](../Sources/ImageCore/AI/PortraitRegions.swift) stores a cropped map per face. Each active feature keeps the crop and its position on the sensor grid. A Core Image provider serves zero-padded 256-pixel tiles in Lf format. Compositing the crop over a black color image instead had introduced up to 0.000511 error on a 3× synthetic render. Tests compare against the dense grid at 1× and 3×, across tile boundaries and for all eight EXIF placements.
+
+### Reading the two pixel checks
+
+- The full-size check reads a crop around the selected face from the 4480 × 6720 development with sharpening and noise reduction disabled. It uses the export writer's half-float Device RGB working space. Every changed pixel must have a positive mask sample within one preview cell. Without the common precision boundary before readback, changing the number of filters moved some unmasked pixels by 1/255. In the 2835 iris run this affected 68,439 pixels in the crop.
+- The second check decodes each complete 800 × 1200 PNG as sRGB. It includes the default detail filters and Lanczos resizing. No pixel may change outside the selected face. The log counts changes beyond three preview cells, rejects any beyond six, and allows only one code value in the sixth cell. Vision independently locates the face, eye boxes and inner lip box on the original PNG.
+
+### Measured coverage on EOS R copies
+
+The hosted run used four disposable sessions, three catalogs and 45 PNG exports. Each entry gives the changed pixel count and the maximum absolute difference in an 8-bit RGB channel within the selected face. A dash indicates a control that was not exercised on that frame.
+
+| Copy | Document | Iris 92 | Sclera 85 | Even Skin 80 | Teeth 92 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 2856 | Session | 232 / 15 | 160 / 12 | 3,406 / 2 | — |
+| 2835 | Catalog | 377 / 44 | 282 / 27 | 4,725 / 2 | — |
+| 2900 | Session | 190 / 30 | 133 / 20 | 1,521 / 2 | — |
+| 2418 | Session | — | — | — | 331 / 68 |
+| 2482 | Catalog | — | — | — | 129 / 46 |
+| 2575 | Session | — | — | — | 0 / 0 |
+| 2600 | Catalog | — | — | — | 132 / 67 |
+
+All 17 full-size crops passed the one-cell check. On the PNGs there were zero changed pixels on the second person or background. Hiding or zeroing the correction restored the baseline. Showing it after reopening restored the edited pixels. The negative control 2575 produced no dental mask. Vision placed all 13 non-skin positive peaks within an eye or the inner lip box.
+
+On 2835, separate left and right irises changed 180 and 197 pixels. On 2900 they changed 54 and 136. The union reproduces Both byte for byte on both frames. A prior implementation with two consecutive passes for equal doses had changed 378 pixels on 2835. The builder now shares a single filtered image between equally dosed regions and keeps the separate passes for differing amounts. One obscured eye on 2856 did not produce a separate iris. The side convention and the correct treatment of partially obscured eyes still need comparison with Capture One.
+
+In the Release run before integration the selector was ready after 1,638 / 1,158 / 647 ms on the duos and 511 / 586 / 591 / 588 ms on the singles, in table order. These durations include ImageIO, segmentation, UI scheduling and the first model load. Median time for the first modified PNG after exporting the neutral image was 131 ms. The detector-only reference timings above exclude the portrait effects.

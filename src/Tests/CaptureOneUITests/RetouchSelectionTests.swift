@@ -146,6 +146,39 @@ extension RetouchSelectionTests {
         }
     }
 
+    func testVisibilityHidesOnlyTheSelectedPersonAndRecoversTheGroupOnUndo() throws {
+        let variant = pair()
+        variant.mcVariant = MCVariant(dictionary: [Keys.retouchingLayers: detectedPair()])
+        let controller = AdjustmentToolController()
+        controller.bind(to: variant)
+        controller.retouchEyesBothIris = 65
+        controller.flushPendingAdjustments()
+        func masks() -> Int {
+            VariantProcessSettingsBuilder.makeSettings(for: variant).portraitAdjustments.count
+        }
+        XCTAssertEqual(masks(), 4)
+        controller.selectRetouchFace(1)
+        controller.toggleRetouchVisibility()
+        XCTAssertEqual(controller.retouchVisible, false)
+        XCTAssertEqual(controller.retouchEyesBothIris, 65)
+        XCTAssertEqual(masks(), 2)
+        controller.selectRetouchFace(0)
+        XCTAssertEqual(controller.retouchVisible, true)
+        controller.selectRetouchFace(nil)
+        controller.toggleRetouchVisibility()
+        XCTAssertEqual(masks(), 0)
+        COUndoRedoManager.shared.undo(for: variant)
+        XCTAssertEqual(masks(), 2)
+        COUndoRedoManager.shared.redo(for: variant)
+        XCTAssertEqual(masks(), 0)
+        variant.isReadOnly = true
+        controller.toggleRetouchVisibility()
+        XCTAssertEqual(masks(), 0)
+        variant.isReadOnly = false
+        controller.toggleRetouchVisibility()
+        XCTAssertEqual(masks(), 4)
+    }
+
     private func checkPersistence(documentType: Int16) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let file = folder.appendingPathComponent(documentType == 0 ? "Test.cosessiondb" : "Test.cocatalogdb")
@@ -186,6 +219,9 @@ extension RetouchSelectionTests {
         XCTAssertEqual(try values(edited(load()), Columns.teethWhiteningBrightness), [0, 48])
         undo.redo(for: a)
         XCTAssertEqual(try values(edited(load()), Columns.skinEveningAmount), [36, 0])
+        controls.toggleRetouchVisibility()
+        XCTAssertEqual(controls.retouchVisible, false)
+        XCTAssertEqual(VariantProcessSettingsBuilder.makeSettings(for: a).portraitAdjustments.count, 1)
         controls.bind(to: nil)
         undo.clearHistory(for: a)
         manager.closeDatabase()
@@ -201,6 +237,9 @@ extension RetouchSelectionTests {
         controls.bind(to: b)
         XCTAssertNil(controls.selectedRetouchFaceIndex)
         controls.selectRetouchFace(0)
+        XCTAssertEqual(controls.retouchVisible, false)
+        controls.toggleRetouchVisibility()
+        XCTAssertEqual(controls.retouchVisible, true)
         XCTAssertEqual(controls.evenSkinAmount, 36)
         XCTAssertTrue(controls.includeNeckInSkinEvening)
         controls.selectRetouchFace(1)

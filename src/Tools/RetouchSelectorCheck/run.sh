@@ -1,17 +1,18 @@
 #!/bin/bash
 # Run after swift test -c release. The product and test modules must be from the same revision.
 set -euo pipefail
-if [ "$#" -eq 1 ]; then
-    fixtures=$(cd "$1" && pwd -P)
-elif [ "$#" -ge 2 ] && [ "$1" = --detector ]; then
+fixtures=()
+if [ "$#" -ge 2 ] && [ "$1" = --detector ]; then
     shift
     files=()
     for file in "$@"; do
         test -f "$file"
         files+=("$(cd "$(dirname "$file")" && pwd -P)/$(basename "$file")")
     done
+elif [ "$#" -eq 1 ] || [ "$#" -eq 2 ]; then
+    for folder in "$@"; do fixtures+=("$(cd "$folder" && pwd -P)"); done
 else
-    echo "Expected a directory of CR3 copies or --detector followed by image copies" >&2
+    echo "Expected duo and optional single portrait directories or --detector followed by image copies" >&2
     exit 2
 fi
 cd "$(dirname "$0")/../.."
@@ -29,8 +30,8 @@ swiftc -O -parse-as-library -package-name src -swift-version 5 \
     -L "$(pkg-config --variable=libdir libjxl)" -ljxl \
     -L "$(pkg-config --variable=libdir libraw_r)" -lraw_r \
     -Xlinker -filelist -Xlinker "$work/objects" Tools/RetouchSelectorCheck/{main,DetectorCheck}.swift -o "$work/check"
-if [ -n "${fixtures:-}" ]; then
-    "$work/check" "$fixtures"
+if [ "${#fixtures[@]}" -gt 0 ]; then
+    "$work/check" "${fixtures[@]}"
 else
     frameworks="$(cd .. && pwd -P)/Capture One.app/Contents/Frameworks"
     core="$frameworks/ImageCore.framework/Versions/A/ImageCore"

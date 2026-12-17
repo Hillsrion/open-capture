@@ -474,13 +474,21 @@ public class RawImageEngine {
                 parameters.nativeRepairSource = nativeRepair && camera == nil ? sourceImage : nil
                 let chain = chainBuilder.buildChain(parameters)
                 let operationKey = operationSignature(for: chain, destination: destination)
+                // Without a detail pass, Core Image may merge the final
+                // color conversion into a single eye mask but round to
+                // RGBAh first for two eyes or a convolution. Give both
+                // the neutral and adjusted camera graph the same boundary.
+                // Guides and split tone have their own precision contracts.
+                let separateReadback = camera != nil && !destination.isMaskGuide && !nativeRepair
+                    && !settings.blackAndWhite.hasSplitTone
+                    && !chain.contains { $0 is NoiseReductionOperation || $0 is SharpenOperation }
                 
                 let applyChain: (CIImage) -> CIImage = { input in
                     var current = input
                     for operation in chain {
                         current = operation.execute(input: current, settings: settings, parameters: parameters)
                     }
-                    return current
+                    return separateReadback ? current.insertingIntermediate(cache: false) : current
                 }
                 
                 let overlap = Int(round(CGFloat(overlapPixels(for: settings)) * displayScale))
@@ -887,6 +895,7 @@ public class RawImageEngine {
                     hasher.combine(mask.count)
                     hasher.combine(layer.maskWidth)
                     hasher.combine(layer.maskHeight)
+                    hasher.combine(layer.portraitPlacement)
                     // Original mask handles expose a generation token; hashing samples is
                     // the equivalent until opaque handle identity is reconstructed.
                     for sample in mask { hasher.combine(sample.bitPattern) }
@@ -1193,6 +1202,7 @@ internal class LocalAdjustmentsOperation: ImageOperation {
             from: realData,
             width: layer.maskWidth,
             height: layer.maskHeight,
+            placement: layer.portraitPlacement,
             imageExtent: CGRect(origin: .zero, size: parameters.fullSize ?? currentImage.extent.size),
             tileRect: parameters.tileRect,
             outputExtent: currentImage.extent
@@ -1328,8 +1338,8 @@ internal class LocalAdjustmentsOperation: ImageOperation {
         // The native engine folds the "both" eye amounts into EACH eye
         // by ADDITION clamped to [0, 100] (measured in
         // TranslateToICRetouchingSettings: fadd then fcsel against
-        // 100.0 and 0). The port's whole-image approximation carries
-        // the strongest folded eye.
+        // 100.0 and 0). Segmented portraits arrive as one eye and one
+        // feature per mask. Legacy combined layers use the larger amount.
         let leftIris = min(100, max(0, settings.eyeBrightLeftIrisAmount + settings.eyeBrightBothIrisAmount))
         let rightIris = min(100, max(0, settings.eyeBrightRightIrisAmount + settings.eyeBrightBothIrisAmount))
         let leftSclera = min(100, max(0, settings.eyeBrightLeftScleraAmount + settings.eyeBrightBothScleraAmount))
@@ -1348,18 +1358,9 @@ internal class LocalAdjustmentsOperation: ImageOperation {
             output = blend(filtered, over: output, amount: max(iris, sclera))
         }
 
-        // TODO(original parity, BLOCKED): the per-face per-feature masks are
-        // ENGINE SEGMENTATIONS, not user masks. Measured: ImageProcessing's
-        // ICRetouchingMaskCreator (over ImageCore's _IC_RetouchingNewMaskCreator
-        // / _IC_RetouchingCreateMask) is cached per image by
-        // RetouchingMasksCreator; the per-face requests carry one
-        // ICSegmentationMask per feature type whose fullResolutionBitmap
-        // becomes each record's LocalAdjustmentMask (createMaskWithBitmap),
-        // and the records' per-feature mask handles resolve back through the
-        // UUID provider at fill time. Reproducing those segmentation bitmaps
-        // requires the compiled C++ engine (the same class as IC_MaskRefine),
-        // so the per-face rect crop plus the shared generated role masks
-        // stand as the documented approximation.
+        // PortraitParser supplies preview-resolution segmentations upstream.
+        // Native full-resolution mask refinement and these effect curves
+        // still need comparison against IC_RetouchingCreateMask and its renderer.
         return output
     }
 
@@ -1517,27 +1518,72 @@ internal class LocalAdjustmentsOperation: ImageOperation {
         ])
     }
     
+    /// Expose a full sensor grid to the sampler without storing a full
+    /// bitmap per facial feature. Padding with zeroes in the original Lf
+    /// format keeps interpolation identical to a dense mask at crop edges.
+    private final class PortraitMaskProvider: NSObject {
+        let samples: [Float]
+        let rect: IC_LocalAdjustCfg.PortraitPlacement
+        let stride: Int
+
+        init(_ samples: [Float], width: Int, at rect: IC_LocalAdjustCfg.PortraitPlacement) {
+            self.samples = samples
+            self.rect = rect
+            self.stride = width
+        }
+
+        override func provideImageData(
+            _ data: UnsafeMutableRawPointer, bytesPerRow rowBytes: Int, origin x: Int, _ y: Int,
+            size width: Int, _ height: Int, userInfo: Any?
+        ) {
+            let size = MemoryLayout<Float>.stride
+            let left = max(x, rect.x), right = min(x + width, rect.x + stride)
+            let bottom = rect.y + samples.count / stride
+            samples.withUnsafeBytes { source in
+                for row in 0..<height {
+                    let destination = data.advanced(by: row * rowBytes)
+                    memset(destination, 0, width * size)
+                    guard left < right, y + row >= rect.y, y + row < bottom else { continue }
+                    let index = (y + row - rect.y) * stride + (left - rect.x)
+                    destination.advanced(by: (left - x) * size).copyMemory(
+                        from: source.baseAddress!.advanced(by: index * size), byteCount: (right - left) * size
+                    )
+                }
+            }
+        }
+    }
+
     private func createCIImage(
         from maskData: [Float],
         width: Int,
         height: Int,
+        placement: IC_LocalAdjustCfg.PortraitPlacement? = nil,
         imageExtent: CGRect,
         tileRect: CGRect?,
         outputExtent: CGRect
     ) -> CIImage? {
-        guard width > 0, height > 0, maskData.count == width * height,
+        guard width > 0, height > 0, width <= Int.max / height, maskData.count == width * height,
               imageExtent.width > 0, imageExtent.height > 0 else { return nil }
-        let data = Data(bytes: maskData, count: maskData.count * MemoryLayout<Float>.size)
-        var image = CIImage(
-            bitmapData: data,
-            bytesPerRow: width * MemoryLayout<Float>.size,
-            size: CGSize(width: width, height: height),
-            format: .Lf,
-            colorSpace: nil
-        )
+        var image: CIImage
+        if let location = placement {
+            guard location.x >= 0, location.y >= 0, location.width >= width, location.height >= height,
+                  location.width <= 1600, location.height <= 1600,
+                  location.x <= location.width - width, location.y <= location.height - height else { return nil }
+            let provider = PortraitMaskProvider(maskData, width: width, at: location)
+            image = CIImage(imageProvider: provider, size: location.width, location.height,
+                            format: .Lf, colorSpace: nil, options: [.providerTileSize: 256])
+        } else {
+            image = CIImage(
+                bitmapData: Data(bytes: maskData, count: maskData.count * MemoryLayout<Float>.size),
+                bytesPerRow: width * MemoryLayout<Float>.size,
+                size: CGSize(width: width, height: height),
+                format: .Lf,
+                colorSpace: nil
+            )
+        }
         image = image.transformed(by: CGAffineTransform(
-            scaleX: imageExtent.width / CGFloat(width),
-            y: imageExtent.height / CGFloat(height)
+            scaleX: imageExtent.width / image.extent.width,
+            y: imageExtent.height / image.extent.height
         ))
         image = image.transformed(by: CGAffineTransform(
             translationX: imageExtent.minX,

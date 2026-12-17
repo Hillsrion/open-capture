@@ -12,6 +12,16 @@ public struct RetouchSelectorToolView: View {
 
     public var body: some View {
         COToolSection("Retouch Face Selector", toolID: "RetouchSelector", showDefaultActions: false) {
+            let visible = controller.retouchVisible
+            Button(action: controller.toggleRetouchVisibility) {
+                Image(systemName: visible == false ? "eye.slash" : "eye")
+                    .font(.system(size: 10))
+                    .frame(width: 22, height: 22)
+            }
+            .help(visible == false ? "Show retouching" : "Hide retouching")
+            .accessibilityLabel(visible == false ? "Show retouching" : "Hide retouching")
+            .buttonStyle(.plain)
+            .disabled(visible == nil || controller.currentVariant?.isReadOnly != false)
             Button(action: controller.resetIndividualRetouch) {
                 Image(systemName: "arrow.uturn.backward")
                     .font(.system(size: 10))

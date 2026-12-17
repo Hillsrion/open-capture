@@ -132,3 +132,7 @@ Window > Workspace lists all eight layouts in the 16.7 order and discovers saved
 ### 2026-12-17 · Individual portrait adjustments · ID-50
 
 The Retouch palette now presents All and one thumbnail per detected face. Each variant keeps its own target and independent adjustments. Undo, redo, reset, session and catalog reopen, and PNG export are covered by the [portrait selection checks](portrait_selection.md). OpenC1 stores its own companion and reconstructs feature masks from landmarks. ID-52 tracks native segmentation and document compatibility. Saved EOS R rotation and crop now use the same scanline convention online and offline.
+
+### 2026-12-18 · Per-face masks and visibility · ID-52
+
+The Retouch palette now routes the selected person's eyes, teeth and skin through separate region masks. A visibility control preserves the settings when hiding or showing corrections. The [portrait checks](portrait_selection.md) cover seven EOS R copies, individual eyes, a closed mouth, history, session and catalog reopen and PNG output. Full-resolution mask refinement, effect curves and document interchange remain under ID-58 and ID-59.
