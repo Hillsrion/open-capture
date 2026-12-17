@@ -23,6 +23,7 @@ swiftc -O -parse-as-library -package-name src -swift-version 5 \
     -L "$(pkg-config --variable=libdir libjxl)" -ljxl \
     -L "$(pkg-config --variable=libdir libraw_r)" -lraw_r \
     -Xlinker -filelist -Xlinker "$work/objects" Tools/NativeLCCReference/check.swift -o "$work/check"
+ln -s "$PWD/$build/CaptureOneReconstructed_ImageCore.bundle" "$work/"
 cd "$work"
 for i in "${!files[@]}"; do
     cp "${files[$i]}" "$i.CR3"

@@ -28,6 +28,15 @@ bool OpenC1ReadEOSRBayerMosaic(const char *path, const void *bytes, size_t byte_
 bool OpenC1DevelopEOSRCameraRGB(const char *path, const void *bytes, size_t byte_count,
                               uint16_t *pixels, size_t pixel_values);
 
+/* Interleaved R/B Q15 table over the active EOS R sensor. */
+bool OpenC1DevelopEOSRWithLCC(const char *path, const void *bytes, size_t byte_count,
+                            uint16_t *pixels, size_t pixel_values,
+                            const uint16_t *gains, size_t gain_count);
+
+/* Same interpolation and pedestal correction as the decoder, on a packed RGGB plane. */
+bool OpenC1ApplyLCC(uint16_t *pixels, size_t count, size_t stride, int width, int height,
+                   unsigned black, unsigned scale, const uint16_t *gains, size_t gain_count);
+
 /* Camera-linear RGB16, in source orientation, interleaved R, G, B. */
 bool OpenC1ReadSensorProxy(const char *path, const void *bytes, size_t byte_count,
                          int width, int height, int proxy_width, int proxy_height,

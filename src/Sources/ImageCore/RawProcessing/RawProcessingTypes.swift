@@ -145,6 +145,8 @@ public struct IC_LensCorrectionSettings {
     public var chromaticAberration: Bool = false
     public var diffraction: Bool = false
     public var lccProfileUUID: String? = nil
+    package var lccColorCast: LCCColorCast?
+    var requiresLCC: Bool { lccProfileUUID != nil || lccColorCast != nil }
     public var lccLightFalloffEnabled: Bool = true
     public var lccLightFalloffAmount: Float = 100.0
     public var lccDustRemovalEnabled: Bool = true

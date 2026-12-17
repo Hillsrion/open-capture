@@ -78,20 +78,25 @@ package struct OriginalImageInput {
         return try CR3WhiteBalanceMetadata.presets(reader: reader)
     }
 
-    func eosRCameraRGB() -> CIImage? {
+    func eosRCameraRGB(lcc: LCCColorCast? = nil) -> CIImage? {
         guard extensionHint.lowercased() == "cr3" else { return nil }
         let size = CaptureOneCameraProfile.eosRSize
+        if let lcc, size != CGSize(width: lcc.width, height: lcc.height) { return nil }
         let rowBytes = Int(size.width) * 4 * MemoryLayout<UInt16>.size
         var bitmap = Data(count: rowBytes * Int(size.height))
         let success = bitmap.withUnsafeMutableBytes { rawOutput in
             let output = rawOutput.bindMemory(to: UInt16.self)
-            if let containedBytes {
-                return containedBytes.withUnsafeBytes { bytes in
-                    OpenC1DevelopEOSRCameraRGB(nil, bytes.baseAddress, bytes.count, output.baseAddress, output.count)
+            return (lcc?.gains ?? []).withUnsafeBufferPointer { table in
+                let gains = table.isEmpty ? nil : table.baseAddress
+                if let containedBytes {
+                    return containedBytes.withUnsafeBytes { bytes in
+                        OpenC1DevelopEOSRWithLCC(nil, bytes.baseAddress, bytes.count, output.baseAddress, output.count,
+                                                gains, table.count)
+                    }
                 }
-            }
-            return url.withUnsafeFileSystemRepresentation { path in
-                OpenC1DevelopEOSRCameraRGB(path, nil, 0, output.baseAddress, output.count)
+                return url.withUnsafeFileSystemRepresentation { path in
+                    OpenC1DevelopEOSRWithLCC(path, nil, 0, output.baseAddress, output.count, gains, table.count)
+                }
             }
         }
         guard success else { return nil }

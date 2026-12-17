@@ -288,14 +288,76 @@ static bool develop_eos_r(libraw_data_t *raw, uint16_t *pixels) {
     return true;
 }
 
-bool OpenC1DevelopEOSRCameraRGB(const char *path, const void *bytes, size_t byte_count,
-                              uint16_t *pixels, size_t pixel_values) {
+// CImgOpApplyLCC::Run 0x132bf98..0x132c07c. Interpolate horizontally
+// before vertically, truncating each signed Q13 increment separately.
+static int interpolate_lcc(int a, int b, int fraction) {
+    return a + (((b - a) * fraction) >> 13);
+}
+
+bool OpenC1ApplyLCC(uint16_t *pixels, size_t count, size_t stride, int width, int height,
+                   unsigned black, unsigned scale, const uint16_t *gains, size_t gain_count) {
+    if (!pixels || !gains || width < 128 || height < 128 || width > 65536 || height > 65536 ||
+        (width & 1) || (height & 1) || stride < (size_t)width || count < (size_t)width ||
+        stride > (count - width) / (height - 1) || black > 65535 || (scale != 1 && scale != 4)) return false;
+    const int columns = width / 128 + 1, rows = height / 128 + 1;
+    if (gain_count != (size_t)columns * rows * 2) return false;
+    const int left = ((width % 128 + 2) / 4) * 2;
+    const int top = ((height % 128 + 2) / 4) * 2;
+    for (int y = 0; y < height; ++y) {
+        int j = (y - top) / 128;
+        if (j >= rows - 1) j = rows - 2;
+        const int fy = (y - top - j * 128) * 64;
+        const uint16_t *line = gains + 2 * columns * j;
+        const int channel = y & 1;
+        uint16_t *row = pixels + y * stride;
+        for (int x = channel; x < width; x += 2) {
+            int i = (x - left) / 128;
+            if (i >= columns - 1) i = columns - 2;
+            const int fx = (x - left - i * 128) * 64;
+            const uint16_t *p = line + i * 2 + channel;
+            const int a = interpolate_lcc(p[0], p[2], fx);
+            const int b = interpolate_lcc(p[columns * 2], p[columns * 2 + 2], fx);
+            const int gain = interpolate_lcc(a, b, fy);
+            // The input to the original operation is 16-bit. LibRaw
+            // demosaics in the sensor's 14-bit domain on EOS R.
+            int sample = (int)row[x] * (int)scale;
+            if (sample > 65535) sample = 65535;
+            const int64_t value = black + (((int64_t)gain * sample + 16384) >> 15)
+                                        - (((int64_t)gain * black + 16384) >> 15);
+            const unsigned bounded = value < 0 ? 0 : (value > 65535 ? 65535 : (unsigned)value);
+            unsigned code = (bounded + scale / 2) / scale;
+            row[x] = (uint16_t)(code > 65535 / scale ? 65535 / scale : code);
+        }
+    }
+    return true;
+}
+
+bool OpenC1DevelopEOSRWithLCC(const char *path, const void *bytes, size_t byte_count,
+                            uint16_t *pixels, size_t pixel_values, const uint16_t *gains, size_t gain_count) {
     if (!pixels || pixel_values != (size_t)eos_r_width * eos_r_height * 4) return false;
     libraw_data_t *raw = unpack_mosaic(path, bytes, byte_count);
     if (!raw) return false;
-    const bool success = develop_eos_r(raw, pixels);
+    bool calibrated = !gains && gain_count == 0;
+    if (gains) {
+        BayerMosaic mosaic = {0};
+        uint16_t black;
+        if (describe_eos_r_mosaic(raw, &mosaic, &black)) {
+            const libraw_raw_inset_crop_t crop = raw->sizes.raw_inset_crops[0];
+            const size_t start = (size_t)crop.ctop * mosaic.stride + crop.cleft;
+            calibrated = OpenC1ApplyLCC(raw->rawdata.raw_image + start,
+                                       raw->sizes.raw_height * mosaic.stride - start,
+                                       mosaic.stride, eos_r_width, eos_r_height,
+                                       black, 4, gains, gain_count);
+        }
+    }
+    const bool success = calibrated && develop_eos_r(raw, pixels);
     libraw_close(raw);
     return success;
+}
+
+bool OpenC1DevelopEOSRCameraRGB(const char *path, const void *bytes, size_t byte_count,
+                              uint16_t *pixels, size_t pixel_values) {
+    return OpenC1DevelopEOSRWithLCC(path, bytes, byte_count, pixels, pixel_values, NULL, 0);
 }
 
 static bool sensor_proxy(libraw_data_t *raw, int width, int height, int proxy_width, int proxy_height,

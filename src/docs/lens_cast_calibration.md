@@ -36,3 +36,11 @@ All 15,264 Q15 entries and twelve RGBMean words matched on the four EOS R copies
 | portrait | 0 | 141.475 | 192.865 | 1197, 1826, 1000 |
 | check2364 | 45 | 139.506 | 187.674 | 1000, 2541, 2116 |
 | check2805 | 45 | 141.680 | 176.769 | 1000, 1833, 1635 |
+
+### Applying Color Cast
+
+The scalar path of CImgOpApplyLCC::Run at 0x132bf98 through 0x132c07c interpolates red and blue gains with signed Q13 fractions. Compute the horizontal increments before the vertical one. Extend the first and last segments to cover the sensor edges. Round the Q15 products of the sample and the black pedestal independently before subtracting and restoring that pedestal. Green sites stay untouched.
+
+OpenC1 updates only the unpacked active plane before LibRaw demosaics it. The EOS R path expands codes by four and rounds the result back to 14 bits. The two least significant bits of an intermediate 16-bit value may be lost. The full source cache includes the immutable grid. Offline previews lack this sensor plane and cannot supply a calibrated export.
+
+Run the command above with `CHECK_RENDER=1` to alternate two developments without correction and two with it, using each frame as its own test reference. Read three 128 × 128 regions per frame in Device RGB RGBA16 at 15%, 50% and 85% of each dimension. In Debug and Release respectively, the four pairs changed 141190, 147406, 145579 and 147033 components. All 786432 components returned to the neutral values and all 786432 repeated the corrected values in each configuration. Release first corrected reads took 1607–1656 ms and subsequent reads 10–11 ms. This checks cache isolation and reproducibility. It does not establish pixel parity after demosaicing and color conversion.

@@ -104,6 +104,7 @@ public enum MaskRefineGuideRenderer {
            let guide = try renderEOSR(from: url, settings: settings, bounds: bounds, destination: destination) {
             return guide
         }
+        guard !settings.lensCorrection.requiresLCC else { throw Failure.renderFailed }
         let source = try FullResolutionImageSource.loadWithMetadata(from: url, whiteBalance: settings.rawWhiteBalance,
                                                                    preserveEncodedRGB: canReadEarly)
         if hasNativeRepair {
@@ -146,7 +147,9 @@ public enum MaskRefineGuideRenderer {
         }
         guard let version = RawImageEngine.SourceVersion(at: url), let input = try? OriginalImageInput(at: url),
               input.extensionHint.lowercased() == "cr3", let camera = OriginalWhiteBalance(original: input),
-              let source = input.eosRCameraRGB(), RawImageEngine.SourceVersion(at: url) == version,
+              !settings.lensCorrection.requiresLCC || settings.lensCorrection.lccColorCast != nil,
+              let source = input.eosRCameraRGB(lcc: settings.lensCorrection.lccColorCast),
+              RawImageEngine.SourceVersion(at: url) == version,
               let repaired = RawImageEngine.repairCameraRGB(source, settings: settings) else { return nil }
         switch destination {
         case .automask20:

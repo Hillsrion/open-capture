@@ -2,7 +2,7 @@ import Foundation
 
 /// Color calibration over unrotated, active RGGB samples. Chroma/RBTable
 /// stores interleaved unsigned Q15 gains, independent of global white balance.
-package struct LCCColorCast: Equatable, Sendable {
+package struct LCCColorCast: Hashable, Sendable {
     package let width: Int
     package let height: Int
     package let means: SIMD3<UInt16>

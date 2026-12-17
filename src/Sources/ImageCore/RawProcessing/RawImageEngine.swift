@@ -55,7 +55,8 @@ public class RawImageEngine {
     }
 
     package func developPhotoshopDetail(at url: URL, with settings: IC_ProcessSettings, viewport: CGRect) -> CIImage? {
-        guard PhotoshopImageDocument.matchesExtension(url), let version = SourceVersion(at: url) else { return nil }
+        guard !settings.lensCorrection.requiresLCC, PhotoshopImageDocument.matchesExtension(url),
+              let version = SourceVersion(at: url) else { return nil }
         let usesRawAxes = settings.geometry.nativeCanvasOrientation != nil
         let key = ProxyCache.Key(url: url, usesRawAxes: usesRawAxes, fullSourceVersion: version, usesPhotoshopTiles: true)
         guard let pipeline = proxyCache.pipeline(for: key, context: context, loader: {
@@ -79,6 +80,8 @@ public class RawImageEngine {
            let image = process(pipeline) {
             return image
         }
+        // A proxy or a generic RAW decoder cannot apply sensor-space calibration.
+        guard !settings.lensCorrection.requiresLCC else { return nil }
         if !repairs.isEmpty,
            let version = SourceVersion(at: url),
            let pipeline = fullSourcePipeline(at: url, version: version, settings: settings, requiresRAW: true,
@@ -116,7 +119,8 @@ public class RawImageEngine {
     /// Develops the cached camera-RGB frame when the original cannot be read.
     package func developOfflinePreview(at url: URL, rawSize: CGSize, with settings: IC_ProcessSettings,
                                        quality: IC_ProcessQuality, viewport: CGRect?) -> CIImage? {
-        guard let version = SourceVersion(at: url), let metadata = CaptureOneProxyMetadata.read(at: url),
+        guard !settings.lensCorrection.requiresLCC, let version = SourceVersion(at: url),
+              let metadata = CaptureOneProxyMetadata.read(at: url),
               rawSize == .zero || metadata.rawSize == rawSize else { return nil }
         let key = ProxyCache.Key(url: url, usesRawAxes: true, fullSourceVersion: version)
         guard let source = proxyCache.pipeline(for: key, context: context, loader: {
@@ -286,6 +290,7 @@ public class RawImageEngine {
               let version = SourceVersion(at: url) else { return nil }
         let repairs = settings.nativeRepairLayers
         let cameraPipeline = cameraSourcePipeline(at: url, version: version, settings: settings, applySourceOrientation: false)
+        guard cameraPipeline != nil || !settings.lensCorrection.requiresLCC else { return nil }
         let repairPipeline = repairs.isEmpty ? nil : cameraPipeline ??
             fullSourcePipeline(at: url, version: version, settings: settings, requiresRAW: true,
                                requiresHealCoverBasis: repairs.contains { $0.input.requiresHealBasis })
@@ -319,19 +324,22 @@ public class RawImageEngine {
     private func cameraSourcePipeline(at url: URL, version: SourceVersion, settings: IC_ProcessSettings,
                                       applySourceOrientation: Bool) -> RenderPipeline? {
         let selection = settings.inputProfileID ?? CaptureOneCameraProfile.eosRDefault
+        if settings.lensCorrection.requiresLCC && settings.lensCorrection.lccColorCast == nil { return nil }
         guard url.pathExtension.lowercased() == "cr3" || OriginalImageInput.isPackage(url),
               selection.hasPrefix("CanonEOSR-"),
               CaptureOneCameraProfile.colorSpace(named: selection) != nil else { return nil }
 
         let requiresUpright = !applySourceOrientation && settings.geometry.nativeCanvasOrientation == nil
         let key = ProxyCache.Key(url: url, usesRawAxes: !applySourceOrientation, fullSourceVersion: version,
-                                 requiresUprightEXIF: requiresUpright, usesCameraRGB: true)
+                                 requiresUprightEXIF: requiresUpright, usesCameraRGB: true,
+                                 lccColorCast: settings.lensCorrection.lccColorCast)
         return proxyCache.pipeline(for: key) {
             guard let input = try? OriginalImageInput(at: url), input.extensionHint.lowercased() == "cr3",
                   let camera = OriginalWhiteBalance(original: input), let source = input.imageSource(),
                   let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return nil }
             let orientationValue = (properties[kCGImagePropertyOrientation] as? NSNumber)?.int32Value ?? 1
-            guard !requiresUpright || orientationValue == 1, let decoded = input.eosRCameraRGB() else { return nil }
+            guard !requiresUpright || orientationValue == 1,
+                  let decoded = input.eosRCameraRGB(lcc: key.lccColorCast) else { return nil }
             return RenderPipeline(sourceImage: decoded, context: context, hasFullRawSource: true, hasHealCoverBasis: true,
                                   camera: camera, cameraExifOrientation: applySourceOrientation ? orientationValue : 1)
         }
@@ -692,6 +700,7 @@ public class RawImageEngine {
             hasher.combine(Int(quality.rawValue))
             hasher.combine(Double(scale).bitPattern)
             hasher.combine(operationKey)
+            hasher.combine(settings.lensCorrection.lccColorCast)
             hasher.combine(settings.flipHorizontal)
             hasher.combine(settings.flipVertical)
             hasher.combine(settings.geometry.rotation.bitPattern)

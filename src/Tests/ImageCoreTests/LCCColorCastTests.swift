@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import RawSensorBridge
 @testable import ImageCore
 
 final class LCCColorCastTests: XCTestCase {
@@ -33,6 +34,50 @@ final class LCCColorCastTests: XCTestCase {
         }
         let measured = try LCCColorCast.analyze(pixels, width: 320, height: 256, black: 64)
         XCTAssertEqual(measured, reference)
+    }
+
+    func testInterpolationUsesBayerPhaseSignedSlopesPedestalAndRowStride() throws {
+        let gains = try NativeLCCProfile(data: native).color.gains
+        let pitch = 327
+        var plane = [UInt16](repeating: 4064, count: pitch * 256)
+        plane[0] = 65535
+        plane[2] = 0
+        plane[pitch + 1] = 64
+        let count = plane.count
+        XCTAssertFalse(OpenC1ApplyLCC(&plane, count - 8, pitch, 320, 256, 64, 1, gains, gains.count))
+        XCTAssertFalse(OpenC1ApplyLCC(&plane, count, pitch, 320, 256, 64, 1, gains, gains.count - 1))
+        XCTAssertTrue(OpenC1ApplyLCC(&plane, count, pitch, 320, 256, 64, 1, gains, gains.count))
+        // The native ramp is separable. R changes along x, B along y.
+        // Compute the expectation in floating point with explicit rounding.
+        let r = [43263, 33103, 26853], b = [44060, 32956, 26377]
+        func corrected(_ sample: Int, _ delta: Int, _ curve: [Int]) -> UInt16 {
+            let i = delta < 128 ? 0 : 1
+            let t = Double(delta - 128 * i) / 128
+            let gain = floor(Double(curve[i]) * (1 - t) + Double(curve[i + 1]) * t) / 32768
+            return UInt16(clamping: 64 + Int((Double(sample) * gain).rounded()) - Int((64 * gain).rounded()))
+        }
+        for y in 0..<256 {
+            for x in 0..<pitch {
+                let expected: UInt16
+                if x >= 320 || x % 2 != y % 2 { expected = 4064 }
+                else if y % 2 == 0 {
+                    expected = corrected(y == 0 && x < 4 ? (x == 0 ? 65535 : 0) : 4064, x - 32, r)
+                } else {
+                    expected = corrected(x == 1 && y == 1 ? 64 : 4064, y, b)
+                }
+                guard plane[pitch * y + x] == expected else {
+                    return XCTFail("LCC mismatch at (\(x), \(y))")
+                }
+            }
+        }
+    }
+
+    func testMissingCalibrationCannotFallBackToGenericPreviewOrExport() {
+        var settings = IC_ProcessSettings()
+        settings.lensCorrection.lccProfileUUID = "missing"
+        let url = URL(fileURLWithPath: "/missing/reference.cr3")
+        XCTAssertNil(RawImageEngine.shared.developImage(at: url, with: settings))
+        XCTAssertNil(RawImageEngine.shared.developForExport(at: url, with: settings, requiresFullSource: true))
     }
 
     func testInvalidArchiveDoesNotBecomeAUsableProfile() throws {
