@@ -91,9 +91,8 @@ public final class CORetouchFaceDetectionManager {
         /// mouthRight:head:confidence:importance:faceSizeRatio:], built per
         /// detected face in the retouch flow at AppCoreShared 0x30cf64).
         /// The port's flat expansion: ZFACE carries the bounding box and
-        /// this column carries the faceSizeRatio (the normalized bounding
-        /// height - the port's approximation of the engine's own face-size
-        /// measure), the two fields the translation reads into the per-face
+        /// this column carries the faceSizeRatio (or the height for
+        /// older Vision records), the two fields the translation reads into the per-face
         /// IC struct (the rect ints and the +0x10 faceScale float). The
         /// landmark set has no render-side consumer in the IC struct.
         public static let faceSizeRatio = "ZFACESIZERATIO"
@@ -150,6 +149,12 @@ public final class CORetouchFaceDetectionManager {
         public var nose: CGPoint
         public var mouth: CGPoint
         public var blemishes: [CGPoint]
+        // Optional for v1 companions created with the Vision fallback.
+        public var mouthLeft: CGPoint?
+        public var mouthRight: CGPoint?
+        public var head: CGPoint?
+        public var sizeRatio: CGFloat?
+        public var confidence: Float?
 
         public init(
             faceRect: CGRect,
@@ -182,7 +187,7 @@ public final class CORetouchFaceDetectionManager {
         faces.prefix(32).compactMap { face in
             let geometry = Geometry(landmarks: face, imageSize: imageSize, exifOrientation: exifOrientation)
             guard let data = try? JSONEncoder().encode(geometry) else { return nil }
-            return [SettingsKeys.face: face.faceRect, SettingsKeys.faceSizeRatio: face.faceRect.height,
+            return [SettingsKeys.face: face.faceRect, SettingsKeys.faceSizeRatio: face.sizeRatio ?? face.faceRect.height,
                     Geometry.key: data]
         }
     }
@@ -253,13 +258,7 @@ public final class CORetouchFaceDetectionManager {
             var faces: [FaceLandmarks] = []
             if needsDetection {
                 do {
-                    let request = VNDetectFaceLandmarksRequest()
-                    try VNImageRequestHandler(cgImage: image, orientation: .up).perform([request])
-                    let raster = Self.makeLumaRaster(from: image, maximumDimension: 1024)
-                    let bounds = CGRect(x: 0, y: 0, width: 1, height: 1)
-                    faces = (request.results ?? []).compactMap {
-                        Self.faceLandmarks(from: $0, lumaRaster: raster)
-                    }.filter { !$0.faceRect.isEmpty && bounds.contains($0.faceRect) }
+                    faces = try Self.detectedLandmarks(in: image)
                     faces.sort { a, b in
                         a.faceRect.midX == b.faceRect.midX ? a.faceRect.midY < b.faceRect.midY :
                             a.faceRect.midX < b.faceRect.midX
@@ -279,8 +278,40 @@ public final class CORetouchFaceDetectionManager {
         return work
     }
 
-    /// Detects every visible face and converts Vision's lower-left coordinates to
-    /// the normalized top-left image coordinates used by masks and repair arrows.
+    // The shared predictor returns unbounded boxes including candidates in
+    // the square padding. Only complete faces can own a selector thumbnail.
+    static func detectedLandmarks(in image: CGImage) throws -> [FaceLandmarks] {
+        let raster = makeLumaRaster(from: image, maximumDimension: 1024)
+        let bounds = CGRect(x: 0, y: 0, width: 1, height: 1)
+        if let candidates = try? PortraitDetector.detect(image) {
+            return candidates.compactMap { face in
+                guard !face.rect.isEmpty, bounds.contains(face.rect) else { return nil }
+                let mouth = CGPoint(x: (face.mouthLeft.x + face.mouthRight.x) * 0.5,
+                                    y: (face.mouthLeft.y + face.mouthRight.y) * 0.5)
+                let blemishes = raster.map {
+                    detectBlemishCandidates(luma: $0.samples, width: $0.width, height: $0.height,
+                                            faceRect: face.rect, excludedLandmarks: [face.eye1, face.eye2, face.nose, mouth])
+                } ?? []
+                var result = FaceLandmarks(faceRect: face.rect, leftEye: face.eye1, rightEye: face.eye2,
+                                           nose: face.nose, mouth: mouth, blemishes: blemishes)
+                result.mouthLeft = face.mouthLeft
+                result.mouthRight = face.mouthRight
+                result.head = face.head
+                result.sizeRatio = CGFloat(face.sizeRatio)
+                result.confidence = face.confidence
+                return result
+            }
+        }
+        // Compiled models are local resources. Keep Vision available on
+        // installations without them, but never override a valid empty result.
+        let request = VNDetectFaceLandmarksRequest()
+        try VNImageRequestHandler(cgImage: image, orientation: .up).perform([request])
+        return (request.results ?? []).compactMap {
+            faceLandmarks(from: $0, lumaRaster: raster)
+        }.filter { !$0.faceRect.isEmpty && bounds.contains($0.faceRect) }
+    }
+
+    /// Coordinates are normalized with a top-left origin.
     public func detectFaceFeatures(
         in variant: VariantBase,
         completion: @escaping ([FaceLandmarks]) -> Void
@@ -294,13 +325,7 @@ public final class CORetouchFaceDetectionManager {
 
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let request = VNDetectFaceLandmarksRequest()
-                let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up)
-                try handler.perform([request])
-                let raster = Self.makeLumaRaster(from: cgImage, maximumDimension: 1_024)
-                let faces = (request.results ?? []).compactMap {
-                    Self.faceLandmarks(from: $0, lumaRaster: raster)
-                }
+                let faces = try Self.detectedLandmarks(in: cgImage)
                 DispatchQueue.main.async { completion(faces) }
             } catch {
                 print("[CORetouchFaceDetectionManager] Face detection failed: \(error)")
@@ -445,7 +470,7 @@ public final class CORetouchFaceDetectionManager {
             for face in faces.prefix(32) {
                 var record: [String: Any] = [
                     SettingsKeys.face: face.faceRect,
-                    SettingsKeys.faceSizeRatio: face.faceRect.height
+                    SettingsKeys.faceSizeRatio: face.sizeRatio ?? face.faceRect.height
                 ]
                 for (column, variantKey) in SettingsKeys.FaceRecord.variantKeysByColumn {
                     if let value = variant.mcVariant?.objectForKey(variantKey) {

@@ -4,7 +4,7 @@ import Foundation
 
 /// OpenC1's own portrait data. The measured in-memory face dictionaries are
 /// not a verified native COS or SQLite schema. Never synthesize native rows
-/// or mask UUIDs from the Vision preview.
+/// or mask UUIDs from the detector preview.
 struct PortraitPersistence {
     typealias Detection = CORetouchFaceDetectionManager
     typealias Keys = Detection.SettingsKeys
@@ -56,8 +56,11 @@ struct PortraitPersistence {
                 if let data = record.geometry {
                     let geometry = try JSONDecoder().decode(Detection.Geometry.self, from: data)
                     let face = geometry.landmarks
-                    let points = [face.leftEye, face.rightEye, face.nose, face.mouth] + face.blemishes
+                    let extras = [face.head, face.mouthLeft, face.mouthRight].compactMap { $0 }
+                    let points = [face.leftEye, face.rightEye, face.nose, face.mouth] + face.blemishes + extras
                     guard (1...8).contains(geometry.exifOrientation), face.faceRect == record.rect,
+                          (0...1).contains(face.confidence ?? 0),
+                          (face.sizeRatio ?? 0) >= 0, (face.sizeRatio ?? 0).isFinite,
                           points.allSatisfy({ abs($0.x) <= 2 && abs($0.y) <= 2 }),
                           geometry.imageSize.width >= 1, geometry.imageSize.height >= 1,
                           max(geometry.imageSize.width, geometry.imageSize.height) <= 100_000 else { throw Failure.invalid }

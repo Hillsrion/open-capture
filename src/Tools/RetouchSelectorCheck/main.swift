@@ -20,6 +20,11 @@ import Vision
         }
     }
     @MainActor static func main() throws {
+        let args = CommandLine.arguments
+        if args.count >= 4, args[1] == "--detector" {
+            try compareDetector(Array(args.dropFirst(3)), reference: args[2])
+            return
+        }
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         let fm = FileManager.default

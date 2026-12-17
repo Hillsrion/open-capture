@@ -124,13 +124,19 @@ extension RetouchSelectionTests {
     }
 
     private func detectedPair() -> [[String: Any]] {
-        let faces = [left, right].map { rect in
+        var faces = [left, right].map { rect in
             CORetouchFaceDetectionManager.FaceLandmarks(
                 faceRect: rect,
                 leftEye: CGPoint(x: rect.midX - 0.06, y: 0.3),
                 rightEye: CGPoint(x: rect.midX + 0.06, y: 0.3),
                 nose: CGPoint(x: rect.midX, y: 0.4), mouth: CGPoint(x: rect.midX, y: 0.5), blemishes: [])
         }
+        // Mix a Core ML result and an older record without the additional landmarks.
+        faces[0].sizeRatio = 0.125
+        faces[0].mouthLeft = CGPoint(x: 0.22, y: 0.5)
+        faces[0].mouthRight = CGPoint(x: 0.28, y: 0.5)
+        faces[0].head = CGPoint(x: 0.25, y: 0.3)
+        faces[0].confidence = 0.98
         return CORetouchFaceDetectionManager.makeRecords(faces: faces, imageSize: CGSize(width: 720, height: 480))
     }
 
@@ -187,6 +193,8 @@ extension RetouchSelectionTests {
         let second = try load()
         let b = try edited(second)
         XCTAssertNil(b.portraitLoadingError)
+        let rows = try XCTUnwrap(Keys.records(in: b.mcVariant))
+        XCTAssertEqual(rows.compactMap { $0[Keys.faceSizeRatio] as? Double }, [0.125, Double(right.height)])
         let untouched = try XCTUnwrap(second.variants.first { $0 !== b })
         XCTAssertNil(untouched.mcVariant?.objectForKey(Keys.retouchingLayers))
         XCTAssertEqual(b.layers.count, 1)
