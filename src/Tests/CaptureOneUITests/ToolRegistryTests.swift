@@ -63,7 +63,7 @@ final class ToolRegistryTests: XCTestCase {
         XCTAssertTrue(tools.isSuperset(of: ["RetouchFaceSkin", "RetouchSelector", "RetouchEyeBrightening",
                                             "RetouchTeethWhitening", "LCC"]))
         XCTAssertEqual(unavailable, ["CameraFocus", "LivePreviewAdjustments", "LivePreviewComposition",
-                                     "LivePreviewInfoTool", "LCC", "RetouchSelector"])
+                                     "LivePreviewInfoTool", "LCC"])
         let directory = try XCTUnwrap(COWorkspaceManager.persistenceDirectoryOverride)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [],
                        "Opening an inspector must not save the workspace")

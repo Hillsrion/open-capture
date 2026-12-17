@@ -1463,7 +1463,10 @@ public final class AppCommandCenter: ObservableObject {
         }
         
         switch toolID {
-        case "RetouchSelector", "LCC", "Process", "ProcessSummary", "ImageServer", "LivePreviewFocusMeterTool", "CaptureOneLive":
+        case "RetouchSelector":
+            adjustmentController.resetIndividualRetouch()
+            return
+        case "LCC", "Process", "ProcessSummary", "ImageServer", "LivePreviewFocusMeterTool", "CaptureOneLive":
             // These panels have no adjustable controls yet.
             return
         case "RetouchTeethWhitening", "RetouchTeeth":
@@ -1482,6 +1485,12 @@ public final class AppCommandCenter: ObservableObject {
             adjustmentController.flushPendingAdjustments()
         case "RetouchFaceSkin", "RetouchFaces":
             guard let variant = adjustmentController.currentVariant, !variant.isReadOnly else { return }
+            adjustmentController.blemishAmount = 0
+            adjustmentController.includeNeckInBlemishRemoval = false
+            adjustmentController.evenSkinAmount = 0
+            adjustmentController.evenSkinTexture = 0
+            adjustmentController.includeNeckInSkinEvening = false
+            adjustmentController.retouchingOpacity = 100
             adjustmentController.darkCirclesAmount = 0
             adjustmentController.faceSculptingContouring = 0
             adjustmentController.flushPendingAdjustments()

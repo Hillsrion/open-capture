@@ -78,6 +78,13 @@ public final class CORetouchFaceDetectionManager {
         // POVariantSettingsFiller.fillRetouchingLayerProcessSettings
         // (AppCoreShared 0x119b4) - the render GATE.
         public static let retouchingLayers = "ZRETOUCHINGLAYERS"
+        package static func records(in model: MCVariant?) -> [[String: Any]]? {
+            (model?.objectForKey(retouchingLayers) ?? model?.objectForKey("RetouchingLayers")) as? [[String: Any]]
+        }
+        /// LocalizableStrings 49516 excludes individual adjustments from styles.
+        package static func isIndividualAdjustment(_ key: String) -> Bool {
+            key == retouchingLayers || key == "RetouchingLayers" || key == Geometry.key
+        }
         public static let face = "ZFACE"
         /// The record's Face complex value is an MCFaceInfo (measured:
         /// +[MCFaceInfo initWithBoundingBox:eye1:eye2:nose:mouthLeft:
@@ -136,7 +143,7 @@ public final class CORetouchFaceDetectionManager {
 
     private init() {}
 
-    public struct FaceLandmarks: Equatable, Sendable {
+    public struct FaceLandmarks: Equatable, Sendable, Codable {
         public var faceRect: CGRect
         public var leftEye: CGPoint
         public var rightEye: CGPoint
@@ -159,6 +166,117 @@ public final class CORetouchFaceDetectionManager {
             self.mouth = mouth
             self.blemishes = blemishes
         }
+    }
+
+    // Geometry derived by OpenC1 is kept separate from native mask UUIDs.
+    // It supports regeneration after a document is reopened without running
+    // Vision again or allocating editable local-layer slots.
+    struct Geometry: Codable {
+        let landmarks: FaceLandmarks
+        let imageSize: CGSize
+        let exifOrientation: Int
+        static let key = "OpenC1.PortraitGeometry"
+    }
+
+    package static func makeRecords(faces: [FaceLandmarks], imageSize: CGSize, exifOrientation: Int = 1) -> [[String: Any]] {
+        faces.prefix(32).compactMap { face in
+            let geometry = Geometry(landmarks: face, imageSize: imageSize, exifOrientation: exifOrientation)
+            guard let data = try? JSONEncoder().encode(geometry) else { return nil }
+            return [SettingsKeys.face: face.faceRect, SettingsKeys.faceSizeRatio: face.faceRect.height,
+                    Geometry.key: data]
+        }
+    }
+
+    static func renderMask(for role: FeatureRole, geometry: Geometry, rawAxes: Bool) -> ICMaskResult? {
+        let size = geometry.imageSize
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
+              max(size.width, size.height) <= 100_000 else { return nil }
+        let (w, h) = maskSize(for: size, maximumDimension: 512)
+        let faces = [geometry.landmarks]
+        let samples: [Float]
+        switch role {
+        case .faceSkin: samples = makeFaceMask(width: w, height: h, faces: faces)
+        case .darkCircles: samples = makeDarkCirclesMask(width: w, height: h, faces: faces)
+        case .teeth: samples = makeTeethMask(width: w, height: h, faces: faces)
+        case .leftEye, .rightEye: samples = makeEyeMask(width: w, height: h, faces: faces, side: role)
+        case .neck: samples = makeNeckMask(width: w, height: h, faces: faces)
+        }
+        guard samples.contains(where: { $0 > 0 }) else { return nil }
+        let mask = ICMaskResult(samples: samples, width: w, height: h)
+        return rawAxes ? rawMask(mask, orientation: geometry.exifOrientation) : mask
+    }
+
+    /// Vision sees an upright thumbnail. With ZROTATION the local operation
+    /// runs on sensor axes, before the document's own crop, flip and rotation.
+    static func rawMask(_ mask: ICMaskResult, orientation: Int) -> ICMaskResult {
+        guard (2...8).contains(orientation) else { return mask }
+        let w = mask.width, h = mask.height
+        let width = orientation >= 5 ? h : w
+        var result = [Float](repeating: 0, count: mask.samples.count)
+        for y in 0..<h {
+            for x in 0..<w {
+                let raw: (Int, Int)
+                switch orientation {
+                case 2: raw = (w - 1 - x, y)
+                case 3: raw = (w - 1 - x, h - 1 - y)
+                case 4: raw = (x, h - 1 - y)
+                case 5: raw = (y, x)
+                case 6: raw = (y, w - 1 - x)
+                case 7: raw = (h - 1 - y, w - 1 - x)
+                default: raw = (h - 1 - y, x)
+                }
+                result[raw.1 * width + raw.0] = mask.samples[y * w + x]
+            }
+        }
+        return ICMaskResult(samples: result, width: width, height: orientation >= 5 ? w : h)
+    }
+
+    /// The selector owns a preview only. Detecting a face is navigation,
+    /// so the model and its undo stack are untouched until the first edit.
+    package struct Preview {
+        package let image: CGImage
+        package let faces: [FaceLandmarks]
+        package let exifOrientation: Int
+    }
+
+    private static let previewQueue = DispatchQueue(label: "OpenC1.RetouchSelector", qos: .userInitiated)
+
+    @discardableResult
+    package func preview(at url: URL, needsDetection: Bool,
+                         completion: @escaping (Preview?) -> Void) -> DispatchWorkItem {
+        let work = DispatchWorkItem {
+            guard let source = OriginalImageInput.imageSource(at: url),
+                  let image = OriginalImageInput.thumbnail(from: source, maximumSize: 1600) else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            var faces: [FaceLandmarks] = []
+            if needsDetection {
+                do {
+                    let request = VNDetectFaceLandmarksRequest()
+                    try VNImageRequestHandler(cgImage: image, orientation: .up).perform([request])
+                    let raster = Self.makeLumaRaster(from: image, maximumDimension: 1024)
+                    let bounds = CGRect(x: 0, y: 0, width: 1, height: 1)
+                    faces = (request.results ?? []).compactMap {
+                        Self.faceLandmarks(from: $0, lumaRaster: raster)
+                    }.filter { !$0.faceRect.isEmpty && bounds.contains($0.faceRect) }
+                    faces.sort { a, b in
+                        a.faceRect.midX == b.faceRect.midX ? a.faceRect.midY < b.faceRect.midY :
+                            a.faceRect.midX < b.faceRect.midX
+                    }
+                    faces = Array(faces.prefix(32))
+                } catch {
+                    DispatchQueue.main.async { completion(nil) }
+                    return
+                }
+            }
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+            let orientation = (properties?[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+            let preview = Preview(image: image, faces: faces, exifOrientation: orientation)
+            DispatchQueue.main.async { completion(preview) }
+        }
+        Self.previewQueue.async(execute: work)
+        return work
     }
 
     /// Detects every visible face and converts Vision's lower-left coordinates to
@@ -363,27 +481,21 @@ public final class CORetouchFaceDetectionManager {
         }
     }
 
-    /// THE MEASURED DERIVED-STATE LAW (retouchingValueObserver +
-    /// containerByApplyingRetouchingLayersList): the per-face records
-    /// refresh whenever the variant's retouch values change, so the
-    /// record amounts never go stale against the mirrors - which is
-    /// why the render precedence (per-face dictionary first) is safe.
-    /// Ported: after a retouch commit, rewrite every record's amount
-    /// columns from the committed values.
+    /// Records take precedence over the variant mirrors. A global edit
+    /// propagates only the changed columns, an individual edit only one row.
     public static func refreshRetouchingLayerRecords(
-        on variant: VariantBase,
-        values: [String: Any]
+        on variant: VariantBase, values: [String: Any], recordIndex: Int? = nil
     ) {
-        guard let mcVariant = variant.mcVariant,
-              let records = mcVariant.objectForKey(SettingsKeys.retouchingLayers) as? [[String: Any]],
+        guard !values.isEmpty, let model = variant.mcVariant,
+              var records = SettingsKeys.records(in: model),
               !records.isEmpty else { return }
-        var updated = records
-        for index in updated.indices {
-            for (column, variantKey) in SettingsKeys.FaceRecord.variantKeysByColumn {
-                updated[index][column] = values[variantKey] ?? updated[index][column]
+        if let recordIndex, !records.indices.contains(recordIndex) { return }
+        for index in records.indices where recordIndex == nil || index == recordIndex {
+            for (column, key) in SettingsKeys.FaceRecord.variantKeysByColumn {
+                if let value = values[key] { records[index][column] = value }
             }
         }
-        mcVariant.setObject(updated, forKey: SettingsKeys.retouchingLayers)
+        model.setObject(records, forKey: SettingsKeys.retouchingLayers)
     }
 
     private func featureLayer(for role: FeatureRole, in variant: VariantBase) -> LayerBase? {

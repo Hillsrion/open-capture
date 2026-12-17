@@ -67,6 +67,9 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             if currentVariant !== newValue {
                 flushPendingAdjustments()
                 if let currentVariant {
+                    if originalSettings != nil, let model = currentVariant.mcVariant {
+                        restoreStylePreview(on: currentVariant, mcVariant: model)
+                    }
                     let state = inspectionState(for: currentVariant)
                     state.zoom = zoomLevel
                     state.viewport = viewportRect
@@ -82,6 +85,13 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
                 levelsHistogram.clear()
                 viewerInspection.frame = nil
                 restoreInspectionState(for: currentVariant)
+                previewRequest?.cancel()
+                previewRequest = nil
+                previewRequestID = nil
+                retouchPreview = nil
+                isDetectingRetouchFaces = false
+                retouchPreviewFailed = false
+                restoreRetouchSelection(for: currentVariant)
                 pendingAdjustmentEdit = nil
                 whiteBalancePick?.work.cancel()
                 whiteBalancePick = nil
@@ -477,6 +487,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         var point: CGPoint?
         var focusZoom: Double?
         var mode: Int?
+        var selectedFace: CGRect?
     }
 
     private let inspectionStates = NSMapTable<VariantBase, InspectionState>.weakToStrongObjects()
@@ -792,11 +803,13 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             
         // Listen for Undo/Redo/Reset notifications to refresh the UI
         NotificationCenter.default.publisher(for: .COUndoRedoDidUpdate)
-            .sink { [weak self] _ in self?.refreshToolValues() }
-            .store(in: &cancellables)
-            
-        NotificationCenter.default.publisher(for: .COVariantAdjustmentsDidReset)
-            .sink { [weak self] _ in self?.refreshToolValues() }
+            .merge(with: NotificationCenter.default.publisher(for: .COVariantAdjustmentsDidReset))
+            .sink { [weak self] notification in
+                guard let self else { return }
+                if let variant = notification.object as? VariantBase, variant !== self.currentVariant { return }
+                self.restoreRetouchSelection(for: self.currentVariant)
+                self.refreshToolValues()
+            }
             .store(in: &cancellables)
             
         // Commit changes to the model (16ms throttle/debounce for 60fps)
@@ -838,6 +851,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     /// Temporarily applies a style for live preview (hover).
     public func temporarilyApplyCOStyle(_ style: COStyle?) {
         guard let variant = currentVariant, let mc = variant.mcVariant else { return }
+        flushPendingAdjustments()
 
         if let style {
             // A second hovered style must start from the same unmodified base,
@@ -876,7 +890,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
                 type: .adjustment
             )
             if newLayer.mcLayer == nil { newLayer.mcLayer = MCAdjLayer(dictionary: [:]) }
-            for (key, adjustment) in style.adjustments {
+            for (key, adjustment) in style.adjustments where !RetouchKeys.isIndividualAdjustment(key) {
                 newLayer.mcLayer?.setObject(adjustment.value, forKey: key)
             }
             variant.isModified = true
@@ -885,7 +899,8 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     
     /// Permanently applies a style to the current variant.
     public func applyCOStyle(_ style: COStyle) {
-        guard let variant = currentVariant, let mc = variant.mcVariant else { return }
+        guard let variant = currentVariant, !variant.isReadOnly, let mc = variant.mcVariant else { return }
+        flushPendingAdjustments()
 
         // A click while hovering applies to the pre-hover state, not on top of
         // the temporary preview. This also closes the preview lifecycle.
@@ -920,7 +935,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     }
 
     private func applyStyleAdjustments(_ style: COStyle, to mc: MCVariant) {
-        for (key, adjustment) in style.adjustments {
+        for (key, adjustment) in style.adjustments where !RetouchKeys.isIndividualAdjustment(key) {
             mc.setObject(adjustment.value, forKey: key)
         }
     }
@@ -1223,7 +1238,9 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             return defaultVal
         }
 
+        let individual = selectedRetouchValues
         func getVariantDouble(_ keys: [String], _ defaultVal: Double) -> Double {
+            if let key = keys.first, let value = individual[key] as? NSNumber { return value.doubleValue }
             for key in keys {
                 if let value = mc.objectForKey(key) as? NSNumber { return value.doubleValue }
             }
@@ -1231,6 +1248,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         }
 
         func getVariantBool(_ keys: [String], _ defaultVal: Bool) -> Bool {
+            if let key = keys.first, let value = individual[key] as? NSNumber { return value.boolValue }
             for key in keys {
                 if let value = mc.objectForKey(key) as? NSNumber { return value.boolValue }
             }
@@ -1468,6 +1486,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         self.maskRefineEdge = getDouble("ZMASK_REFINE_EDGE", 0.0)
         self.maskFeather = getDouble("ZMASK_FEATHER", 0.0)
         
+        retouchBaseline = retouchingValues
         nativeControlBaseline = nativeGlobalToolValues().merging(nativeLocalToolValues()) { _, local in local }
         self.isUpdatingFromModel = false
     }
@@ -1648,14 +1667,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
 
         // The original MOVariant owns retouching amounts; generated feature masks
         // live in its retouching layer and are independent of the selected layer.
-        applyRetouchingValues(to: mc)
-        // The per-face retouching records are DERIVED STATE (measured:
-        // retouchingValueObserver + the refresh flow re-apply them when
-        // the variant values change) - keep them fresh with the commit.
-        CORetouchFaceDetectionManager.refreshRetouchingLayerRecords(
-            on: variant,
-            values: retouchingValues
-        )
+        commitRetouchChanges(on: variant, model: mc)
 
         // Color Balance is variant-global even while a local adjustment layer is active.
         ColorBalanceStorage.apply(colorBalanceSettings, to: mc)
@@ -1986,21 +1998,153 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         ]
     }
 
-    private func applyRetouchingValues(to layer: MCAdjLayer?) {
-        for (key, value) in retouchingValues { layer?.setObject(value, forKey: key) }
+    private typealias RetouchKeys = CORetouchFaceDetectionManager.SettingsKeys
+    private var retouchBaseline: [String: Any] = [:]
+    @Published public private(set) var selectedRetouchFaceIndex: Int?
+    @Published public private(set) var retouchTargets: [RetouchTarget] = []
+
+    private var retouchPreview: CORetouchFaceDetectionManager.Preview?
+    private var previewRequest: DispatchWorkItem?
+    private var previewRequestID: UUID?
+    @Published public private(set) var retouchPreviewFailed = false
+
+    public func prepareRetouchSelector() {
+        guard let variant = currentVariant, variant.portraitLoadingError == nil,
+              let image = variant.image, !image.path.isEmpty, !isDetectingRetouchFaces, retouchPreview == nil else { return }
+        let url = URL(fileURLWithPath: image.path)
+        let generation = DataCoreManager.shared.databaseGeneration
+        let requestID = UUID()
+        previewRequestID = requestID
+        isDetectingRetouchFaces = true
+        retouchPreviewFailed = false
+        previewRequest = CORetouchFaceDetectionManager.shared.preview(at: url, needsDetection: retouchTargets.isEmpty) {
+            [weak self, weak variant, weak image] preview in
+            guard let self, self.previewRequestID == requestID else { return }
+            self.previewRequest = nil
+            self.previewRequestID = nil
+            self.isDetectingRetouchFaces = false
+            guard let variant, self.currentVariant === variant, variant.isAlive,
+                  let image, variant.image === image, URL(fileURLWithPath: image.path) == url,
+                  DataCoreManager.shared.databaseGeneration == generation else { return }
+            self.flushPendingAdjustments()
+            self.retouchPreview = preview
+            self.retouchPreviewFailed = preview == nil
+            self.restoreRetouchSelection(for: variant)
+            self.refreshToolValues()
+        }
     }
 
-    private func applyRetouchingValues(to variant: MCVariant) {
-        for (key, value) in retouchingValues { variant.setObject(value, forKey: key) }
+    public func retouchThumbnail(for target: RetouchTarget) -> CGImage? {
+        guard let image = retouchPreview?.image else { return nil }
+        let width = CGFloat(image.width), height = CGFloat(image.height)
+        let side = min(width, height, max(target.rect.width * width, target.rect.height * height) * 1.18)
+        let x = min(width - side, max(0, target.rect.midX * width - side / 2))
+        let y = min(height - side, max(0, target.rect.midY * height - side / 2))
+        return image.cropping(to: CGRect(x: x, y: y, width: side, height: side).integral)
+    }
+
+    public struct RetouchTarget: Equatable, Identifiable {
+        public let id: Int
+        public let rect: CGRect
+    }
+
+    private func restoreRetouchSelection(for variant: VariantBase?) {
+        let saved = variant.flatMap { inspectionStates.object(forKey: $0)?.selectedFace }
+        let records = RetouchKeys.records(in: variant?.mcVariant) ?? []
+        retouchTargets = records.prefix(32).enumerated().compactMap { id, record in
+            guard let rect = record[RetouchKeys.face] as? CGRect, !rect.isEmpty,
+                  CGRect(x: 0, y: 0, width: 1, height: 1).contains(rect) else { return nil }
+            return RetouchTarget(id: id, rect: rect)
+        }.sorted { a, b in
+            if a.rect.midX != b.rect.midX { return a.rect.midX < b.rect.midX }
+            return a.rect.midY == b.rect.midY ? a.id < b.id : a.rect.midY < b.rect.midY
+        }
+        if records.isEmpty, let preview = retouchPreview {
+            retouchTargets = preview.faces.enumerated().map { RetouchTarget(id: $0.offset, rect: $0.element.faceRect) }
+        }
+        detectedRetouchFaceCount = retouchTargets.count
+        selectedRetouchFaceIndex = retouchTargets.firstIndex { $0.rect == saved }
+    }
+
+    private var selectedTarget: RetouchTarget? {
+        guard let index = selectedRetouchFaceIndex, retouchTargets.indices.contains(index) else { return nil }
+        return retouchTargets[index]
+    }
+
+    private var selectedRetouchValues: [String: Any] {
+        guard let target = selectedTarget,
+              let rows = RetouchKeys.records(in: currentVariant?.mcVariant),
+              rows.indices.contains(target.id), rows[target.id][RetouchKeys.face] as? CGRect == target.rect else { return [:] }
+        var values: [String: Any] = [:]
+        for (column, key) in RetouchKeys.FaceRecord.variantKeysByColumn {
+            values[key] = rows[target.id][column]
+        }
+        return values
+    }
+
+    /// The displayed index is left-to-right. IDs retain the original record order.
+    public func selectRetouchFace(_ index: Int?) {
+        guard let variant = currentVariant, selectedRetouchFaceIndex != index else { return }
+        if let index, !retouchTargets.indices.contains(index) { return }
+        flushPendingAdjustments()
+        selectedRetouchFaceIndex = index
+        inspectionState(for: variant).selectedFace = selectedTarget?.rect
+        refreshToolValues()
+    }
+
+    private func commitRetouchChanges(on variant: VariantBase, model: MCVariant) {
+        let values = retouchingValues
+        let changed = values.filter { key, value in
+            (value as? NSNumber) != (retouchBaseline[key] as? NSNumber)
+        }
+        guard !changed.isEmpty else { return }
+        let target = selectedTarget
+        if let preview = retouchPreview, !preview.faces.isEmpty,
+           (RetouchKeys.records(in: model) ?? []).isEmpty {
+            let size = CGSize(width: preview.image.width, height: preview.image.height)
+            model.setObject(CORetouchFaceDetectionManager.makeRecords(faces: preview.faces, imageSize: size,
+                                                                     exifOrientation: preview.exifOrientation),
+                            forKey: RetouchKeys.retouchingLayers)
+        }
+        if let target {
+            guard let rows = RetouchKeys.records(in: model),
+                  rows.indices.contains(target.id), rows[target.id][RetouchKeys.face] as? CGRect == target.rect else { return }
+        } else {
+            for (key, value) in changed { model.setObject(value, forKey: key) }
+        }
+        CORetouchFaceDetectionManager.refreshRetouchingLayerRecords(on: variant, values: changed,
+                                                                    recordIndex: target?.id)
+        retouchBaseline = values
+    }
+
+    public func resetIndividualRetouch() {
+        guard let variant = currentVariant, !variant.isReadOnly, let model = variant.mcVariant,
+              let target = selectedTarget else { return }
+        flushPendingAdjustments()
+        guard var rows = RetouchKeys.records(in: model),
+              rows.indices.contains(target.id), rows[target.id][RetouchKeys.face] as? CGRect == target.rect else { return }
+        var changed = false
+        for column in RetouchKeys.FaceRecord.variantKeysByColumn.keys {
+            if rows[target.id].removeValue(forKey: column) != nil { changed = true }
+        }
+        guard changed else { return }
+        let before = COVariantHistorySnapshot(variant: variant)
+        model.setObject(rows, forKey: RetouchKeys.retouchingLayers)
+        variant.isModified = true
+        refreshToolValues()
+        guard persistNativeControls(on: variant, before: before) else { return }
+        COUndoRedoManager.shared.pushState(for: variant, actionName: "Reset individual adjustments")
+        NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
     }
 
     private weak var repairEditingVariant: VariantBase?
 
     public func detectAndApplyPortraitRetouch() {
-        guard let variant = currentVariant, !isDetectingRetouchFaces else { return }
+        guard let variant = currentVariant, !variant.isReadOnly, !isDetectingRetouchFaces else { return }
         isDetectingRetouchFaces = true
         CORetouchFaceDetectionManager.shared.runAIPortraitRetouch(for: variant) { [weak self] count in
-            guard let self else { return }
+            guard let self, self.currentVariant === variant else { return }
+            self.restoreRetouchSelection(for: variant)
             self.detectedRetouchFaceCount = count
             self.isDetectingRetouchFaces = false
             self.refreshToolValues()

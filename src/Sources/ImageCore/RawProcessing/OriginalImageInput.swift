@@ -35,6 +35,11 @@ package struct OriginalImageInput {
 
     package static func thumbnail(at url: URL, maximumSize: Int) -> CGImage? {
         guard maximumSize > 0, let source = imageSource(at: url) else { return nil }
+        return thumbnail(from: source, maximumSize: maximumSize)
+    }
+
+    package static func thumbnail(from source: CGImageSource, maximumSize: Int) -> CGImage? {
+        guard maximumSize > 0 else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,

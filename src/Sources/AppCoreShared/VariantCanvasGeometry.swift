@@ -14,9 +14,13 @@ public struct VariantCanvasGeometry {
 
     public init(for variant: VariantBase) {
         let image = variant.image
-        let cachedGeometry = image?.isOffline == true ? image?.originalWhiteBalance?.cachedGeometry : nil
+        let camera = image?.originalWhiteBalance
+        let cachedGeometry = image?.isOffline == true ? camera?.cachedGeometry : nil
+        // The Canon EOS R decoder and its cached proxy use the same top-down
+        // sensor raster. Only the proxy needs a fallback EXIF transform here.
+        // The online decoder already applies EXIF when no pose is stored.
         self.init(properties: variant.mcVariant?.properties ?? [:], rawSize: cachedGeometry?.size ?? image?.size,
-                  proxyOrientation: cachedGeometry?.orientation)
+                  proxyOrientation: cachedGeometry?.orientation, usesSensorScanlines: camera != nil)
     }
 
     public init(properties: [String: Any], rawSize: @autoclosure () -> CGSize?) {
@@ -24,14 +28,15 @@ public struct VariantCanvasGeometry {
     }
 
     init(properties: [String: Any], rawSize: @autoclosure () -> CGSize?,
-         proxyOrientation: NativeRawCanvasGeometry.Orientation?) {
+         proxyOrientation: NativeRawCanvasGeometry.Orientation?, usesSensorScanlines: Bool = false) {
         let storedRotation = Self.number(properties["ZROTATION"]).map(Float.init).flatMap { $0.isFinite ? $0 : nil }
         let storedFlip = Self.number(properties["ZFLIP"]).flatMap(Int.init(exactly:))
         let crop = Self.nativeCrop(properties["ZCROP"] as? String)
         let flip = storedFlip.flatMap(NativeRawCanvasGeometry.Flip.init(rawValue:)) ?? .none
         // The native proxy renderer rotates scanlines in a top-down raster.
         // Core Image rotates the same frame in a bottom-up coordinate space.
-        let angle = storedRotation.map { proxyOrientation == nil ? $0 : -$0 } ?? 0
+        let topDown = usesSensorScanlines || proxyOrientation != nil
+        let angle = storedRotation.map { topDown ? -$0 : $0 } ?? 0
         // A single post-canvas reflection is equivalent to a raw-axis
         // reflection with the opposite rotation. The UI uses the latter.
         let displayedAngle = flip == .none ? -Double(angle) : Double(angle)
@@ -66,7 +71,7 @@ public struct VariantCanvasGeometry {
         if let rect = legacyCrop as? CGRect { cropRect = rect }
         else if let string = legacyCrop as? String { cropRect = NSRectFromString(string) }
         else if let crop, let size = rawSize(), let orientation = nativeOrientation {
-            let center = proxyOrientation == nil ? crop.center : CGPoint(x: crop.center.x, y: size.height - crop.center.y)
+            let center = topDown ? CGPoint(x: crop.center.x, y: size.height - crop.center.y) : crop.center
             cropRect = Self.projectedCrop(center: center, size: crop.size, rawSize: size, orientation: orientation) ?? .zero
         } else { cropRect = .zero }
     }

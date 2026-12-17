@@ -34,8 +34,11 @@ public struct RetouchEyesToolView: View {
                     retouchSlider(label: "Sclera", value: $controller.retouchEyesRightSclera, range: 0...100)
                 }
             }
-            .disabled(controller.currentVariant == nil || controller.currentVariant?.isReadOnly == true)
+            .disabled(controller.currentVariant?.isReadOnly != false || controller.retouchTargets.isEmpty)
             .padding(.vertical, 4)
+        }
+        .task(id: controller.currentVariant.map(ObjectIdentifier.init)) {
+            controller.prepareRetouchSelector()
         }
     }
     

@@ -84,6 +84,8 @@ public class VariantBase: BaseObject, ColorGradingTarget, Identifiable {
     public var hasLoadedPersistedLayers = false
     var nativeScalarAdjustments: NativeScalarAdjustments?
     var savedNativeScalarAdjustments: NativeScalarAdjustments?
+    var portraitPersistence: PortraitPersistence?
+    public internal(set) var portraitLoadingError: String?
     var savedLocalAdjustments: [String: NativeLocalAdjustments.Saved] = [:]
 
     package var defaultCameraProfileID: String? {

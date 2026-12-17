@@ -451,7 +451,7 @@ public class RawImageEngine {
                 // single fixed-profile conversion, outside this operation chain.
                 let requestedSettings = destination.isMaskGuide
                     ? MaskRefineGuideRenderer.guideSettings(from: settings) : settings
-                guard let (source, settings) = prepareSource(settings: requestedSettings) else { return nil }
+                guard let (source, settings) = prepareSource(settings: requestedSettings, isGuide: destination.isMaskGuide) else { return nil }
                 let nativeRepair = !destination.isMaskGuide && canRenderNativeRepair(settings)
                 let displayScale = isLiveDrag && !nativeRepair ? displayScaleFactor(for: viewport) : 1
                 // The PSB writer renders regions from this graph without a full-frame Metal texture.
@@ -556,14 +556,18 @@ public class RawImageEngine {
             }
         }
 
-        private func prepareSource(settings: IC_ProcessSettings, preview: NativeRepairSourcePreview? = nil)
+        private func prepareSource(settings: IC_ProcessSettings, preview: NativeRepairSourcePreview? = nil, isGuide: Bool = false)
             -> (CIImage, IC_ProcessSettings)? {
             guard let camera else { return (sourceImage, settings) }
             guard let repaired = RawImageEngine.repairCameraRGB(sourceImage, settings: settings, preview: preview),
                   let (working, remaining) = RawImageEngine.prepareCameraRGB(repaired, camera: camera, settings: settings)
             else { return nil }
             let oriented = cameraExifOrientation == 1 ? working : working.oriented(forExifOrientation: cameraExifOrientation)
-            return (oriented, remaining)
+            // A mask consumes the same converted camera image twice. Letting
+            // Core Image fuse that conversion into different downstream filters
+            // changes even unmasked pixels when the first mask is enabled.
+            // Keep the boundary identical on both sides of that edit.
+            return (isGuide ? oriented : oriented.insertingIntermediate(cache: false), remaining)
         }
 
         private func canRenderNativeRepair(_ settings: IC_ProcessSettings) -> Bool {
@@ -768,7 +772,8 @@ public class RawImageEngine {
             
             // local dependencies (includes lut)
             hasher.combine(settings.localAdjustments.count)
-            for layer in settings.localAdjustments where layer.isVisible && layer.opacity > 0 {
+            hasher.combine(settings.portraitAdjustments.count)
+            for layer in settings.renderAdjustments where layer.isVisible && layer.opacity > 0 {
                 hasher.combine(layer.opacity.bitPattern)
                 hasher.combine(layer.settings.exposure.bitPattern)
                 hasher.combine(layer.settings.contrast.bitPattern)
@@ -792,6 +797,10 @@ public class RawImageEngine {
                 hasher.combine(layer.settings.sharpening.threshold.bitPattern)
                 hasher.combine(layer.settings.sharpening.haloControl.bitPattern)
                 let retouching = layer.settings.retouching
+                hasher.combine(retouching.layerOpacity.bitPattern)
+                hasher.combine(retouching.faces)
+                hasher.combine(retouching.includeNeckInSkinEvening)
+                hasher.combine(retouching.includeNeckInBlemishRemoval)
                 hasher.combine(retouching.blemishRemovalAmount.bitPattern)
                 hasher.combine(retouching.darkCirclesReductionAmount.bitPattern)
                 hasher.combine(retouching.faceSculptingContouring.bitPattern)
@@ -1130,7 +1139,7 @@ internal final class BlackAndWhiteOperation: ImageOperation {
 internal class LocalAdjustmentsOperation: ImageOperation {
     func execute(input: CIImage, settings: IC_ProcessSettings, parameters: SImageOperationAllParameters) -> CIImage {
         var output = input
-        for layerCfg in settings.localAdjustments where layerCfg.isVisible && layerCfg.opacity > 0 {
+        for layerCfg in settings.renderAdjustments where layerCfg.isVisible && layerCfg.opacity > 0 {
             output = applyLayer(layerCfg, to: output, parameters: parameters)
         }
         return output
@@ -1177,7 +1186,7 @@ internal class LocalAdjustmentsOperation: ImageOperation {
         layerAdjusted = applyDehaze(s.dehazeAmount, to: layerAdjusted)
         layerAdjusted = applyMoire(s.moire, to: layerAdjusted)
         layerAdjusted = applyColorLUT(s, to: layerAdjusted)
-        layerAdjusted = applyRetouching(s.retouching, to: layerAdjusted)
+        layerAdjusted = applyRetouching(s.retouching, to: layerAdjusted, parameters: parameters)
         layerAdjusted = applySharpening(s.sharpening, to: layerAdjusted)
 
         guard var mask = createCIImage(
@@ -1205,7 +1214,8 @@ internal class LocalAdjustmentsOperation: ImageOperation {
         ])
     }
 
-    private func applyRetouching(_ settings: IC_RetouchingSettings, to image: CIImage) -> CIImage {
+    private func applyRetouching(_ settings: IC_RetouchingSettings, to image: CIImage,
+                                 parameters: SImageOperationAllParameters) -> CIImage {
         if settings.faces.isEmpty {
             guard !settings.isNeutral else { return image }
             return applyRetouchEffects(settings, to: image)
@@ -1218,39 +1228,19 @@ internal class LocalAdjustmentsOperation: ImageOperation {
         // Each face renders with its own effective amounts, cropped to its
         // rect, composited over the accumulated result.
         var output = image
-        let extent = image.extent
+        let tile = parameters.tileRect?.origin ?? .zero
+        let extent = CGRect(origin: CGPoint(x: image.extent.minX - tile.x, y: image.extent.minY - tile.y),
+                            size: parameters.fullSize ?? image.extent.size)
         for face in settings.faces.prefix(32) {
             let rect = CGRect(
                 x: extent.minX + face.rect.minX * extent.width,
                 y: extent.minY + (1 - face.rect.maxY) * extent.height,
                 width: face.rect.width * extent.width,
                 height: face.rect.height * extent.height
-            ).intersection(extent)
+            ).intersection(image.extent)
             guard !rect.isEmpty else { continue }
 
-            var perFace = settings
-            perFace.faces = []
-            if let amount = face.blemishRemovalAmount { perFace.blemishRemovalAmount = amount }
-            if let amount = face.darkCirclesReductionAmount { perFace.darkCirclesReductionAmount = amount }
-            if let amount = face.faceSculptingContouring { perFace.faceSculptingContouring = amount }
-            if let amount = face.skinEveningAmount { perFace.skinEveningAmount = amount }
-            if let amount = face.skinEveningTexture { perFace.skinEveningTexture = amount }
-            if let amount = face.teethWhiteningBrightness { perFace.teethWhiteningBrightness = amount }
-            if let amount = face.teethWhiteningDesaturation { perFace.teethWhiteningDesaturation = amount }
-            if let amount = face.eyeBrightLeftIrisAmount { perFace.eyeBrightLeftIrisAmount = amount }
-            if let amount = face.eyeBrightRightIrisAmount { perFace.eyeBrightRightIrisAmount = amount }
-            if let amount = face.eyeBrightBothIrisAmount { perFace.eyeBrightBothIrisAmount = amount }
-            if let amount = face.eyeBrightLeftScleraAmount { perFace.eyeBrightLeftScleraAmount = amount }
-            if let amount = face.eyeBrightRightScleraAmount { perFace.eyeBrightRightScleraAmount = amount }
-            if let amount = face.eyeBrightBothScleraAmount { perFace.eyeBrightBothScleraAmount = amount }
-            if let opacity = face.opacity { perFace.layerOpacity = opacity }
-            if let includeNeck = face.includeNeckInBlemishRemoval {
-                perFace.includeNeckInBlemishRemoval = includeNeck
-            }
-            if let includeNeck = face.includeNeckInSkinEvening {
-                perFace.includeNeckInSkinEvening = includeNeck
-            }
-
+            let perFace = settings.resolving(face)
             let adjusted = applyRetouchEffects(perFace, to: output)
             output = adjusted.cropped(to: rect).composited(over: output)
         }
@@ -1815,7 +1805,7 @@ internal final class OperationChainBuilder {
     }
     
     private func shouldApplyLocalAdjustments(_ settings: IC_ProcessSettings) -> Bool {
-        settings.localAdjustments.contains { layer in
+        settings.renderAdjustments.contains { layer in
             guard layer.isVisible, layer.opacity > 0 else { return false }
             if layer.maskData != nil { return true }
             if layer.settings.exposure != 0 { return true }

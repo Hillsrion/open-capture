@@ -5,6 +5,24 @@ import ImageCore
 import XCTest
 
 final class VariantCanvasGeometryTests: XCTestCase {
+    func testStoredCameraRotationAndCropRemainStableWhenOriginalReconnects() throws {
+        let size = CGSize(width: 6720, height: 4480)
+        let exif = NativeRawCanvasGeometry.Orientation(rotation: 90, flip: .none)
+        for flip in [0, 1, 2] {
+            let properties: [String: Any] = ["ZROTATION": 270.0, "ZFLIP": flip, "ZCROP": "2240;1120;1600;1200"]
+            let online = VariantCanvasGeometry(properties: properties, rawSize: size, proxyOrientation: nil, usesSensorScanlines: true)
+            let cached = VariantCanvasGeometry(properties: properties, rawSize: size, proxyOrientation: exif)
+            XCTAssertEqual(online.nativeOrientation, cached.nativeOrientation)
+            XCTAssertEqual(online.cropRect, cached.cropRect)
+            let map = ICGeometryMapping(sourceSize: size, cropRect: online.cropRect, nativeCanvasOrientation: online.nativeOrientation)
+            let center = try XCTUnwrap(map.sourceNormalizedPoint(fromOutputNormalizedPoint: CGPoint(x: 0.5, y: 0.5)))
+            XCTAssertEqual(center.x, 1.0 / 3, accuracy: 1e-7)
+            XCTAssertEqual(center.y, 0.25, accuracy: 1e-7)
+        }
+        let original = VariantCanvasGeometry(properties: [:], rawSize: size, proxyOrientation: nil, usesSensorScanlines: true)
+        XCTAssertNil(original.nativeOrientation)
+    }
+
     func testOfflinePortraitMapsViewerPointsIntoRawScanlines() throws {
         let size = CGSize(width: 6720, height: 4480)
         let exif = NativeRawCanvasGeometry.Orientation(rotation: 90, flip: .none)

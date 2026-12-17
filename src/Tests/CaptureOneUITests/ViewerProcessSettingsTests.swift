@@ -335,7 +335,11 @@ final class ViewerProcessSettingsTests: XCTestCase {
         XCTAssertEqual(byID[0]?.teethWhiteningBrightness, 0)
         XCTAssertEqual(byID[1]?.darkCirclesReductionAmount, 45)
         XCTAssertEqual(byID[2]?.teethWhiteningBrightness, 30)
-        XCTAssertEqual(byID[3]?.eyeBrightBothIrisAmount, 55)
+        // The renderer adds the common amount to the side-specific
+        // amount and clamps it. Collapsing with max would give 55, not 80.
+        XCTAssertEqual(byID[3]?.eyeBrightBothIrisAmount, 25)
+        XCTAssertEqual(byID[3]?.eyeBrightLeftIrisAmount, 55)
+        XCTAssertEqual(byID[4]?.eyeBrightLeftIrisAmount, 0)
         XCTAssertEqual(byID[4]?.eyeBrightBothIrisAmount, 25)
         XCTAssertEqual(byID[5]?.skinEveningAmount, 60)
         XCTAssertEqual(byID[5]?.skinEveningTexture, 40)
@@ -354,7 +358,9 @@ final class ViewerProcessSettingsTests: XCTestCase {
         XCTAssertEqual(byID[0]?.faces.first?.skinEveningAmount, 90)
         XCTAssertEqual(byID[0]?.skinEveningAmount, 60)
         XCTAssertEqual(byID[2]?.faces.count, 2)
-        XCTAssertEqual(byID[2]?.faces.first?.skinEveningAmount, 90)
+        // The teeth mask must never receive the skin adjustment.
+        XCTAssertNil(byID[2]?.faces.first?.skinEveningAmount)
+        XCTAssertEqual(byID[5]?.faces.first?.skinEveningAmount, 90)
         // The Face complex value's fifth field (the faceSizeRatio) travels
         // into the per-face struct's +0x10 faceScale; a record without the
         // column keeps the neutral default.

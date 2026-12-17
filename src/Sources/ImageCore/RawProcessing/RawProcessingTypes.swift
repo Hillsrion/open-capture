@@ -311,6 +311,33 @@ public struct IC_RetouchingSettings {
 
     public init() {}
 
+    package func resolving(_ face: IC_RetouchFace) -> Self {
+        var perFace = self
+        perFace.faces = []
+        if let amount = face.blemishRemovalAmount { perFace.blemishRemovalAmount = amount }
+        if let amount = face.darkCirclesReductionAmount { perFace.darkCirclesReductionAmount = amount }
+        if let amount = face.faceSculptingContouring { perFace.faceSculptingContouring = amount }
+        if let amount = face.skinEveningAmount { perFace.skinEveningAmount = amount }
+        if let amount = face.skinEveningTexture { perFace.skinEveningTexture = amount }
+        if let amount = face.teethWhiteningBrightness { perFace.teethWhiteningBrightness = amount }
+        if let amount = face.teethWhiteningDesaturation { perFace.teethWhiteningDesaturation = amount }
+        if let amount = face.eyeBrightLeftIrisAmount { perFace.eyeBrightLeftIrisAmount = amount }
+        if let amount = face.eyeBrightRightIrisAmount { perFace.eyeBrightRightIrisAmount = amount }
+        if let amount = face.eyeBrightBothIrisAmount { perFace.eyeBrightBothIrisAmount = amount }
+        if let amount = face.eyeBrightLeftScleraAmount { perFace.eyeBrightLeftScleraAmount = amount }
+        if let amount = face.eyeBrightRightScleraAmount { perFace.eyeBrightRightScleraAmount = amount }
+        if let amount = face.eyeBrightBothScleraAmount { perFace.eyeBrightBothScleraAmount = amount }
+        if let opacity = face.opacity { perFace.layerOpacity = opacity }
+        if let includeNeck = face.includeNeckInBlemishRemoval {
+            perFace.includeNeckInBlemishRemoval = includeNeck
+        }
+        if let includeNeck = face.includeNeckInSkinEvening {
+            perFace.includeNeckInSkinEvening = includeNeck
+        }
+
+        return perFace
+    }
+
     public var isNeutral: Bool {
         blemishRemovalAmount == 0
             && darkCirclesReductionAmount == 0
@@ -324,6 +351,7 @@ public struct IC_RetouchingSettings {
             && eyeBrightRightScleraAmount == 0
             && eyeBrightBothIrisAmount == 0
             && eyeBrightBothScleraAmount == 0
+            && !faces.contains(where: { $0.hasAdjustment })
     }
 }
 
@@ -338,7 +366,7 @@ public struct IC_RetouchingSettings {
 /// record does not hold the value; the variant-level mirror then applies
 /// (the measured GetRetouchingLayerValue precedence: per-face dictionary
 /// first, adj layer second, default last).
-public struct IC_RetouchFace {
+public struct IC_RetouchFace: Hashable {
     public var rect: CGRect = .zero
     /// The detected face's size ratio (the native's MCFaceInfo.faceSizeRatio,
     /// read into the per-face struct's +0x10 float by
@@ -361,6 +389,14 @@ public struct IC_RetouchFace {
     public var opacity: Float?
     public var includeNeckInBlemishRemoval: Bool?
     public var includeNeckInSkinEvening: Bool?
+
+    fileprivate var hasAdjustment: Bool {
+        [blemishRemovalAmount, darkCirclesReductionAmount, faceSculptingContouring,
+         skinEveningAmount, teethWhiteningBrightness, teethWhiteningDesaturation,
+         eyeBrightLeftIrisAmount, eyeBrightRightIrisAmount, eyeBrightBothIrisAmount,
+         eyeBrightLeftScleraAmount, eyeBrightRightScleraAmount, eyeBrightBothScleraAmount]
+            .contains { ($0 ?? 0) != 0 }
+    }
 
     public init() {}
 }
@@ -614,6 +650,13 @@ public struct IC_ProcessSettings {
     
     // Local Adjustments (v16.7 parity: array of 16 layers)
     public var localAdjustments: [IC_LocalAdjustCfg]
+
+    // A detected face belongs to the variant, independently of the 16
+    // editable layer slots. Only active feature masks take part in rendering.
+    package var portraitAdjustments: [IC_LocalAdjustCfg] = []
+    var renderAdjustments: [IC_LocalAdjustCfg] {
+        portraitAdjustments.isEmpty ? localAdjustments : localAdjustments + portraitAdjustments
+    }
     
     // Color (v16.7 additions)
     public var colorBalanceShadows: IC_RGB32

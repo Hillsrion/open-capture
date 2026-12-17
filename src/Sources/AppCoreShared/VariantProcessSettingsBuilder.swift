@@ -245,6 +245,11 @@ public enum VariantProcessSettingsBuilder {
                                                       protectionMask)
         }
 
+        if image == .adjusted, !globalRetouching.isNeutral {
+            settings.portraitAdjustments = portraitAdjustments(source, settings: globalRetouching,
+                                                               rawAxes: canvas.nativeOrientation != nil)
+        }
+
         // MCVariantKeys[3] (the local adjustment layers) is cleared in the
         // Before image, so no layer slot is filled there.
         for (targetIndex, layer) in (image == .before ? [] : Array(adjustmentSlots(for: variant))).enumerated() {
@@ -257,6 +262,32 @@ public enum VariantProcessSettingsBuilder {
             )
         }
         return settings
+    }
+
+    private static func portraitAdjustments(_ source: PropertySource,
+                                            settings: IC_RetouchingSettings, rawAxes: Bool) -> [IC_LocalAdjustCfg] {
+        typealias Detection = CORetouchFaceDetectionManager
+        guard let rows = (source.value("ZRETOUCHINGLAYERS") ?? source.value("RetouchingLayers")) as? [[String: Any]]
+        else { return [] }
+        var result: [IC_LocalAdjustCfg] = []
+        for record in rows.prefix(32) {
+            guard let data = record[Detection.Geometry.key] as? Data,
+                  let geometry = try? JSONDecoder().decode(Detection.Geometry.self, from: data),
+                  let face = settings.faces.first(where: { $0.rect == geometry.landmarks.faceRect }) else { continue }
+            let effective = settings.resolving(face)
+            for role in Detection.FeatureRole.allCases {
+                var values = retouching(effective, for: role)
+                guard !values.isNeutral, let mask = Detection.renderMask(for: role, geometry: geometry, rawAxes: rawAxes) else { continue }
+                values.blemishProtectionMask = settings.blemishProtectionMask
+                var cfg = IC_LocalAdjustCfg(layerId: UInt32(16 + result.count))
+                cfg.settings.retouching = values
+                cfg.maskWidth = mask.width
+                cfg.maskHeight = mask.height
+                cfg.maskData = mask.samples
+                result.append(cfg)
+            }
+        }
+        return result
     }
 
     private static func localAdjustment(
@@ -379,7 +410,43 @@ public enum VariantProcessSettingsBuilder {
         // role; the engine applies the opacity only to the five skin
         // fields and bounds every effect by the face rects.
         value.layerOpacity = source.layerOpacity
-        value.faces = source.faces
+        // Each role has its own mask. Carrying the whole record here would
+        // brighten the skin and both eyes when editing just the teeth.
+        value.faces = source.faces.map { face in
+            var scoped = IC_RetouchFace()
+            scoped.rect = face.rect
+            scoped.faceScale = face.faceScale
+            scoped.opacity = face.opacity
+            switch role {
+            case .faceSkin:
+                scoped.blemishRemovalAmount = face.blemishRemovalAmount
+                scoped.faceSculptingContouring = face.faceSculptingContouring
+                scoped.skinEveningAmount = face.skinEveningAmount
+                scoped.skinEveningTexture = face.skinEveningTexture
+            case .darkCircles:
+                scoped.darkCirclesReductionAmount = face.darkCirclesReductionAmount
+            case .teeth:
+                scoped.teethWhiteningBrightness = face.teethWhiteningBrightness
+                scoped.teethWhiteningDesaturation = face.teethWhiteningDesaturation
+            case .leftEye, .rightEye:
+                scoped.eyeBrightBothIrisAmount = face.eyeBrightBothIrisAmount
+                scoped.eyeBrightBothScleraAmount = face.eyeBrightBothScleraAmount
+                if role == .leftEye {
+                    scoped.eyeBrightLeftIrisAmount = face.eyeBrightLeftIrisAmount
+                    scoped.eyeBrightLeftScleraAmount = face.eyeBrightLeftScleraAmount
+                } else {
+                    scoped.eyeBrightRightIrisAmount = face.eyeBrightRightIrisAmount
+                    scoped.eyeBrightRightScleraAmount = face.eyeBrightRightScleraAmount
+                }
+            case .neck:
+                let blemish = face.includeNeckInBlemishRemoval ?? source.includeNeckInBlemishRemoval
+                let skin = face.includeNeckInSkinEvening ?? source.includeNeckInSkinEvening
+                scoped.blemishRemovalAmount = blemish ? (face.blemishRemovalAmount ?? source.blemishRemovalAmount) : 0
+                scoped.skinEveningAmount = skin ? (face.skinEveningAmount ?? source.skinEveningAmount) : 0
+                scoped.skinEveningTexture = skin ? (face.skinEveningTexture ?? source.skinEveningTexture) : 0
+            }
+            return scoped
+        }
         switch role {
         case .faceSkin:
             value.blemishRemovalAmount = source.blemishRemovalAmount
@@ -393,24 +460,16 @@ public enum VariantProcessSettingsBuilder {
         case .teeth:
             value.teethWhiteningBrightness = source.teethWhiteningBrightness
             value.teethWhiteningDesaturation = source.teethWhiteningDesaturation
-        case .leftEye:
-            value.eyeBrightBothIrisAmount = max(
-                source.eyeBrightBothIrisAmount,
-                source.eyeBrightLeftIrisAmount
-            )
-            value.eyeBrightBothScleraAmount = max(
-                source.eyeBrightBothScleraAmount,
-                source.eyeBrightLeftScleraAmount
-            )
-        case .rightEye:
-            value.eyeBrightBothIrisAmount = max(
-                source.eyeBrightBothIrisAmount,
-                source.eyeBrightRightIrisAmount
-            )
-            value.eyeBrightBothScleraAmount = max(
-                source.eyeBrightBothScleraAmount,
-                source.eyeBrightRightScleraAmount
-            )
+        case .leftEye, .rightEye:
+            value.eyeBrightBothIrisAmount = source.eyeBrightBothIrisAmount
+            value.eyeBrightBothScleraAmount = source.eyeBrightBothScleraAmount
+            if role == .leftEye {
+                value.eyeBrightLeftIrisAmount = source.eyeBrightLeftIrisAmount
+                value.eyeBrightLeftScleraAmount = source.eyeBrightLeftScleraAmount
+            } else {
+                value.eyeBrightRightIrisAmount = source.eyeBrightRightIrisAmount
+                value.eyeBrightRightScleraAmount = source.eyeBrightRightScleraAmount
+            }
         case .neck:
             if source.includeNeckInBlemishRemoval {
                 value.blemishRemovalAmount = source.blemishRemovalAmount
@@ -426,7 +485,7 @@ public enum VariantProcessSettingsBuilder {
     private static func retouching(_ source: PropertySource) -> IC_RetouchingSettings {
         var value = IC_RetouchingSettings()
         value.layerOpacity = source.float([
-            "RetouchingOpacity", "ZRETOUCHINGOPACITY", "ZRETOUCHING_OPACITY"
+            "ZRETOUCHINGOPACITY", "RetouchingOpacity", "ZRETOUCHING_OPACITY"
         ], default: 100)
         // The per-face records (the variant's "RetouchingLayers" complex
         // value, ModelCore VariantKey 4 - one record per detected face,
@@ -435,7 +494,7 @@ public enum VariantProcessSettingsBuilder {
         // mirrors (the measured GetRetouchingLayerValue precedence:
         // per-face dictionary first); the records are the render GATE -
         // without them the retouching stays neutral everywhere.
-        let records = (source.value("RetouchingLayers") ?? source.value("ZRETOUCHINGLAYERS")) as? [[String: Any]] ?? []
+        let records = (source.value("ZRETOUCHINGLAYERS") ?? source.value("RetouchingLayers")) as? [[String: Any]] ?? []
         let faceColumns = CORetouchFaceDetectionManager.SettingsKeys.FaceRecord.self
         value.faces = records.prefix(32).compactMap { record in
             guard let rect = record["ZFACE"] as? CGRect, !rect.isEmpty else { return nil }
@@ -468,63 +527,63 @@ public enum VariantProcessSettingsBuilder {
             return face
         }
         value.blemishRemovalAmount = source.float([
-            "RetouchingBlemishRemovalAmount", "ZRETOUCHINGBLEMISHREMOVALAMOUNT",
+            "ZRETOUCHINGBLEMISHREMOVALAMOUNT", "RetouchingBlemishRemovalAmount",
             "ZRETOUCHING_BLEMISH_REMOVAL_AMOUNT", "ZBLEMISH_AMOUNT"
         ])
         value.darkCirclesReductionAmount = source.float([
-            "RetouchingDarkCirclesReductionAmount", "ZRETOUCHINGDARKCIRCLESREDUCTIONAMOUNT",
+            "ZRETOUCHINGDARKCIRCLESREDUCTIONAMOUNT", "RetouchingDarkCirclesReductionAmount",
             "ZRETOUCHING_DARK_CIRCLES_REDUCTION_AMOUNT", "ZRETOUCH_FACE_SMOOTHING"
         ])
         value.faceSculptingContouring = source.float([
-            "RetouchingFaceSculptingContouring", "ZRETOUCHINGFACESCULPTINGCONTOURING",
+            "ZRETOUCHINGFACESCULPTINGCONTOURING", "RetouchingFaceSculptingContouring",
             "ZRETOUCHING_FACE_SCULPTING_CONTOURING", "ZRETOUCH_FACE_UNIFORMITY"
         ])
         value.skinEveningAmount = source.float([
-            "RetouchingSkinEveningAmount", "ZRETOUCHINGSKINEVENINGAMOUNT",
+            "ZRETOUCHINGSKINEVENINGAMOUNT", "RetouchingSkinEveningAmount",
             "ZRETOUCHING_SKIN_EVENING_AMOUNT", "ZEVEN_SKIN_AMOUNT"
         ])
         value.skinEveningTexture = source.float([
-            "RetouchingSkinEveningTexture", "ZRETOUCHINGSKINEVENINGTEXTURE",
+            "ZRETOUCHINGSKINEVENINGTEXTURE", "RetouchingSkinEveningTexture",
             "ZRETOUCHING_SKIN_EVENING_TEXTURE", "ZEVEN_SKIN_TEXTURE"
         ])
         value.teethWhiteningBrightness = source.float([
-            "RetouchingTeethWhiteningBrightness", "ZRETOUCHINGTEETHWHITENINGBRIGHTNESS",
+            "ZRETOUCHINGTEETHWHITENINGBRIGHTNESS", "RetouchingTeethWhiteningBrightness",
             "ZRETOUCHING_TEETH_WHITENING_BRIGHTNESS", "ZRETOUCH_TEETH_IMPACT"
         ])
         value.teethWhiteningDesaturation = source.float([
-            "RetouchingTeethWhiteningDesaturation", "ZRETOUCHINGTEETHWHITENINGDESATURATION",
+            "ZRETOUCHINGTEETHWHITENINGDESATURATION", "RetouchingTeethWhiteningDesaturation",
             "ZRETOUCHING_TEETH_WHITENING_DESATURATION", "ZRETOUCH_TEETH_IMPACT"
         ])
         value.eyeBrightLeftIrisAmount = source.float([
-            "RetouchingEyeBrightLeftIrisAmount", "ZRETOUCHINGEYEBRIGHTLEFTIRISAMOUNT",
+            "ZRETOUCHINGEYEBRIGHTLEFTIRISAMOUNT", "RetouchingEyeBrightLeftIrisAmount",
             "ZRETOUCHING_EYE_BRIGHT_LEFT_IRIS_AMOUNT", "ZRETOUCH_EYES_L_IMPACT"
         ])
         value.eyeBrightLeftScleraAmount = source.float([
-            "RetouchingEyeBrightLeftScleraAmount", "ZRETOUCHINGEYEBRIGHTLEFTSCLERAAMOUNT",
+            "ZRETOUCHINGEYEBRIGHTLEFTSCLERAAMOUNT", "RetouchingEyeBrightLeftScleraAmount",
             "ZRETOUCHING_EYE_BRIGHT_LEFT_SCLERA_AMOUNT", "ZRETOUCH_EYES_L_IMPACT"
         ])
         value.eyeBrightRightIrisAmount = source.float([
-            "RetouchingEyeBrightRightIrisAmount", "ZRETOUCHINGEYEBRIGHTRIGHTIRISAMOUNT",
+            "ZRETOUCHINGEYEBRIGHTRIGHTIRISAMOUNT", "RetouchingEyeBrightRightIrisAmount",
             "ZRETOUCHING_EYE_BRIGHT_RIGHT_IRIS_AMOUNT", "ZRETOUCH_EYES_R_IMPACT"
         ])
         value.eyeBrightRightScleraAmount = source.float([
-            "RetouchingEyeBrightRightScleraAmount", "ZRETOUCHINGEYEBRIGHTRIGHTSCLERAAMOUNT",
+            "ZRETOUCHINGEYEBRIGHTRIGHTSCLERAAMOUNT", "RetouchingEyeBrightRightScleraAmount",
             "ZRETOUCHING_EYE_BRIGHT_RIGHT_SCLERA_AMOUNT", "ZRETOUCH_EYES_R_IMPACT"
         ])
         value.eyeBrightBothIrisAmount = source.float([
-            "RetouchingEyeBrightBothIrisAmount", "ZRETOUCHINGEYEBRIGHTBOTHIRISAMOUNT",
+            "ZRETOUCHINGEYEBRIGHTBOTHIRISAMOUNT", "RetouchingEyeBrightBothIrisAmount",
             "ZRETOUCHING_EYE_BRIGHT_BOTH_IRIS_AMOUNT"
         ])
         value.eyeBrightBothScleraAmount = source.float([
-            "RetouchingEyeBrightBothScleraAmount", "ZRETOUCHINGEYEBRIGHTBOTHSCLERAAMOUNT",
+            "ZRETOUCHINGEYEBRIGHTBOTHSCLERAAMOUNT", "RetouchingEyeBrightBothScleraAmount",
             "ZRETOUCHING_EYE_BRIGHT_BOTH_SCLERA_AMOUNT"
         ])
         value.includeNeckInBlemishRemoval = source.bool([
-            "RetouchingIncludeNeckInBlemishRemoval", "ZRETOUCHINGINCLUDENECKINBLEMISHREMOVAL",
+            "ZRETOUCHINGINCLUDENECKINBLEMISHREMOVAL", "RetouchingIncludeNeckInBlemishRemoval",
             "ZRETOUCHING_INCLUDE_NECK_IN_BLEMISH_REMOVAL"
         ])
         value.includeNeckInSkinEvening = source.bool([
-            "RetouchingIncludeNeckInSkinEvening", "ZRETOUCHINGINCLUDENECKINSKINEVENING",
+            "ZRETOUCHINGINCLUDENECKINSKINEVENING", "RetouchingIncludeNeckInSkinEvening",
             "ZRETOUCHING_INCLUDE_NECK_IN_SKIN_EVENING"
         ])
         return value

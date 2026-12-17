@@ -80,7 +80,7 @@ public class COStyleManager: ObservableObject {
         print("[Style] Applying style: \(style.name) to \(variant.image?.displayName ?? "Unknown")")
         
         // In original C1, this updates the internal ZADJUSTMENT database table
-        for (key, val) in style.adjustments {
+        for (key, val) in style.adjustments where !CORetouchFaceDetectionManager.SettingsKeys.isIndividualAdjustment(key) {
             variant.mcVariant?.setObject(val.value, forKey: key)
         }
         

@@ -4,6 +4,20 @@ import XCTest
 @testable import AppCoreShared
 
 final class RetouchFaceDetectionTests: XCTestCase {
+    func testUprightFaceMaskReturnsToSensorAxesForAllExifPoses() {
+        let mask = ICMaskResult(samples: [0, 1, 2, 3, 4, 5], width: 3, height: 2)
+        let raw: [[Float]] = [
+            [0, 1, 2, 3, 4, 5], [2, 1, 0, 5, 4, 3], [5, 4, 3, 2, 1, 0], [3, 4, 5, 0, 1, 2],
+            [0, 3, 1, 4, 2, 5], [2, 5, 1, 4, 0, 3], [5, 2, 4, 1, 3, 0], [3, 0, 4, 1, 5, 2]
+        ]
+        for orientation in 1...8 {
+            let result = CORetouchFaceDetectionManager.rawMask(mask, orientation: orientation)
+            XCTAssertEqual(result.samples, raw[orientation - 1])
+            XCTAssertEqual(result.width, orientation < 5 ? 3 : 2)
+            XCTAssertEqual(result.height, orientation < 5 ? 2 : 3)
+        }
+    }
+
     func testVisionCoordinatesConvertToTopLeftMaskSpace() {
         let box = CGRect(x: 0.2, y: 0.3, width: 0.4, height: 0.5)
 

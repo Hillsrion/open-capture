@@ -19,7 +19,7 @@ public enum LayerStackPersistence {
             fields[key] = NSNumber(value: value).stringValue
         }
         let changesLocal = layer != nil && !NativeLocalAdjustments.changedKeys(from: previousLocal ?? [:], to: fields).isEmpty
-        guard state != previous || changesLocal else { return }
+        guard state != previous || changesLocal || variant.portraitPersistence?.changed(on: variant) == true else { return }
         if changesLocal { layer?.nativeLocalAdjustments = fields }
         do {
             try saveScalarState(state, on: variant)
@@ -83,7 +83,10 @@ public enum LayerStackPersistence {
                 localUpdates[index] = NativeLocalAdjustments.databaseValues(for: keys, in: localFields[index])
             }
         }
-        if hasFileChanges || hasAdjustmentChanges || !localUpdates.isEmpty { try writer.requireIndependentTransaction() }
+        var portrait = variant.portraitPersistence
+        if hasFileChanges || hasAdjustmentChanges || !localUpdates.isEmpty || portrait?.changed(on: variant) == true {
+            try writer.requireIndependentTransaction()
+        }
         var plan: LayerMaskPersistence.Plan?
         let rowIDs: [Int64]
         do {
@@ -128,8 +131,12 @@ public enum LayerStackPersistence {
                                                            nativePrimitiveReplacements: nativePrimitiveReplacements,
                                                            expectedStack: expectedStack,
                                                            previousAdjustments: previousAdjustments, localAdjustmentKeys: localKeys)
-                    try plan?.publish()
                 }
+                if let file = try portrait?.stage(variant) {
+                    plan = .init(bindings: plan?.bindings ?? [], files: (plan?.files ?? []) + [file],
+                                 catalogStem: plan?.catalogStem, marksVariantModified: plan?.marksVariantModified ?? false)
+                }
+                try plan?.publish()
                 if !adjustmentUpdates.isEmpty {
                     try writer.updateScalarAdjustmentLayers(variantUUID: variant.variantUUID, updates: adjustmentUpdates)
                 }
@@ -160,6 +167,7 @@ public enum LayerStackPersistence {
             throw error
         }
         plan?.files.forEach { $0.finish() }
+        variant.portraitPersistence = portrait
         variant.savedNativeScalarAdjustments = variant.nativeScalarAdjustments
         if let stem = plan?.catalogStem { variant.image?.mcImage?.settings["ZSIDECARPATH"] = stem }
         // Allocation/type-only changes are real image edits even when coverage

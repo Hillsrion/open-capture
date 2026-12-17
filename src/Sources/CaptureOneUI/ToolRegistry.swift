@@ -78,7 +78,7 @@ public enum ToolRegistry {
         case "NextCaptureKeywords":
             return .implemented { context in AnyView(NextCaptureKeywordsToolView(config: context.config)) }
         case "LivePreviewComposition", "LivePreviewAdjustments", "LivePreviewInfoTool", "CameraFocus",
-             "RetouchSelector", "LCC":
+             "LCC":
             return .unavailable(toolID)
         case "AdjustmentsClipboard":
             return .implemented { context in AnyView(AdjustmentsClipboardToolView(config: context.config)) }
@@ -114,6 +114,8 @@ public enum ToolRegistry {
             return .implemented { context in AnyView(MatchLookToolView(controller: context.adjustmentController)) }
         case "CaptureOneLive":
             return .implemented { _ in AnyView(CaptureOneLiveToolView()) }
+        case "RetouchSelector":
+            return .implemented { context in AnyView(RetouchSelectorToolView(controller: context.adjustmentController)) }
         case "RetouchFaceSkin", "RetouchFaces":
             return .implemented { context in AnyView(RetouchFaceSkinToolView(controller: context.adjustmentController)) }
         case "BlemishRemoval":
@@ -344,7 +346,6 @@ public struct UnavailableToolView: View {
 
     private var title: String {
         switch toolID {
-        case "RetouchSelector": return "Select Faces"
         case "CameraFocus": return "Camera Focus"
         case "ImageServer": return "Capture Pilot"
         case "LivePreviewFocusMeterTool": return "Focus Meter"

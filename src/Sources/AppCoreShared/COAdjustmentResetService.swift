@@ -15,10 +15,11 @@ public class COAdjustmentResetService {
     private init() {}
     
     public func reset(_ variant: VariantBase, mode: ResetMode) {
-        guard let mc = variant.mcVariant else { return }
+        guard !variant.isReadOnly, let mc = variant.mcVariant else { return }
         if case .tool(let id) = mode, resetNativeTool(variant, id: id) { return }
 
         COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Reset") {
+            let before = COVariantHistorySnapshot(variant: variant)
             switch mode {
             case .all:
                 resetAll(mc, variant: variant)
@@ -30,6 +31,17 @@ public class COAdjustmentResetService {
                 resetTool(mc, toolID: id)
             }
             variant.isModified = true
+            // Removing the face list must also clear the document's companion.
+            // A failed publication restores the previous history state.
+            if variant.portraitPersistence?.changed(on: variant) == true {
+                do {
+                    try LayerStackPersistence.saveScalarAdjustments([:], on: variant)
+                } catch {
+                    before.apply(to: variant)
+                    NotificationCenter.default.post(name: .COLayerPersistenceDidFail, object: variant,
+                                                    userInfo: ["message": error.localizedDescription])
+                }
+            }
         }
 
         // Notify of changes

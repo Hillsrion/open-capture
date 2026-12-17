@@ -128,3 +128,7 @@ The bundled default session includes the seventh tab and the two hidden negative
 ### 2026-12-15 · Workspace selection and named copies · ID-53
 
 Window > Workspace lists all eight layouts in the 16.7 order and discovers saved layouts. Existing document toolbars and secondary palette selections follow the choice. An edit resumes separately from a named copy. Leaving a focused numeric field during a workspace switch preserves the original adjustment precision and photo history. See [workspace checks](tool_registry.md).
+
+### 2026-12-17 · Individual portrait adjustments · ID-50
+
+The Retouch palette now presents All and one thumbnail per detected face. Each variant keeps its own target and independent adjustments. Undo, redo, reset, session and catalog reopen, and PNG export are covered by the [portrait selection checks](portrait_selection.md). OpenC1 stores its own companion and reconstructs feature masks from landmarks. ID-52 tracks native segmentation and document compatibility. Saved EOS R rotation and crop now use the same scanline convention online and offline.

@@ -17,8 +17,11 @@ public struct RetouchTeethToolView: View {
                 retouchSlider(label: "Brightness", value: $controller.retouchTeethBrightness, range: 0...100)
                 retouchSlider(label: "Desaturate", value: $controller.retouchTeethDesaturation, range: 0...100)
             }
-            .disabled(controller.currentVariant == nil || controller.currentVariant?.isReadOnly == true)
+            .disabled(controller.currentVariant?.isReadOnly != false || controller.retouchTargets.isEmpty)
             .padding(.vertical, 4)
+        }
+        .task(id: controller.currentVariant.map(ObjectIdentifier.init)) {
+            controller.prepareRetouchSelector()
         }
     }
     
