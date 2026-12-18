@@ -147,7 +147,7 @@ public enum MaskRefineGuideRenderer {
         }
         guard let version = RawImageEngine.SourceVersion(at: url), let input = try? OriginalImageInput(at: url),
               input.extensionHint.lowercased() == "cr3", let camera = OriginalWhiteBalance(original: input),
-              !settings.lensCorrection.requiresLCC || settings.lensCorrection.lccColorCast != nil,
+              !settings.lensCorrection.requiresLCC || settings.lensCorrection.hasLCCCalibration,
               let source = input.eosRCameraRGB(lcc: settings.lensCorrection.lccColorCast),
               RawImageEngine.SourceVersion(at: url) == version,
               let repaired = RawImageEngine.repairCameraRGB(source, settings: settings) else { return nil }

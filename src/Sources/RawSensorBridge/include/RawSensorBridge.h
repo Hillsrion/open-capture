@@ -24,6 +24,15 @@ bool OpenC1ReadEOSRBayerPatch(const char *path, const void *bytes, size_t byte_c
 bool OpenC1ReadEOSRBayerMosaic(const char *path, const void *bytes, size_t byte_count,
                              uint16_t *pixels, size_t pixel_values, uint16_t *black_level);
 
+/* Return 0 for normal exposure, 45 for clipping, 46 for low light, -1 for invalid buffers. */
+int OpenC1MeasureLCCLight(const uint16_t *pixels, size_t count, int width, int height,
+                          uint16_t black, int step, uint16_t clip, uint16_t *model, size_t words);
+
+/* Evaluate the model on a sensor-space region. Stride is in floats. */
+bool OpenC1LCCLightTile(float *pixels, size_t stride, int x, int y, int width, int height,
+                        const uint16_t *model, size_t words, int columns, int rows, int step,
+                        int left, int top, float amount);
+
 /* Full-size Canon EOS R camera-linear RGBA16, in source orientation. */
 bool OpenC1DevelopEOSRCameraRGB(const char *path, const void *bytes, size_t byte_count,
                               uint16_t *pixels, size_t pixel_values);

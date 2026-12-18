@@ -136,9 +136,17 @@ public class RawImageEngine {
         return pipeline.process(settings: processing, quality: quality, isLiveDrag: quality == .display, viewport: viewport)
     }
 
-    static func prepareCameraRGB(_ source: CIImage, camera: OriginalWhiteBalance,
+    static func prepareCameraRGB(_ original: CIImage, camera: OriginalWhiteBalance,
                                  settings: IC_ProcessSettings) -> (CIImage, IC_ProcessSettings)? {
         guard let gains = camera.sensorGains(for: settings) else { return nil }
+        let source: CIImage
+        if let model = settings.lensCorrection.activeLCCLight {
+            guard let corrected = model.apply(to: original, amount: settings.lensCorrection.lccLightFalloffAmount)
+            else { return nil }
+            source = corrected
+        } else {
+            source = original
+        }
         var processing = settings
         processing.rawWhiteBalance = RAWWhiteBalance(target: RAWWhiteBalance.target(from: settings), asShot: nil)
         processing.inputProfileID = nil
@@ -324,7 +332,7 @@ public class RawImageEngine {
     private func cameraSourcePipeline(at url: URL, version: SourceVersion, settings: IC_ProcessSettings,
                                       applySourceOrientation: Bool) -> RenderPipeline? {
         let selection = settings.inputProfileID ?? CaptureOneCameraProfile.eosRDefault
-        if settings.lensCorrection.requiresLCC && settings.lensCorrection.lccColorCast == nil { return nil }
+        if settings.lensCorrection.requiresLCC && !settings.lensCorrection.hasLCCCalibration { return nil }
         guard url.pathExtension.lowercased() == "cr3" || OriginalImageInput.isPackage(url),
               selection.hasPrefix("CanonEOSR-"),
               CaptureOneCameraProfile.colorSpace(named: selection) != nil else { return nil }
@@ -701,6 +709,10 @@ public class RawImageEngine {
             hasher.combine(Double(scale).bitPattern)
             hasher.combine(operationKey)
             hasher.combine(settings.lensCorrection.lccColorCast)
+            if let light = settings.lensCorrection.activeLCCLight {
+                hasher.combine(light)
+                hasher.combine(settings.lensCorrection.lccLightFalloffAmount.bitPattern)
+            }
             hasher.combine(settings.flipHorizontal)
             hasher.combine(settings.flipVertical)
             hasher.combine(settings.geometry.rotation.bitPattern)

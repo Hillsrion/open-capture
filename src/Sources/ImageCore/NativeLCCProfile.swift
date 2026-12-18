@@ -5,6 +5,7 @@ import Foundation
 package struct NativeLCCProfile {
     package let model: String
     package let color: LCCColorCast
+    package let light: LCCLightModel
 
     package init(data: Data) throws {
         guard data.count <= 16 * 1024 * 1024 else { throw LCCColorCast.Failure.invalidProfile }
@@ -27,14 +28,18 @@ package struct NativeLCCProfile {
         let chroma = try root.child("Chroma")
         let header = try chroma.child("Hdr").words()
         let means = try chroma.child("RGBMean").words()
-        let table = try chroma.child("RBTable")
-        let key = try table.child("REF").payload
-        let records = root.children.filter { $0.name == "DAT" && $0.payload == key }
-        guard !key.isEmpty, records.count == 1, table.children.count == 1,
-              header.count == 6, means.count == 3, header[4] == 128, header[5] == 128,
+        func binary(_ table: Node) throws -> Node {
+            let key = try table.child("REF").payload
+            let records = root.children.filter { $0.name == "DAT" && $0.payload == key }
+            guard !key.isEmpty, records.count == 1, table.children.count == 1 else {
+                throw LCCColorCast.Failure.invalidProfile
+            }
+            return try records[0].child("BIN")
+        }
+        guard header.count == 6, means.count == 3, header[4] == 128, header[5] == 128,
               Int(header[0]) == width / 128 + 1, Int(header[1]) == height / 128 + 1,
               width <= 65536, height <= 65536 else { throw LCCColorCast.Failure.invalidProfile }
-        let bin = try records[0].child("BIN")
+        let bin = try binary(chroma.child("RBTable"))
         guard bin.payload.count == 4 * Int(header[0]) * Int(header[1]),
               let color = LCCColorCast(width: width, height: height, means: SIMD3(means[0], means[1], means[2]),
                                        gains: try bin.words()) else { throw LCCColorCast.Failure.invalidProfile }
@@ -43,6 +48,19 @@ package struct NativeLCCProfile {
         let left = model == "Canon EOS R" ? 156 : 0
         let top = model == "Canon EOS R" ? 58 : 0
         guard Int(header[2]) == left + color.originX, Int(header[3]) == top + color.originY else {
+            throw LCCColorCast.Failure.invalidProfile
+        }
+        let falloff = try root.child("LightFalloff")
+        let info = try falloff.child("Hdr").words()
+        guard info.count == 8, info[0] == 16, info[5] == info[6], info[7] == 1,
+              info[1] <= 64, info[2] <= 64 else { throw LCCColorCast.Failure.invalidProfile }
+        let values = try binary(falloff.child("Model"))
+        guard values.payload.count == 6 * Int(info[1]) * Int(info[2]) else {
+            throw LCCColorCast.Failure.invalidProfile
+        }
+        light = try LCCLightModel(width: width, height: height, step: Int(info[5]), words: values.words())
+        guard Int(info[1]) == light.columns, Int(info[2]) == light.rows,
+              Int(info[3]) == light.left, Int(info[4]) == light.top else {
             throw LCCColorCast.Failure.invalidProfile
         }
         self.model = model

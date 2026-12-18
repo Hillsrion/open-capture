@@ -36,21 +36,68 @@ struct LCCCheck {
         guard changed > 0, neutral == restored, adjusted == repeated else { throw Failure.cache }
     }
 
+    static func checkLight(_ model: LCCLightModel, file: URL) throws {
+        let reference = try Data(contentsOf: file)
+        let side = 96, channels = side * side * 3 * 6
+        guard reference.count == channels * MemoryLayout<Float>.size else { throw Failure.arguments }
+        let context = CIContext(options: [.workingFormat: CIFormat.RGBAf,
+                                          .workingColorSpace: NSNull(), .useSoftwareRenderer: true])
+        let source = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 6720, height: 4480))
+        var index = 0, unequal = 0
+        var maxError: Float = 0
+        for amount: Float in [25, 100] {
+            guard let image = model.apply(to: source, amount: amount) else { throw Failure.render }
+            for tile in 0..<3 {
+                let area = CGRect(x: 3312 * tile, y: 4480 - side - 2192 * tile, width: side, height: side)
+                var values = [Float](repeating: 0, count: side * side * 4)
+                context.render(image, toBitmap: &values, rowBytes: side * 16, bounds: area,
+                               format: .RGBAf, colorSpace: nil)
+                try reference.withUnsafeBytes { bytes in
+                    for i in values.indices {
+                        if i % 4 == 3 {
+                            guard values[i] == 1 else { throw Failure.render }
+                            continue
+                        }
+                        let expected = bytes.loadUnaligned(fromByteOffset: index * 4, as: Float.self)
+                        if values[i] != expected {
+                            if unequal < 3 { print("light mismatch", index, "actual", values[i], "expected", expected) }
+                            unequal += 1
+                            maxError = max(maxError, abs(values[i] - expected))
+                        }
+                        index += 1
+                    }
+                }
+            }
+        }
+        print("OpenC1 uniform light", index, "unequal", unequal, "max error", maxError)
+        guard index == channels, unequal == 0 else { throw Failure.mismatch }
+    }
+
     static func main() throws {
         let args = CommandLine.arguments
-        guard args.count == 3 else { throw Failure.arguments }
+        guard args.count == 6, let expectedStatus = Int(args[4]), ["1","3"].contains(args[3]) else {
+            throw Failure.arguments
+        }
+        let technical = args[3] == "3"
         let raw = URL(fileURLWithPath: args[1])
-        let reference = try NativeLCCProfile(data: Data(contentsOf: URL(fileURLWithPath: args[2]))).color
+        let reference = try NativeLCCProfile(data: Data(contentsOf: URL(fileURLWithPath: args[2])))
         let start = ProcessInfo.processInfo.systemUptime
-        let actual = try LCCColorCast.analyze(at: raw)
+        let (profile, exposure) = try LCCCalibration.analyze(at: raw, technical: technical)
         let ms = (ProcessInfo.processInfo.systemUptime - start) * 1000
-        let differences = zip(actual.gains, reference.gains).map { abs(Int($0) - Int($1)) }
-        print("OpenC1", raw.lastPathComponent, "including decode", ms, "ms",
-              "means", actual.means, "reference", reference.means, "entries", differences.count,
-              "unequal", differences.filter { $0 != 0 }.count, "maximum", differences.max() ?? 0)
-        guard actual == reference else { throw Failure.mismatch }
-        if ProcessInfo.processInfo.environment["CHECK_RENDER"] == "1" {
-            try compareRenders(raw: raw, calibration: actual)
+        let color = zip(profile.color.gains, reference.color.gains).filter { $0 != $1 }.count
+        let light = zip(profile.light.words, reference.light.words).enumerated().filter { $0.element.0 != $0.element.1 }
+        print("OpenC1", raw.lastPathComponent, "flags", args[3], "including decode", ms, "ms",
+              "status", exposure.rawValue, "expected", expectedStatus, "means", profile.color.means == reference.color.means,
+              "color", profile.color.gains.count, "unequal", color,
+              "light", profile.light.words.count, "unequal", light.count)
+        for (index, pair) in light.prefix(5) {
+            print("light mismatch", index, "actual", pair.0, "native", pair.1)
+        }
+        guard profile.color == reference.color, profile.light == reference.light,
+              exposure.rawValue == expectedStatus else { throw Failure.mismatch }
+        try checkLight(profile.light, file: URL(fileURLWithPath: args[5]))
+        if !technical, ProcessInfo.processInfo.environment["CHECK_RENDER"] == "1" {
+            try compareRenders(raw: raw, calibration: profile.color)
         }
     }
 }

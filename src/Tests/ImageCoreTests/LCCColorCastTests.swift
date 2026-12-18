@@ -1,4 +1,5 @@
 import Foundation
+import CoreImage
 import XCTest
 import RawSensorBridge
 @testable import ImageCore
@@ -34,6 +35,74 @@ final class LCCColorCastTests: XCTestCase {
         }
         let measured = try LCCColorCast.analyze(pixels, width: 320, height: 256, black: 64)
         XCTAssertEqual(measured, reference)
+        let (light, status) = try LCCLightModel.analyze(pixels, width: 320, height: 256, black: 64,
+                                                        technical: false, clippingLevel: 61210)
+        XCTAssertEqual(light, profile.light)
+        XCTAssertEqual(status, .normal)
+    }
+
+    func testGreenRampMatchesAllNativeLightPlanesIncludingEdgeWindows() throws {
+        var pixels = [UInt16](repeating: 0, count: 320 * 256)
+        for y in 0..<128 {
+            for x in 0..<160 {
+                let i = y * 640 + 2 * x
+                pixels[i] = 2700
+                pixels[i + 1] = UInt16(1100 + 13 * x + 7 * y)
+                pixels[i + 320] = pixels[i + 1]
+                pixels[i + 321] = 3600
+            }
+        }
+        let (model, status) = try LCCLightModel.analyze(pixels, width: 320, height: 256, black: 64,
+                                                        technical: false, clippingLevel: 61210)
+        XCTAssertEqual(status, .normal)
+        XCTAssertEqual(model.words, [
+            19605,3295,1781, 22708,2738,1483, 25250,2218,1199, 27335,1865,1007, 29122,1667,899,
+            21382,2969,1602, 24129,2508,1356, 26408,2065,1115, 28313,1756,947, 29974,1579,851,
+            22975,2612,1409, 25411,2248,1215, 27472,1886,1018, 29224,1625,876, 30767,1473,793,
+            24375,2396,1292, 26578,2086,1127, 28456,1771,956, 30075,1539,830, 31521,1403,756
+        ])
+        XCTAssertEqual(LCCLightModel.spacing(6720, 4480, technical: false), 280)
+        XCTAssertEqual(LCCLightModel.spacing(6720, 4480, technical: true), 140)
+    }
+
+    func testUniformLightUsesTopDownSensorCoordinatesAndRollsOffAboveThreeStops() throws {
+        let context = CIContext(options: [.workingFormat: CIFormat.RGBAf,
+                                          .workingColorSpace: NSNull(), .useSoftwareRenderer: true])
+        let area = CGRect(x: 0, y: 0, width: 128, height: 128)
+        let source = CIImage(color: .white).cropped(to: area)
+        // Step 64 with centres at (32,32) and (96,96). No slope terms.
+        // At 100% the four input differences are 6, 4, 3 and 0 stops.
+        let model = try LCCLightModel(width: 128, height: 128, step: 64,
+                                      words: [0,0,0, 16384,0,0, 24576,0,0, 49152,0,0])
+        func read(_ amount: Float) throws -> [Float] {
+            let image = try XCTUnwrap(model.apply(to: source, amount: amount))
+            var pixels = [Float](repeating: 0, count: 128 * 128 * 4)
+            context.render(image, toBitmap: &pixels, rowBytes: 128 * 16, bounds: area, format: .RGBAf, colorSpace: nil)
+            return [32, 96].flatMap { row in [32, 96].map { pixels[(row * 128 + $0) * 4] } }
+        }
+        XCTAssertEqual(try read(0), [1, 1, 1, 1])
+        XCTAssertEqual(try read(50), [8, 4, exp2f(1.5), 1])
+        XCTAssertEqual(try read(100), [16, exp2f(3.75), 8, 1])
+        XCTAssertNil(model.apply(to: source, amount: .nan))
+        XCTAssertNil(model.apply(to: source.cropped(to: CGRect(x: 0, y: 0, width: 127, height: 128)), amount: 50))
+    }
+
+    func testNativeWarningBoundariesAndPriority() throws {
+        // 16-bit single-strip DNG with black 64, ICP_CreateLCCBuffer2 flags 1.
+        func status(_ value: UInt16, bright: UInt16 = 0, count: Int = 0) throws -> LCCCalibration.Exposure {
+            var plane = [UInt16](repeating: value, count: 320 * 256)
+            for i in 0..<count { plane[2 * i] = bright }
+            return try LCCLightModel.analyze(plane, width: 320, height: 256, black: 64, technical: false,
+                                             clippingLevel: 61210).1
+        }
+        XCTAssertEqual(try status(1087), .poor)
+        XCTAssertEqual(try status(1088), .normal)
+        XCTAssertEqual(try status(4064, bright: 61210, count: 101), .normal)
+        XCTAssertEqual(try status(4064, bright: 61211, count: 100), .normal)
+        XCTAssertEqual(try status(4064, bright: 61211, count: 101), .clipped)
+        XCTAssertEqual(try status(128, bright: 61211, count: 101), .clipped)
+        XCTAssertThrowsError(try LCCLightModel(width: 320, height: 256, step: 0, words: []))
+        XCTAssertThrowsError(try LCCLightModel(width: 320, height: 256, step: 64, words: [1, 2, 3]))
     }
 
     func testInterpolationUsesBayerPhaseSignedSlopesPedestalAndRowStride() throws {
@@ -85,7 +154,7 @@ final class LCCColorCastTests: XCTestCase {
             XCTAssertThrowsError(try NativeLCCProfile(data: native.prefix(limit)))
         }
         XCTAssertThrowsError(try NativeLCCProfile(data: native + Data([0])))
-        for field in ["CaptureOne LCC", "VER", "RAW", "Chroma", "RBTable", "DAT", "BIN"] {
+        for field in ["CaptureOne LCC", "VER", "RAW", "Chroma", "RBTable", "DAT", "BIN", "LightFalloff"] {
             var broken = native
             let range = try XCTUnwrap(broken.range(of: Data(field.utf8)))
             broken[range.lowerBound] = 0xff

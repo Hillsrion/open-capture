@@ -27,6 +27,11 @@ ln -s "$PWD/$build/CaptureOneReconstructed_ImageCore.bundle" "$work/"
 cd "$work"
 for i in "${!files[@]}"; do
     cp "${files[$i]}" "$i.CR3"
-    ./reference "$frameworks/ImageCore.framework/Versions/A/ImageCore" "$PWD/$i.CR3" "$PWD/$i.lcc" 1
-    ./check "$PWD/$i.CR3" "$PWD/$i.lcc"
+    for flags in 1 3; do
+        profile="$PWD/$i-$flags.lcc"
+        ./reference "$frameworks/ImageCore.framework/Versions/A/ImageCore" "$PWD/$i.CR3" "$profile" "$flags" "$profile.f32" |
+            tee "$i-$flags.log"
+        status=$(awk '/^flags / {print $4}' "$i-$flags.log")
+        ./check "$PWD/$i.CR3" "$profile" "$flags" "$status" "$profile.f32"
+    done
 done

@@ -7,6 +7,9 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <mach-o/loader.h>
+#include <algorithm>
+#include <memory>
+#include <vector>
 
 #if !defined(__arm64__)
 #error Requires the measured arm64 ABI
@@ -26,8 +29,56 @@ static bool inspectedUUID(const mach_header_64 *header) {
     return false;
 }
 
+// Test-only adapter for CImgOpLensLight::Run. Read the cache belonging
+// to the same process that opened this generated profile. No changes to
+// application preferences, installed libraries or private cache structures.
+struct alignas(16) Buffer { uint8_t bytes[0xb8]; };
+static bool checkLight(void *lib, uint8_t *base, void *data, uint32_t size, const char *path) {
+    using Lifecycle = void (*)(void *);
+    using Run = void (*)(const void *, Buffer *, Buffer *, void *);
+    using Reference = void (*)(Buffer *, int, int, int, int64_t, uint8_t *, bool);
+    auto open = (int (*)(void *, uint32_t, uint32_t, uint32_t, uint32_t *))dlsym(lib, "IC_OpenLCCBuffer");
+    auto close = (int (*)(uint32_t))dlsym(lib, "IC_CloseLCC");
+    auto global = reinterpret_cast<std::shared_ptr<uint8_t> (*)()>(base + 0x110a6ac)();
+    if (!open || !close || !global) return false;
+    uint32_t token = 0;
+    if (open(data, size, 0, 0, &token) || !token) return false;
+    auto core = *reinterpret_cast<uint8_t **>(global.get() + 0x10);
+    auto cache = *reinterpret_cast<void **>(core + 0x508);
+    alignas(16) uint8_t op[0x100]{}, settings[0x2000]{}, thread[0x200]{};
+    const double scale = 1;
+    memcpy(settings + 0x50, &cache, sizeof(cache));
+    memcpy(settings + 0x110, &scale, sizeof(scale));
+    memcpy(settings + 0x1688, &token, sizeof(token));
+    settings[0x168e] = 1;
+    reinterpret_cast<Lifecycle>(base + 0x141c560)(op);
+    reinterpret_cast<void (*)(void *,void *,void *)>(base + 0x141c6e0)(op, settings, thread);
+    Buffer input{};
+    reinterpret_cast<Lifecycle>(base + 0x11b230c)(&input);
+    constexpr int width = 96, height = 96;
+    std::vector<float> pixels(width * height * 3);
+    reinterpret_cast<Reference>(base + 0x11b4c2c)(&input, width, height, 4, 12 * width,
+                                                  reinterpret_cast<uint8_t *>(pixels.data()), false);
+    FILE *out = fopen(path, "wbx");
+    bool ok = out != nullptr;
+    for (float amount : {25.f, 100.f}) {
+        memcpy(settings + 0x1690, &amount, sizeof(amount));
+        for (int tile = 0; tile < 3 && ok; ++tile) {
+            const int origin[2] = {3312 * tile, 2192 * tile};
+            memcpy(thread + 0x1b0, origin, sizeof(origin));
+            std::fill(pixels.begin(), pixels.end(), 1.f);
+            reinterpret_cast<Run>(base + 0x141d77c)(op, &input, &input, thread);
+            ok = fwrite(pixels.data(), sizeof(float), pixels.size(), out) == pixels.size();
+        }
+    }
+    if (out && fclose(out)) ok = false;
+    reinterpret_cast<Lifecycle>(base + 0x11b27a0)(&input);
+    reinterpret_cast<Lifecycle>(base + 0x141c628)(op);
+    return close(token) == 0 && ok;
+}
+
 int main(int argc, char **argv) {
-    if (argc != 5 || strlen(argv[4]) != 1 || argv[4][0] < '0' || argv[4][0] > '3') {
+    if ((argc != 5 && argc != 6) || strlen(argv[4]) != 1 || argv[4][0] < '0' || argv[4][0] > '3') {
         fprintf(stderr, "usage: lcc ImageCore raw-copy new-file flags (1 omit dust, 2 technical camera)\n");
         return 2;
     }
@@ -67,6 +118,7 @@ int main(int argc, char **argv) {
                 auto written = fwrite(data, 1, size, out);
                 ok = fclose(out) == 0 && written == size;
             } else perror("profile");
+            if (ok && argc == 6) ok = checkLight(lib, static_cast<uint8_t *>(info.dli_fbase), data, size, argv[5]);
         }
         if (data) dispose(data);
     }
