@@ -141,6 +141,7 @@ struct NativeImageSettings {
     }
 
     static let numericKeys: Set<String> = [
+        "LensLccLightFalloff", "LensLccLightFalloffAmount",
         "BlackRecovery", "Brightness", "BwBlue", "BwCyan", "BwEnabled", "BwGreen", "BwMagenta", "BwRed", "BwYellow",
         "Clarity", "ClarityMethod", "ClarityStructure", "CleanLongExposureAmount", "CnrAmount", "Contrast",
         "CropOutsideImage", "DehazeAmount", "Exposure", "FilmGrainAmount", "FilmGrainDensity", "FilmGrainGranularity",
@@ -150,12 +151,14 @@ struct NativeImageSettings {
         "UsmHaloControl", "UsmMethod", "UsmRadius", "UsmThreshold", "WhiteRecovery"
     ]
     static let numericAliases = [
+        "ColorCastCorrection": "ZLENSCOLORCASTENABLED", "LensLCCDustRemovalEnabled": "ZLENSDUSTREMOVALENABLED",
         "BwDarkHue": "ZBWDARKTONEHUE", "BwDarkSaturation": "ZBWDARKTONESATURATION",
         "BwLightHue": "ZBWLIGHTTONEHUE", "BwLightSaturation": "ZBWLIGHTTONESATURATION",
         "HighlightRecoveryEx": "ZHIGHLIGHTRECOVERY", "NrAmount": "ZNOISEREDUCTIONAMOUNT",
         "PurpleFringingAmount": "ZLENSPURPLEFRINGINGAMOUNT"
     ]
     static let textKeys: Set<String> = [
+        "LccID", "LensLccBitmapHash",
         "CanvasSize", "ColorBalance", "ColorBalanceHighlight", "ColorBalanceMidtone", "ColorBalanceShadow", "Crop",
         "CropAspectRatioName", "FilmCurve", "GradationCurve", "GradationCurveBlue", "GradationCurveGreen",
         "GradationCurveRed", "GradationCurveY", "ICCProfile", "ImageDimensions", "StyleSource", "WhiteBalance"
@@ -163,7 +166,7 @@ struct NativeImageSettings {
 
     private static func layerValues(_ entries: [String: String]) -> [String: Any] {
         entries.reduce(into: [:]) { result, entry in
-            let column = numericAliases[entry.key] ?? "Z" + entry.key.uppercased()
+            let column = entry.key == "LccID" ? "ZLENSLCC" : numericAliases[entry.key] ?? "Z" + entry.key.uppercased()
             if numericKeys.contains(entry.key) || numericAliases[entry.key] != nil {
                 if let value = Int(entry.value) { result[column] = value }
                 else if let value = Double(entry.value), value.isFinite { result[column] = value }

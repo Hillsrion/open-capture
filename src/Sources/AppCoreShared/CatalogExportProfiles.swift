@@ -468,7 +468,7 @@ public enum CatalogExportProfiles {
         return true
     }
 
-    private static func requiredFile(root: URL, path: String, fileManager: FileManager) throws -> URL {
+    static func requiredFile(root: URL, path: String, fileManager: FileManager) throws -> URL {
         let parts = path.split(separator: "/").map(String.init)
         for part in parts { try component(part) }
         let target = root.appendingPathComponent(path)

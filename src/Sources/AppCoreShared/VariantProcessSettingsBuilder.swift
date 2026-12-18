@@ -176,11 +176,23 @@ public enum VariantProcessSettingsBuilder {
         settings.lensCorrection.sharpnessFalloff = source.float("ZLENS_SHARPNESS_FALLOFF")
         settings.lensCorrection.chromaticAberration = source.bool("ZCHROMATIC_ABERRATION")
         settings.lensCorrection.diffraction = source.bool("ZDIFFRACTION")
-        settings.lensCorrection.lccProfileUUID = source.string("ZLCC_PROFILE_UUID")
-        settings.lensCorrection.lccLightFalloffEnabled = source.bool("ZLCC_LIGHTFALLOFF_ENABLED", default: true)
-        settings.lensCorrection.lccLightFalloffAmount = source.float("ZLCC_LIGHTFALLOFF_AMOUNT", default: 100)
-        settings.lensCorrection.lccDustRemovalEnabled = source.bool("ZLCC_DUSTREMOVAL_ENABLED", default: true)
-        settings.lensCorrection.lccUniformityEnabled = source.bool("ZLCC_UNIFORMITY_ENABLED", default: true)
+        if image == .adjusted, let id = source.string("ZLCC_PROFILE_UUID") {
+            let color = source.bool("ZLCC_ACTIVE", default: true)
+            let uniform = source.bool("ZLCC_LIGHTFALLOFF_ENABLED", default: false)
+            if color || uniform || source.string("ZLCC_ERROR") != nil {
+                // A requested but unresolved profile must never produce an uncorrected export.
+                settings.lensCorrection.lccProfileUUID = id
+                settings.lensCorrection.lccLightFalloffEnabled = uniform
+                settings.lensCorrection.lccLightFalloffAmount = source.float("ZLCC_LIGHTFALLOFF_AMOUNT", default: 100)
+                settings.lensCorrection.lccDustRemovalEnabled = false
+                settings.lensCorrection.lccUniformityEnabled = uniform
+                if source.string("ZLCC_ERROR") == nil, let bytes = variant.mcVariant?.properties["ZLCC_PROFILE_DATA"] as? Data,
+                   let profile = try? NativeLCCProfile(data: bytes) {
+                    if color { settings.lensCorrection.lccColorCast = profile.color }
+                    if uniform { settings.lensCorrection.lccLightModel = profile.light }
+                }
+            }
+        }
 
         let canvas = VariantCanvasGeometry(for: variant)
         settings.geometry.cropRect = canvas.cropRect

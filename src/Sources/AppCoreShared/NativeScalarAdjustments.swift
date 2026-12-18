@@ -39,7 +39,8 @@ struct NativeScalarAdjustments: Equatable {
     static let columns = Dictionary(uniqueKeysWithValues:
         NativeImageSettings.numericKeys.map { ($0, "Z" + $0.uppercased()) })
         .merging(NativeImageSettings.numericAliases) { _, alias in alias }
-    private static let textColumns = ["WhiteBalance": "ZWHITEBALANCE", "ICCProfile": "ZICCPROFILE", "FilmCurve": "ZFILMCURVE"]
+    private static let textColumns = ["WhiteBalance": "ZWHITEBALANCE", "ICCProfile": "ZICCPROFILE", "FilmCurve": "ZFILMCURVE",
+                                      "LccID": "ZLENSLCC", "LensLccBitmapHash": "ZLENSLCCBITMAPHASH"]
     static let storedColumns = columns.merging(textColumns) { _, text in text }
 
     let defaults: Layer
@@ -78,6 +79,19 @@ struct NativeScalarAdjustments: Equatable {
         for (key, value) in values where Self.columns[key] != nil && value.isFinite {
             set(NSNumber(value: value).stringValue, for: key)
         }
+    }
+
+    mutating func setLCC(_ profile: LCCAdjustment?) {
+        guard let profile else {
+            reset(LCCAdjustment.nativeKeys)
+            return
+        }
+        set(profile.id, for: "LccID")
+        set(profile.bitmapHash, for: "LensLccBitmapHash")
+        set(profile.color ? "1" : "0", for: "ColorCastCorrection")
+        set(profile.uniform ? "1" : "0", for: "LensLccLightFalloff")
+        set(NSNumber(value: profile.amount).stringValue, for: "LensLccLightFalloffAmount")
+        set("0", for: "LensLCCDustRemovalEnabled")
     }
 
     mutating func setWhiteBalance(_ value: String) {

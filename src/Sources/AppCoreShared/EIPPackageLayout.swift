@@ -104,10 +104,22 @@ struct EIPPackageLayout {
         }
     }
 
-    func adjustmentManifest(settingsPath: String?, maskPath: String?, currentRoot: XMLElement?) throws -> Data {
+    func adjustmentManifest(settingsPath: String?, maskPath: String?, currentRoot: XMLElement?, lcc: Profile? = nil) throws -> Data {
         let root = currentRoot ?? manifestElement(baseline: false, includesAdjustments: true)
         if let settingsPath { try Self.update("SettingsPath", to: settingsPath, in: root) }
         if let maskPath { try Self.update("CoMaskPath", to: maskPath, in: root) }
+        if let lcc {
+            guard let file = root.elements(forName: "File").first, file.elements(forName: "LCCs").count <= 1 else {
+                throw EIPError.invalidArchive("Invalid LCC profile list")
+            }
+            let list = Self.profileElements([lcc], list: "LCCs", entry: "LCCPath", identifier: "LccID")
+            if let existing = file.elements(forName: "LCCs").first, let child = list.children?.first {
+                child.detach()
+                existing.addChild(child)
+            } else {
+                file.addChild(list)
+            }
+        }
         return Data(root.xmlString(options: [.nodePrettyPrint, .nodeCompactEmptyElement]).utf8)
     }
 

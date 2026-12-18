@@ -178,6 +178,7 @@ public enum DatabaseImageLoader {
                 variant.layers = [background] + localLayers
                 model.layers = [background.mcLayer].compactMap { $0 } + localLayers.compactMap(\.mcLayer)
                 variant.mcVariant = model
+                LCCAdjustment.hydrate(variant, original: path, database: databaseURL, type: documentType, reader: reader)
                 variant.portraitPersistence = PortraitPersistence(variant: variant, databaseURL: databaseURL)
                 if let keywords = metadata["ZCONTENT_KEYWORDS"] as? String {
                     variant.applySynchronizedMetadata(["ZCONTENT_KEYWORDS": keywords])

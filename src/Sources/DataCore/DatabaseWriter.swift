@@ -1290,6 +1290,29 @@ public class DatabaseWriter {
         try executeDone(modifiedStatement, code: 13)
     }
 
+    /// Called within the adjustment transaction. Older OpenC1 documents
+    /// have only filesystem sidecars. Keep their schema intact.
+    package func registerLCC(name: String, displayName: String, fileHash: String) throws {
+        let database = try requireDatabase()
+        guard try tableColumns("ZSIDECAR").isSuperset(of: ["ZNAME", "ZDISPLAYNAME", "ZTYPE", "ZFILEHASH"]) else { return }
+        if let prior = try DatabaseReader(database: database).lccRegistration(name: name) {
+            guard prior.hash == fileHash else {
+                throw NSError(domain: "DataCore", code: 13, userInfo: [
+                    NSLocalizedDescriptionKey: "The LCC name already refers to another profile."])
+            }
+            return
+        }
+        let statement = try prepare("""
+            INSERT INTO ZSIDECAR (Z_ENT, ZNAME, ZDISPLAYNAME, ZTYPE, ZFILEHASH) VALUES (?, ?, ?, 1, ?);
+            """, code: 13)
+        defer { sqlite3_finalize(statement) }
+        bindValue(EntityIdentifiers.identifier(named: "Sidecar", in: database) ?? 29, to: statement, at: 1)
+        bindText(name, to: statement, at: 2)
+        bindText(displayName, to: statement, at: 3)
+        bindText(fileHash, to: statement, at: 4)
+        try executeDone(statement, code: 13)
+    }
+
     package func updateScalarAdjustmentLayers(variantUUID: String, updates: [Int: [String: Any]]) throws {
         let reader = DatabaseReader(database: try requireDatabase())
         let variant = try reader.fetchVariantRow(uuid: variantUUID)

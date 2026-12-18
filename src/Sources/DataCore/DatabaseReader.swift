@@ -237,6 +237,21 @@ public class DatabaseReader {
         return rows
     }
 
+    package func lccRegistration(name: String) throws -> (displayName: String, hash: String)? {
+        let columns = Set(try fetchRows(query: "PRAGMA table_info(ZSIDECAR);").compactMap { $0["name"] as? String })
+        guard columns.isSuperset(of: ["ZNAME", "ZDISPLAYNAME", "ZTYPE", "ZFILEHASH"]) else { return nil }
+        let records = try fetchRows(query: """
+            SELECT ZDISPLAYNAME, ZFILEHASH FROM ZSIDECAR WHERE ZTYPE = 1 AND ZNAME = ? LIMIT 2;
+            """, textParameter: name)
+        guard !records.isEmpty else { return nil }
+        guard records.count == 1, let displayName = records[0]["ZDISPLAYNAME"] as? String,
+              let hash = records[0]["ZFILEHASH"] as? String else {
+            throw NSError(domain: "DataCore", code: 24, userInfo: [
+                NSLocalizedDescriptionKey: "The LCC sidecar registration is incomplete or ambiguous."])
+        }
+        return (displayName, hash)
+    }
+
     private func fetchRowsIfTableExists(_ table: String) throws -> [[String: Any]] {
         guard !((try fetchRows(query: "SELECT name FROM sqlite_master WHERE type = 'table' AND name = '\(table)';")).isEmpty) else {
             return []

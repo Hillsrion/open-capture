@@ -4,6 +4,7 @@ import Foundation
 /// These files can carry camera serial numbers. Keep the metadata local.
 package struct NativeLCCProfile {
     package let model: String
+    package let bitmapHash: String
     package let color: LCCColorCast
     package let light: LCCLightModel
 
@@ -19,8 +20,11 @@ package struct NativeLCCProfile {
         guard !name.isEmpty, name.count <= 512, let model = String(bytes: name, encoding: .utf8) else {
             throw LCCColorCast.Failure.invalidProfile
         }
-        let raw = try root.child("RAW").payload
-        guard raw.count == 16 else { throw LCCColorCast.Failure.invalidProfile }
+        let rawNode = try root.child("RAW")
+        let raw = rawNode.payload
+        let hash = try rawNode.child("hash").payload
+        guard raw.count == 16, hash.count == 16 else { throw LCCColorCast.Failure.invalidProfile }
+        bitmapHash = hash.map { String(format: "%02X", $0) }.joined()
         func dimension(_ i: Int) -> Int {
             Int(raw[i]) | Int(raw[i + 1]) << 8 | Int(raw[i + 2]) << 16 | Int(raw[i + 3]) << 24
         }

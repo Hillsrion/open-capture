@@ -45,7 +45,7 @@ enum LayerMaskPersistence {
                         nativePrimitiveReplacements: [String: NativeMaskArchive] = [:],
                         expectedStack: LayerStackPersistenceExpectation? = nil,
                         previousAdjustments: NativeScalarAdjustments? = nil,
-                        localAdjustmentKeys: [String: Set<String>] = [:]) throws -> Plan {
+                        localAdjustmentKeys: [String: Set<String>] = [:], lcc: LCCAdjustment? = nil) throws -> Plan {
         let sessionSettings = usesSessionSettings(variant, documentType: documentType)
         let needsMasks = !nativePrimitiveReplacements.isEmpty || locals.contains(where: {
             $0.mask != nil || $0.linearGradient != nil || $0.radialGradient != nil || $0.nativeMaskAsset != nil
@@ -284,7 +284,7 @@ enum LayerMaskPersistence {
                                                  preservingOtherVariants: true, previousAdjustments: previousAdjustments)
         }
         if maskBytes != nil || (location.embedded && settings != nil) {
-            try file.stage(maskBytes, settings: location.embedded ? settings : nil)
+            try file.stage(maskBytes, settings: location.embedded ? settings : nil, lcc: location.embedded ? lcc : nil)
             files.append(file)
         }
         // Publish the companion mask roots before COS can point to them.

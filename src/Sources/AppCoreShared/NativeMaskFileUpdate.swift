@@ -94,7 +94,7 @@ final class NativeMaskFileUpdate {
         close(directory)
     }
 
-    func stage(_ bytes: Data?, settings: Data? = nil) throws {
+    func stage(_ bytes: Data?, settings: Data? = nil, lcc: LCCAdjustment? = nil) throws {
         guard temporary == nil, !published else { throw Self.failure("Mask update was already staged.") }
         guard bytes != nil || (embedded && settings != nil) else { throw Self.failure("No adjustment payload was staged.") }
         guard (bytes?.count ?? 0) <= maximumSize,
@@ -118,7 +118,7 @@ final class NativeMaskFileUpdate {
                 throw Self.failure("Native mask storage changed before staging.")
             }
             if embedded {
-                try EIPManager.shared.stageSessionAdjustments(mask: bytes, settings: settings,
+                try EIPManager.shared.stageSessionAdjustments(mask: bytes, settings: settings, lcc: lcc,
                                                              from: FileHandle(fileDescriptor: source, closeOnDealloc: false),
                                                              into: target)
             }

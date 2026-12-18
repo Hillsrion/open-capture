@@ -1,0 +1,201 @@
+import DataCore
+import SQLite3
+import XCTest
+@testable import AppCoreShared
+@testable import ImageCore
+
+final class LCCPersistenceTests: XCTestCase {
+    private func archive() throws -> Data {
+        let color = try XCTUnwrap(LCCColorCast(width: 6720, height: 4480, means: SIMD3(1100, 1200, 1000),
+                                              gains: .init(repeating: 32768, count: 3816)))
+        let light = try LCCLightModel(width: 6720, height: 4480, step: 280, words: .init(repeating: 32000, count: 1152))
+        return try NativeLCCProfile.encode(LCCCalibration(color: color, light: light),
+            metadata: .init(serial: "000000000000", timestamp: 1234567890, aperture: 1800, focal: 35000, distance: 1020),
+            hash: Data(repeating: 0xab, count: 16))
+    }
+
+    private func withDocument(_ type: Int16, packed: Bool = false,
+                              body: (URL, URL, ImageBase, () throws -> ImageBase) throws -> Void) throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let db = folder.appendingPathComponent(type == 0 ? "Test.cosessiondb" : "Test.cocatalogdb")
+        let manager = DataCoreManager.shared
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer {
+            manager.closeDatabase()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let raw = folder.appendingPathComponent("two.CR3")
+        try Data("private test original".utf8).write(to: raw)
+        let original = packed ? folder.appendingPathComponent("two.eip") : raw
+        if packed {
+            try EIPManager.shared.packToEIP(rawURL: raw, settingsURL: nil, iccURL: nil, outputURL: original)
+        }
+        try manager.createDatabase(at: db, for: type)
+        let writer = manager.writer()
+        let pk = try writer.registerImportedImage(uuid: UUID().uuidString, path: original.path,
+                                                  fileName: original.lastPathComponent, copyIntoCatalog: false)
+        try writer.createVariant(uuid: UUID().uuidString, imagePK: pk)
+        try writer.createVariant(uuid: UUID().uuidString, imagePK: pk)
+        func load() throws -> ImageBase {
+            try XCTUnwrap(DatabaseImageLoader.loadImages(reader: manager.reader(), databaseURL: db, context: nil).first)
+        }
+        let image = try load()
+        try body(folder, original, image) {
+            manager.closeDatabase()
+            try manager.openDatabase(at: db)
+            return try load()
+        }
+        XCTAssertEqual(try Data(contentsOf: raw), Data("private test original".utf8))
+    }
+
+    func testSession() throws { try checkDocument(0) }
+    func testCatalog() throws { try checkDocument(1) }
+    func testSessionEIP() throws { try checkDocument(0, packed: true) }
+
+    private func checkDocument(_ type: Int16, packed: Bool = false) throws {
+        try withDocument(type, packed: packed) { folder, original, image, reopen in
+            let a = try XCTUnwrap(image.variants.first)
+            let b = try XCTUnwrap(image.variants.last)
+            XCTAssertFalse(a === b)
+            let profile = try LCCAdjustment(displayName: "Studio", data: archive(), uniform: true, amount: 72.5)
+            let history = COUndoRedoManager.shared
+            try LCCAdjustment.apply(profile, to: a)
+            XCTAssertEqual(profile.bitmapHash, String(repeating: "AB", count: 16))
+            let registration = try XCTUnwrap(DataCoreManager.shared.reader().lccRegistration(name: profile.id))
+            XCTAssertEqual(registration.displayName, profile.displayName)
+            XCTAssertEqual(registration.hash, CatalogExportProfiles.lccRegistrationHash(profileData: profile.data))
+            XCTAssertNil(try LCCAdjustment.current(on: b))
+            func read(_ source: ImageBase) throws -> LCCAdjustment? {
+                let variant = try XCTUnwrap(source.variants.first { $0.variantUUID == a.variantUUID })
+                return try LCCAdjustment.current(on: variant)
+            }
+            XCTAssertEqual(try read(reopen()), profile)
+            let settings = VariantProcessSettingsBuilder.makeSettings(for: a).lensCorrection
+            XCTAssertNotNil(settings.lccColorCast)
+            XCTAssertNotNil(settings.lccLightModel)
+            XCTAssertEqual(settings.lccLightFalloffAmount, 72.5)
+            XCTAssertNil(VariantProcessSettingsBuilder.makeBeforeSettings(for: a).lensCorrection.lccProfileUUID)
+            if type == 0 {
+                let fields = try XCTUnwrap(NativeImageSettings.read(for: original)?.variants.first?.adjustments)
+                XCTAssertEqual(fields["ZLENSLCC"] as? String, profile.id)
+                XCTAssertEqual(fields["ZLENSLCCBITMAPHASH"] as? String, profile.bitmapHash)
+                XCTAssertEqual(fields["ZLENSLCCLIGHTFALLOFFAMOUNT"] as? Double, 72.5)
+            }
+            history.undo(for: a)
+            XCTAssertNil(try read(reopen()))
+            history.redo(for: a)
+            XCTAssertEqual(try read(reopen()), profile)
+            let export = try XCTUnwrap(EIPVariantExport(variant: a))
+            let disabled = try LCCAdjustment(id: profile.id, displayName: "Studio", data: profile.data, color: false)
+            try LCCAdjustment.apply(disabled, to: b)
+            XCTAssertNil(VariantProcessSettingsBuilder.makeSettings(for: b).lensCorrection.lccProfileUUID)
+            COAdjustmentResetService.shared.reset(a, mode: .tool("LCC"))
+            let after = try reopen()
+            XCTAssertNil(try read(after))
+            XCTAssertEqual(try LCCAdjustment.current(on: XCTUnwrap(after.variants.first { $0.variantUUID == b.variantUUID })), disabled)
+            if type == 0 {
+                let all = try XCTUnwrap(NativeImageSettings.read(for: original)?.variants)
+                XCTAssertEqual(all.count, 2)
+                XCTAssertNil(all.first(where: { $0.uuid == a.variantUUID })?.adjustments["ZLENSLCC"])
+                XCTAssertEqual(all.first(where: { $0.uuid == b.variantUUID })?.adjustments["ZLENSLCC"] as? String, disabled.id)
+            }
+            let output = folder.appendingPathComponent("selection.eip")
+            try export.write(original: original, to: output, iccURL: nil)
+            let directory = try EIPZIPDirectory(url: output)
+            XCTAssertEqual(try EIPManager.shared.lccData(id: profile.id, in: directory), profile.data)
+            XCTAssertEqual(try directory.contents(of: directory.original(), maximumSize: 64), Data("private test original".utf8))
+            XCTAssertEqual(try NativeImageSettings.read(for: output)?.variants.first?.adjustments["ZLENSLCC"] as? String, profile.id)
+        }
+    }
+
+    func testCollisionDoesNotReplaceFileOrCreateUndo() throws {
+        try withDocument(1) { folder, _, image, reopen in
+            let variant = try XCTUnwrap(image.variants.first)
+            let profile = try LCCAdjustment(displayName: "Lens", data: archive())
+            let file = folder.appendingPathComponent("Adjustments/LCC/\(profile.id).lcc")
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let foreign = Data("another profile".utf8)
+            try foreign.write(to: file)
+            XCTAssertThrowsError(try LCCAdjustment.apply(profile, to: variant))
+            XCTAssertEqual(try Data(contentsOf: file), foreign)
+            XCTAssertNil(try DataCoreManager.shared.reader().lccRegistration(name: profile.id))
+            XCTAssertFalse(COUndoRedoManager.shared.stack(for: variant).canUndo)
+            XCTAssertNil(try LCCAdjustment.current(on: variant))
+            XCTAssertNil(try LCCAdjustment.current(on: XCTUnwrap(reopen().variants.first)))
+        }
+    }
+
+    func testSubstitutionIsReportedAndBlocksAdjustedRendering() throws {
+        try withDocument(0) { folder, original, image, reopen in
+            let variant = try XCTUnwrap(image.variants.first)
+            let profile = try LCCAdjustment(displayName: "Lens", data: archive())
+            try LCCAdjustment.apply(profile, to: variant)
+            let file = folder.appendingPathComponent("CaptureOne/Settings1674/\(original.lastPathComponent).\(profile.id).lcc")
+            let bytes = try Data(contentsOf: file)
+            XCTAssertEqual(bytes, profile.data)
+            try Data(bytes.dropLast()).write(to: file)
+            let loaded = try reopen()
+            let restored = try XCTUnwrap(loaded.variants.first { $0.variantUUID == variant.variantUUID })
+            XCTAssertThrowsError(try LCCAdjustment.current(on: restored))
+            let lens = VariantProcessSettingsBuilder.makeSettings(for: restored).lensCorrection
+            XCTAssertEqual(lens.lccProfileUUID, profile.id)
+            XCTAssertNil(lens.lccColorCast)
+            XCTAssertNil(lens.lccLightModel)
+            XCTAssertNil(VariantProcessSettingsBuilder.makeBeforeSettings(for: restored).lensCorrection.lccProfileUUID)
+        }
+    }
+
+    func testInvalidProfiles() throws {
+        let data = try archive()
+        for id in ["", ".", "..", "a/b", "a\\b", "a:b", "a\0b"] {
+            XCTAssertThrowsError(try LCCAdjustment(id: id, displayName: "Studio", data: data))
+        }
+        XCTAssertThrowsError(try LCCAdjustment(displayName: "Studio", data: data, amount: .nan))
+        XCTAssertThrowsError(try LCCAdjustment(displayName: "Studio", data: Data()))
+    }
+
+    func testRollbackRestoresFilesAndRegistrationAfterSQLFailure() throws {
+        try withDocument(0) { folder, original, image, reopen in
+            let a = try XCTUnwrap(image.variants.first)
+            let manager = DataCoreManager.shared
+            let profile = try LCCAdjustment(displayName: "Studio", data: archive())
+            XCTAssertEqual(sqlite3_exec(manager.db, """
+                CREATE TRIGGER reject_lcc BEFORE UPDATE OF ZLENSLCC ON ZVARIANTLAYER
+                BEGIN SELECT RAISE(ABORT, 'reject LCC'); END;
+                """, nil, nil, nil), SQLITE_OK)
+            XCTAssertThrowsError(try LCCAdjustment.apply(profile, to: a))
+            XCTAssertNil(try manager.reader().lccRegistration(name: profile.id))
+            XCTAssertNil(try NativeImageSettings.read(for: original))
+            let directory = folder.appendingPathComponent("CaptureOne/Settings1674")
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
+            XCTAssertNil(try LCCAdjustment.current(on: a))
+            XCTAssertNil(try LCCAdjustment.current(on: XCTUnwrap(reopen().variants.first)))
+        }
+    }
+
+    func testEarlierExportStaysNeutralAndResetModesPersist() throws {
+        try withDocument(0) { folder, original, image, reopen in
+            let a = try XCTUnwrap(image.variants.first)
+            let neutral = try XCTUnwrap(EIPVariantExport(variant: a))
+            let profile = try LCCAdjustment(displayName: "Studio", data: archive(), color: false, uniform: true)
+            try LCCAdjustment.apply(profile, to: a)
+            let settings = VariantProcessSettingsBuilder.makeSettings(for: a).lensCorrection
+            XCTAssertNil(settings.lccColorCast)
+            XCTAssertNotNil(settings.lccLightModel)
+            let output = folder.appendingPathComponent("before.eip")
+            try neutral.write(original: original, to: output, iccURL: nil)
+            let fields = try XCTUnwrap(NativeImageSettings.read(for: output)?.variants.first?.adjustments)
+            XCTAssertNil(fields["ZLENSLCC"])
+            XCTAssertNil(fields["ZLENSLCCBITMAPHASH"])
+            COAdjustmentResetService.shared.reset(a, mode: .crop)
+            XCTAssertEqual(try LCCAdjustment.current(on: a), profile)
+            for mode in [COAdjustmentResetService.ResetMode.exceptGeometry, .all] {
+                COAdjustmentResetService.shared.reset(a, mode: mode)
+                let cleared = try reopen()
+                XCTAssertNil(try LCCAdjustment.current(on: XCTUnwrap(cleared.variants.first { $0.variantUUID == a.variantUUID })))
+                COUndoRedoManager.shared.undo(for: a)
+                XCTAssertEqual(try LCCAdjustment.current(on: a), profile)
+            }
+        }
+    }
+}

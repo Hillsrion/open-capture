@@ -3,12 +3,12 @@ import Foundation
 extension EIPManager {
     func packSource(
         at original: URL, outputURL: URL, maskURL: URL? = nil, settingsData: Data? = nil, maskData: Data? = nil,
-        iccURL: URL? = nil, requiresMask: Bool = false
+        iccURL: URL? = nil, requiresMask: Bool = false, lcc: LCCAdjustment? = nil
     ) throws {
         let auxiliaries = try sourceAdjustmentURLs(at: original)
         var staging: URL?
         defer { if let staging { try? FileManager.default.removeItem(at: staging) } }
-        func stage(_ bytes: Data?, extension ext: String) throws -> URL? {
+        func stage(_ bytes: Data?, name: String = "adjustments", extension ext: String) throws -> URL? {
             guard let bytes else { return nil }
             if staging == nil {
                 let directory = FileManager.default.temporaryDirectory.appendingPathComponent("eip-export-\(UUID().uuidString)")
@@ -17,16 +17,22 @@ extension EIPManager {
                 staging = directory
             }
             guard let staging else { return nil }
-            let file = staging.appendingPathComponent("adjustments").appendingPathExtension(ext)
+            let file = staging.appendingPathComponent(name).appendingPathExtension(ext)
             try bytes.write(to: file)
             return file
         }
         let settings = try stage(settingsData, extension: "cos") ?? auxiliaries.settings
         let mask = try stage(maskData, extension: "comask") ?? maskURL ?? auxiliaries.mask
         guard !requiresMask || mask != nil else { throw PersistedMaskLoader.Failure.missingArchive }
+        var profiles = auxiliaries.lccs
+        if let lcc {
+            let name = original.lastPathComponent + "." + lcc.id
+            profiles.removeAll { $0.deletingPathExtension().lastPathComponent == name }
+            if let file = try stage(lcc.data, name: name, extension: "lcc") { profiles.append(file) }
+        }
         try packToEIP(
             rawURL: original, settingsURL: settings, iccURL: iccURL, maskURL: mask,
-            lccURLs: auxiliaries.lccs, additionalICCURLs: auxiliaries.iccs, outputURL: outputURL
+            lccURLs: profiles, additionalICCURLs: auxiliaries.iccs, outputURL: outputURL
         )
     }
 

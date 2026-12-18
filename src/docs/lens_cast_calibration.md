@@ -66,3 +66,24 @@ POBitmapImageRep::ComputeBitmapMD5 at 0x317e68 hashes one active row per iterati
 Align payloads and children relative to their containing chunk. Alias chunks omit the inline length and start directly after the previous chunk. Padding the LightFalloff alias at offset 293 shifted the end of the first prototype by four bytes. The regression test checks the archive lengths 10,362 and 17,280 and the native reference script checks every byte.
 
 Use `CHECK_EIP=1 CHECK_RENDER=1` with the script to exercise the same RAW member in a temporary uncompressed EIP. The comparison target remains the native profile generated from that CR3. The archive is private even if the calibration scene is synthetic because the EXIF body serial is copied when available. Do not retain profile output in source control.
+
+### Persisting one calibration
+
+The ModelCoreCommon strings at 0xe8ad4–0xe8ce4 and 0xe992c map the COS fields to the native layer columns. The 648 copied COS files confirm the spelling of the switches. No populated LCC registration was available in the copied session. The round trip below tests OpenC1's reader and writer together. Interchange with a session populated by the original application still needs an independent check.
+
+| COS | SQLite |
+| --- | --- |
+| LccID | ZLENSLCC |
+| LensLccBitmapHash | ZLENSLCCBITMAPHASH |
+| ColorCastCorrection | ZLENSCOLORCASTENABLED |
+| LensLccLightFalloff | ZLENSLCCLIGHTFALLOFF |
+| LensLccLightFalloffAmount | ZLENSLCCLIGHTFALLOFFAMOUNT |
+| LensLCCDustRemovalEnabled | ZLENSDUSTREMOVALENABLED |
+
+LCCAdjustment keeps the immutable XCon bytes alongside the switches in each history snapshot. Its storage key is distinct from the user-facing name. New profiles use a UUID. The sidecar registration records a SHA-1 over all bytes. Hydration also compares the separate RAW/hash hex string if present. A missing, unsupported or substituted calibration leaves an unresolved reference in the adjusted render request. The Before request discards it. A disabled profile remains associated with the variant across reopen.
+
+For session originals the companion lives under CaptureOne/Settings1674 with the suffix .<id>.lcc added to the complete filename. Catalogs store Adjustments/LCC/<id>.lcc under the database directory. In a session EIP, the versioned File/LCCs/LCCPath element binds LccID to the internal member. Reopening the staged archive verifies the RAW entry, settings, masks and requested calibration before publication. Legacy OpenC1 documents without registration columns retain their existing schema and display the storage key on reopen.
+
+LayerStackPersistence registers the file in the scalar transaction and publishes new immutable companions before COS. Conflicts abort the transaction. A thrown SQL error after publication restores the previous files. This is exception rollback. Sudden process loss across the filesystem and SQLite commit boundary still needs recovery testing. Reset deliberately retains companion bytes for other variants and history. Job snapshots retain the profile selected at enqueue time, including when a catalog source has no adjacent profile.
+
+Run `swift test --package-path src --filter LCCPersistenceTests` to exercise this boundary. The fixtures construct a synthetic EOS R grid and short placeholder originals. They cover storage, manifest references, failed SQL writes, history, two variants, reset modes and EIP output independently of RAW decoding.

@@ -117,6 +117,22 @@ public enum LayerStackPersistence {
                     adjustmentUpdates = current.updates(from: prior)
                     if !adjustmentUpdates.isEmpty { previousAdjustments = prior }
                 }
+                var lcc: LCCAdjustment?
+                var profileFile: NativeMaskFileUpdate?
+                if let previousAdjustments, let current = variant.nativeScalarAdjustments,
+                   LCCAdjustment.changed(current, from: previousAdjustments) {
+                    guard let database = DataCoreManager.shared.documentURL, let original = variant.image?.maskingImageURL,
+                          documentType != 0 || LayerMaskPersistence.usesSessionSettings(variant, documentType: documentType) else {
+                        throw NSError(domain: "LCCAdjustment", code: 2, userInfo: [
+                            NSLocalizedDescriptionKey: "The LCC profile destination is offline."])
+                    }
+                    lcc = try LCCAdjustment.current(on: variant)
+                    guard lcc?.id == current.effectiveValue(for: "LccID") else {
+                        throw NSError(domain: "LCCAdjustment", code: 3, userInfo: [
+                            NSLocalizedDescriptionKey: "The profile and the variant's LCC settings disagree."])
+                    }
+                    profileFile = try lcc?.stage(original: original, database: database, type: documentType, writer: writer)
+                }
                 if hasFileChanges {
                     guard let databaseURL = DataCoreManager.shared.documentURL else {
                         throw NSError(domain: "NativeMaskPersistence", code: 1,
@@ -130,7 +146,11 @@ public enum LayerStackPersistence {
                                                            cleaningAIMetadataLayers: cleaningAIMetadataLayers,
                                                            nativePrimitiveReplacements: nativePrimitiveReplacements,
                                                            expectedStack: expectedStack,
-                                                           previousAdjustments: previousAdjustments, localAdjustmentKeys: localKeys)
+                                                           previousAdjustments: previousAdjustments, localAdjustmentKeys: localKeys, lcc: lcc)
+                }
+                if let profileFile {
+                    plan = .init(bindings: plan?.bindings ?? [], files: [profileFile] + (plan?.files ?? []),
+                                 catalogStem: plan?.catalogStem, marksVariantModified: plan?.marksVariantModified ?? false)
                 }
                 if let file = try portrait?.stage(variant) {
                     plan = .init(bindings: plan?.bindings ?? [], files: (plan?.files ?? []) + [file],

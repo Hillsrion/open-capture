@@ -127,16 +127,29 @@ public final class EIPManager {
         return matches.first
     }
 
+    func lccData(id: String, in directory: EIPZIPDirectory) throws -> Data {
+        let layout = try EIPPackageLayout.read { try manifestRoot($0, in: directory) }
+        let profiles = layout?.lccs.filter { $0.id == id } ?? []
+        guard profiles.count == 1, let profile = profiles.first,
+              (profile.path as NSString).pathExtension.lowercased() == "lcc",
+              let item = try entry(named: profile.path, in: directory) else {
+            throw EIPError.invalidArchive("Missing or ambiguous EIP LCC profile")
+        }
+        return try directory.contents(of: item, maximumSize: LCCAdjustment.maximumSize)
+    }
+
     /// Writes a replacement EIP to a private, already reserved publication file.
     /// ZIP updates only the selected members and preserves the other local payloads.
-    func stageSessionAdjustments(mask: Data?, settings: Data?, from source: FileHandle, into destination: FileHandle) throws {
+    func stageSessionAdjustments(mask: Data?, settings: Data?, lcc: LCCAdjustment? = nil,
+                                 from source: FileHandle, into destination: FileHandle) throws {
         var replacements: [AdjustmentKind: Data] = [:]
         replacements[.mask] = mask
         replacements[.settings] = settings
-        try stageAdjustments(replacements, from: source, into: destination)
+        try stageAdjustments(replacements, lcc: lcc, from: source, into: destination)
     }
 
-    private func stageAdjustments(_ replacements: [AdjustmentKind: Data], from source: FileHandle, into destination: FileHandle) throws {
+    private func stageAdjustments(_ replacements: [AdjustmentKind: Data], lcc: LCCAdjustment? = nil,
+                                  from source: FileHandle, into destination: FileHandle) throws {
         let directory = try EIPZIPDirectory(file: source)
         let raw = try directory.original()
         let layout = try EIPPackageLayout.read { try manifestRoot($0, in: directory) }
@@ -162,10 +175,32 @@ public final class EIPManager {
             members.append(path)
             if existing == nil { declarations[kind] = path }
         }
-        if !declarations.isEmpty, let layout {
+        var newProfile: EIPPackageLayout.Profile?
+        if let lcc {
+            guard let layout, layout.rawPath == raw.path else { throw EIPError.invalidArchive("Missing EIP RAW manifest") }
+            if layout.lccs.contains(where: { $0.id == lcc.id }) {
+                guard try lccData(id: lcc.id, in: directory) == lcc.data else {
+                    throw EIPError.invalidArchive("The embedded LCC profile has changed")
+                }
+            } else {
+                let path = "\(EIPPackageLayout.settingsDirectory)/\(rawName).\(lcc.id).lcc"
+                try validateArchiveEntry(path)
+                guard !path.contains("\\"), !directory.entries.contains(where: { $0.path.lowercased() == path.lowercased() }),
+                      !layout.lccs.contains(where: { $0.path == path }) else {
+                    throw EIPError.invalidArchive("LCC profile path is already in use")
+                }
+                let file = updates.appendingPathComponent(path)
+                try fileManager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try lcc.data.write(to: file, options: .withoutOverwriting)
+                newProfile = .init(id: lcc.id, path: path)
+                members.append(path)
+            }
+        }
+        if !declarations.isEmpty || newProfile != nil, let layout {
             let name = EIPPackageLayout.currentManifestName
             let root = try manifestRoot(name, in: directory)
-            try layout.adjustmentManifest(settingsPath: declarations[.settings], maskPath: declarations[.mask], currentRoot: root)
+            try layout.adjustmentManifest(settingsPath: declarations[.settings], maskPath: declarations[.mask],
+                                          currentRoot: root, lcc: newProfile)
                 .write(to: updates.appendingPathComponent(name))
             members.append(name)
         }
@@ -186,6 +221,9 @@ public final class EIPManager {
         }
         for (kind, data) in replacements where try adjustmentData(in: rewritten, kind: kind) != data {
             throw EIPError.invalidArchive("The staged EIP did not retain its new .\(kind.rawValue) bytes")
+        }
+        if let lcc, try lccData(id: lcc.id, in: rewritten) != lcc.data {
+            throw EIPError.invalidArchive("The staged EIP lost its LCC profile")
         }
         let updated = try FileHandle(forReadingFrom: archive)
         defer { try? updated.close() }
@@ -451,7 +489,7 @@ public final class EIPManager {
         }
     }
 
-    func exportPackage(at source: URL, to outputURL: URL, settings: Data, mask: Data?) throws {
+    func exportPackage(at source: URL, to outputURL: URL, settings: Data, mask: Data?, lcc: LCCAdjustment? = nil) throws {
         guard source.standardizedFileURL != outputURL.standardizedFileURL else {
             throw EIPError.invalidInput("The exported EIP must use a separate path from its source")
         }
@@ -465,7 +503,7 @@ public final class EIPManager {
             defer { try? input.close() }
             let output = try FileHandle(forWritingTo: archive)
             defer { try? output.close() }
-            try stageAdjustments(replacements, from: input, into: output)
+            try stageAdjustments(replacements, lcc: lcc, from: input, into: output)
             try output.synchronize()
         }
     }

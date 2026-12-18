@@ -27,6 +27,7 @@ struct EIPVariantExport {
     private let engine: Int?
     private let global: [String: String]
     private let scalarAdjustments: NativeScalarAdjustments?
+    private let profile: Result<LCCAdjustment?, Error>
     private let locals: [Layer]
     private let previousLocalCount: Int
     private let rawWidth: Int?
@@ -57,6 +58,7 @@ struct EIPVariantExport {
         properties["ZCOLOR_TAG_INDEX"] = variant.colorTag.rawValue
         global = Self.fields(properties, includeMetadata: true)
         scalarAdjustments = variant.nativeScalarAdjustments
+        profile = Result { try LCCAdjustment.current(on: variant) }
         previousLocalCount = localSlots.count
         locals = variant.layers.filter { $0.type != .background }.map { layer in
             var fields = Self.fields(layer.mcLayer?.properties ?? [:], includeMetadata: false)
@@ -83,6 +85,7 @@ struct EIPVariantExport {
     }
 
     func write(original: URL, to output: URL, iccURL: URL?) throws {
+        let lcc = try profile.get()
         let manager = EIPManager.shared
         let packed = original.pathExtension.lowercased() == "eip"
         let adjacent = packed ? nil : try manager.sourceAdjustmentURLs(at: original)
@@ -111,9 +114,9 @@ struct EIPVariantExport {
             }
         }
         if packed {
-            try manager.exportPackage(at: original, to: output, settings: settings, mask: mask)
+            try manager.exportPackage(at: original, to: output, settings: settings, mask: mask, lcc: lcc)
         } else {
-            try manager.packSource(at: original, outputURL: output, settingsData: settings, maskData: mask, iccURL: iccURL)
+            try manager.packSource(at: original, outputURL: output, settingsData: settings, maskData: mask, iccURL: iccURL, lcc: lcc)
         }
     }
 
@@ -147,6 +150,13 @@ struct EIPVariantExport {
         if adjustment.parent == nil { variant.addChild(adjustment) }
         if !preservingOtherVariants || original == nil {
             let styles = variant.elements(forName: "SL")
+            // The archive may have changed since queueing. Never borrow a
+            // later profile for a job captured before LCC was enabled.
+            if !preservingOtherVariants, scalarAdjustments != nil, global["LccID"] == nil {
+                for layer in variant.elements(forName: "DL") + [adjustment] + styles {
+                    Self.removeEntries(LCCAdjustment.nativeKeys, from: layer)
+                }
+            }
             let effective = (variant.elements(forName: "DL") + [adjustment] + styles).reduce(into: [String: String]()) { result, layer in
                 result.merge(NativeImageSettings.entries(in: layer), uniquingKeysWith: { _, latest in latest })
             }
@@ -302,7 +312,8 @@ struct EIPVariantExport {
         let native = NativeImageSettings.numericKeys.union(NativeImageSettings.textKeys)
         var result: [String: String] = [:]
         for key in native {
-            if let value = scalar(values["Z" + key.uppercased()]) { result[key] = value }
+            let column = key == "LccID" ? "ZLENSLCC" : "Z" + key.uppercased()
+            if let value = scalar(values[column]) { result[key] = value }
         }
         for (key, column) in NativeImageSettings.numericAliases {
             if let value = scalar(values[column]) { result[key] = value }

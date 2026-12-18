@@ -33,9 +33,15 @@ public class COAdjustmentResetService {
             variant.isModified = true
             // Removing the face list must also clear the document's companion.
             // A failed publication restores the previous history state.
-            if variant.portraitPersistence?.changed(on: variant) == true {
+            let removedProfile = before.properties["ZLCC_PROFILE_UUID"] != nil && mc.properties["ZLCC_PROFILE_UUID"] == nil
+            if removedProfile || variant.portraitPersistence?.changed(on: variant) == true {
                 do {
-                    try LayerStackPersistence.saveScalarAdjustments([:], on: variant)
+                    if removedProfile, var state = variant.nativeScalarAdjustments {
+                        state.setLCC(nil)
+                        try LayerStackPersistence.saveScalarState(state, on: variant)
+                    } else {
+                        try LayerStackPersistence.saveScalarAdjustments([:], on: variant)
+                    }
                 } catch {
                     before.apply(to: variant)
                     NotificationCenter.default.post(name: .COLayerPersistenceDidFail, object: variant,
@@ -51,7 +57,7 @@ public class COAdjustmentResetService {
     @discardableResult
     package func resetNativeTool(_ variant: VariantBase, id: String) -> Bool {
         guard let mc = variant.mcVariant, var state = variant.nativeScalarAdjustments else { return false }
-        let isGlobalTool = ["White Balance", "WhiteBalance", "BaseCharacteristics", "BlackAndWhite"].contains(id)
+        let isGlobalTool = ["White Balance", "WhiteBalance", "BaseCharacteristics", "BlackAndWhite", "LCC"].contains(id)
         let local = isGlobalTool ? nil : variant.activeLayer.flatMap { $0.type == .adjustment ? $0 : nil }
         guard isGlobalTool || local != nil || variant.activeLayer == nil
                 || variant.activeLayer?.type == .background else { return false }
@@ -148,6 +154,8 @@ public class COAdjustmentResetService {
 
     private func toolKeys(_ toolID: String) -> [String] {
         switch toolID {
+        case "LCC":
+            return Array(LCCAdjustment.keys)
         case "Exposure":
             return ["ZEXPOSURE", "ZCONTRAST", "ZBRIGHTNESS", "ZSATURATION"]
         case "White Balance", "WhiteBalance":
