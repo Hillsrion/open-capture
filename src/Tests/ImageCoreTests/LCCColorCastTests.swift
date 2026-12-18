@@ -63,6 +63,28 @@ final class LCCColorCastTests: XCTestCase {
         ])
         XCTAssertEqual(LCCLightModel.spacing(6720, 4480, technical: false), 280)
         XCTAssertEqual(LCCLightModel.spacing(6720, 4480, technical: true), 140)
+        let hash = try NativeLCCProfile.bitmapHash(pixels, width: 320, height: 256)
+        XCTAssertEqual(hash.map { String(format: "%02x", $0) }.joined(), "176ce27b8c02671e853e66addeb0eb51")
+        XCTAssertThrowsError(try NativeLCCProfile.bitmapHash(pixels, width: Int.max, height: 256))
+    }
+
+    func testNativeEOSRWriterRoundTripsBothGridsAndRejectsBadHash() throws {
+        let metadata = NativeLCCProfile.Metadata(serial: "000000000000", timestamp: 1234567890,
+                                                 aperture: 1800, focal: 35000, distance: 1020)
+        let color = try XCTUnwrap(LCCColorCast(width: 6720, height: 4480, means: SIMD3(1100, 1200, 1000),
+                                              gains: .init(repeating: 32768, count: 3816)))
+        for (step, count, bytes) in [(280, 1152, 10362), (140, 4608, 17280)] {
+            let light = try LCCLightModel(width: 6720, height: 4480, step: step,
+                                          words: (0..<count).map { UInt16(truncatingIfNeeded: $0 * 41) })
+            let profile = try LCCCalibration(color: color, light: light)
+            let data = try NativeLCCProfile.encode(profile, metadata: metadata, hash: Data(repeating: 0, count: 16))
+            XCTAssertEqual(data.count, bytes)
+            let decoded = try NativeLCCProfile(data: data)
+            XCTAssertEqual(decoded.model, "Canon EOS R")
+            XCTAssertEqual(decoded.color, color)
+            XCTAssertEqual(decoded.light, light)
+            XCTAssertThrowsError(try NativeLCCProfile.encode(profile, metadata: metadata, hash: Data()))
+        }
     }
 
     func testUniformLightUsesTopDownSensorCoordinatesAndRollsOffAboveThreeStops() throws {

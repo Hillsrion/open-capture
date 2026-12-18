@@ -87,7 +87,7 @@ package struct NativeLCCProfile {
     }
 
     // Unlike mask packs, a node with bit zero set has no inline length.
-    // Parse the tree first, then resolve only the specific RBTable alias.
+    // Parse the tree first, then resolve the RBTable and Model aliases.
     private struct Reader {
         let bytes: [UInt8]
         var offset = 0

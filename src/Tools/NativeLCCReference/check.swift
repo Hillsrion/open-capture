@@ -80,9 +80,10 @@ struct LCCCheck {
         }
         let technical = args[3] == "3"
         let raw = URL(fileURLWithPath: args[1])
-        let reference = try NativeLCCProfile(data: Data(contentsOf: URL(fileURLWithPath: args[2])))
+        let original = try Data(contentsOf: URL(fileURLWithPath: args[2]))
+        let reference = try NativeLCCProfile(data: original)
         let start = ProcessInfo.processInfo.systemUptime
-        let (profile, exposure) = try LCCCalibration.analyze(at: raw, technical: technical)
+        let (profile, exposure, archive) = try LCCCalibration.analyze(at: raw, technical: technical)
         let ms = (ProcessInfo.processInfo.systemUptime - start) * 1000
         let color = zip(profile.color.gains, reference.color.gains).filter { $0 != $1 }.count
         let light = zip(profile.light.words, reference.light.words).enumerated().filter { $0.element.0 != $0.element.1 }
@@ -95,6 +96,10 @@ struct LCCCheck {
         }
         guard profile.color == reference.color, profile.light == reference.light,
               exposure.rawValue == expectedStatus else { throw Failure.mismatch }
+        let offsets = zip(original, archive).enumerated().filter { $0.element.0 != $0.element.1 }.map(\.offset)
+        print("OpenC1 archive", archive.count, "expected", original.count, "different offsets", offsets.count,
+              "first positions", Array(offsets.prefix(8)))
+        guard original == archive else { throw Failure.mismatch }
         try checkLight(profile.light, file: URL(fileURLWithPath: args[5]))
         if !technical, ProcessInfo.processInfo.environment["CHECK_RENDER"] == "1" {
             try compareRenders(raw: raw, calibration: profile.color)

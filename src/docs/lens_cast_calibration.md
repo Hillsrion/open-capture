@@ -56,3 +56,13 @@ CImgOpLensLight::Run at 0x141d77c evaluates the four neighboring planes with hal
 The test-only host opens each generated calibration using IC_OpenLCCBuffer and runs the inspected arm64 CPU operation at scale one on three constant float RGB tiles. Each 96 × 96 tile starts at (3312i, 2192i), i = 0, 1, 2 in top-down camera coordinates. It checks amounts 25 and 100. OpenC1 reads the corresponding regions via its Core Image provider in RGBAf with no color transformation. This isolates the spatial correction from RAW demosaicing, camera conversion and destination tone mapping.
 
 All 23,040 light words, 30,528 color gains and 24 mean words matched across eight profiles. Debug and Release both matched the native operation exactly on 1,327,104 RGB float components. These observations cover the isolated operation in the local framework configuration. The application uses a half-float working context in its normal viewer.
+
+### Archive identity
+
+The writer reconstructs the version 6 XCon hierarchy from the decoded mosaic and the Canon metadata. In a CR3, the Canon uuid atom under moov contains EXIF in CMT2 and FileInfo in CMT3. Use DateTimeOriginal with its recorded UTC offset. Values in Lens/Par hold the aperture and focal length in thousandths and the integer mean of FileInfo words 20 and 21 in centimetres, converted to millimetres. This interpretation has been checked at four finite distances on the EOS R with a 35 mm lens. Missing time offsets, other bodies, infinity and manual lens metadata still need fixtures.
+
+POBitmapImageRep::ComputeBitmapMD5 at 0x317e68 hashes one active row per iteration. At 0x30a558 it takes the MD5 of those binary digests in row order. RAW/hash stores the resulting 16 bytes. The uppercase hexadecimal form used by IC_GetLCCBitmapHash is separate from the SHA-1 over profile data for sidecar registration. Neither is used for authentication.
+
+Align payloads and children relative to their containing chunk. Alias chunks omit the inline length and start directly after the previous chunk. Padding the LightFalloff alias at offset 293 shifted the end of the first prototype by four bytes. The regression test checks the archive lengths 10,362 and 17,280 and the native reference script checks every byte.
+
+Use `CHECK_EIP=1 CHECK_RENDER=1` with the script to exercise the same RAW member in a temporary uncompressed EIP. The comparison target remains the native profile generated from that CR3. The archive is private even if the calibration scene is synthetic because the EXIF body serial is copied when available. Do not retain profile output in source control.

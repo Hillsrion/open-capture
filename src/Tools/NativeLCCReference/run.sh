@@ -27,11 +27,18 @@ ln -s "$PWD/$build/CaptureOneReconstructed_ImageCore.bundle" "$work/"
 cd "$work"
 for i in "${!files[@]}"; do
     cp "${files[$i]}" "$i.CR3"
+    if [[ "${CHECK_EIP:-0}" == 1 ]]; then
+        printf '<Manifest><File><RawPath>%s.CR3</RawPath></File></Manifest>' "$i" > Manifest.xml
+        zip -0 -q "$i.EIP" Manifest.xml "$i.CR3"
+    fi
     for flags in 1 3; do
         profile="$PWD/$i-$flags.lcc"
         ./reference "$frameworks/ImageCore.framework/Versions/A/ImageCore" "$PWD/$i.CR3" "$profile" "$flags" "$profile.f32" |
             tee "$i-$flags.log"
         status=$(awk '/^flags / {print $4}' "$i-$flags.log")
         ./check "$PWD/$i.CR3" "$profile" "$flags" "$status" "$profile.f32"
+        if [[ "${CHECK_EIP:-0}" == 1 ]]; then
+            ./check "$PWD/$i.EIP" "$profile" "$flags" "$status" "$profile.f32"
+        fi
     done
 done

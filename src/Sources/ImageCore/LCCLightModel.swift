@@ -65,9 +65,10 @@ package struct LCCCalibration: Hashable, Sendable {
         self.light = light
     }
 
-    package static func analyze(at url: URL, technical: Bool) throws -> (profile: Self, exposure: Exposure) {
+    package static func analyze(at url: URL, technical: Bool) throws -> (profile: Self, exposure: Exposure, archive: Data) {
         let input = try OriginalImageInput(at: url)
         guard let raw = input.eosRBayerMosaic() else { throw LCCColorCast.Failure.unsupported }
+        let metadata = try input.eosRLCCMetadata()
         let size = CaptureOneCameraProfile.eosRSize
         let w = Int(size.width), h = Int(size.height)
         let color = try LCCColorCast.analyze(raw.pixels, width: w, height: h, black: raw.blackLevel)
@@ -76,7 +77,9 @@ package struct LCCCalibration: Hashable, Sendable {
         let clip = UInt16(clamping: Int(raw.blackLevel) + 30000)
         let (light, exposure) = try LCCLightModel.analyze(raw.pixels, width: w, height: h, black: raw.blackLevel,
                                                          technical: technical, clippingLevel: clip)
-        return try (Self(color: color, light: light), exposure)
+        let profile = try Self(color: color, light: light)
+        let hash = try NativeLCCProfile.bitmapHash(raw.pixels, width: w, height: h)
+        return try (profile, exposure, NativeLCCProfile.encode(profile, metadata: metadata, hash: hash))
     }
 }
 

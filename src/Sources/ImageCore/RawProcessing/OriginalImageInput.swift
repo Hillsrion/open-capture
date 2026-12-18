@@ -72,6 +72,12 @@ package struct OriginalImageInput {
         return try RawTIFFMetadata.inspectDNG(at: url)
     }
 
+    func eosRLCCMetadata() throws -> NativeLCCProfile.Metadata {
+        guard extensionHint.lowercased() == "cr3" else { throw LCCColorCast.Failure.unsupported }
+        let reader = try containedBytes.map(RawTIFFMetadata.Reader.init(bytes:)) ?? RawTIFFMetadata.Reader(url: url)
+        return try CR3WhiteBalanceMetadata.lccMetadata(reader: reader)
+    }
+
     func canonWhiteBalancePresets() throws -> [CameraWhiteBalancePreset] {
         guard extensionHint.lowercased() == "cr3" else { return [] }
         let reader = try containedBytes.map(RawTIFFMetadata.Reader.init(bytes:)) ?? RawTIFFMetadata.Reader(url: url)

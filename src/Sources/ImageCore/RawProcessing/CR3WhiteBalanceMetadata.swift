@@ -126,6 +126,78 @@ enum CR3WhiteBalanceMetadata {
         return (start + header)..<(start + length)
     }
 
+    // EOS R stores the shooting time with its own offset and the two
+    // distance limits in the Canon uuid atom. Read only the required fields.
+    static func lccMetadata(reader: RawTIFFMetadata.Reader) throws -> NativeLCCProfile.Metadata {
+        reader.littleEndian = false
+        let identifier = Data([0x85,0xc0,0xb6,0x87,0x82,0x0f,0x11,0xe0,0x81,0x11,0xf4,0xce,0x46,0x2b,0x6a,0x48])
+        guard let movie = try boxes(in: 0..<reader.fileSize, reader: reader).first(where: { $0.kind == "moov" }) else {
+            throw Failure.malformed
+        }
+        let atom = try boxes(in: movie.payload, reader: reader).first { box in
+            guard box.kind == "uuid", box.payload.count >= 16 else { return false }
+            return try reader.read(offset: UInt64(box.payload.lowerBound), count: 16) == identifier
+        }
+        guard let atom else { throw Failure.malformed }
+        let atoms = try boxes(in: (atom.payload.lowerBound + 16)..<atom.payload.upperBound, reader: reader)
+        reader.littleEndian = true
+
+        func entries(in kind: String, matching tags: Set<Int>) throws -> [Int: Data] {
+            guard let box = atoms.first(where: { $0.kind == kind }), box.payload.count <= 1024 * 1024 else {
+                throw Failure.malformed
+            }
+            let tiff = try reader.read(offset: UInt64(box.payload.lowerBound), count: box.payload.count)
+            guard tiff.starts(with: [0x49, 0x49, 42, 0]) else { throw Failure.malformed }
+            func word(_ i: Int, _ size: Int) throws -> Int { Int(try reader.integer(tiff, at: i, bytes: size)) }
+            let start = try word(4, 4)
+            let count = try word(start, 2)
+            guard start >= 8, count <= (tiff.count - start - 2) / 12 else { throw Failure.malformed }
+            var result: [Int: Data] = [:]
+            for i in 0..<count {
+                let offset = start + 2 + i * 12
+                let tag = try word(offset, 2)
+                guard tags.contains(tag) else { continue }
+                let type = try word(offset + 2, 2), n = try word(offset + 4, 4)
+                let expected = tag == 0x93 ? 3 : (tag == 0x829d || tag == 0x920a ? 5 : 2)
+                let length = n * (type == 5 ? 8 : type == 3 ? 2 : 1)
+                let pos = try length <= 4 ? offset + 8 : word(offset + 8, 4)
+                guard type == expected, length <= 4096, pos <= tiff.count, length <= tiff.count - pos,
+                      result[tag] == nil else { throw Failure.malformed }
+                result[tag] = tiff.subdata(in: pos..<(pos + length))
+            }
+            return result
+        }
+        let exif = try entries(in: "CMT2", matching: [0x9003, 0x9011, 0x9010, 0xa431, 0x829d, 0x920a])
+        func string(_ tag: Int) -> String? {
+            guard let bytes = exif[tag], bytes.count <= 64 else { return nil }
+            return String(bytes: bytes.prefix { $0 != 0 }, encoding: .ascii)
+        }
+        func scaled(_ tag: Int) throws -> UInt32 {
+            guard let bytes = exif[tag], bytes.count == 8 else { throw Failure.malformed }
+            let numerator = try reader.integer(bytes, at: 0, bytes: 4)
+            let denominator = try reader.integer(bytes, at: 4, bytes: 4)
+            guard denominator > 0, let result = UInt32(exactly: numerator * 1000 / denominator) else {
+                throw Failure.malformed
+            }
+            return result
+        }
+        guard let date = string(0x9003), let zone = string(0x9011) ?? string(0x9010) else { throw Failure.malformed }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy:MM:dd HH:mm:ssXXXXX"
+        guard let time = formatter.date(from: date + zone), let timestamp = UInt64(exactly: time.timeIntervalSince1970)
+        else { throw Failure.malformed }
+        let info = try entries(in: "CMT3", matching: [0x93])
+        var distance: UInt32 = 0
+        if let fileInfo = info[0x93], fileInfo.count >= 44 {
+            let far = try reader.integer(fileInfo, at: 40, bytes: 2)
+            let near = try reader.integer(fileInfo, at: 42, bytes: 2)
+            distance = UInt32((far + near) / 2 * 10)
+        }
+        return try .init(serial: string(0xa431) ?? "", timestamp: timestamp,
+                         aperture: scaled(0x829d), focal: scaled(0x920a), distance: distance)
+    }
+
     private static func child(_ name: String, of box: Box, reader: Reader) throws -> Box? {
         try boxes(in: box.payload, reader: reader).first { $0.kind == name }
     }
