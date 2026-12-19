@@ -148,3 +148,7 @@ New Session prepares the database and portable folder roles before publishing a 
 ### 2026-12-19 · Lens cast calibration dust removal · ID-61
 
 The LCC creation dialog can include dust information from an EOS R reference. Dust Removal on a variant applies the recorded gains independently of Color Cast and Uniform Light. The Viewer, mask guides and export queue use the same map. Session, catalog and EIP settings retain the switch and its profile. The [calibration guide](lens_cast_calibration.md) describes the detector, the three warnings and native comparisons.
+
+### 2026-12-19 · RGB16 mask guides · ID-67
+
+Refine and Luma Range now read the rendered guide into an RGBA16 buffer. On macOS 27.3 the previous CGImage conversion changed up to 32 levels in opaque RGB16 TIFF and PNG ramps. The new path preserves encoded samples before any earlier layer contributes, reads rows in source order and waits for render errors before caching a guide. Run `swift test --package-path src -c release --filter MaskGuideDestinationTests` to check all 65,536 levels, EXIF orientation, the 8-bit expansion and both guide destinations. ID-68 tracks the separate question of which ICC transforms precede readback in the original application.

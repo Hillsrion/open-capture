@@ -146,6 +146,70 @@ final class MaskGuideDestinationTests: XCTestCase {
         }
     }
 
+    func testDevelopedGuidesKeepAllEncodedLevelsInSourceRowOrder() throws {
+        // Odd scanline width and distinct channel permutations expose row, byte and channel swaps.
+        let width = 257, height = 256
+        var rgb = [UInt16]()
+        for index in 0..<(width * height) {
+            let code = UInt16(truncatingIfNeeded: index)
+            rgb.append(contentsOf: [code, ~code, code &* 1023])
+        }
+        let data = rgb.withUnsafeBytes { Data($0) }
+        let image = try XCTUnwrap(CGImage(width: width, height: height, bitsPerComponent: 16, bitsPerPixel: 48,
+            bytesPerRow: width * 6, space: XCTUnwrap(CGColorSpace(name: CGColorSpace.adobeRGB1998)),
+            bitmapInfo: .byteOrder16Little, provider: XCTUnwrap(CGDataProvider(data: data as CFData)),
+            decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        var settings = neutral()
+        settings.flipVertical = true
+        settings.geometry.rotation = 90
+        settings.exposure = 1
+        for (suffix, type) in [("tiff", "public.tiff"), ("png", "public.png")] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("Guide-\(UUID()).\(suffix)")
+            defer { try? FileManager.default.removeItem(at: url) }
+            let writer = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, type as CFString, 1, nil))
+            CGImageDestinationAddImage(writer, image, [kCGImagePropertyOrientation: 6] as CFDictionary)
+            XCTAssertTrue(CGImageDestinationFinalize(writer))
+            if suffix == "tiff" {
+                let source = try FullResolutionImageSource.loadWithMetadata(from: url)
+                XCTAssertEqual(source.exifOrientation, .right)
+            }
+            for destination in MaskRefineGuideRenderer.Destination.allCases {
+                let source = MaskRefineGuideRenderer.Source(url: url, width: width, height: height,
+                    settings: settings, destination: destination)
+                let guide = try source.load()
+                XCTAssertEqual(guide.width, width)
+                XCTAssertEqual(guide.height, height)
+                XCTAssertEqual(guide.rgb16.count, rgb.count)
+                let mismatches = zip(guide.rgb16, rgb).filter { $0 != $1 }.count
+                XCTAssertEqual(mismatches, 0, "\(suffix) destination \(destination)")
+                XCTAssertThrowsError(try MaskRefineGuideRenderer.render(from: url, settings: settings,
+                    width: height, height: width, destination: destination)) {
+                    XCTAssertEqual($0 as? MaskRefineGuideRenderer.Failure, .sourceDimensionsMismatch)
+                }
+            }
+        }
+    }
+
+    func testOpaquePNGExpandsEachByteToSixteenBits() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Guide-\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let bytes = (0...255).flatMap { [UInt8($0), UInt8(255 - $0), UInt8(129), UInt8.max] }
+        let image = try XCTUnwrap(CGImage(width: 256, height: 1, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: 1024, space: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: XCTUnwrap(CGDataProvider(data: Data(bytes) as CFData)),
+            decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let writer = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(writer, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(writer))
+        let expected = bytes.enumerated().compactMap { $0.offset % 4 == 3 ? nil : UInt16($0.element) * 257 }
+        for destination in MaskRefineGuideRenderer.Destination.allCases {
+            let result = try MaskRefineGuideRenderer.render(from: url, settings: neutral(),
+                width: 256, height: 1, destination: destination)
+            XCTAssertEqual(result.rgb16, expected)
+        }
+    }
+
     func testEarlySensorGuideTruncatesBalancedChannelsWithoutGamma() throws {
         let pixels: [UInt16] = [6, 2, 5, .max, 8_000, 10_001, 45_000, .max]
         let source = CIImage(bitmapData: pixels.withUnsafeBytes { Data($0) }, bytesPerRow: 16,

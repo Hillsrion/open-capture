@@ -193,28 +193,29 @@ public enum MaskRefineGuideRenderer {
         let width = Int(bounds.width), height = Int(bounds.height)
         let output = encodedRGB ? workingSpace : CGColorSpace(name: CGColorSpace.adobeRGB1998)
         guard let output, let context else { throw Failure.colorSpaceUnavailable }
-        guard let rendered = context.createCGImage(image, from: bounds, format: .RGBA16,
-                                                   colorSpace: output, deferred: false),
-              rendered.bitsPerComponent == 16, rendered.bitsPerPixel == 64,
-              let data = rendered.dataProvider?.data,
-              let bytes = CFDataGetBytePtr(data),
-              rendered.bytesPerRow >= width * 8,
-              CFDataGetLength(data) >= rendered.bytesPerRow * height else {
+        // A CGImage round trip can quantize opaque RGB16 inputs even with a
+        // float working format. Read native-endian RGBA16 into owned storage.
+        let count = width * height
+        var rgba = [UInt16](repeating: 0, count: count * 4)
+        do {
+            try rgba.withUnsafeMutableBytes { bytes in
+                guard let address = bytes.baseAddress else { throw Failure.renderFailed }
+                let destination = CIRenderDestination(bitmapData: address, width: width, height: height,
+                                                      bytesPerRow: width * 8, format: .RGBA16)
+                destination.colorSpace = output
+                destination.alphaMode = .premultiplied
+                destination.isFlipped = true // Drawing masks start with the top scanline.
+                let task = try context.startTask(toRender: image, from: bounds, to: destination, at: .zero)
+                _ = try task.waitUntilCompleted()
+            }
+        } catch {
             throw Failure.renderFailed
         }
-        let littleEndian = rendered.bitmapInfo.contains(.byteOrder16Little)
-        var rgb = [UInt16](repeating: 0, count: width * height * 3)
-        // CGImage scanlines are top-down, matching drawing-mask row order.
-        for row in 0..<height {
-            for column in 0..<width {
-                let offset = row * rendered.bytesPerRow + column * 8
-                for channel in 0..<3 {
-                    let first = UInt16(bytes[offset + channel * 2])
-                    let second = UInt16(bytes[offset + channel * 2 + 1])
-                    rgb[(row * width + column) * 3 + channel] = littleEndian
-                        ? first | second << 8 : first << 8 | second
-                }
-            }
+        var rgb = [UInt16](repeating: 0, count: count * 3)
+        for pixel in 0..<count {
+            rgb[pixel * 3] = rgba[pixel * 4]
+            rgb[pixel * 3 + 1] = rgba[pixel * 4 + 1]
+            rgb[pixel * 3 + 2] = rgba[pixel * 4 + 2]
         }
         return Guide(width: width, height: height, rgb16: rgb)
     }
