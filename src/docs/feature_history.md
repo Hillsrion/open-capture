@@ -152,3 +152,7 @@ The LCC creation dialog can include dust information from an EOS R reference. Du
 ### 2026-12-19 · RGB16 mask guides · ID-67
 
 Refine and Luma Range now read the rendered guide into an RGBA16 buffer. On macOS 27.3 the previous CGImage conversion changed up to 32 levels in opaque RGB16 TIFF and PNG ramps. The new path preserves encoded samples before any earlier layer contributes, reads rows in source order and waits for render errors before caching a guide. Run `swift test --package-path src -c release --filter MaskGuideDestinationTests` to check all 65,536 levels, EXIF orientation, the 8-bit expansion and both guide destinations. ID-68 tracks the separate question of which ICC transforms precede readback in the original application.
+
+### 2026-12-19 · Lens distortion · ID-63
+
+The Lens Correction panel resolves two calibrated Canon EOS R profiles and stores the profile, distortion amount and Hide Distorted Areas per variant. The Viewer, repair points, masks and exports use the same [lens geometry](lens_distortion.md). The correction can be copied with LCC, undone and restored after reopening a session, catalog or EIP. The proposed amounts on fresh imports come from 16.1 settings. The coordinate comparisons use the 16.7 engine.
