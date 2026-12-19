@@ -20,7 +20,8 @@ public struct VariantCanvasGeometry {
         // sensor raster. Only the proxy needs a fallback EXIF transform here.
         // The online decoder already applies EXIF when no pose is stored.
         self.init(properties: variant.mcVariant?.properties ?? [:], rawSize: cachedGeometry?.size ?? image?.size,
-                  proxyOrientation: cachedGeometry?.orientation, usesSensorScanlines: camera != nil)
+                  proxyOrientation: cachedGeometry?.orientation, usesSensorScanlines: camera != nil,
+                  calibratedSensor: camera?.profile.cameraModel == "Canon EOS R")
     }
 
     public init(properties: [String: Any], rawSize: @autoclosure () -> CGSize?) {
@@ -28,7 +29,8 @@ public struct VariantCanvasGeometry {
     }
 
     init(properties: [String: Any], rawSize: @autoclosure () -> CGSize?,
-         proxyOrientation: NativeRawCanvasGeometry.Orientation?, usesSensorScanlines: Bool = false) {
+         proxyOrientation: NativeRawCanvasGeometry.Orientation?, usesSensorScanlines: Bool = false,
+         calibratedSensor: Bool = true) {
         let storedRotation = Self.number(properties["ZROTATION"]).map(Float.init).flatMap { $0.isFinite ? $0 : nil }
         let storedFlip = Self.number(properties["ZFLIP"]).flatMap(Int.init(exactly:))
         let crop = Self.nativeCrop(properties["ZCROP"] as? String)
@@ -72,7 +74,8 @@ public struct VariantCanvasGeometry {
         else if let string = legacyCrop as? String { cropRect = NSRectFromString(string) }
         else if let crop, let size = rawSize(), let orientation = nativeOrientation {
             let center = topDown ? CGPoint(x: crop.center.x, y: size.height - crop.center.y) : crop.center
-            cropRect = Self.projectedCrop(center: center, size: crop.size, rawSize: size, orientation: orientation) ?? .zero
+            cropRect = Self.projectedCrop(center: center, size: crop.size, rawSize: size, orientation: orientation,
+                                          lens: calibratedSensor ? LensAdjustment.read(properties) : nil) ?? .zero
         } else { cropRect = .zero }
     }
 
@@ -104,9 +107,11 @@ public struct VariantCanvasGeometry {
     }
 
     private static func projectedCrop(center rawCenter: CGPoint, size: CGSize, rawSize: CGSize,
-                                      orientation: NativeRawCanvasGeometry.Orientation) -> CGRect? {
+                                      orientation: NativeRawCanvasGeometry.Orientation, lens: LensAdjustment?) -> CGRect? {
         guard let w = Int(exactly: rawSize.width), let h = Int(exactly: rawSize.height),
-              let map = NativeRawCanvasGeometry(rawWidth: w, rawHeight: h, rotation: orientation.rotation, flip: orientation.flip),
+              let map = NativeRawCanvasGeometry(rawWidth: w, rawHeight: h, rotation: orientation.rotation, flip: orientation.flip,
+                                                profile: lens?.profile, distortion: lens?.renderAmount ?? 0,
+                                                hideDistortedAreas: lens?.hideDistortedAreas ?? false),
               let center = map.topLeftCanvasPoint(fromRawPoint: rawCenter) else { return nil }
         // Original canvasCropRect 0x26cdbc transforms the center only. Width
         // and height are already in canvas axes. The normal native settings

@@ -23,7 +23,15 @@ public final class MetadataSynchronizer {
         public let imageProperties: [String: Any]
         public let fields: [String: Any]
 
-        public init(imageProperties: [String: Any], fields: [String: Any]) {
+        // EXIF identity for the initial calibration. Keep it separate from
+        // the descriptive metadata that a sidecar can override.
+        package let cameraModel: String?
+        package let lensModel: String?
+
+        public init(imageProperties: [String: Any], fields: [String: Any],
+                    cameraModel: String? = nil, lensModel: String? = nil) {
+            self.cameraModel = cameraModel
+            self.lensModel = lensModel
             self.imageProperties = imageProperties
             self.fields = fields
         }

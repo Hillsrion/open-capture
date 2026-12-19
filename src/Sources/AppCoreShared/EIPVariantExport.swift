@@ -143,8 +143,9 @@ struct EIPVariantExport {
         variant.addAttribute(XMLNode.attribute(withName: "Engine", stringValue: nativeEngine) as! XMLNode)
         Self.update(variant, with: ["UUID": uuid])
         if variant.elements(forName: "DL").isEmpty { variant.addChild(XMLElement(name: "DL")) }
-        if original == nil, let asShot = scalarAdjustments?.defaults.fields["WhiteBalance"] {
-            Self.update(variant.elements(forName: "DL")[0], with: ["WhiteBalance": asShot])
+        if original == nil, let defaults = scalarAdjustments?.defaults.fields {
+            let keys = LensAdjustment.nativeKeys.union(["WhiteBalance"])
+            Self.update(variant.elements(forName: "DL")[0], with: defaults.filter { keys.contains($0.key) })
         }
         let adjustment = variant.elements(forName: "AL").first ?? XMLElement(name: "AL")
         if adjustment.parent == nil { variant.addChild(adjustment) }
@@ -312,7 +313,7 @@ struct EIPVariantExport {
         let native = NativeImageSettings.numericKeys.union(NativeImageSettings.textKeys)
         var result: [String: String] = [:]
         for key in native {
-            let column = key == "LccID" ? "ZLENSLCC" : "Z" + key.uppercased()
+            let column = NativeScalarAdjustments.storedColumns[key] ?? "Z" + key.uppercased()
             if let value = scalar(values[column]) { result[key] = value }
         }
         for (key, column) in NativeImageSettings.numericAliases {

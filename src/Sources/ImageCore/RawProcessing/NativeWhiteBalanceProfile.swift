@@ -125,6 +125,7 @@ package struct NativeWhiteBalanceProfile {
         var increasingTemperature: Double { -inverseRootKelvin }
     }
 
+    package let cameraModel: String
     private let samples: [Sample]
 
     package static func forOriginal(at url: URL) -> Self? {
@@ -156,7 +157,7 @@ package struct NativeWhiteBalanceProfile {
               zip(samples, samples.dropFirst()).allSatisfy({
                   $0.inverseRootKelvin > $1.inverseRootKelvin && $0.redShare < $1.redShare
               }) else { return nil }
-        return Self(samples: samples)
+        return Self(cameraModel: "Canon EOS R", samples: samples)
     }()
 
     package func kelvinTint(from gains: String) -> KelvinTint? {

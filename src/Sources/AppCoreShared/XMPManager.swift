@@ -138,7 +138,11 @@ public class XMPManager {
            let parsed = try? XMPParser().parseThrowing(xmp: packet) {
             fields.merge(parsed) { _, embedded in embedded }
         }
-        return MetadataSynchronizer.OriginalMetadata(imageProperties: image, fields: fields)
+        let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
+        let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any]
+        return MetadataSynchronizer.OriginalMetadata(imageProperties: image, fields: fields,
+            cameraModel: tiff?[kCGImagePropertyTIFFModel as String] as? String,
+            lensModel: exif?[kCGImagePropertyExifLensModel as String] as? String)
     }
     
     /// Reads IPTC metadata from an XMP file.

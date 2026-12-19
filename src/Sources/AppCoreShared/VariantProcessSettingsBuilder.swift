@@ -40,7 +40,7 @@ public enum VariantProcessSettingsBuilder {
 
     /// The stored keys of the geometry settings the builder reads and the
     /// original keeps in the Before image (see makeBeforeSettings).
-    static let beforeGeometryKeys: Set<String> = [
+    static let beforeGeometryKeys = Set([
         // MCAdjLayerKeys 28-31: the canvas crop, its rotation and flip.
         "ZCROP", "ZCROP_RECT", "ZROTATION", "ZFLIP",
         "ZROTATION_ANGLE", "ZFLIP_HORIZONTAL", "ZFLIP_VERTICAL",
@@ -49,7 +49,7 @@ public enum VariantProcessSettingsBuilder {
         "ZKEYSTONE_TILTX", "ZKEYSTONE_TILTY",
         // MCAdjLayerKeys 83-86.
         "ZLENS_DISTORTION",
-    ]
+    ]).union(LensAdjustment.keys)
 
     static func adjustmentSlots(for variant: VariantBase) -> ArraySlice<LayerBase> {
         variant.layers.filter { $0.type != .background }.prefix(16)
@@ -171,7 +171,13 @@ public enum VariantProcessSettingsBuilder {
         settings.noiseReduction.color = source.float("ZNR_COLOR", default: 50)
         settings.noiseReduction.singlePixel = source.float("ZNR_SINGLE_PIXEL")
 
-        settings.lensCorrection.distortion = source.float("ZLENS_DISTORTION")
+        if let lens = LensAdjustment.current(on: variant) {
+            settings.lensCorrection.distortionProfile = lens.profile
+            settings.lensCorrection.distortion = lens.renderAmount
+            settings.lensCorrection.hideDistortedAreas = lens.hideDistortedAreas
+        } else if !LensAdjustment.hasProfile(model.properties) {
+            settings.lensCorrection.distortion = source.float("ZLENS_DISTORTION")
+        }
         settings.lensCorrection.lightFalloff = source.float("ZLENS_LIGHT_FALLOFF")
         settings.lensCorrection.sharpnessFalloff = source.float("ZLENS_SHARPNESS_FALLOFF")
         settings.lensCorrection.chromaticAberration = source.bool("ZCHROMATIC_ABERRATION")

@@ -381,7 +381,8 @@ public class POImporter: ObservableObject {
                             )
                         }
                         let restored = try NativeImageSettings.createVariants(
-                            from: nativeSettings, imagePK: imagePK, writer: writer, reader: reader
+                            from: nativeSettings, imagePK: imagePK, writer: writer, reader: reader,
+                            original: materialSourceURL, metadata: originalMetadata
                         )
                         try MetadataSynchronizer(database: handle).initializeOriginalMetadata(
                             imageUUID: imageUUID, original: originalMetadata, originalURL: destinationURL,

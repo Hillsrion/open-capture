@@ -94,11 +94,17 @@ struct NativeImageSettings {
     }
 
     static func createVariants(
-        from settings: NativeImageSettings?, imagePK: Int, writer: DatabaseWriter, reader: DatabaseReader
+        from settings: NativeImageSettings?, imagePK: Int, writer: DatabaseWriter, reader: DatabaseReader,
+        original: URL? = nil, metadata: MetadataSynchronizer.OriginalMetadata? = nil
     ) throws -> [ImportedVariant] {
         guard let variants = settings?.variants, !variants.isEmpty else {
             let uuid = UUID().uuidString
-            try writer.createVariant(uuid: uuid, imagePK: imagePK)
+            if let original, let metadata, let lens = LensAdjustment.automatic(original: original, metadata: metadata) {
+                try writer.createRestoredVariant(uuid: uuid, imagePK: imagePK, index: 0, engine: nil,
+                                                 defaults: lens.columns, adjustments: [:], styles: [], locals: [])
+            } else {
+                try writer.createVariant(uuid: uuid, imagePK: imagePK)
+            }
             return [ImportedVariant(uuid: uuid, source: nil)]
         }
         return try variants.enumerated().map { index, variant in
@@ -158,7 +164,7 @@ struct NativeImageSettings {
         "PurpleFringingAmount": "ZLENSPURPLEFRINGINGAMOUNT"
     ]
     static let textKeys: Set<String> = [
-        "LccID", "LensLccBitmapHash",
+        "LccID", "LensLccBitmapHash", "LensGeoAbr", "LensIdGuid", "LensRevisionIdGuid",
         "CanvasSize", "ColorBalance", "ColorBalanceHighlight", "ColorBalanceMidtone", "ColorBalanceShadow", "Crop",
         "CropAspectRatioName", "FilmCurve", "GradationCurve", "GradationCurveBlue", "GradationCurveGreen",
         "GradationCurveRed", "GradationCurveY", "ICCProfile", "ImageDimensions", "StyleSource", "WhiteBalance"
@@ -166,7 +172,7 @@ struct NativeImageSettings {
 
     private static func layerValues(_ entries: [String: String]) -> [String: Any] {
         entries.reduce(into: [:]) { result, entry in
-            let column = entry.key == "LccID" ? "ZLENSLCC" : numericAliases[entry.key] ?? "Z" + entry.key.uppercased()
+            let column = NativeScalarAdjustments.storedColumns[entry.key] ?? "Z" + entry.key.uppercased()
             if numericKeys.contains(entry.key) || numericAliases[entry.key] != nil {
                 if let value = Int(entry.value) { result[column] = value }
                 else if let value = Double(entry.value), value.isFinite { result[column] = value }

@@ -21,7 +21,7 @@ public enum LensDistortionProfile: String, CaseIterable, Sendable {
         }
     }
 
-    var nodes: [(Float, Float)] {
+    package var nodes: [(Float, Float)] {
         switch self {
         case .rf35Macro:
             return [(0, 0), (8191, -36.3), (14130, -163.3), (22157, -512.5)]

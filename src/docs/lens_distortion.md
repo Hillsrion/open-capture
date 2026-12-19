@@ -36,3 +36,22 @@ All 711 sidecars specified GeometryCanvasClipping 2. AppCoreShared compares the 
 ICGeometryMapping composes inverse rotation with the spline in a single Core Image warp and uses the same curve for overlay projections. LensDistortionRenderTests encodes source coordinates into a 672 × 448 floating-point image. Across twelve combinations of lens, orientation and clipping the largest measured difference between the projected point and the rendered coordinate was 0.00202 pixels. The mask guide itself stays in sensor coordinates.
 
 The grid covers centered optics and orthogonal rotations. It does not establish parity for arbitrary rotations, shifted centers, keystone, resampling filters, other sensors or alternative calibration revisions.
+
+## Native settings and import
+
+The IMG headers of the 711 samples identify Capture One 16.1.0.126 Pro Mac. These establish historical defaults on one body. The geometry measurements above use the 16.7 engine. The suggested initial amounts for fresh imports remain a hypothesis until a new 16.7 import has been measured.
+
+When no VAR is supplied, POImporter and folder discovery pass the embedded camera and lens identities from the existing metadata read to NativeImageSettings. An exact match on a CR3 or EIP seeds DL and the combined row. EXIF fields from a sidecar cannot select a calibration. An existing VAR takes precedence, including an empty one. The live RAW or cached proxy camera profile must match the calibrated sensor before processing.
+
+| Native key | ZVARIANTLAYER column | Representation |
+| --- | --- | --- |
+| LensIdGuid | ZLENSIDGUID | Profile UUID |
+| LensRevisionIdGuid | ZLENSREVISIONIDGUID | Calibration revision UUID |
+| LensGeoAbr | ZLENSDISTORTION | Radius and delta pairs, amount, enable flag, scale and crop type separated by pipes |
+| GeometryCanvasClipping | ZGEOMETRYCANVASCLIPPING | 2 hides distorted areas, 1 exposes the canvas |
+
+A recognized calibration requires all the nodes to match at Float32 precision. The writer widens each Float32 and formats it with the nonlocalized printf conversion %.15g. The localized formatter changes the final digit for two control points. Unknown curves remain in their native layer and give no geometric correction. The legacy scalar applies only in the absence of a native profile.
+
+Edits change the last style supplying each key or the adjustment layer when no style supplies it. Reset removes the overrides and exposes DL again. Both Before and Adjusted preserve lens geometry. The projected crop maps only its stored RAW center and keeps the width and height in canvas pixels.
+
+To run LensAdjustmentTests with the real document cases, set CAPTURE_LENS_FIXTURES to a detached directory containing 2310.CR3 and 2420.CR3 plus settings/0D2A2310.CR3.cos and settings/0D2A2420.CR3.cos. The tests copy the originals again into disposable session, catalog and EIP directories. They exercise two variants per file, undo and redo, tool reset, immutable queued EIP export, reopening and a rejected SQLite transaction.

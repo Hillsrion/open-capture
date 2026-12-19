@@ -34,10 +34,17 @@ public class COAdjustmentResetService {
             // Removing the face list must also clear the document's companion.
             // A failed publication restores the previous history state.
             let removedProfile = before.properties["ZLCC_PROFILE_UUID"] != nil && mc.properties["ZLCC_PROFILE_UUID"] == nil
-            if removedProfile || variant.portraitPersistence?.changed(on: variant) == true {
+            let resetLens: Bool
+            if case .all = mode { resetLens = LensAdjustment.hasProfile(before.properties) }
+            else { resetLens = false }
+            if removedProfile || resetLens || variant.portraitPersistence?.changed(on: variant) == true {
                 do {
-                    if removedProfile, var state = variant.nativeScalarAdjustments {
-                        state.setLCC(nil)
+                    if (removedProfile || resetLens), var state = variant.nativeScalarAdjustments {
+                        if removedProfile { state.setLCC(nil) }
+                        if resetLens {
+                            state.reset(LensAdjustment.nativeKeys)
+                            LensAdjustment.install(state, on: mc)
+                        }
                         try LayerStackPersistence.saveScalarState(state, on: variant)
                     } else {
                         try LayerStackPersistence.saveScalarAdjustments([:], on: variant)
@@ -57,7 +64,7 @@ public class COAdjustmentResetService {
     @discardableResult
     package func resetNativeTool(_ variant: VariantBase, id: String) -> Bool {
         guard let mc = variant.mcVariant, var state = variant.nativeScalarAdjustments else { return false }
-        let isGlobalTool = ["White Balance", "WhiteBalance", "BaseCharacteristics", "BlackAndWhite", "LCC"].contains(id)
+        let isGlobalTool = ["White Balance", "WhiteBalance", "BaseCharacteristics", "BlackAndWhite", "LCC", "LensCorrection"].contains(id)
         let local = isGlobalTool ? nil : variant.activeLayer.flatMap { $0.type == .adjustment ? $0 : nil }
         guard isGlobalTool || local != nil || variant.activeLayer == nil
                 || variant.activeLayer?.type == .background else { return false }
@@ -143,8 +150,8 @@ public class COAdjustmentResetService {
         let keys = Set(VariantCanvasGeometry.persistedKeys + [
             "ZCROP_RECT", "ZROTATION_ANGLE", "ZFLIP_HORIZONTAL", "ZFLIP_VERTICAL",
             "ZKEYSTONE_TILTX", "ZKEYSTONE_TILTY", "ZKEYSTONE_AMOUNT", "ZKEYSTONE_ASPECT",
-            "ZKEYSTONE_SKEW", "ZKEYSTONE_FOCALLENGTH"
-        ])
+            "ZKEYSTONE_SKEW", "ZKEYSTONE_FOCALLENGTH", ZLENS_DISTORTION
+        ]).union(LensAdjustment.keys)
         mc.properties = mc.properties.filter { keys.contains($0.key) }
     }
     
@@ -154,6 +161,8 @@ public class COAdjustmentResetService {
 
     private func toolKeys(_ toolID: String) -> [String] {
         switch toolID {
+        case "LensCorrection":
+            return Array(LensAdjustment.keys.union([ZLENS_DISTORTION]))
         case "LCC":
             return Array(LCCAdjustment.keys)
         case "Exposure":

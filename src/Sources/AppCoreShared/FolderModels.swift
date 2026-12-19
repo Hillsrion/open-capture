@@ -3870,12 +3870,14 @@ public class MOFolderCollection: MOCollection {
                         }
                     }
                     presentUUIDs.insert(imageUUID)
-                    let restored = try NativeImageSettings.createVariants(
-                        from: try? NativeImageSettings.read(for: file), imagePK: imageID, writer: writer, reader: reader
-                    )
                     let xmp = XMPManager.shared
+                    let metadata = xmp.readOriginalMetadata(at: file)
+                    let restored = try NativeImageSettings.createVariants(
+                        from: try? NativeImageSettings.read(for: file), imagePK: imageID, writer: writer, reader: reader,
+                        original: file, metadata: metadata
+                    )
                     try MetadataSynchronizer(database: DataCoreManager.shared.db).initializeOriginalMetadata(
-                        imageUUID: imageUUID, original: xmp.readOriginalMetadata(at: file), originalURL: file,
+                        imageUUID: imageUUID, original: metadata, originalURL: file,
                         sidecarURL: xmp.xmpURL(for: file.path), preferSidecar: xmp.prefersSidecarMetadata,
                         containedOriginalDate: xmp.containedOriginalModificationDate(at: file)
                     )

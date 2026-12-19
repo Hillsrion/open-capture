@@ -40,6 +40,8 @@ struct NativeScalarAdjustments: Equatable {
         NativeImageSettings.numericKeys.map { ($0, "Z" + $0.uppercased()) })
         .merging(NativeImageSettings.numericAliases) { _, alias in alias }
     private static let textColumns = ["WhiteBalance": "ZWHITEBALANCE", "ICCProfile": "ZICCPROFILE", "FilmCurve": "ZFILMCURVE",
+                                      "LensIdGuid": "ZLENSIDGUID", "LensRevisionIdGuid": "ZLENSREVISIONIDGUID",
+                                      "LensGeoAbr": "ZLENSDISTORTION",
                                       "LccID": "ZLENSLCC", "LensLccBitmapHash": "ZLENSLCCBITMAPHASH"]
     static let storedColumns = columns.merging(textColumns) { _, text in text }
 
@@ -79,6 +81,10 @@ struct NativeScalarAdjustments: Equatable {
         for (key, value) in values where Self.columns[key] != nil && value.isFinite {
             set(NSNumber(value: value).stringValue, for: key)
         }
+    }
+
+    mutating func setLens(_ lens: LensAdjustment) {
+        for (key, value) in lens.fields { set(value, for: key) }
     }
 
     mutating func setLCC(_ profile: LCCAdjustment?) {
