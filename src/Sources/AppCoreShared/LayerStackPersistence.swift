@@ -49,8 +49,20 @@ public enum LayerStackPersistence {
                                    rasterizingDrawingLayers: Set<String> = [], cleaningAIMetadataLayers: Set<String> = [],
                                    nativePrimitiveReplacements: [String: NativeMaskArchive] = [:],
                                    expectedStack: LayerStackPersistenceExpectation? = nil) throws -> Bool {
+        try DataCoreManager.shared.withAdjustmentDatabase { database in
+            try synchronizeLocked(variant, database: database, canonicalizingDrawingLayers: canonicalizingDrawingLayers,
+                                  rasterizingDrawingLayers: rasterizingDrawingLayers,
+                                  cleaningAIMetadataLayers: cleaningAIMetadataLayers,
+                                  nativePrimitiveReplacements: nativePrimitiveReplacements, expectedStack: expectedStack)
+        }
+    }
+
+    private static func synchronizeLocked(_ variant: VariantBase, database: OpaquePointer,
+                                          canonicalizingDrawingLayers: Set<String>, rasterizingDrawingLayers: Set<String>,
+                                          cleaningAIMetadataLayers: Set<String>,
+                                          nativePrimitiveReplacements: [String: NativeMaskArchive],
+                                          expectedStack: LayerStackPersistenceExpectation?) throws -> Bool {
         guard variant.hasLoadedPersistedLayers,
-              DataCoreManager.shared.db != nil,
               try DataCoreManager.shared.reader().containsVariant(uuid: variant.variantUUID) else {
             return false
         }
@@ -88,6 +100,7 @@ public enum LayerStackPersistence {
             try writer.requireIndependentTransaction()
         }
         var plan: LayerMaskPersistence.Plan?
+        var recovery: AdjustmentRecovery?
         let rowIDs: [Int64]
         do {
             rowIDs = try writer.performTransaction {
@@ -157,7 +170,11 @@ public enum LayerStackPersistence {
                     plan = .init(bindings: plan?.bindings ?? [], files: (plan?.files ?? []) + [file],
                                  catalogStem: plan?.catalogStem, marksVariantModified: plan?.marksVariantModified ?? false)
                 }
-                try plan?.publish()
+                if let plan, !plan.files.isEmpty {
+                    recovery = try AdjustmentRecovery(database: database, variant: variant.variantUUID,
+                                                       files: plan.files.map { try $0.publication() })
+                    try plan.publish()
+                }
                 if !adjustmentUpdates.isEmpty {
                     try writer.updateScalarAdjustmentLayers(variantUUID: variant.variantUUID, updates: adjustmentUpdates)
                 }
@@ -185,9 +202,11 @@ public enum LayerStackPersistence {
                     NSUnderlyingErrorKey: error
                 ])
             }
+            recovery?.finish()
             throw error
         }
         plan?.files.forEach { $0.finish() }
+        recovery?.finish()
         variant.portraitPersistence = portrait
         variant.savedNativeScalarAdjustments = variant.nativeScalarAdjustments
         if let stem = plan?.catalogStem { variant.image?.mcImage?.settings["ZSIDECARPATH"] = stem }

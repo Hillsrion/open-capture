@@ -1,4 +1,5 @@
 import Darwin
+import DataCore
 import Foundation
 import ImageCore
 
@@ -130,6 +131,12 @@ final class NativeMaskFileUpdate {
         }
         guard fsync(descriptor) == 0 else { throw Self.posix("Cannot finish native mask staging") }
         temporary = try Self.info(descriptor)
+    }
+
+    func publication() throws -> AdjustmentPublication {
+        guard let temporary, !published else { throw Self.failure("Missing adjustment stage.") }
+        return try AdjustmentPublication(directory: directory, name: name, stage: temporaryName,
+                                         original: original, replacement: temporary)
     }
 
     func publish() throws {

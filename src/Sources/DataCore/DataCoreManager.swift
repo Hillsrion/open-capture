@@ -144,6 +144,12 @@ public class DataCoreManager {
             documentURL = nil
             throw NSError(domain: "DataCore", code: 1, userInfo: [NSLocalizedDescriptionKey: error])
         }
+        do {
+            if let db { try AdjustmentRecovery.recoverIfNeeded(db) }
+        } catch {
+            closeDatabase()
+            throw error
+        }
         print("Successfully opened database at \(url.path)")
         
         let query = "SELECT ZDOCUMENTTYPE FROM ZDOCUMENTCONTENT LIMIT 1;"
@@ -170,6 +176,20 @@ public class DataCoreManager {
 
     package func matchesDocumentGeneration(_ generation: UUID) -> Bool {
         documentLock.withLock { generation == databaseGeneration }
+    }
+
+    /// Serialize the check for an independent transaction, SQL changes and
+    /// companion files against imports, other writers and document replacement.
+    package func withAdjustmentDatabase(_ body: (OpaquePointer) throws -> Bool) throws -> Bool {
+        try documentLock.withLock {
+            guard let db else { return false }
+            guard let mutex = sqlite3_db_mutex(db) else {
+                throw adjustmentRecoveryError("Adjustment saving requires a serialized database.")
+            }
+            sqlite3_mutex_enter(mutex)
+            defer { sqlite3_mutex_leave(mutex) }
+            return try body(db)
+        }
     }
 
     /// Only call synchronous database work inside this scope. Never wait for

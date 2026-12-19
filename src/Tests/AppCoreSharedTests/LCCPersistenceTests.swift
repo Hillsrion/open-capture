@@ -18,7 +18,12 @@ final class LCCPersistenceTests: XCTestCase {
         XCTAssertThrowsError(try LCCAdjustment(displayName: "Studio", data: archive(), dust: true))
     }
 
-    private func withDocument(_ type: Int16, packed: Bool = false,
+    private func fixture(_ name: String) throws -> Data? {
+        guard let directory = ProcessInfo.processInfo.environment["OPENC1_LCC_RECOVERY_FIXTURES"] else { return nil }
+        return try Data(contentsOf: URL(fileURLWithPath: directory).appendingPathComponent(name))
+    }
+
+    private func withDocument(_ type: Int16, packed: Bool = false, rawBytes: Data = Data("private test original".utf8),
                               body: (URL, URL, ImageBase, () throws -> ImageBase) throws -> Void) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let db = folder.appendingPathComponent(type == 0 ? "Test.cosessiondb" : "Test.cocatalogdb")
@@ -29,7 +34,7 @@ final class LCCPersistenceTests: XCTestCase {
             try? FileManager.default.removeItem(at: folder)
         }
         let raw = folder.appendingPathComponent("two.CR3")
-        try Data("private test original".utf8).write(to: raw)
+        try rawBytes.write(to: raw)
         let original = packed ? folder.appendingPathComponent("two.eip") : raw
         if packed {
             try EIPManager.shared.packToEIP(rawURL: raw, settingsURL: nil, iccURL: nil, outputURL: original)
@@ -49,7 +54,88 @@ final class LCCPersistenceTests: XCTestCase {
             try manager.openDatabase(at: db)
             return try load()
         }
-        XCTAssertEqual(try Data(contentsOf: raw), Data("private test original".utf8))
+        XCTAssertEqual(try Data(contentsOf: raw), rawBytes)
+    }
+
+    /// Exercise the real save path in a disposable second process. _exit skips
+    /// deinit, catch, defer, and all application-level cleanup.
+    func testAbruptExitDuringLCCPublication() throws {
+        let manager = DataCoreManager.shared
+        let environment = ProcessInfo.processInfo.environment
+        let fm = FileManager.default
+        let candidate = try LCCAdjustment(id: "replacement", displayName: "Replacement",
+                                          data: fixture("second.lcc") ?? archive(), uniform: true, amount: 65)
+        if let worker = environment["OPENC1_LCC_WORKER"] {
+            let folder = fm.temporaryDirectory.appendingPathComponent(try XCTUnwrap(UUID(uuidString: worker)).uuidString)
+            let db = folder.appendingPathComponent(environment["OPENC1_CATALOG"] == "1"
+                ? "Test.cocatalogdb" : "Test.cosessiondb")
+            guard fm.fileExists(atPath: db.path) else { return XCTFail("No disposable document") }
+            try manager.openDatabase(at: db)
+            defer { manager.closeDatabase() }
+            let image = try XCTUnwrap(DatabaseImageLoader.loadImages(reader: manager.reader(), databaseURL: db, context: nil).first)
+            let target = try XCTUnwrap(image.variants.first { $0.variantUUID == environment["OPENC1_VARIANT"] })
+            if environment["OPENC1_AFTER_COMMIT"] == "1" {
+                sqlite3_wal_hook(manager.db, { _, _, _, _ in _exit(43) }, nil)
+            } else {
+                sqlite3_commit_hook(manager.db, { _ in _exit(42) }, nil)
+            }
+            try LCCAdjustment.apply(candidate, to: target)
+            return XCTFail("SQLite commit hook did not interrupt publication")
+        }
+        let bytes = try fixture("target.CR3") ?? Data("private test original".utf8)
+        print("LCC recovery input", bytes.count, "bytes, replacement", candidate.data.count)
+        for kind in ["session", "catalog", "eip"] {
+            let catalog = kind == "catalog"
+            for committed in [false, true] {
+                try withDocument(catalog ? 1 : 0, packed: kind == "eip", rawBytes: bytes) { folder, original, image, reopen in
+                    let a = try XCTUnwrap(image.variants.first)
+                    let b = try XCTUnwrap(image.variants.last)
+                    let previous = try LCCAdjustment(id: "previous", displayName: "Previous", data: fixture("first.lcc") ?? archive(), color: false)
+                    try LCCAdjustment.apply(previous, to: b)
+                    let originalBytes = try Data(contentsOf: original)
+                    if committed { try manager.execute(query: "PRAGMA journal_mode=WAL;") }
+                    manager.closeDatabase()
+                    let child = Process()
+                    child.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+                    child.arguments = ["xctest", "-XCTest", "AppCoreSharedTests.LCCPersistenceTests/testAbruptExitDuringLCCPublication",
+                                       Bundle(for: Self.self).bundlePath]
+                    child.environment = environment.merging([
+                        "OPENC1_LCC_WORKER": folder.lastPathComponent, "OPENC1_VARIANT": a.variantUUID,
+                        "OPENC1_CATALOG": catalog ? "1" : "0", "OPENC1_AFTER_COMMIT": committed ? "1" : "0"
+                    ]) { _, value in value }
+                    try child.run()
+                    child.waitUntilExit()
+                    let label = "\(kind) committed \(committed)"
+                    guard child.terminationStatus == (committed ? 43 : 42), child.terminationReason == .exit else {
+                        return XCTFail("\(label) child exit \(child.terminationStatus)")
+                    }
+                    for _ in 0..<2 {
+                        let loaded = try reopen()
+                        let first = try XCTUnwrap(loaded.variants.first { $0.variantUUID == a.variantUUID })
+                        let sibling = try XCTUnwrap(loaded.variants.first { $0.variantUUID == b.variantUUID })
+                        XCTAssertEqual(try LCCAdjustment.current(on: first), committed ? candidate : nil, label)
+                        XCTAssertEqual(try LCCAdjustment.current(on: sibling), previous, label)
+                        XCTAssertEqual(try manager.reader().lccRegistration(name: candidate.id) != nil, committed, label)
+                        if !catalog {
+                            let fields = try XCTUnwrap(NativeImageSettings.read(for: original)?.variants)
+                            XCTAssertEqual(fields.first { $0.uuid == a.variantUUID }?.adjustments["ZLENSLCC"] as? String,
+                                           committed ? candidate.id : nil, label)
+                            XCTAssertEqual(fields.first { $0.uuid == b.variantUUID }?.adjustments["ZLENSLCC"] as? String,
+                                           previous.id, label)
+                        }
+                        if kind == "eip" {
+                            let zip = try EIPZIPDirectory(url: original)
+                            XCTAssertEqual(try zip.contents(of: zip.original(), maximumSize: bytes.count), bytes)
+                            if !committed { XCTAssertEqual(try Data(contentsOf: original), originalBytes, label) }
+                        } else {
+                            let names = try fm.subpathsOfDirectory(atPath: folder.path)
+                            XCTAssertEqual(names.contains { $0.hasSuffix("replacement.lcc") }, committed, label)
+                        }
+                        XCTAssertFalse(try fm.subpathsOfDirectory(atPath: folder.path).contains { $0.hasSuffix(".stage") }, label)
+                    }
+                }
+            }
+        }
     }
 
     func testSession() throws { try checkDocument(0) }

@@ -84,7 +84,23 @@ LCCAdjustment keeps the immutable XCon bytes alongside the switches in each hist
 
 For session originals the companion lives under CaptureOne/Settings1674 with the suffix .<id>.lcc added to the complete filename. Catalogs store Adjustments/LCC/<id>.lcc under the database directory. In a session EIP, the versioned File/LCCs/LCCPath element binds LccID to the internal member. Reopening the staged archive verifies the RAW entry, settings, masks and requested calibration before publication. Legacy OpenC1 documents without registration columns retain their existing schema and display the storage key on reopen.
 
-LayerStackPersistence registers the file in the scalar transaction and publishes new immutable companions before COS. Conflicts abort the transaction. A thrown SQL error after publication restores the previous files. This is exception rollback. Sudden process loss across the filesystem and SQLite commit boundary still needs recovery testing. Reset deliberately retains companion bytes for other variants and history. Job snapshots retain the profile selected at enqueue time, including when a catalog source has no adjacent profile.
+## Interrupted adjustment saves
+
+LayerStackPersistence registers profiles and stages companions before publishing COS. Reset retains companion bytes for history and other variants. A queued job keeps its own selected profile even when no file sits beside the source RAW.
+
+DataCore serializes a save against replacement of its connection. When a save needs companion files, the SQL transaction records the settings modification date on the owning ZIMAGE. The date uses Unix seconds, consistent with all 856 dated rows in the inspected 16.1 session. The before and after values must be distinguishable. A missing date column or ambiguous row stops the write. This recovery protocol belongs to OpenC1. It adds no tables to the document.
+
+Before the first rename, OpenC1 synchronizes the staged files, directories and a private journal in the user's Application Support/OpenC1/Recovery folder. Temporary documents under the user's temporary directory use an isolated store under that directory. The journal binds the database, image, variant, settings dates, parent directories, filenames and file versions. It holds an exclusive lock through commit and backup cleanup. A handled SQL error still rolls the publication back immediately.
+
+An interrupted save is resolved before the next OpenC1 document load. SQLite first recovers the database. The old date means the files must be rolled back in reverse publication order. The new date means committed files stay in place and obsolete stages can be removed. Recovery checks the complete set before changing any file and recognizes already completed steps. An unrelated date, replaced database, changed file, symlink or missing required backup stops recovery. Retain the journal, document, companion files and stages together. Restore the expected files to their original locations before retrying. Do not delete the journal to force the document open.
+
+The journal is indexed by the canonical database path on this Mac. Reopen on the same account, host, volume and path before renaming a project, transferring it to another machine or opening it in another application. Version checks use device, inode, size and nanosecond modification time. They cannot detect an in-place rewrite with all four values preserved. The tests cover process termination on APFS. They do not measure power loss or automatic recovery across network volumes. An interruption during initial staging can leave an unpublished temporary file with no live reference.
+
+### Reproducing the interruption tests
+
+Run `swift test --package-path src --filter 'AdjustmentRecoveryTests|LCCPersistenceTests.testAbruptExit'`. The first suite exercises individual renames, repeated cleanup, conflicts and concurrent open. The second runs six child processes, each stopped with _exit from a SQLite hook immediately before commit or after WAL commit. Reopen the session, catalog and EIP twice and compare both variants, registrations, settings and original bytes.
+
+For a real-image run, set OPENC1_LCC_RECOVERY_FIXTURES to a detached directory containing target.CR3, first.lcc and second.lcc. The reference executable from NativeLCCReference/run.sh produced the two profiles from EOS R copies with flags 1 and 3. The second image returned warning 45. The tests retain the serialized profiles regardless of the scene suitability warning. This validates interchange with the profile encoder. Direct document exchange with the Capture One application remains a separate test.
 
 Run `swift test --package-path src --filter LCCPersistenceTests` to exercise this boundary. The fixtures construct a synthetic EOS R grid and short placeholder originals. They cover storage, manifest references, failed SQL writes, history, two variants, reset modes and EIP output independently of RAW decoding.
 
