@@ -200,7 +200,13 @@ private struct LensPercentageControl: View {
     var body: some View {
         let amount = drag ?? (value.isFinite ? min(max(value, 0), 100) : 0)
         return HStack(spacing: 7) {
-            Text(label).lineLimit(1).minimumScaleFactor(0.9).frame(width: labelWidth, alignment: .trailing)
+            if let labelWidth {
+                Text(label).lineLimit(1).minimumScaleFactor(0.9).frame(width: labelWidth, alignment: .trailing)
+            } else {
+                // In LCC the unscaled intrinsic width anchors the track.
+                // Compressing the caption moves the value under the cursor.
+                Text(label)
+            }
             GeometryReader { geo in
                 let width = max(1, geo.size.width - 10)
                 let offset = CGFloat(amount / 100) * width
