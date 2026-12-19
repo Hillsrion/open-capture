@@ -138,6 +138,92 @@ final class LCCPersistenceTests: XCTestCase {
         }
     }
 
+    func testOlderFolderMigrationKeepsEveryVariantProfile() throws {
+        try checkOlderFolder(conflict: false)
+    }
+
+    func testOlderFolderCollisionLeavesTheWholeDocumentOnItsPreviousVersion() throws {
+        try checkOlderFolder(conflict: true)
+    }
+
+    private func checkOlderFolder(conflict: Bool) throws {
+        let bytes = try fixture("target.CR3") ?? Data("private test original".utf8)
+        try withDocument(0, rawBytes: bytes) { folder, original, image, reopen in
+            let a = try XCTUnwrap(image.variants.first)
+            let b = try XCTUnwrap(image.variants.last)
+            let first = try LCCAdjustment(id: "first", displayName: "Standard", data: fixture("first.lcc") ?? archive())
+            let second = try LCCAdjustment(id: "second", displayName: "Wide", data: fixture("second.lcc") ?? archive(),
+                                           color: false, uniform: false)
+            try LCCAdjustment.apply(first, to: a)
+            try LCCAdjustment.apply(second, to: b)
+            let fm = FileManager.default
+            let current = folder.appendingPathComponent("CaptureOne/Settings1674")
+            let legacy = folder.appendingPathComponent("CaptureOne/Settings153")
+            try fm.moveItem(at: current, to: legacy)
+            let previous = try Data(contentsOf: legacy.appendingPathComponent("two.CR3.cos"))
+            let loaded = try reopen()
+            let target = try XCTUnwrap(loaded.variants.first { $0.variantUUID == a.variantUUID })
+            XCTAssertEqual(try LCCAdjustment.current(on: target), first)
+            let collision = current.appendingPathComponent("two.CR3.second.lcc")
+            try fm.createDirectory(at: current, withIntermediateDirectories: false)
+            if conflict {
+                try Data([99]).write(to: collision)
+                XCTAssertThrowsError(try LayerStackPersistence.saveScalarAdjustments(["Exposure": 1.25], on: target))
+                XCTAssertEqual(try Data(contentsOf: collision), Data([99]))
+                XCTAssertEqual(try fm.contentsOfDirectory(atPath: current.path), ["two.CR3.second.lcc"])
+                XCTAssertEqual(NativeImageSettings.settingsFolder(for: original), "Settings153")
+            } else {
+                try LayerStackPersistence.saveScalarAdjustments(["Exposure": 1.25], on: target)
+                XCTAssertEqual(NativeImageSettings.settingsFolder(for: original), "Settings1674")
+                for profile in [first, second] {
+                    let name = "two.CR3.\(profile.id).lcc"
+                    XCTAssertEqual(try Data(contentsOf: current.appendingPathComponent(name)), profile.data)
+                    XCTAssertEqual(try Data(contentsOf: legacy.appendingPathComponent(name)), profile.data)
+                }
+            }
+            XCTAssertEqual(try Data(contentsOf: legacy.appendingPathComponent("two.CR3.cos")), previous)
+            let after = try reopen()
+            let edited = try XCTUnwrap(after.variants.first { $0.variantUUID == a.variantUUID })
+            XCTAssertEqual(try LCCAdjustment.current(on: edited), first)
+            XCTAssertEqual(edited.nativeScalarAdjustments?.effectiveValue(for: "Exposure").flatMap(Double.init),
+                           conflict ? nil : 1.25)
+            XCTAssertEqual(try LCCAdjustment.current(on: XCTUnwrap(after.variants.first { $0.variantUUID == b.variantUUID })), second)
+        }
+    }
+
+    func testOlderFolderMigrationAndLCCEditShareOneCommit() throws {
+        try withDocument(0) { folder, original, image, reopen in
+            let a = try XCTUnwrap(image.variants.first)
+            let b = try XCTUnwrap(image.variants.last)
+            let wide = try fixture("second.lcc") ?? archive()
+            let standard = try fixture("first.lcc") ?? archive()
+            let sibling = try LCCAdjustment(id: "shared", displayName: "Standard", data: standard, color: false)
+            let fresh = try LCCAdjustment(id: "new", displayName: "Wide", data: wide, uniform: true)
+            try LCCAdjustment.apply(sibling, to: b)
+            let current = folder.appendingPathComponent("CaptureOne/Settings1674")
+            let legacy = folder.appendingPathComponent("CaptureOne/Settings153")
+            try FileManager.default.moveItem(at: current, to: legacy)
+            let db = DataCoreManager.shared
+            try db.execute(query: """
+                CREATE TRIGGER reject_change BEFORE UPDATE OF ZLENSLCC ON ZVARIANTLAYER
+                BEGIN SELECT RAISE(ABORT, 'reject change'); END;
+                """)
+            XCTAssertThrowsError(try LCCAdjustment.apply(fresh, to: a))
+            XCTAssertNil(try db.reader().lccRegistration(name: fresh.id))
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: current.path), [])
+            XCTAssertEqual(NativeImageSettings.settingsFolder(for: original), "Settings153")
+            try db.execute(query: "DROP TRIGGER reject_change;")
+            try LCCAdjustment.apply(fresh, to: a)
+            XCTAssertEqual(NativeImageSettings.settingsFolder(for: original), "Settings1674")
+            let restored = try reopen()
+            XCTAssertEqual(try LCCAdjustment.current(on: XCTUnwrap(restored.variants.first { $0.variantUUID == a.variantUUID })), fresh)
+            XCTAssertEqual(try LCCAdjustment.current(on: XCTUnwrap(restored.variants.first { $0.variantUUID == b.variantUUID })), sibling)
+            XCTAssertEqual(try Data(contentsOf: legacy.appendingPathComponent("two.CR3.shared.lcc")), standard)
+            XCTAssertEqual(try Data(contentsOf: current.appendingPathComponent("two.CR3.shared.lcc")), standard)
+            XCTAssertEqual(try Data(contentsOf: current.appendingPathComponent("two.CR3.new.lcc")), wide)
+        }
+    }
+
     func testSession() throws { try checkDocument(0) }
     func testCatalog() throws { try checkDocument(1) }
     func testSessionEIP() throws { try checkDocument(0, packed: true) }

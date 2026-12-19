@@ -289,6 +289,10 @@ enum LayerMaskPersistence {
         }
         // Publish the companion mask roots before COS can point to them.
         if let cosFile, let settings {
+            if let previous = location.legacySettings, let original = variant.image?.maskingImageURL {
+                files += try LCCAdjustment.migrateProfiles(settings: settings, from: previous, original: original,
+                                                            replacing: lcc, reader: reader)
+            }
             try cosFile.stage(settings)
             files.append(cosFile)
         }

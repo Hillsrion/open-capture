@@ -179,6 +179,74 @@ package struct LCCAdjustment: Sendable, Equatable {
         nativeKeys.contains { current.effectiveValue(for: $0) != previous.effectiveValue(for: $0) }
     }
 
+    /// Once the current COS exists the session reader stops consulting older
+    /// folders. Carry every referenced profile, including disabled adjustments,
+    /// defaults and overridden styles on siblings. Never scan by prefix.
+    static func migrateProfiles(settings: Data, from previous: URL, original: URL,
+                                replacing: Self?, reader: DatabaseReader) throws -> [NativeMaskFileUpdate] {
+        guard let parsed = NativeImageSettings(data: settings) else { throw failure("Invalid migrated settings.") }
+        var references: [String: Set<String>] = [:]
+        for variant in parsed.variants {
+            let layers = [variant.defaults, variant.adjustments] + variant.styles + variant.locals.map(\.1)
+            for layer in layers {
+                guard let id = layer["ZLENSLCC"] as? String, !id.isEmpty else { continue }
+                try validate(id)
+                let hash = (layer["ZLENSLCCBITMAPHASH"] as? String ?? "").uppercased()
+                references[id, default: []].insert(hash)
+            }
+        }
+        let root = original.deletingLastPathComponent()
+        let older = previous.deletingLastPathComponent().lastPathComponent
+        var files: [NativeMaskFileUpdate] = []
+        for (id, hashes) in references.sorted(by: { $0.key < $1.key }) {
+            let name = original.lastPathComponent + "." + id + ".lcc"
+            let previousPath = "CaptureOne/\(older)/\(name)"
+            if let replacing, replacing.id == id {
+                guard hashes.allSatisfy({ $0.isEmpty || $0 == replacing.bitmapHash }) else {
+                    throw failure("Conflicting LCC bitmap references in the migrated settings.")
+                }
+                do {
+                    let source = try CatalogExportProfiles.requiredFile(root: root, path: previousPath, fileManager: .default)
+                    let handle = try FileHandle(forReadingFrom: source)
+                    defer { try? handle.close() }
+                    guard try PersistedMaskLoader.read(handle, limit: maximumSize) == replacing.data else {
+                        throw failure("The old settings folder already has a different profile for this LCC name.")
+                    }
+                } catch CatalogExportProfiles.ResolutionError.missingProfile {
+                    // A newly assigned ID has no previous file.
+                }
+                // The scalar transaction stages this exact profile separately.
+                continue
+            }
+            let source = try CatalogExportProfiles.requiredFile(root: root, path: previousPath, fileManager: .default)
+            let current = CatalogExportAuxiliaries.defaultSettingsFolderName
+            let target = PersistedMaskLoader.Location(rootURL: root, relativePath: "CaptureOne/\(current)/\(name)",
+                                                       fallbackFile: source)
+            let file = try NativeMaskFileUpdate(location: target, maximumSize: maximumSize)
+            guard let bytes = file.originalBytes else { throw failure("Missing previous LCC profile.") }
+            if !file.needsCopy {
+                let handle = try FileHandle(forReadingFrom: source)
+                defer { try? handle.close() }
+                guard try PersistedMaskLoader.read(handle, limit: maximumSize) == bytes else {
+                    throw failure("A different LCC profile already exists in the current settings folder.")
+                }
+            }
+            if let registration = try reader.lccRegistration(name: id),
+               registration.hash != CatalogExportProfiles.lccRegistrationHash(profileData: bytes) {
+                throw failure("The previous LCC profile differs from its registration.")
+            }
+            let bitmap = try NativeLCCProfile(data: bytes).bitmapHash
+            guard hashes.allSatisfy({ $0.isEmpty || $0 == bitmap }) else {
+                throw failure("The previous LCC profile differs from its bitmap reference.")
+            }
+            if file.needsCopy {
+                try file.stage(bytes)
+                files.append(file)
+            }
+        }
+        return files
+    }
+
     func stage(original: URL, database: URL, type: Int?, writer: DatabaseWriter) throws -> NativeMaskFileUpdate? {
         try writer.registerLCC(name: id, displayName: displayName,
                                fileHash: CatalogExportProfiles.lccRegistrationHash(profileData: data))
