@@ -5,13 +5,17 @@ import XCTest
 @testable import ImageCore
 
 final class LCCPersistenceTests: XCTestCase {
-    private func archive() throws -> Data {
+    private func archive(dust: LCCDustMap? = nil) throws -> Data {
         let color = try XCTUnwrap(LCCColorCast(width: 6720, height: 4480, means: SIMD3(1100, 1200, 1000),
                                               gains: .init(repeating: 32768, count: 3816)))
         let light = try LCCLightModel(width: 6720, height: 4480, step: 280, words: .init(repeating: 32000, count: 1152))
-        return try NativeLCCProfile.encode(LCCCalibration(color: color, light: light),
+        return try NativeLCCProfile.encode(LCCCalibration(color: color, light: light, dust: dust),
             metadata: .init(serial: "000000000000", timestamp: 1234567890, aperture: 1800, focal: 35000, distance: 1020),
             hash: Data(repeating: 0xab, count: 16))
+    }
+
+    func testDustCannotBeEnabledWhenTheProfileContainsOnlyColorAndLight() throws {
+        XCTAssertThrowsError(try LCCAdjustment(displayName: "Studio", data: archive(), dust: true))
     }
 
     private func withDocument(_ type: Int16, packed: Bool = false,
@@ -57,7 +61,9 @@ final class LCCPersistenceTests: XCTestCase {
             let a = try XCTUnwrap(image.variants.first)
             let b = try XCTUnwrap(image.variants.last)
             XCTAssertFalse(a === b)
-            let profile = try LCCAdjustment(displayName: "Studio", data: archive(), uniform: true, amount: 72.5)
+            let dust = try LCCDustMap(width: 6720, height: 4480, records: [256, 512, 3, 1, 0, 0, 7, 2], codes: [0, 7, 255])
+            let profile = try LCCAdjustment(displayName: "Studio", data: archive(dust: dust), dust: true,
+                                            uniform: true, amount: 72.5)
             let history = COUndoRedoManager.shared
             try LCCAdjustment.apply(profile, to: a)
             XCTAssertEqual(profile.bitmapHash, String(repeating: "AB", count: 16))
@@ -71,12 +77,15 @@ final class LCCPersistenceTests: XCTestCase {
             }
             XCTAssertEqual(try read(reopen()), profile)
             let settings = VariantProcessSettingsBuilder.makeSettings(for: a).lensCorrection
+            XCTAssertEqual(settings.activeLCCDust, dust)
+            XCTAssertNil(VariantProcessSettingsBuilder.makeBeforeSettings(for: a).lensCorrection.activeLCCDust)
             XCTAssertNotNil(settings.lccColorCast)
             XCTAssertNotNil(settings.lccLightModel)
             XCTAssertEqual(settings.lccLightFalloffAmount, 72.5)
             XCTAssertNil(VariantProcessSettingsBuilder.makeBeforeSettings(for: a).lensCorrection.lccProfileUUID)
             if type == 0 {
                 let fields = try XCTUnwrap(NativeImageSettings.read(for: original)?.variants.first?.adjustments)
+                XCTAssertEqual((fields["ZLENSDUSTREMOVALENABLED"] as? NSNumber)?.intValue, 1)
                 XCTAssertEqual(fields["ZLENSLCC"] as? String, profile.id)
                 XCTAssertEqual(fields["ZLENSLCCBITMAPHASH"] as? String, profile.bitmapHash)
                 XCTAssertEqual(fields["ZLENSLCCLIGHTFALLOFFAMOUNT"] as? Double, 72.5)

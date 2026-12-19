@@ -38,23 +38,31 @@ final class LCCActionsTests: XCTestCase {
         let color = try XCTUnwrap(LCCColorCast(width: 6720, height: 4480, means: SIMD3(1100, 1200, 1000),
                                               gains: .init(repeating: 32768, count: 3816)))
         let light = try LCCLightModel(width: 6720, height: 4480, step: 280, words: .init(repeating: 32000, count: 1152))
-        let bytes = try NativeLCCProfile.encode(LCCCalibration(color: color, light: light),
+        let dust = try LCCDustMap(width: 6720, height: 4480, records: [220, 350, 2, 1, 0, 0, 8, 2], codes: [4, 8])
+        let bytes = try NativeLCCProfile.encode(LCCCalibration(color: color, light: light, dust: dust),
             metadata: .init(serial: "000000000000", timestamp: 1234567890, aperture: 1800, focal: 35000, distance: 1020),
             hash: Data(repeating: 0xab, count: 16))
-        let profile = try LCCAdjustment(displayName: "Studio", data: bytes)
+        let profile = try LCCAdjustment(displayName: "Studio", data: bytes, dust: true)
         try controls.commitLCC(profile, to: a)
         let commands = AppCommandCenter.shared
         commands.copyAdjustmentsForTool("LCC")
         let clipboard = COAdjustmentsClipboardController()
         clipboard.copy(from: a)
         XCTAssertTrue(clipboard.state.details)
-        controls.changeLCC(color: false, uniform: true, amount: 25)
+        XCTAssertTrue(controls.lccHasDust)
+        XCTAssertTrue(controls.lccDustRemovalEnabled)
+        controls.changeLCC(color: false)
+        XCTAssertEqual(controls.toProcessSettings().lensCorrection.activeLCCDust, dust)
+        XCTAssertTrue(controls.toProcessSettings().lensCorrection.requiresLCC)
+        controls.changeLCC(dust: false, uniform: true, amount: 25)
+        XCTAssertNil(controls.toProcessSettings().lensCorrection.activeLCCDust)
         XCTAssertNil(controls.toProcessSettings().lensCorrection.lccColorCast)
         XCTAssertNotNil(controls.toProcessSettings().lensCorrection.lccLightModel)
         XCTAssertEqual(controls.toProcessSettings().lensCorrection.lccLightFalloffAmount, 25)
         controls.bind(to: b)
         commands.pasteAdjustmentsForTool("LCC")
         XCTAssertTrue(controls.isLCCActive)
+        XCTAssertTrue(controls.lccDustRemovalEnabled)
         XCTAssertFalse(controls.lccLightFalloffEnabled)
         XCTAssertEqual(try LCCAdjustment.current(on: b), profile)
         commands.resetTool("LCC")
@@ -84,5 +92,7 @@ final class LCCActionsTests: XCTestCase {
         controls.bind(to: nil)
         XCTAssertNil(controls.lccProfileUUID)
         XCTAssertNil(controls.lccName)
+        XCTAssertFalse(controls.lccHasDust)
+        XCTAssertFalse(controls.lccDustRemovalEnabled)
     }
 }

@@ -340,14 +340,15 @@ public class RawImageEngine {
         let requiresUpright = !applySourceOrientation && settings.geometry.nativeCanvasOrientation == nil
         let key = ProxyCache.Key(url: url, usesRawAxes: !applySourceOrientation, fullSourceVersion: version,
                                  requiresUprightEXIF: requiresUpright, usesCameraRGB: true,
-                                 lccColorCast: settings.lensCorrection.lccColorCast)
+                                 lccColorCast: settings.lensCorrection.lccColorCast,
+                                 lccDust: settings.lensCorrection.activeLCCDust)
         return proxyCache.pipeline(for: key) {
             guard let input = try? OriginalImageInput(at: url), input.extensionHint.lowercased() == "cr3",
                   let camera = OriginalWhiteBalance(original: input), let source = input.imageSource(),
                   let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return nil }
             let orientationValue = (properties[kCGImagePropertyOrientation] as? NSNumber)?.int32Value ?? 1
             guard !requiresUpright || orientationValue == 1,
-                  let decoded = input.eosRCameraRGB(lcc: key.lccColorCast) else { return nil }
+                  let decoded = input.eosRCameraRGB(lcc: key.lccColorCast, dust: key.lccDust) else { return nil }
             return RenderPipeline(sourceImage: decoded, context: context, hasFullRawSource: true, hasHealCoverBasis: true,
                                   camera: camera, cameraExifOrientation: applySourceOrientation ? orientationValue : 1)
         }
@@ -709,6 +710,7 @@ public class RawImageEngine {
             hasher.combine(Double(scale).bitPattern)
             hasher.combine(operationKey)
             hasher.combine(settings.lensCorrection.lccColorCast)
+            hasher.combine(settings.lensCorrection.activeLCCDust)
             if let light = settings.lensCorrection.activeLCCLight {
                 hasher.combine(light)
                 hasher.combine(settings.lensCorrection.lccLightFalloffAmount.bitPattern)

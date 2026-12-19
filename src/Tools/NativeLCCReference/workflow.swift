@@ -13,6 +13,13 @@ import SwiftUI
         init(_ text: String) { detail = text }
     }
 
+    // Never use the user's creation preferences during a dialog exercise.
+    private final class Preferences: UserDefaults, @unchecked Sendable {
+        var values: [String: Bool] = [:]
+        override func bool(forKey key: String) -> Bool { values[key] ?? false }
+        override func set(_ value: Bool, forKey key: String) { values[key] = value }
+    }
+
     @MainActor static func main() throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         setbuf(stdout, nil)
@@ -62,6 +69,7 @@ import SwiftUI
         let renderer = CIContext(options: [.workingFormat: CIFormat.RGBAh, .cacheIntermediates: false])
         let rgb = CGColorSpace(name: CGColorSpace.sRGB)!
         let queue = BatchQueue()
+        let includeDust = ProcessInfo.processInfo.environment["CHECK_DUST"] == "1"
         for (index, kind) in ["session", "catalog", "eip"].enumerated() {
             let folder = test.appendingPathComponent(kind)
             try fm.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -116,14 +124,18 @@ import SwiftUI
                 print(kind, name, w, h, Int(-1000 * start.timeIntervalSinceNow), "ms")
                 return pixels
             }
+            var dustProbe: CGPoint?
             func viewer() throws -> [UInt16] {
                 guard let frame = RawImageEngine.shared.developNativeViewerFrame(at: sources[1],
                         expectedRawSize: CGSize(width: 6720, height: 4480), with: controls.toProcessSettings())
                 else { throw Failure("Viewer") }
                 var result = [UInt16]()
-                for f in [0.15, 0.5, 0.85] {
-                    let rect = CGRect(x: floor(frame.image.extent.width * f), y: floor(frame.image.extent.height * f),
-                                      width: 128, height: 128)
+                var origins = [0.15, 0.5, 0.85].map { f in
+                    CGPoint(x: floor(frame.image.extent.width * f), y: floor(frame.image.extent.height * f))
+                }
+                if let dustProbe { origins.append(dustProbe) }
+                for origin in origins {
+                    let rect = CGRect(origin: origin, size: CGSize(width: 128, height: 128))
                     var pixels = [UInt16](repeating: 0, count: 128 * 128 * 4)
                     renderer.render(frame.image, toBitmap: &pixels, rowBytes: 1024, bounds: rect,
                                     format: .RGBA16, colorSpace: rgb)
@@ -135,9 +147,48 @@ import SwiftUI
             let neutral = try export("Neutral")
             let neutralViewer = try viewer()
             let start = Date()
-            controls.beginLCCAnalysis(for: reference, technical: index == 1)
+            if index == 0 && includeDust {
+                let preferences = Preferences()
+                func choose(_ title: String) throws {
+                    var clicked = false
+                    func buttons(_ view: NSView) -> [NSButton] {
+                        view.subviews.compactMap { $0 as? NSButton } + view.subviews.flatMap { buttons($0) }
+                    }
+                    let drive = Timer(timeInterval: 0.1, repeats: true) { timer in
+                        MainActor.assumeIsolated {
+                            guard let alert = NSApp.modalWindow, let view = alert.contentView else { return }
+                            alert.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+                            let all = buttons(view)
+                            guard let dust = all.first(where: { $0.title == "Include Dust Removal Information" }),
+                                  dust.isEnabled, dust.state == .off,
+                                  let action = all.first(where: { $0.title == title }) else {
+                                timer.invalidate()
+                                NSApp.abortModal()
+                                return
+                            }
+                            timer.invalidate()
+                            dust.performClick(nil)
+                            clicked = dust.state == .on
+                            action.performClick(nil)
+                        }
+                    }
+                    RunLoop.main.add(drive, forMode: .modalPanel)
+                    defer { drive.invalidate() }
+                    controls.createLCCProfile(for: reference, showOptions: true, defaults: preferences)
+                    guard clicked else { throw Failure("LCC creation options") }
+                }
+                try choose("Cancel")
+                guard preferences.values.isEmpty, controls.lccTaskID == nil,
+                      try LCCAdjustment.current(on: reference) == nil else { throw Failure("cancel options") }
+                try choose("Create")
+                guard preferences.bool(forKey: "OpenC1.includeLCCDust") else { throw Failure("dust choice") }
+                print(kind, "PASS creation options cancel and create")
+            } else {
+                controls.beginLCCAnalysis(for: reference, technical: index == 1, includeDust: includeDust)
+            }
             while controls.lccTaskID != nil && start.timeIntervalSinceNow > -15 { tick() }
-            guard let profile = try LCCAdjustment.current(on: reference), try LCCAdjustment.current(on: variant) == nil
+            guard let profile = try LCCAdjustment.current(on: reference), profile.hasDust == includeDust,
+                  !profile.dust, try LCCAdjustment.current(on: variant) == nil
             else { throw Failure("Browser targeting or calibration") }
             print(kind, "calibration", profile.data.count, "bytes", Int(-1000 * start.timeIntervalSinceNow), "ms")
             controls.bind(to: reference)
@@ -147,6 +198,55 @@ import SwiftUI
             guard try LCCAdjustment.current(on: variant) == profile else { throw Failure("copy") }
             let color = try export("Color")
             guard color != neutral else { throw Failure("no color effect") }
+            var withDust = color
+            if includeDust {
+                func guides() throws -> [[UInt16]] {
+                    try MaskRefineGuideRenderer.Destination.allCases.map { destination in
+                        try autoreleasepool {
+                            let guide = try MaskRefineGuideRenderer.render(from: sources[1],
+                                settings: controls.toProcessSettings(), width: 6720, height: 4480, destination: destination)
+                            guard guide.rgb16.count == 6720 * 4480 * 3 else { throw Failure("Guide size") }
+                            return stride(from: 0, to: guide.rgb16.count, by: 131).map { guide.rgb16[$0] }
+                        }
+                    }
+                }
+                let native = try NativeLCCProfile(data: profile.data)
+                guard let map = native.dust else { throw Failure("empty dust map") }
+                let x = Int(map.records[0]) + Int(map.records[2]) / 2 - 156
+                let y = Int(map.records[1]) + Int(map.records[3]) / 2 - 58
+                dustProbe = CGPoint(x: min(6592, max(0, x - 64)), y: min(4352, max(0, 4480 - y - 64)))
+                let without = try viewer()
+                let previous = index == 0 ? try guides() : []
+                guard controls.lccHasDust, !controls.lccDustRemovalEnabled else { throw Failure("dust switch") }
+                if index == 0 { tick(); click(14, 81) }
+                else { controls.changeLCC(dust: true) }
+                guard controls.lccDustRemovalEnabled else { throw Failure("Dust Removal on") }
+                let changed = zip(without, try viewer()).filter { $0 != $1 }.count
+                print(kind, "viewer dust", changed, "of", without.count)
+                guard changed > 0 else { throw Failure("viewer ignored dust") }
+                dustProbe = nil
+                withDust = try export("ColorDust")
+                guard withDust != color else { throw Failure("no dust effect") }
+                if index == 0 {
+                    let adjusted = try guides()
+                    for (a, b) in zip(previous, adjusted) {
+                        let different = zip(a, b).filter { $0 != $1 }.count
+                        print(kind, "mask guide sample", a.count, "changed", different)
+                        guard different > 0 else { throw Failure("guide ignored dust") }
+                    }
+                }
+                COUndoRedoManager.shared.undo(for: variant)
+                guard try export("UndoDust") == color else { throw Failure("undo dust") }
+                COUndoRedoManager.shared.redo(for: variant)
+                guard try export("RedoDust") == withDust else { throw Failure("redo dust") }
+                controls.changeLCC(color: false)
+                let onlyDust = try export("Dust")
+                guard onlyDust != neutral, onlyDust != withDust else { throw Failure("dust only") }
+                controls.changeLCC(color: true, dust: false)
+                guard try export("WithoutDust") == color else { throw Failure("toggle dust") }
+                print(kind, "dust", zip(color, withDust).filter { $0 != $1 }.count,
+                      "dust only", zip(neutral, onlyDust).filter { $0 != $1 }.count)
+            }
             if index == 0 {
                 tick()
                 click(14, 62)
@@ -162,6 +262,14 @@ import SwiftUI
                 controls.changeLCC(uniform: true, amount: 65)
             }
             tick()
+            if includeDust {
+                let light = try export("ColorUniform")
+                if index == 0 { click(14, 81) }
+                else { controls.changeLCC(dust: true) }
+                guard controls.lccDustRemovalEnabled, try export("All") != light else {
+                    throw Failure("Dust Removal with Uniform Light")
+                }
+            }
             if index == 0, let path = ProcessInfo.processInfo.environment["LCC_PANEL"] {
                 let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
                 host.cacheDisplay(in: host.bounds, to: bitmap)
@@ -170,7 +278,7 @@ import SwiftUI
             }
             let both = try export("Both")
             let bothViewer = try viewer()
-            guard both != color, bothViewer != neutralViewer, try LCCAdjustment.current(on: sibling) == nil else {
+            guard both != withDust, bothViewer != neutralViewer, try LCCAdjustment.current(on: sibling) == nil else {
                 throw Failure("uniform light or sibling")
             }
             commands.resetTool("LCC")
@@ -187,10 +295,11 @@ import SwiftUI
             guard let reloaded = items[1].variants.first(where: { $0.variantUUID == uuid }) else { throw Failure("reopen") }
             variant = reloaded
             controls.bind(to: variant)
-            guard controls.lccLightFalloffAmount == 65, try viewer() == bothViewer,
+            guard controls.lccDustRemovalEnabled == includeDust, controls.lccHasDust == includeDust,
+                  controls.lccLightFalloffAmount == 65, try viewer() == bothViewer,
                   try export("Reopened") == both else { throw Failure("persisted pixels") }
             print(kind, "PASS", "color", zip(neutral, color).filter { $0 != $1 }.count,
-                  "light", zip(color, both).filter { $0 != $1 }.count, "viewer", bothViewer.count)
+                  "light", zip(withDust, both).filter { $0 != $1 }.count, "viewer", bothViewer.count)
             if catalog {
                 // Simulate a missing profile only in this throwaway catalog.
                 let file = folder.appendingPathComponent("Adjustments/LCC/\(profile.id).lcc")

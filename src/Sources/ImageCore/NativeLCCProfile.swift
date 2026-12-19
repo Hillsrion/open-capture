@@ -7,6 +7,7 @@ package struct NativeLCCProfile {
     package let bitmapHash: String
     package let color: LCCColorCast
     package let light: LCCLightModel
+    package let dust: LCCDustMap?
 
     package init(data: Data) throws {
         guard data.count <= 16 * 1024 * 1024 else { throw LCCColorCast.Failure.invalidProfile }
@@ -66,6 +67,19 @@ package struct NativeLCCProfile {
         guard Int(info[1]) == light.columns, Int(info[2]) == light.rows,
               Int(info[3]) == light.left, Int(info[4]) == light.top else {
             throw LCCColorCast.Failure.invalidProfile
+        }
+        if root.children.contains(where: { $0.name == "SpotRemoval" }) {
+            let spots = try root.child("SpotRemoval")
+            let hdr = try spots.child("Hdr").words()
+            let list = try binary(spots.child("SpotList"))
+            let raster = try binary(spots.child("SpotData"))
+            guard hdr.count == 6, hdr[0] == 1, hdr[1] == 0,
+                  list.payload.count == 16 * (Int(hdr[2]) + (Int(hdr[3]) << 16)),
+                  raster.payload.count == Int(hdr[4]) + (Int(hdr[5]) << 16)
+            else { throw LCCColorCast.Failure.invalidProfile }
+            dust = try LCCDustMap(width: width, height: height, records: list.words(), codes: raster.payload)
+        } else {
+            dust = nil
         }
         self.model = model
         self.color = color

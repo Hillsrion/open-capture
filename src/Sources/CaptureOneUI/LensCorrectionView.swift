@@ -95,9 +95,10 @@ public struct LCCToolView: View {
                 Toggle("Color Cast", isOn: Binding(get: { controller.isLCCActive },
                                                     set: { controller.changeLCC(color: $0) }))
                     .disabled(!ready)
-                Toggle("Dust Removal", isOn: .constant(false))
-                    .disabled(true)
-                    .help("Dust removal is unavailable for this calibration.")
+                Toggle("Dust Removal", isOn: Binding(get: { controller.lccDustRemovalEnabled },
+                                                     set: { controller.changeLCC(dust: $0) }))
+                    .disabled(!ready || !controller.lccHasDust)
+                    .help(controller.lccHasDust ? "Apply the profile’s dust map." : "This profile has no dust map.")
                 Toggle("Enable Uniform Light", isOn: Binding(get: { controller.lccLightFalloffEnabled },
                                                               set: { controller.changeLCC(uniform: $0) }))
                     .disabled(!ready)

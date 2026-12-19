@@ -54,7 +54,7 @@ struct Geometry {
     }
 };
 
-static bool checkMosaic(uint8_t *base, void *cache, uint32_t token, const std::string &path, const char *raw) {
+static bool checkMosaic(uint8_t *base, void *cache, uint32_t token, const std::string &path, const char *raw, bool color, bool dust) {
     using Lifecycle = void (*)(void *);
     using Run = void (*)(const void *, Buffer *, Buffer *, void *);
     using Reference = void (*)(Buffer *, int, int, int, int64_t, uint8_t *, bool);
@@ -64,7 +64,8 @@ static bool checkMosaic(uint8_t *base, void *cache, uint32_t token, const std::s
     memcpy(settings, &sensor, sizeof(sensor));
     memcpy(settings + 0x50, &cache, sizeof(cache));
     memcpy(settings + 0x1688, &token, sizeof(token));
-    settings[0x168c] = 1;
+    settings[0x168c] = color;
+    settings[0x168d] = dust;
     settings[0xd0] = 1;
     const int mode = 7; // retain the supplied black pedestal
     memcpy(settings + 0x90, &mode, sizeof(mode));
@@ -122,7 +123,7 @@ static bool checkMosaic(uint8_t *base, void *cache, uint32_t token, const std::s
     return ok;
 }
 
-static bool checkLight(void *lib, uint8_t *base, void *data, uint32_t size, const char *path, const char *raw) {
+static bool checkLight(void *lib, uint8_t *base, void *data, uint32_t size, const char *path, const char *raw, bool dust) {
     using Lifecycle = void (*)(void *);
     using Run = void (*)(const void *, Buffer *, Buffer *, void *);
     using Reference = void (*)(Buffer *, int, int, int, int64_t, uint8_t *, bool);
@@ -163,7 +164,9 @@ static bool checkLight(void *lib, uint8_t *base, void *data, uint32_t size, cons
     if (out && fclose(out)) ok = false;
     reinterpret_cast<Lifecycle>(base + 0x11b27a0)(&input);
     reinterpret_cast<Lifecycle>(base + 0x141c628)(op);
-    if (ok) ok = checkMosaic(base, cache, token, std::string(path) + ".u16", raw);
+    if (ok) ok = checkMosaic(base, cache, token, std::string(path) + ".u16", raw, true, false);
+    if (ok && dust) ok = checkMosaic(base, cache, token, std::string(path) + ".dust", raw, false, true);
+    if (ok && dust) ok = checkMosaic(base, cache, token, std::string(path) + ".both", raw, true, true);
     return close(token) == 0 && ok;
 }
 
@@ -208,7 +211,7 @@ int main(int argc, char **argv) {
                 auto written = fwrite(data, 1, size, out);
                 ok = fclose(out) == 0 && written == size;
             } else perror("profile");
-            if (ok && argc == 6) ok = checkLight(lib, static_cast<uint8_t *>(info.dli_fbase), data, size, argv[5], argv[2]);
+            if (ok && argc == 6) ok = checkLight(lib, static_cast<uint8_t *>(info.dli_fbase), data, size, argv[5], argv[2], !(flags & 1));
         }
         if (data) dispose(data);
     }

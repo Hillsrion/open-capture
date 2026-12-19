@@ -91,7 +91,7 @@ struct NativeScalarAdjustments: Equatable {
         set(profile.color ? "1" : "0", for: "ColorCastCorrection")
         set(profile.uniform ? "1" : "0", for: "LensLccLightFalloff")
         set(NSNumber(value: profile.amount).stringValue, for: "LensLccLightFalloffAmount")
-        set("0", for: "LensLCCDustRemovalEnabled")
+        set(profile.dust ? "1" : "0", for: "LensLCCDustRemovalEnabled")
     }
 
     mutating func setWhiteBalance(_ value: String) {

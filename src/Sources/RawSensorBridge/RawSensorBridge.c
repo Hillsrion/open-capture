@@ -332,22 +332,56 @@ bool OpenC1ApplyLCC(uint16_t *pixels, size_t count, size_t stride, int width, in
     return true;
 }
 
+bool OpenC1CalibrateEOSR14(uint16_t *plane, size_t count, size_t stride, uint16_t black,
+                           const uint16_t *gains, size_t gain_count,
+                           const uint16_t *records, size_t word_count,
+                           const uint8_t *codes, size_t code_count) {
+    if (!word_count) {
+        return !code_count && OpenC1ApplyLCC(plane, count, stride, eos_r_width, eos_r_height,
+                                            black, 4, gains, gain_count);
+    }
+    if (!plane || !codes || stride < eos_r_width || count < eos_r_width ||
+        stride > (count - eos_r_width) / (eos_r_height - 1) ||
+        (gain_count && (!gains || gain_count != 2 * (eos_r_width / 128 + 1) * (eos_r_height / 128 + 1))) ||
+        !OpenC1ValidateLCCDust(records, word_count, code_count, eos_r_width, eos_r_height)) return false;
+
+    // Both passes operate at 16 bits. Quantize once, immediately before
+    // LibRaw demosaics the private 14-bit unpack buffer.
+    for (int y = 0; y < eos_r_height; ++y) {
+        uint16_t *row = plane + (size_t)y * stride;
+        for (int x = 0; x < eos_r_width; ++x) row[x] = scale_eos_r_sample(row[x]);
+    }
+    if (gain_count && !OpenC1ApplyLCC(plane, count, stride, eos_r_width, eos_r_height,
+                                      black, 1, gains, gain_count)) return false;
+    if (!OpenC1ApplyLCCDust(plane, count, stride, eos_r_width, eos_r_height, black,
+                            156, 58, records, word_count, codes, code_count)) return false;
+    for (int y = 0; y < eos_r_height; ++y) {
+        uint16_t *row = plane + (size_t)y * stride;
+        for (int x = 0; x < eos_r_width; ++x) {
+            unsigned code = (row[x] + 2U) >> 2;
+            row[x] = code > 16383 ? 16383 : (uint16_t)code;
+        }
+    }
+    return true;
+}
+
 bool OpenC1DevelopEOSRWithLCC(const char *path, const void *bytes, size_t byte_count,
-                            uint16_t *pixels, size_t pixel_values, const uint16_t *gains, size_t gain_count) {
+                            uint16_t *pixels, size_t pixel_values, const uint16_t *gains, size_t gain_count,
+                            const uint16_t *records, size_t word_count,
+                            const uint8_t *codes, size_t code_count) {
     if (!pixels || pixel_values != (size_t)eos_r_width * eos_r_height * 4) return false;
     libraw_data_t *raw = unpack_mosaic(path, bytes, byte_count);
     if (!raw) return false;
-    bool calibrated = !gains && gain_count == 0;
-    if (gains) {
+    bool calibrated = !gain_count && !word_count && !code_count;
+    if (gain_count || word_count) {
         BayerMosaic mosaic = {0};
         uint16_t black;
         if (describe_eos_r_mosaic(raw, &mosaic, &black)) {
             const libraw_raw_inset_crop_t crop = raw->sizes.raw_inset_crops[0];
             const size_t start = (size_t)crop.ctop * mosaic.stride + crop.cleft;
-            calibrated = OpenC1ApplyLCC(raw->rawdata.raw_image + start,
-                                       raw->sizes.raw_height * mosaic.stride - start,
-                                       mosaic.stride, eos_r_width, eos_r_height,
-                                       black, 4, gains, gain_count);
+            calibrated = OpenC1CalibrateEOSR14(raw->rawdata.raw_image + start,
+                raw->sizes.raw_height * mosaic.stride - start, mosaic.stride, black,
+                gains, gain_count, records, word_count, codes, code_count);
         }
     }
     const bool success = calibrated && develop_eos_r(raw, pixels);
@@ -357,7 +391,7 @@ bool OpenC1DevelopEOSRWithLCC(const char *path, const void *bytes, size_t byte_c
 
 bool OpenC1DevelopEOSRCameraRGB(const char *path, const void *bytes, size_t byte_count,
                               uint16_t *pixels, size_t pixel_values) {
-    return OpenC1DevelopEOSRWithLCC(path, bytes, byte_count, pixels, pixel_values, NULL, 0);
+    return OpenC1DevelopEOSRWithLCC(path, bytes, byte_count, pixels, pixel_values, NULL, 0, NULL, 0, NULL, 0);
 }
 
 static bool sensor_proxy(libraw_data_t *raw, int width, int height, int proxy_width, int proxy_height,

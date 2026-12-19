@@ -146,9 +146,11 @@ public struct IC_LensCorrectionSettings {
     public var diffraction: Bool = false
     public var lccProfileUUID: String? = nil
     package var lccColorCast: LCCColorCast?
+    package var lccDust: LCCDustMap?
+    var activeLCCDust: LCCDustMap? { lccDustRemovalEnabled ? lccDust : nil }
     package var lccLightModel: LCCLightModel?
     var activeLCCLight: LCCLightModel? { lccLightFalloffEnabled ? lccLightModel : nil }
-    var hasLCCCalibration: Bool { lccColorCast != nil || activeLCCLight != nil }
+    var hasLCCCalibration: Bool { lccColorCast != nil || activeLCCLight != nil || activeLCCDust != nil }
     var requiresLCC: Bool { lccProfileUUID != nil || hasLCCCalibration }
     public var lccLightFalloffEnabled: Bool = true
     public var lccLightFalloffAmount: Float = 100.0

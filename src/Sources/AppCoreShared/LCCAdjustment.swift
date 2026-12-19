@@ -11,6 +11,8 @@ package struct LCCAdjustment: Sendable, Equatable {
     package let data: Data
     package let bitmapHash: String
     package let color: Bool
+    package let dust: Bool
+    package let hasDust: Bool
     package let uniform: Bool
     package let amount: Double
 
@@ -18,7 +20,7 @@ package struct LCCAdjustment: Sendable, Equatable {
     static let nativeKeys: Set<String> = ["LccID", "LensLccBitmapHash", "ColorCastCorrection",
                                          "LensLccLightFalloff", "LensLccLightFalloffAmount", "LensLCCDustRemovalEnabled"]
     package static let keys: Set<String> = Set(nativeKeys.compactMap { NativeScalarAdjustments.storedColumns[$0] })
-        .union(["ZLCC_PROFILE_UUID", "ZLCC_PROFILE_DATA", "ZLCC_PROFILE_NAME", "ZLCC_ACTIVE",
+        .union(["ZLCC_PROFILE_UUID", "ZLCC_PROFILE_DATA", "ZLCC_PROFILE_NAME", "ZLCC_ACTIVE", "ZLCC_HAS_DUST",
                 "ZLCC_LIGHTFALLOFF_ENABLED", "ZLCC_LIGHTFALLOFF_AMOUNT", "ZLCC_DUSTREMOVAL_ENABLED",
                 "ZLCC_UNIFORMITY_ENABLED", "ZLCC_ERROR"])
 
@@ -34,12 +36,15 @@ package struct LCCAdjustment: Sendable, Equatable {
     }
 
     package init(id: String = UUID().uuidString, displayName: String, data: Data,
-                 color: Bool = true, uniform: Bool = false, amount: Double = 100) throws {
+                 color: Bool = true, dust: Bool = false, uniform: Bool = false, amount: Double = 100) throws {
         try Self.validate(id)
         try Self.validate(displayName)
         let profile = try NativeLCCProfile(data: data)
         guard profile.model == "Canon EOS R", profile.color.width == 6720, profile.color.height == 4480,
               (0...100).contains(amount) else { throw LCCColorCast.Failure.unsupported }
+        guard !dust || profile.dust != nil else { throw Self.failure("The LCC profile has no dust removal data.") }
+        self.hasDust = profile.dust != nil
+        self.dust = dust
         self.id = id
         self.displayName = displayName
         self.data = data
@@ -60,6 +65,7 @@ package struct LCCAdjustment: Sendable, Equatable {
         guard let data = fields["ZLCC_PROFILE_DATA"] as? Data else { throw failure("Missing LCC profile.") }
         return try Self(id: id, displayName: fields["ZLCC_PROFILE_NAME"] as? String ?? id, data: data,
                         color: fields["ZLCC_ACTIVE"] as? Bool ?? true,
+                        dust: fields["ZLCC_DUSTREMOVAL_ENABLED"] as? Bool ?? false,
                         uniform: fields["ZLCC_LIGHTFALLOFF_ENABLED"] as? Bool ?? false,
                         amount: fields["ZLCC_LIGHTFALLOFF_AMOUNT"] as? Double ?? 100)
     }
@@ -71,9 +77,10 @@ package struct LCCAdjustment: Sendable, Equatable {
             "ZLCC_PROFILE_UUID": profile.id, "ZLCC_PROFILE_NAME": profile.displayName,
             "ZLCC_PROFILE_DATA": profile.data, "ZLCC_ACTIVE": profile.color,
             "ZLCC_LIGHTFALLOFF_ENABLED": profile.uniform, "ZLCC_LIGHTFALLOFF_AMOUNT": profile.amount,
-            "ZLCC_DUSTREMOVAL_ENABLED": false, "ZLCC_UNIFORMITY_ENABLED": profile.uniform,
+            "ZLCC_HAS_DUST": profile.hasDust, "ZLCC_DUSTREMOVAL_ENABLED": profile.dust,
+            "ZLCC_UNIFORMITY_ENABLED": profile.uniform,
             "ZLENSLCC": profile.id, "ZLENSLCCBITMAPHASH": profile.bitmapHash,
-            "ZLENSCOLORCASTENABLED": profile.color ? 1 : 0, "ZLENSDUSTREMOVALENABLED": 0,
+            "ZLENSCOLORCASTENABLED": profile.color ? 1 : 0, "ZLENSDUSTREMOVALENABLED": profile.dust ? 1 : 0,
             "ZLENSLCCLIGHTFALLOFF": profile.uniform ? 1 : 0, "ZLENSLCCLIGHTFALLOFFAMOUNT": profile.amount
         ]) { _, new in new }
     }
@@ -141,8 +148,8 @@ package struct LCCAdjustment: Sendable, Equatable {
         do {
             guard !id.isEmpty else { throw failure("LCC bitmap has no associated profile name.") }
             try validate(id)
-            guard (Double(value("LensLCCDustRemovalEnabled") ?? "0") ?? 1) == 0 else {
-                throw failure("LCC dust removal is unavailable.")
+            guard let dust = Double(value("LensLCCDustRemovalEnabled") ?? "0"), dust == 0 || dust == 1 else {
+                throw failure("Invalid LCC dust removal setting.")
             }
             let registration = try reader.lccRegistration(name: id)
             let data: Data
@@ -161,6 +168,7 @@ package struct LCCAdjustment: Sendable, Equatable {
             }
             let profile = try Self(id: id, displayName: registration?.displayName ?? id, data: data,
                                    color: Double(value("ColorCastCorrection") ?? "1") != 0,
+                                   dust: dust == 1,
                                    uniform: Double(value("LensLccLightFalloff") ?? "0") != 0,
                                    amount: Double(value("LensLccLightFalloffAmount") ?? "100") ?? .nan)
             guard hash.isEmpty || profile.bitmapHash == hash.uppercased() else {

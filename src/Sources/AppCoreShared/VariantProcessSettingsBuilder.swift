@@ -179,15 +179,17 @@ public enum VariantProcessSettingsBuilder {
         if image == .adjusted, let id = source.string("ZLCC_PROFILE_UUID") {
             let color = source.bool("ZLCC_ACTIVE", default: true)
             let uniform = source.bool("ZLCC_LIGHTFALLOFF_ENABLED", default: false)
-            if color || uniform || source.string("ZLCC_ERROR") != nil {
+            let dust = source.bool("ZLCC_DUSTREMOVAL_ENABLED", default: false)
+            if color || dust || uniform || source.string("ZLCC_ERROR") != nil {
                 // A requested but unresolved profile must never produce an uncorrected export.
                 settings.lensCorrection.lccProfileUUID = id
                 settings.lensCorrection.lccLightFalloffEnabled = uniform
                 settings.lensCorrection.lccLightFalloffAmount = source.float("ZLCC_LIGHTFALLOFF_AMOUNT", default: 100)
-                settings.lensCorrection.lccDustRemovalEnabled = false
+                settings.lensCorrection.lccDustRemovalEnabled = dust
                 settings.lensCorrection.lccUniformityEnabled = uniform
                 if source.string("ZLCC_ERROR") == nil, let bytes = variant.mcVariant?.properties["ZLCC_PROFILE_DATA"] as? Data,
-                   let profile = try? NativeLCCProfile(data: bytes) {
+                   let profile = try? NativeLCCProfile(data: bytes), !dust || profile.dust != nil {
+                    if dust { settings.lensCorrection.lccDust = profile.dust }
                     if color { settings.lensCorrection.lccColorCast = profile.color }
                     if uniform { settings.lensCorrection.lccLightModel = profile.light }
                 }

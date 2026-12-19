@@ -382,6 +382,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     @Published public var isLCCActive: Bool = false
     @Published package var lccTaskID: UUID?
     @Published var lccMessage: String?
+    @Published var lccHasDust = false
     @Published var lccName: String?
     @Published public var lccProfileUUID: String? = nil
     @Published public var lccLightFalloffEnabled: Bool = false
@@ -1216,6 +1217,8 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     public func refreshToolValues() {
         guard let variant = currentVariant, let mc = variant.mcVariant else {
             nativeControlBaseline = [:]
+            lccHasDust = false
+            lccDustRemovalEnabled = false
             lccName = nil
             lccProfileUUID = nil
             isLCCActive = false
@@ -1364,6 +1367,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         updateIfChanged(&lccName, mc.objectForKey("ZLCC_PROFILE_NAME") as? String)
         updateIfChanged(&lccLightFalloffEnabled, (mc.objectForKey("ZLCC_LIGHTFALLOFF_ENABLED") as? Bool) ?? false)
         updateIfChanged(&lccLightFalloffAmount, (mc.objectForKey("ZLCC_LIGHTFALLOFF_AMOUNT") as? Double) ?? 100.0)
+        updateIfChanged(&lccHasDust, (mc.objectForKey("ZLCC_HAS_DUST") as? Bool) ?? false)
         updateIfChanged(&lccDustRemovalEnabled, (mc.objectForKey("ZLCC_DUSTREMOVAL_ENABLED") as? Bool) ?? false)
         updateIfChanged(&lccUniformityEnabled, (mc.objectForKey("ZLCC_UNIFORMITY_ENABLED") as? Bool) ?? false)
         

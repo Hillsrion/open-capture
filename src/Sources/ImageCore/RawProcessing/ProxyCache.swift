@@ -18,6 +18,7 @@ internal final class ProxyCache: MemoryEvictable {
         var whiteBalance: RAWWhiteBalance?
         var usesCameraRGB = false
         var lccColorCast: LCCColorCast?
+        var lccDust: LCCDustMap?
     }
 
     private struct MemoryItem {

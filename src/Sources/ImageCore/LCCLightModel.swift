@@ -52,12 +52,21 @@ package struct LCCLightModel: Hashable, Sendable {
 
 package struct LCCCalibration: Hashable, Sendable {
     package enum Exposure: Int, Sendable {
-        case normal = 0, clipped = 45, poor = 46
+        case normal = 0, clipped = 45, poor = 46, severeSpots = 47
+
+        func includingDustWarning(_ severe: Bool) -> Self {
+            self == .normal && severe ? .severeSpots : self
+        }
     }
     package let color: LCCColorCast
     package let light: LCCLightModel
+    package let dust: LCCDustMap?
 
-    package init(color: LCCColorCast, light: LCCLightModel) throws {
+    package init(color: LCCColorCast, light: LCCLightModel, dust: LCCDustMap? = nil) throws {
+        if let dust, dust.width != color.width || dust.height != color.height {
+            throw LCCColorCast.Failure.invalidProfile
+        }
+        self.dust = dust
         guard color.width == light.width, color.height == light.height else {
             throw LCCColorCast.Failure.invalidProfile
         }
@@ -65,21 +74,28 @@ package struct LCCCalibration: Hashable, Sendable {
         self.light = light
     }
 
-    package static func analyze(at url: URL, technical: Bool) throws -> (profile: Self, exposure: Exposure, archive: Data) {
+    // 0x121c188..0x121c21c. The EOS R virtual IsPhaseOneImage returns
+    // false, so the 16-bit store wraps black - 0x1126.
+    static func eosRClippingLevel(black: UInt16) -> UInt16 { black &- 0x1126 }
+
+    package static func analyze(at url: URL, technical: Bool, includeDust: Bool = false) throws
+        -> (profile: Self, exposure: Exposure, archive: Data) {
         let input = try OriginalImageInput(at: url)
         guard let raw = input.eosRBayerMosaic() else { throw LCCColorCast.Failure.unsupported }
         let metadata = try input.eosRLCCMetadata()
         let size = CaptureOneCameraProfile.eosRSize
         let w = Int(size.width), h = Int(size.height)
         let color = try LCCColorCast.analyze(raw.pixels, width: w, height: h, black: raw.blackLevel)
-        // FillLCCData 0x121c188..0x121c1b8 has separate camera and generic
-        // thresholds. This branch is confined to the supported Canon RAW.
-        let clip = UInt16(clamping: Int(raw.blackLevel) + 30000)
+        let clip = eosRClippingLevel(black: raw.blackLevel)
         let (light, exposure) = try LCCLightModel.analyze(raw.pixels, width: w, height: h, black: raw.blackLevel,
                                                          technical: technical, clippingLevel: clip)
-        let profile = try Self(color: color, light: light)
+        let (dust, severe) = includeDust
+            ? try LCCDustMap.analyze(raw.pixels, width: w, height: h, black: raw.blackLevel)
+            : (nil, false)
+        let profile = try Self(color: color, light: light, dust: dust)
         let hash = try NativeLCCProfile.bitmapHash(raw.pixels, width: w, height: h)
-        return try (profile, exposure, NativeLCCProfile.encode(profile, metadata: metadata, hash: hash))
+        let archive = try NativeLCCProfile.encode(profile, metadata: metadata, hash: hash)
+        return (profile, exposure.includingDustWarning(severe), archive)
     }
 }
 

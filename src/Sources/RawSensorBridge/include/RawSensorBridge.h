@@ -37,10 +37,32 @@ bool OpenC1LCCLightTile(float *pixels, size_t stride, int x, int y, int width, i
 bool OpenC1DevelopEOSRCameraRGB(const char *path, const void *bytes, size_t byte_count,
                               uint16_t *pixels, size_t pixel_values);
 
+/* Production conversion from LibRaw camera codes to 16-bit LCC and back. */
+bool OpenC1CalibrateEOSR14(uint16_t *plane, size_t count, size_t stride, uint16_t black,
+                           const uint16_t *gains, size_t gain_count,
+                           const uint16_t *records, size_t word_count,
+                           const uint8_t *codes, size_t code_count);
+
 /* Interleaved R/B Q15 table over the active EOS R sensor. */
 bool OpenC1DevelopEOSRWithLCC(const char *path, const void *bytes, size_t byte_count,
                             uint16_t *pixels, size_t pixel_values,
-                            const uint16_t *gains, size_t gain_count);
+                            const uint16_t *gains, size_t gain_count,
+                            const uint16_t *records, size_t word_count,
+                            const uint8_t *codes, size_t code_count);
+
+/* Provide 4000 words and 540000 bytes. Counts on return are the actual
+ * sizes, both zero for a valid calibration with no detected regions. */
+bool OpenC1MeasureLCCDust(const uint16_t *pixels, size_t count, int width, int height, uint16_t black,
+                          uint16_t *records, size_t *words, uint8_t *codes, size_t *bytes, bool *severe);
+
+/* The SpotList records have eight little-endian words in host order.
+ * Origin is the top left of this tile in uncropped sensor coordinates. */
+bool OpenC1ValidateLCCDust(const uint16_t *records, size_t word_count, size_t byte_count,
+                           int width, int height);
+bool OpenC1ApplyLCCDust(uint16_t *pixels, size_t count, size_t stride, int width, int height,
+                        unsigned black, int origin_x, int origin_y,
+                        const uint16_t *records, size_t word_count,
+                        const uint8_t *codes, size_t byte_count);
 
 /* Same interpolation and pedestal correction as the decoder, on a packed RGGB plane. */
 bool OpenC1ApplyLCC(uint16_t *pixels, size_t count, size_t stride, int width, int height,

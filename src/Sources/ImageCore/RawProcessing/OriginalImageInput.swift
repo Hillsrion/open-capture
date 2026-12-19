@@ -84,26 +84,26 @@ package struct OriginalImageInput {
         return try CR3WhiteBalanceMetadata.presets(reader: reader)
     }
 
-    func eosRCameraRGB(lcc: LCCColorCast? = nil) -> CIImage? {
+    func eosRCameraRGB(lcc: LCCColorCast? = nil, dust: LCCDustMap? = nil) -> CIImage? {
         guard extensionHint.lowercased() == "cr3" else { return nil }
         let size = CaptureOneCameraProfile.eosRSize
+        if let dust, size != CGSize(width: dust.width, height: dust.height) { return nil }
         if let lcc, size != CGSize(width: lcc.width, height: lcc.height) { return nil }
         let rowBytes = Int(size.width) * 4 * MemoryLayout<UInt16>.size
         var bitmap = Data(count: rowBytes * Int(size.height))
         let success = bitmap.withUnsafeMutableBytes { rawOutput in
             let output = rawOutput.bindMemory(to: UInt16.self)
-            return (lcc?.gains ?? []).withUnsafeBufferPointer { table in
-                let gains = table.isEmpty ? nil : table.baseAddress
-                if let containedBytes {
-                    return containedBytes.withUnsafeBytes { bytes in
-                        OpenC1DevelopEOSRWithLCC(nil, bytes.baseAddress, bytes.count, output.baseAddress, output.count,
-                                                gains, table.count)
-                    }
-                }
-                return url.withUnsafeFileSystemRepresentation { path in
-                    OpenC1DevelopEOSRWithLCC(path, nil, 0, output.baseAddress, output.count, gains, table.count)
-                }
+            let gains = lcc?.gains ?? []
+            let records = dust?.records ?? []
+            let codes = dust?.codes ?? []
+            func develop(_ path: UnsafePointer<CChar>?, _ bytes: UnsafeRawPointer?, _ count: Int) -> Bool {
+                OpenC1DevelopEOSRWithLCC(path, bytes, count, output.baseAddress, output.count, gains, gains.count,
+                                        records, records.count, codes, codes.count)
             }
+            if let containedBytes {
+                return containedBytes.withUnsafeBytes { develop(nil, $0.baseAddress, $0.count) }
+            }
+            return url.withUnsafeFileSystemRepresentation { develop($0, nil, 0) }
         }
         guard success else { return nil }
         return CIImage(bitmapData: bitmap, bytesPerRow: rowBytes, size: size, format: .RGBA16, colorSpace: nil)

@@ -74,10 +74,20 @@ struct LCCCheck {
         guard index == channels, unequal == 0 else { throw Failure.mismatch }
     }
 
-    static func checkMosaic(_ color: LCCColorCast, file: URL) throws {
+    static func apply(_ color: LCCColorCast?, dust: LCCDustMap?, plane: inout [UInt16], black: UInt32) throws {
+        if let color, !OpenC1ApplyLCC(&plane, 6720 * 4480, 6720, 6720, 4480, black, 1, color.gains, color.gains.count) {
+            throw Failure.render
+        }
+        if let dust, !OpenC1ApplyLCCDust(&plane, 6720 * 4480, 6720, 6720, 4480, black, 156, 58,
+                                          dust.records, dust.records.count, dust.codes, dust.codes.count) {
+            throw Failure.render
+        }
+    }
+
+    static func checkMosaic(_ color: LCCColorCast?, dust: LCCDustMap? = nil, file: URL) throws {
         let w = 6720, h = 4480, size = 128
         let reference = try Data(contentsOf: file)
-        guard color.width == w, color.height == h, reference.count == 2 * 27 * size * size else {
+        guard reference.count == 2 * 27 * size * size else {
             throw Failure.arguments
         }
         var plane = [UInt16](repeating: 0, count: w * h)
@@ -90,8 +100,7 @@ struct LCCCheck {
                     }
                 }
             }
-            guard OpenC1ApplyLCC(&plane, w * h, w, Int32(w), Int32(h), black, 1, color.gains, color.gains.count)
-            else { throw Failure.render }
+            try apply(color, dust: dust, plane: &plane, black: black)
             reference.withUnsafeBytes { bytes in
                 for y in [0, 2176, 4352] {
                     for x in [0, 3296, 6592] {
@@ -111,23 +120,49 @@ struct LCCCheck {
             }
         }
         print("OpenC1 mosaic", offset / 2, "changed", changes, "unequal", unequal, "max error", peak)
-        guard changes > 0, unequal == 0 else { throw Failure.mismatch }
+        guard (color == nil || changes > 0), unequal == 0 else { throw Failure.mismatch }
     }
 
-    static func checkFull(_ color: LCCColorCast, raw: URL, file: URL) throws {
+    static func checkFull(_ color: LCCColorCast?, dust: LCCDustMap? = nil, raw: URL, file: URL) throws {
         let w = 6720, h = 4480
         let reference = try Data(contentsOf: file, options: .mappedIfSafe)
         var plane = [UInt16](repeating: 0, count: w * h)
         var black: UInt16 = 0
         guard reference.count == 2 * w * h,
               OpenC1ReadEOSRBayerMosaic(raw.path, nil, 0, &plane, w * h, &black) else { throw Failure.arguments }
+        let uncorrected = (dust != nil && color == nil) ? plane : []
         var reduced = plane.map { $0 >> 2 }
+        // Keep the storage private before timing the C operation.
+        plane.withUnsafeMutableBufferPointer { _ in }
         let start = ProcessInfo.processInfo.systemUptime
-        guard OpenC1ApplyLCC(&plane, w * h, w, Int32(w), Int32(h), UInt32(black), 1, color.gains, color.gains.count)
-        else { throw Failure.render }
+        try apply(color, dust: dust, plane: &plane, black: UInt32(black))
         let ms = (ProcessInfo.processInfo.systemUptime - start) * 1000
-        guard OpenC1ApplyLCC(&reduced, w * h, w, Int32(w), Int32(h), UInt32(black), 4, color.gains, color.gains.count)
-        else { throw Failure.render }
+        if let dust, color == nil {
+            var covered = [Bool](repeating: false, count: w * h)
+            for i in stride(from: 0, to: dust.records.count, by: 8) {
+                let x = Int(dust.records[i]) - 156, y = Int(dust.records[i + 1]) - 58
+                let right = min(w, x + Int(dust.records[i + 2]))
+                let bottom = min(h, y + Int(dust.records[i + 3]))
+                guard max(0, x) < right, max(0, y) < bottom else { continue }
+                for row in max(0, y)..<bottom {
+                    for col in max(0, x)..<right { covered[row * w + col] = true }
+                }
+            }
+            var inside = 0, changes = 0, outsideChanges = 0
+            for i in plane.indices {
+                if covered[i] { inside += 1 }
+                if plane[i] != uncorrected[i] {
+                    if covered[i] { changes += 1 } else { outsideChanges += 1 }
+                }
+            }
+            print("OpenC1 support", inside, "changed", changes, "outside", w * h - inside, "changed", outsideChanges)
+            guard outsideChanges == 0 else { throw Failure.mismatch }
+        }
+        let gains = color?.gains ?? [], records = dust?.records ?? [], codes = dust?.codes ?? []
+        if color != nil || dust != nil {
+            guard OpenC1CalibrateEOSR14(&reduced, w * h, w, black, gains, gains.count, records, records.count,
+                                        codes, codes.count) else { throw Failure.render }
+        }
         var unequal = 0, peak = 0, reducedErrors = 0, discarded = 0, maxLoss = 0
         reference.withUnsafeBytes { bytes in
             for i in plane.indices {
@@ -146,17 +181,43 @@ struct LCCCheck {
         guard unequal == 0, reducedErrors == 0 else { throw Failure.mismatch }
     }
 
+    static func checkFixture(_ path: String, reference: NativeLCCProfile, flags: Int, status: Int) throws {
+        let data = try Data(contentsOf: URL(fileURLWithPath: path + ".plane"))
+        guard let black = UInt16(try String(contentsOfFile: path + ".black", encoding: .utf8)),
+              data.count == 1536 * 1024 * 2 else { throw Failure.arguments }
+        let pixels = data.withUnsafeBytes { Array($0.bindMemory(to: UInt16.self)) }
+        var words = 4000, bytes = 540000, severe = false
+        var records = [UInt16](repeating: 0, count: words), codes = [UInt8](repeating: 0, count: bytes)
+        if flags & 1 == 0 {
+            guard OpenC1MeasureLCCDust(pixels, pixels.count, 1536, 1024, black,
+                                       &records, &words, &codes, &bytes, &severe) else { throw Failure.render }
+        } else { words = 0; bytes = 0 }
+        let identical = records.prefix(words).elementsEqual(reference.dust?.records ?? []) &&
+                        codes.prefix(bytes).elementsEqual(reference.dust?.codes ?? [])
+        let step = 64 // Both grids reach the minimum spacing on this fixture.
+        var light = [UInt16](repeating: 0, count: 3 * 24 * 16)
+        let warning = OpenC1MeasureLCCLight(pixels, pixels.count, 1536, 1024, black, Int32(step),
+                                            black &- 0x1126, &light, 3 * 24 * 16)
+        let computed = warning == 0 && severe ? 47 : Int(warning)
+        print("OpenC1 fixture", (path as NSString).lastPathComponent, flags, "regions", words / 8,
+              "bytes", bytes, "identical", identical, "status", computed, "expected", status)
+        guard identical, status == computed else { throw Failure.mismatch }
+    }
+
     static func main() throws {
         let args = CommandLine.arguments
-        guard args.count == 6, let expectedStatus = Int(args[4]), ["1","3"].contains(args[3]) else {
+        guard args.count == 6, let expectedStatus = Int(args[4]), let flags = Int(args[3]), (0...3).contains(flags) else {
             throw Failure.arguments
         }
-        let technical = args[3] == "3"
+        let technical = flags & 2 != 0, includeDust = flags & 1 == 0
         let raw = URL(fileURLWithPath: args[1])
         let original = try Data(contentsOf: URL(fileURLWithPath: args[2]))
         let reference = try NativeLCCProfile(data: original)
+        if raw.pathExtension.lowercased() == "dng" {
+            return try checkFixture(args[5], reference: reference, flags: flags, status: expectedStatus)
+        }
         let start = ProcessInfo.processInfo.systemUptime
-        let (profile, exposure, archive) = try LCCCalibration.analyze(at: raw, technical: technical)
+        let (profile, exposure, archive) = try LCCCalibration.analyze(at: raw, technical: technical, includeDust: includeDust)
         let ms = (ProcessInfo.processInfo.systemUptime - start) * 1000
         let color = zip(profile.color.gains, reference.color.gains).filter { $0 != $1 }.count
         let light = zip(profile.light.words, reference.light.words).enumerated().filter { $0.element.0 != $0.element.1 }
@@ -167,7 +228,11 @@ struct LCCCheck {
         for (index, pair) in light.prefix(5) {
             print("light mismatch", index, "actual", pair.0, "native", pair.1)
         }
-        guard profile.color == reference.color, profile.light == reference.light,
+        if includeDust {
+            print("OpenC1 dust", (profile.dust?.records.count ?? 0) / 8, "codes", profile.dust?.codes.count ?? 0,
+                  "identical", profile.dust == reference.dust)
+        }
+        guard profile.color == reference.color, profile.light == reference.light, profile.dust == reference.dust,
               exposure.rawValue == expectedStatus else { throw Failure.mismatch }
         let offsets = zip(original, archive).enumerated().filter { $0.element.0 != $0.element.1 }.map(\.offset)
         print("OpenC1 archive", archive.count, "expected", original.count, "different offsets", offsets.count,
@@ -178,7 +243,18 @@ struct LCCCheck {
         if raw.pathExtension.lowercased() == "cr3" {
             try checkFull(profile.color, raw: raw, file: URL(fileURLWithPath: args[5] + ".u16.full"))
         }
-        if !technical, ProcessInfo.processInfo.environment["CHECK_RENDER"] == "1" {
+        if includeDust {
+            for mode in ["dust", "both"] {
+                let color = mode == "both" ? profile.color : nil
+                let name = args[5] + "." + mode
+                print("OpenC1 mode", mode)
+                try checkMosaic(color, dust: profile.dust, file: URL(fileURLWithPath: name))
+                if raw.pathExtension.lowercased() == "cr3" {
+                    try checkFull(color, dust: profile.dust, raw: raw, file: URL(fileURLWithPath: name + ".full"))
+                }
+            }
+        }
+        if !technical, !includeDust, ProcessInfo.processInfo.environment["CHECK_RENDER"] == "1" {
             try compareRenders(raw: raw, calibration: profile.color)
         }
     }

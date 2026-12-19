@@ -144,3 +144,7 @@ The Browser and the LCC tool in the Film Negative palette generate a profile fro
 ### 2026-12-19 · Session creation and post-import selection · ID-64
 
 New Session prepares the database and portable folder roles before publishing a project. Manual lists and two-level counter sequences create folders inside Capture. Rating and color history now writes per variant, and the Viewer follows the visible selection after filtering. The [session workflow](session_creation.md) checks two RAW imports and a full close and reopen from Recents.
+
+### 2026-12-19 · Lens cast calibration dust removal · ID-61
+
+The LCC creation dialog can include dust information from an EOS R reference. Dust Removal on a variant applies the recorded gains independently of Color Cast and Uniform Light. The Viewer, mask guides and export queue use the same map. Session, catalog and EIP settings retain the switch and its profile. The [calibration guide](lens_cast_calibration.md) describes the detector, the three warnings and native comparisons.

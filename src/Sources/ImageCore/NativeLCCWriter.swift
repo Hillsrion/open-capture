@@ -59,10 +59,24 @@ extension NativeLCCProfile {
             reference(3), Chunk("Hdr", little(grid), alignment: 0x22),
             Chunk("Model", flags: 1, alignment: 2, children: [reference(4)])
         ])
+        var models = [chroma, falloff]
+        var tables = [table(2, color.gains), table(4, light.words)]
+        if let dust = calibration.dust {
+            let header: [UInt32] = [1, UInt32(dust.records.count / 8), UInt32(dust.codes.count)]
+            models.append(Chunk("SpotRemoval", flags: 1, alignment: 0x22, children: [
+                reference(5), Chunk("Hdr", little(header), alignment: 0x22),
+                Chunk("SpotList", flags: 1, alignment: 2, children: [reference(6)]),
+                Chunk("SpotData", flags: 1, alignment: 1, children: [reference(7)])
+            ]))
+            tables.append(table(6, dust.records))
+            tables.append(Chunk("DAT", Data([7]), flags: 0xc0, alignment: 0x10, children: [
+                Chunk("BIN", Data(dust.codes), flags: 0xc0, alignment: 0x11)
+            ]))
+        }
         return Chunk("XCon", Data([0xbe,0xba,0xfe,0xca,0,2]), flags: 0xc0, alignment: 0x42, children: [
             Chunk("TYPE", Data("CaptureOne LCC".utf8), flags: 0xc0), Chunk("VER", Data([6,0])),
-            camera, raw, lens, chroma, falloff, table(2, color.gains), table(4, light.words)
-        ]).encoded()
+            camera, raw, lens
+        ] + models + tables).encoded()
     }
 
     private struct Chunk {
