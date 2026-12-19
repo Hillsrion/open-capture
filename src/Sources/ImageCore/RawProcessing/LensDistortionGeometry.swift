@@ -51,6 +51,7 @@ struct LensDistortionGeometry: Equatable {
     let segments: [Segment]
     let sourceSize: CGSize
     let canvasSize: CGSize
+    let clippedSize: CGSize
     let resetSize: CGSize
     let unit: Double
 
@@ -75,6 +76,9 @@ struct LensDistortionGeometry: Equatable {
         // The extremum of each measured lens is at a corner or an axis.
         self.canvasSize = CGSize(width: sourceSize.width * max(corner, horizontal),
                                  height: sourceSize.height * max(corner, vertical))
+        // Mode 2 uses the inscribed rectangle at the sensor axes.
+        self.clippedSize = CGSize(width: sourceSize.width * min(corner, horizontal),
+                                  height: sourceSize.height * min(corner, vertical))
         let scale = min(1, corner)
         self.resetSize = CGSize(width: sourceSize.width * scale, height: sourceSize.height * scale)
         self.sourceSize = sourceSize
@@ -95,9 +99,13 @@ struct LensDistortionGeometry: Equatable {
         return CGPoint(x: x * scale + canvasSize.width / 2, y: y * scale + canvasSize.height / 2)
     }
 
-    func rotatedBounds(cosine: Double, sine: Double) -> CGSize {
+    func rotatedBounds(cosine: Double, sine: Double, hideDistortedAreas: Bool) -> CGSize {
         let w = sourceSize.width / 2, h = sourceSize.height / 2
         let c = abs(cosine), s = abs(sine)
+        if hideDistortedAreas {
+            return CGSize(width: clippedSize.width * c + clippedSize.height * s,
+                          height: clippedSize.height * c + clippedSize.width * s)
+        }
         // The profiles are radially symmetric. Only the first quadrant
         // is needed to find both half-extents after rotation.
         func extent(_ a: Double, _ b: Double) -> Double {

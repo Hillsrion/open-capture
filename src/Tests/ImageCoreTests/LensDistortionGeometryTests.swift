@@ -54,37 +54,59 @@ final class LensDistortionGeometryTests: XCTestCase {
         let lines = try String(contentsOfFile: file, encoding: .utf8).split(separator: "\n")
         var frames = 0, pairs = 0
         var maxForward = 0.0, maxBackward = 0.0, maxCrop = 0.0
+        var clipped = false
+        var maxClipped = 0.0, maxClippedSize = 0.0
         var frame: NativeRawCanvasGeometry?
         for line in lines {
             let columns = line.split(separator: " ")
-            guard columns.count == 8 else { return XCTFail("Missing fields") }
-            if columns[0] == "case" {
-                let profile: LensDistortionProfile = columns[1] == "0" ? .rf35Macro : .rf85Macro
-                let rotation = try XCTUnwrap(Float(columns[2]))
-                let amount = try XCTUnwrap(Float(columns[3]))
+            if columns.first == "case" {
+                guard columns.count == 9 else { return XCTFail("Missing header fields") }
+                clipped = columns[1] == "2"
+                let profile: LensDistortionProfile = columns[2] == "0" ? .rf35Macro : .rf85Macro
+                let rotation = try XCTUnwrap(Float(columns[3]))
+                let amount = try XCTUnwrap(Float(columns[4]))
                 let next = try XCTUnwrap(NativeRawCanvasGeometry(rawWidth: 6720, rawHeight: 4480,
-                    rotation: rotation, profile: profile, distortion: amount))
-                XCTAssertEqual(Float(next.canvasSize.width), Float(columns[4]))
-                XCTAssertEqual(Float(next.canvasSize.height), Float(columns[5]))
+                    rotation: rotation, profile: profile, distortion: amount, hideDistortedAreas: clipped))
+                let width = try XCTUnwrap(Float(columns[5]))
+                let height = try XCTUnwrap(Float(columns[6]))
+                if clipped {
+                    maxClippedSize = max(maxClippedSize, abs(Double(next.canvasSize.width) - Double(width)),
+                                         abs(Double(next.canvasSize.height) - Double(height)))
+                } else {
+                    XCTAssertEqual(Float(next.canvasSize.width), width)
+                    XCTAssertEqual(Float(next.canvasSize.height), height)
+                }
                 let reset = next.lens?.resetSize ?? size
                 let transpose = abs(rotation) == 90
-                maxCrop = max(maxCrop, abs(Double(transpose ? reset.height : reset.width) - Double(try XCTUnwrap(Float(columns[6])))),
-                              abs(Double(transpose ? reset.width : reset.height) - Double(try XCTUnwrap(Float(columns[7])))))
+                let resetWidth = Double(try XCTUnwrap(Float(columns[7])))
+                let resetHeight = Double(try XCTUnwrap(Float(columns[8])))
+                maxCrop = max(maxCrop, abs(Double(transpose ? reset.height : reset.width) - resetWidth),
+                              abs(Double(transpose ? reset.width : reset.height) - resetHeight))
                 frame = next
                 frames += 1
             } else {
+                guard columns.count == 8 else { return XCTFail("Missing point fields") }
                 let current = try XCTUnwrap(frame)
                 let v = try columns.map { Double(try XCTUnwrap(Float($0))) }
                 let f = try XCTUnwrap(current.canvasPoint(fromRawPoint: CGPoint(x: v[0], y: v[1])))
                 let r = try XCTUnwrap(current.rawPoint(fromCanvasPoint: CGPoint(x: v[4], y: v[5])))
-                maxForward = max(maxForward, abs(Double(f.x) - v[2]), abs(Double(f.y) - v[3]))
-                maxBackward = max(maxBackward, abs(Double(r.x) - v[6]), abs(Double(r.y) - v[7]))
+                let forward = max(abs(Double(f.x) - v[2]), abs(Double(f.y) - v[3]))
+                let backward = max(abs(Double(r.x) - v[6]), abs(Double(r.y) - v[7]))
+                if clipped {
+                    maxClipped = max(maxClipped, forward, backward)
+                } else {
+                    maxForward = max(maxForward, forward)
+                    maxBackward = max(maxBackward, backward)
+                }
                 pairs += 1
             }
         }
-        print("Lens reference", frames, pairs, "forward", maxForward, "inverse", maxBackward, "reset", maxCrop)
-        XCTAssertEqual(frames, 40)
-        XCTAssertEqual(pairs, 37_000)
+        print("Lens reference", frames, pairs, "forward", maxForward, "inverse", maxBackward,
+              "reset", maxCrop, "clipped size", maxClippedSize, "clipped coordinate", maxClipped)
+        XCTAssertEqual(frames, 80)
+        XCTAssertEqual(pairs, 74_000)
+        XCTAssertLessThan(maxClippedSize, 0.01)
+        XCTAssertLessThan(maxClipped, 0.005)
         XCTAssertLessThan(maxForward, 0.000002)
         XCTAssertLessThan(maxBackward, 0.000002)
         XCTAssertLessThan(maxCrop, 0.01)

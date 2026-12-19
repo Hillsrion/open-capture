@@ -139,6 +139,8 @@ public struct IC_NegativeFilmSettings {
 }
 
 public struct IC_LensCorrectionSettings {
+    public var distortionProfile: LensDistortionProfile?
+    public var hideDistortedAreas = true
     public var distortion: Float = 0.0
     public var lightFalloff: Float = 0.0
     public var sharpnessFalloff: Float = 0.0

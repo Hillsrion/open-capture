@@ -29,6 +29,10 @@ CAPTURE_LENS_COORDINATES="$work/points.txt" \
     swift test --package-path src -c release --filter LensDistortionGeometryTests
 ```
 
-Each of the two lenses has five doses and four rotations. For every case the reference samples a 37 × 25 grid independently in RAW and canvas coordinates, yielding 37,000 points in each direction. The test compares each Float32 canvas extent and the maximum absolute component errors. The initial Debug run measured 1.82 × 10⁻¹² pixels forward, 1.49 × 10⁻⁸ pixels inverse and 0.00635 pixels on reset crop dimensions. The last figure includes the small inset of the zero-dose reference.
+Each lens has five doses, four rotations and two canvas modes. For every case the reference samples a 37 × 25 grid independently in RAW and canvas coordinates, yielding 74,000 points in each direction. With the full canvas the Debug run measured 1.82 × 10⁻¹² pixels forward, 1.49 × 10⁻⁸ pixels inverse and 0.00635 pixels on reset crop dimensions. The last figure includes the small inset of the zero-dose reference.
+
+All 711 sidecars specified GeometryCanvasClipping 2. AppCoreShared compares the value with 2 at 0x18310c in the Hide Distorted Areas action. On these curves the inscribed rectangle comes from the nearer of the axis and corner projections. The analytic calculation differs slightly from the native crop limiter. The maximum measured errors for mode 2 are 0.00684 pixels in the extent and 0.00342 pixels in a coordinate. The exposed canvas and the centered reset crop remain distinct.
+
+ICGeometryMapping composes inverse rotation with the spline in a single Core Image warp and uses the same curve for overlay projections. LensDistortionRenderTests encodes source coordinates into a 672 × 448 floating-point image. Across twelve combinations of lens, orientation and clipping the largest measured difference between the projected point and the rendered coordinate was 0.00202 pixels. The mask guide itself stays in sensor coordinates.
 
 The grid covers centered optics and orthogonal rotations. It does not establish parity for arbitrary rotations, shifted centers, keystone, resampling filters, other sensors or alternative calibration revisions.

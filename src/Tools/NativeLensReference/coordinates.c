@@ -61,6 +61,7 @@ int main(int argc, char **argv) {
     const Point pitch = {5.36f, 5.36f};
     const float angles[] = {0, 90, -90, 180};
     for (int lens = 0; lens < 2; ++lens)
+    for (int clip = 1; clip <= 2; ++clip)
     for (int angle = 0; angle < 4; ++angle)
     for (int pct = 0; pct <= 100; pct += 25) {
         _Alignas(16) unsigned char settings[0x12af0] = {0};
@@ -70,11 +71,12 @@ int main(int argc, char **argv) {
         memcpy(settings + 0xebb4, dimensions, sizeof(dimensions));
         memcpy(settings + 0xebbc, &pitch, sizeof(pitch));
         memcpy(settings + 0xebc4, &angles[angle], sizeof(float));
+        memcpy(settings + 0xebf4, &clip, sizeof(clip));
         memcpy(settings + 0x10140, &curve, sizeof(curve));
         Point s, crop;
         if (size(settings, 0, 0, &s) || reset(settings)) return 5;
         memcpy(&crop, settings + 0x12ad8, sizeof(crop));
-        printf("case %d %.9g %d %.9g %.9g %.9g %.9g\n", lens, angles[angle], pct, s.x, s.y, crop.x, crop.y);
+        printf("case %d %d %.9g %d %.9g %.9g %.9g %.9g\n", clip, lens, angles[angle], pct, s.x, s.y, crop.x, crop.y);
         for (int j = 0; j <= 24; ++j)
         for (int i = 0; i <= 36; ++i) {
             Point p = {i * 6720 / 36.f, j * 4480 / 24.f}, f;

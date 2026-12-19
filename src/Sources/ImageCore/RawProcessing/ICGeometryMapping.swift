@@ -12,9 +12,10 @@ public struct ICGeometryMapping {
         let tolerance: CGFloat = 0.000_001
         let aligned = abs(sourceToRotated.b) < tolerance && abs(sourceToRotated.c) < tolerance
         let transposed = abs(sourceToRotated.a) < tolerance && abs(sourceToRotated.d) < tolerance
-        return !appliesPerspective && (aligned || transposed)
+        return lens == nil && !appliesPerspective && (aligned || transposed)
     }
 
+    private let lens: LensDistortionGeometry?
     private let sourceToRotated: CGAffineTransform
     private let rotatedToSource: CGAffineTransform
     private let rotatedSize: CGSize
@@ -36,25 +37,43 @@ public struct ICGeometryMapping {
         keystoneAspect: Double = 0,
         keystoneSkew: Double = 0,
         keystoneFocalLength: Double = 35,
-        nativeCanvasOrientation: NativeRawCanvasGeometry.Orientation? = nil
+        nativeCanvasOrientation: NativeRawCanvasGeometry.Orientation? = nil,
+        distortionProfile: LensDistortionProfile? = nil,
+        distortion: Float = 0,
+        hideDistortedAreas: Bool = true
     ) {
         let width = max(1, sourceSize.width)
         let height = max(1, sourceSize.height)
         self.sourceSize = CGSize(width: width, height: height)
 
+        let radial = LensDistortionGeometry(profile: distortionProfile, amount: distortion, sourceSize: self.sourceSize)
+        self.lens = radial
         let orientation = nativeCanvasOrientation.flatMap { $0.rotation.isFinite ? $0 : nil }
         if let orientation, let w = Int(exactly: width), let h = Int(exactly: height),
-           let native = NativeRawCanvasGeometry(rawWidth: w, rawHeight: h, rotation: orientation.rotation, flip: orientation.flip) {
+           let native = NativeRawCanvasGeometry(rawWidth: w, rawHeight: h, rotation: orientation.rotation, flip: orientation.flip,
+                                                profile: distortionProfile, distortion: distortion,
+                                                hideDistortedAreas: hideDistortedAreas) {
             sourceToRotated = native.rawToCanvasTransform
             rotatedSize = native.canvasSize
         } else {
             // UI-only legacy controls retain their clockwise/raw-axis semantics.
             let angle = orientation.map { $0.flip == .none ? -Double($0.rotation) : Double($0.rotation) } ?? rotationDegrees
-            let fallback = Self.legacyRotation(width: width, height: height, rotationDegrees: angle,
+            let corrected = radial?.canvasSize ?? self.sourceSize
+            let fallback = Self.legacyRotation(width: corrected.width, height: corrected.height, rotationDegrees: angle,
                                                flipHorizontal: orientation.map { $0.flip == .horizontal } ?? flipHorizontal,
                                                flipVertical: orientation.map { $0.flip == .vertical } ?? flipVertical)
-            sourceToRotated = fallback.transform
-            rotatedSize = fallback.size
+            if let radial {
+                let bounds = radial.rotatedBounds(cosine: fallback.transform.a, sine: fallback.transform.b,
+                                                  hideDistortedAreas: hideDistortedAreas)
+                var transform = fallback.transform
+                transform.tx += (bounds.width - fallback.size.width) / 2
+                transform.ty += (bounds.height - fallback.size.height) / 2
+                sourceToRotated = transform
+                rotatedSize = bounds
+            } else {
+                sourceToRotated = fallback.transform
+                rotatedSize = fallback.size
+            }
         }
         rotatedToSource = sourceToRotated.inverted()
 
@@ -98,8 +117,19 @@ public struct ICGeometryMapping {
             width: max(1, cropMaxX - cropMinX),
             height: max(1, cropMaxY - cropMinY)
         )
-        cropPixelRect = pixelCrop
-        outputSize = pixelCrop.size
+        if let radial, !Self.hasEffectiveCrop(cropRect), !appliesPerspective {
+            let swap = abs(sourceToRotated.b) > 0.5
+            let reset = swap ? CGSize(width: radial.resetSize.height, height: radial.resetSize.width) : radial.resetSize
+            let orthogonal = min(abs(sourceToRotated.a), abs(sourceToRotated.b)) < 0.000001
+            let target = hideDistortedAreas && orthogonal ? reset : corners.size
+            let size = CGSize(width: max(1, target.width.rounded()), height: max(1, target.height.rounded()))
+            cropPixelRect = CGRect(x: (corners.size.width - size.width) / 2,
+                                   y: (corners.size.height - size.height) / 2,
+                                   width: size.width, height: size.height)
+        } else {
+            cropPixelRect = pixelCrop
+        }
+        outputSize = cropPixelRect.size
     }
 
     /// Keep the image, mask overlay and tool coordinates on one settings path.
@@ -110,7 +140,10 @@ public struct ICGeometryMapping {
                   keystoneTiltY: Double(settings.geometry.keystoneTiltY), keystoneAmount: Double(settings.geometry.keystoneAmount),
                   keystoneAspect: Double(settings.geometry.keystoneAspect), keystoneSkew: Double(settings.geometry.keystoneSkew),
                   keystoneFocalLength: Double(settings.geometry.keystoneFocalLength),
-                  nativeCanvasOrientation: settings.geometry.nativeCanvasOrientation)
+                  nativeCanvasOrientation: settings.geometry.nativeCanvasOrientation,
+                  distortionProfile: settings.lensCorrection.distortionProfile,
+                  distortion: settings.lensCorrection.distortion,
+                  hideDistortedAreas: settings.lensCorrection.hideDistortedAreas)
     }
 
     private static func legacyRotation(width: CGFloat, height: CGFloat, rotationDegrees: Double,
@@ -184,9 +217,16 @@ public struct ICGeometryMapping {
             translationX: -image.extent.minX,
             y: -image.extent.minY
         ))
-        var rotated = normalizedInput
-            .transformed(by: sourceToRotated)
-            .cropped(to: CGRect(origin: .zero, size: rotatedSize))
+        let extent = CGRect(origin: .zero, size: rotatedSize)
+        var rotated: CIImage
+        if let lens {
+            guard let corrected = lens.warp(normalizedInput, extent: extent, inverse: rotatedToSource) else {
+                return .empty()
+            }
+            rotated = corrected
+        } else {
+            rotated = normalizedInput.transformed(by: sourceToRotated).cropped(to: extent)
+        }
         if appliesPerspective {
             rotated = rotated.applyingFilter("CIPerspectiveTransform", parameters: [
                 "inputTopLeft": CIVector(cgPoint: perspectiveCorners.topLeft),
@@ -204,6 +244,15 @@ public struct ICGeometryMapping {
             .cropped(to: CGRect(origin: .zero, size: outputSize))
     }
 
+    private func rawPixel(_ point: CGPoint) -> CGPoint {
+        let corrected = point.applying(rotatedToSource)
+        return lens?.sourcePoint(corrected) ?? corrected
+    }
+
+    private func rotateSourcePixel(_ point: CGPoint) -> CGPoint {
+        (lens?.correctedPoint(point) ?? point).applying(sourceToRotated)
+    }
+
     /// Converts a point on the rendered/cropped image back into source-image space.
     public func sourceNormalizedPoint(fromOutputNormalizedPoint point: CGPoint) -> CGPoint? {
         guard Self.containsNormalized(point) else { return nil }
@@ -212,7 +261,7 @@ public struct ICGeometryMapping {
             y: (1 - point.y) * outputSize.height + cropPixelRect.minY
         )
         let rotatedPixel = inversePerspective.applying(to: outputPixel)
-        let sourcePixel = rotatedPixel.applying(rotatedToSource)
+        let sourcePixel = rawPixel(rotatedPixel)
         let normalized = CGPoint(
             x: sourcePixel.x / sourceSize.width,
             y: 1 - sourcePixel.y / sourceSize.height
@@ -228,7 +277,7 @@ public struct ICGeometryMapping {
             x: point.x * sourceSize.width,
             y: (1 - point.y) * sourceSize.height
         )
-        let rotatedPixel = sourcePixel.applying(sourceToRotated)
+        let rotatedPixel = rotateSourcePixel(sourcePixel)
         let outputPixel = perspective.applying(to: rotatedPixel)
         guard cropPixelRect.insetBy(dx: -0.000_001, dy: -0.000_001).contains(outputPixel) else {
             return nil
@@ -259,7 +308,7 @@ public struct ICGeometryMapping {
             y: (1 - point.y) * outputSize.height + cropPixelRect.minY
         )
         guard let rotatedPixel = unclippedInversePerspective?.projectedPoint(outputPixel) else { return nil }
-        let sourcePixel = rotatedPixel.applying(rotatedToSource)
+        let sourcePixel = rawPixel(rotatedPixel)
         return Self.isFinite(sourcePixel) ? sourcePixel : nil
     }
 
@@ -280,7 +329,7 @@ public struct ICGeometryMapping {
     /// normalized source-point path (which would scale and flip them again).
     public func unclippedOutputNormalizedPoint(fromRawPoint point: CGPoint) -> CGPoint? {
         guard Self.isFinite(point) else { return nil }
-        let rotatedPixel = point.applying(sourceToRotated)
+        let rotatedPixel = rotateSourcePixel(point)
         guard let outputPixel = perspective.projectedPoint(rotatedPixel) else { return nil }
         let normalized = CGPoint(
             x: (outputPixel.x - cropPixelRect.minX) / outputSize.width,

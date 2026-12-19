@@ -286,7 +286,7 @@ public class RawImageEngine {
         let values = [geometry.keystoneTiltX, geometry.keystoneTiltY, geometry.keystoneAmount,
                       geometry.keystoneAspect, geometry.keystoneSkew]
         guard let w = Int(exactly: expectedRawSize.width), let h = Int(exactly: expectedRawSize.height),
-              values.allSatisfy(\.isFinite), settings.lensCorrection.distortion == 0,
+              values.allSatisfy(\.isFinite),
               !ICGeometryMapping.hasEffectiveKeystone(
                 tiltX: Double(geometry.keystoneTiltX), tiltY: Double(geometry.keystoneTiltY),
                 amount: Double(geometry.keystoneAmount), aspect: Double(geometry.keystoneAspect),
@@ -294,7 +294,10 @@ public class RawImageEngine {
               orientation != nil || (geometry.rotation == 0 && !settings.flipHorizontal && !settings.flipVertical),
               let rawCanvas = NativeRawCanvasGeometry(rawWidth: w, rawHeight: h,
                                                       rotation: orientation?.rotation ?? 0,
-                                                      flip: orientation?.flip ?? .none),
+                                                      flip: orientation?.flip ?? .none,
+                                                      profile: settings.lensCorrection.distortionProfile,
+                                                      distortion: settings.lensCorrection.distortion,
+                                                      hideDistortedAreas: settings.lensCorrection.hideDistortedAreas),
               let version = SourceVersion(at: url) else { return nil }
         let repairs = settings.nativeRepairLayers
         let cameraPipeline = cameraSourcePipeline(at: url, version: version, settings: settings, applySourceOrientation: false)
@@ -319,9 +322,9 @@ public class RawImageEngine {
             pipeline.sourceImage.extent == CGRect(origin: .zero, size: expectedRawSize),
             let frame = pipeline.processNativeViewerFrame(settings: settings, preview: preview),
             SourceVersion(at: url) == version else { return nil }
-        // The camera-axes geometry is MEASURED (NATIVE_CAMERA_AXES_NOTES.md):
-        // the canvas mappings ignore the settings' pixel-size pair, so the
-        // unit grid is native; and the decode grid for camera-specific DNGs
+        // The neutral camera axes ignore sensor pitch. Distortion curves
+        // instead use the profile's physical radius (lens_distortion.md).
+        // The decode grid for camera-specific DNGs
         // is the DefaultCropSize, which ImageIO reports identically to the
         // original engine (288x232 for the crop fixture). An inset ActiveArea
         // is rejected by the original for unknown cameras - parked.
@@ -468,7 +471,9 @@ public class RawImageEngine {
                 // single fixed-profile conversion, outside this operation chain.
                 let requestedSettings = destination.isMaskGuide
                     ? MaskRefineGuideRenderer.guideSettings(from: settings) : settings
-                guard let (source, settings) = prepareSource(settings: requestedSettings, isGuide: destination.isMaskGuide) else { return nil }
+                let lens = requestedSettings.lensCorrection
+                guard lens.distortion == 0 || (lens.distortionProfile != nil && (1...100).contains(lens.distortion)),
+                      let (source, settings) = prepareSource(settings: requestedSettings, isGuide: destination.isMaskGuide) else { return nil }
                 let nativeRepair = !destination.isMaskGuide && canRenderNativeRepair(settings)
                 let displayScale = isLiveDrag && !nativeRepair ? displayScaleFactor(for: viewport) : 1
                 // The PSB writer renders regions from this graph without a full-frame Metal texture.
@@ -640,7 +645,8 @@ public class RawImageEngine {
             // For display/render quality in the viewer, we bypass tiling to avoid coordinate mismatch bugs
             // that cause "colored squares" (IMG-009).
             let hasRepairs = settings.localAdjustments.contains { !$0.repairArrows.isEmpty }
-            let hasGeometry = ICGeometryMapping.hasEffectiveOrientation(settings)
+            let hasGeometry = settings.lensCorrection.distortion != 0
+                || ICGeometryMapping.hasEffectiveOrientation(settings)
                 || ICGeometryMapping.hasEffectiveCrop(settings.geometry.cropRect)
                 || ICGeometryMapping.hasEffectiveKeystone(
                     tiltX: Double(settings.geometry.keystoneTiltX),
@@ -709,6 +715,9 @@ public class RawImageEngine {
             hasher.combine(Int(quality.rawValue))
             hasher.combine(Double(scale).bitPattern)
             hasher.combine(operationKey)
+            hasher.combine(settings.lensCorrection.distortionProfile)
+            hasher.combine(settings.lensCorrection.distortion.bitPattern)
+            hasher.combine(settings.lensCorrection.hideDistortedAreas)
             hasher.combine(settings.lensCorrection.lccColorCast)
             hasher.combine(settings.lensCorrection.activeLCCDust)
             if let light = settings.lensCorrection.activeLCCLight {
@@ -1812,7 +1821,8 @@ internal final class OperationChainBuilder {
     }
     
     private func shouldApplyGeometry(_ settings: IC_ProcessSettings) -> Bool {
-        return ICGeometryMapping.hasEffectiveOrientation(settings)
+        return settings.lensCorrection.distortion != 0
+            || ICGeometryMapping.hasEffectiveOrientation(settings)
             || ICGeometryMapping.hasEffectiveCrop(settings.geometry.cropRect)
             || ICGeometryMapping.hasEffectiveKeystone(
                 tiltX: Double(settings.geometry.keystoneTiltX),

@@ -44,7 +44,8 @@ public struct NativeRawCanvasGeometry: Equatable {
     let lens: LensDistortionGeometry?
 
     public init?(rawWidth: Int, rawHeight: Int, rotation: Float = 0, flip: Flip = .none,
-                 profile: LensDistortionProfile? = nil, distortion: Float = 0) {
+                 profile: LensDistortionProfile? = nil, distortion: Float = 0,
+                 hideDistortedAreas: Bool = false) {
         guard rawWidth > 0, rawHeight > 0, rawWidth <= Int(Int32.max), rawHeight <= Int(Int32.max),
               rotation.isFinite else { return nil }
         // ImageCore 0x159be6c..0x159be88 widens the POD Float, then multiplies
@@ -63,7 +64,7 @@ public struct NativeRawCanvasGeometry: Equatable {
         if let lens {
             // The rotated bounds surround the curved sensor edges, not
             // the four corners of an already expanded bounding rectangle.
-            let bounds = lens.rotatedBounds(cosine: c, sine: s)
+            let bounds = lens.rotatedBounds(cosine: c, sine: s, hideDistortedAreas: hideDistortedAreas)
             canvasWidth = bounds.width
             canvasHeight = bounds.height
             x0 = (c * w - s * h - canvasWidth) / 2

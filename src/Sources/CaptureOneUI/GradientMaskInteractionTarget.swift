@@ -38,6 +38,8 @@ struct GradientMaskViewportState: Equatable {
     let viewport: CGRect
     let geometry: [Double]
     let nativeOrientation: NativeRawCanvasGeometry.Orientation?
+    let distortionProfile: LensDistortionProfile?
+    let hideDistortedAreas: Bool
 
     init(settings: IC_ProcessSettings, sourceSize: CGSize, viewerSize: CGSize,
          zoom: Double, viewport: CGRect) {
@@ -47,6 +49,8 @@ struct GradientMaskViewportState: Equatable {
         self.viewport = viewport
         let g = settings.geometry
         nativeOrientation = g.nativeCanvasOrientation
+        distortionProfile = settings.lensCorrection.distortionProfile
+        hideDistortedAreas = settings.lensCorrection.hideDistortedAreas
         geometry = [g.rotation, Double(g.cropRect.minX), Double(g.cropRect.minY),
                     Double(g.cropRect.width), Double(g.cropRect.height),
                     settings.flipHorizontal ? 1 : 0, settings.flipVertical ? 1 : 0,
