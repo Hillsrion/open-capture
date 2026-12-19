@@ -5,7 +5,7 @@ import SQLite3
 /// Manages SQLite connections for Catalogs and Sessions.
 public class DataCoreManager {
     
-    public static let shared = DataCoreManager()
+    public static let shared = DataCoreManager(observeChanges: true)
     
     public var db: OpaquePointer?
     public var documentURL: URL?
@@ -16,14 +16,15 @@ public class DataCoreManager {
     // until its transaction finishes, including on a same-path reopen.
     private let documentLock = NSRecursiveLock()
     
-    private init() {
-        observeNotifications()
+    private init(observeChanges: Bool = false) {
+        if observeChanges { observeNotifications() }
     }
     
     private func observeNotifications() {
         // Variant Metadata (Rating, Color Tag)
         NotificationCenter.default.addObserver(forName: .DCVariantMetadataDidChange, object: nil, queue: .main) { notification in
             guard let userInfo = notification.userInfo,
+                  userInfo["persisted"] as? Bool != true,
                   let uuid = userInfo["uuid"] as? String,
                   let rating = userInfo["rating"] as? Int,
                   let colorTag = userInfo["colorTag"] as? Int else { return }
@@ -86,14 +87,56 @@ public class DataCoreManager {
         }
     }
     
+    /// Build in a caller-owned staging directory. A transient manager must never
+    /// subscribe to edits or switch the application away from its open document.
+    package static func initializeSession(at url: URL, capture: String, selects: String,
+                                          output: String, trash: String, autoFavorite: Bool) throws {
+        let staged = DataCoreManager()
+        defer { staged.closeDatabase() }
+        try staged.createDatabase(at: url, for: 0)
+        let roles: [(DCSystemFolderRole, String)] = [
+            (.capture, capture), (.selects, selects), (.output, output), (.trash, trash)
+        ]
+        let writer = staged.writer()
+        for (role, path) in roles {
+            _ = try writer.setSystemFolder(role: role, path: path, existingCollectionRowID: nil,
+                                           newCollectionUUID: UUID().uuidString, ensureFavorite: autoFavorite)
+        }
+        // setSystemFolder creates user collections when no folder exists.
+        // On a fresh session only these four rows can be folder collections.
+        if !autoFavorite {
+            try staged.execute(query: "UPDATE ZCOLLECTION SET ZADDEDBYUSER = 0 WHERE Z_ENT = 3;")
+        }
+    }
+
+    /// Keep the previous handle (and generation) until the whole candidate graph loads.
+    package func openExistingDocument<T>(at url: URL, load: (DatabaseReader) throws -> T) throws -> T {
+        documentLock.lock()
+        defer { documentLock.unlock() }
+        let candidate = DataCoreManager()
+        defer { candidate.closeDatabase() }
+        try candidate.openDatabase(at: url, create: false)
+        let result = try load(candidate.reader())
+        closeDatabase()
+        db = candidate.db
+        candidate.db = nil
+        documentType = candidate.documentType
+        documentURL = url
+        return result
+    }
+
     public func openDatabase(at url: URL) throws {
+        try openDatabase(at: url, create: true)
+    }
+
+    private func openDatabase(at url: URL, create: Bool) throws {
         documentLock.lock()
         defer { documentLock.unlock() }
         closeDatabase()
         self.documentURL = url
         // macOS can default to multi-thread mode, with no mutex on an individual
         // connection. Readers in the UI and background writers share this one.
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        let flags = SQLITE_OPEN_READWRITE | (create ? SQLITE_OPEN_CREATE : 0) | SQLITE_OPEN_FULLMUTEX
         if sqlite3_open_v2(url.path, &db, flags, nil) != SQLITE_OK {
             let error = String(cString: sqlite3_errmsg(db))
             sqlite3_close(db)

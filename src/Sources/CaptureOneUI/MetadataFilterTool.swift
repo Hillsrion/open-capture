@@ -189,10 +189,10 @@ public struct FilterToolView: View {
                     if let variant = commands.browser.items.first(where: { $0.id == variantUUID })?.variant {
                         withAnimation {
                             if let rating = targetRating {
-                                variant.rating = rating
+                                commands.editMetadata(.rating(rating), on: variant)
                             }
                             if let tag = targetColorTag {
-                                variant.colorTag = tag
+                                commands.editMetadata(.colorTag(tag), on: variant)
                             }
                         }
                     }

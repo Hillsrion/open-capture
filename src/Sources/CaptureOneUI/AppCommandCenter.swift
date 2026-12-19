@@ -810,9 +810,23 @@ public final class AppCommandCenter: ObservableObject {
         adjustmentController.currentVariant = items[index + offset].variant
     }
     
+    @discardableResult
+    func editMetadata(_ edit: COUndoRedoManager.MetadataEdit, on variant: VariantBase) -> Bool {
+        if adjustmentController.currentVariant === variant {
+            adjustmentController.flushPendingAdjustments()
+        }
+        do {
+            try COUndoRedoManager.shared.editMetadata(edit, on: variant)
+            return true
+        } catch {
+            notice = AppNotice(title: "Metadata Save Error", message: error.localizedDescription)
+            return false
+        }
+    }
+
     public func setRating(_ rating: Int) {
         guard let variant = adjustmentController.currentVariant else { return }
-        variant.rating = rating
+        guard editMetadata(.rating(rating), on: variant) else { return }
         
         // Auto-Advance logic (Parity with C1 default behavior)
         if adjustmentController.currentVariant?.variantUUID == variant.variantUUID,
@@ -823,7 +837,7 @@ public final class AppCommandCenter: ObservableObject {
     
     public func setColorTag(_ tag: VariantBase.ColorTag) {
         guard let variant = adjustmentController.currentVariant else { return }
-        variant.colorTag = tag
+        guard editMetadata(.colorTag(tag), on: variant) else { return }
         
         if adjustmentController.currentVariant?.variantUUID == variant.variantUUID,
            UserDefaults.standard.bool(forKey: "COAutoAdvanceAfterVariantRating") {
@@ -930,8 +944,25 @@ public final class AppCommandCenter: ObservableObject {
         presentedSheet = .newCatalog
     }
 
+    func closeLastDocument() {
+        guard let session else { return }
+        // Flush pending edits against the old generation before dropping its handle.
+        adjustmentController.currentVariant = nil
+        adjustmentController.activePredicate = COFilterPredicate()
+        selectedCollection = nil
+        selectedFolder = nil
+        selectedAllImagesIncludeTrash = nil
+        selectedVariantsForBatchRename = []
+        selectedVariantsForExport = []
+        browser.dataSource = []
+        documentImageCount = 0
+        trashImageCount = 0
+        self.session = nil
+        session.close()
+        documentContext = nil
+    }
+
     public func newSession() {
-        prepareDraftDocument(name: "Untitled Session", type: 0)
         presentedSheet = .newSession
     }
 
@@ -977,93 +1008,24 @@ public final class AppCommandCenter: ObservableObject {
     }
 
     public func createSession(name: String, location: URL, subfolders: [String: String], autoFavorite: Bool = false) {
-        let sessionRoot = location.appendingPathComponent(name)
-        let sessionPath = sessionRoot.appendingPathComponent("\(name).cosession").path
-        print("[CommandCenter] Creating New Session: \(name) at \(sessionPath)")
-        
-        CORecentDocumentManager.shared.recordOpenedDocument(name: name, path: sessionPath, isCatalog: false)
-        
-        let evaluator = TokenEvaluator()
-        let tokenContext = TokenEvaluator.Context(imageName: "Image", date: Date(), sequence: 1, jobName: name)
-        
-        // Evaluate the dynamic subfolder names
-        var evaluatedSubfolders: [String: String] = [:]
-        for (key, format) in subfolders {
-            evaluatedSubfolders[key] = evaluator.evaluate(format: format, context: tokenContext)
-        }
-        
-        // 1. Create directory scaffold
-        let fm = FileManager.default
+        let builder = COSessionBuilderController()
+        builder.sessionName = name
+        builder.location = location
+        builder.captureFolder = subfolders["Capture"] ?? builder.captureFolder
+        builder.selectsFolder = subfolders["Selects"] ?? builder.selectsFolder
+        builder.outputFolder = subfolders["Output"] ?? builder.outputFolder
+        builder.trashFolder = subfolders["Trash"] ?? builder.trashFolder
+        builder.autoFavorite = autoFavorite
         do {
-            try fm.createDirectory(at: sessionRoot, withIntermediateDirectories: true)
-            for folderName in evaluatedSubfolders.values {
-                try fm.createDirectory(at: sessionRoot.appendingPathComponent(folderName), withIntermediateDirectories: true)
-            }
-            // Create dummy .cosession file
-            let sessionFile = sessionRoot.appendingPathComponent("\(name).cosession")
-            try "Capture One Session".write(to: sessionFile, atomically: true, encoding: .utf8)
-        } catch {
-            notice = AppNotice(title: "Creation Error", message: "Failed to create session folder structure: \(error.localizedDescription)")
-            return
-        }
-
-        do {
-            try DataCoreManager.shared.createDatabase(
-                at: sessionRoot.appendingPathComponent("\(name).cosessiondb"), for: 0
-            )
+            try createSession(using: builder)
         } catch {
             notice = AppNotice(title: "Creation Error", message: error.localizedDescription)
-            return
         }
+    }
 
-        let ctx = ObjectContext()
-        documentContext = ctx
-        let session = SessionBase(dictionary: (try? DataCoreManager.shared.reader().fetchSessionInfo()) ?? [:], context: ctx)
-        session.name = name
-        session.rootFolder = sessionRoot.path
-        
-        // Assign the actual evaluated folder paths back to session
-        if let cap = evaluatedSubfolders["Capture"] { session.captureFolder = sessionRoot.appendingPathComponent(cap).path }
-        if let sel = evaluatedSubfolders["Selects"] { session.selectsFolder = sessionRoot.appendingPathComponent(sel).path }
-        if let out = evaluatedSubfolders["Output"] { session.outputFolder = sessionRoot.appendingPathComponent(out).path }
-        if let tra = evaluatedSubfolders["Trash"] { session.trashFolder = sessionRoot.appendingPathComponent(tra).path }
-
-        do {
-            try DataCoreManager.shared.writer().saveSessionInfo(
-                uuid: session.documentUUID,
-                capture: session.captureFolder,
-                selects: session.selectsFolder,
-                output: session.outputFolder,
-                trash: session.trashFolder
-            )
-        } catch {
-            notice = AppNotice(title: "Creation Error", message: error.localizedDescription)
-            return
-        }
-        
-        if autoFavorite {
-            // The measured favourite row: an exact MOFolderCollection
-            // landing as a root child (the tree is the source of truth).
-            for folderName in evaluatedSubfolders.values {
-                let fav = MOFolderCollection(uuid: UUID().uuidString, context: ctx)
-                fav.name = folderName
-                fav.folderPath = sessionRoot.appendingPathComponent(folderName).path
-                session.sessionRootCollection?.children.append(fav)
-            }
-            session.objectWillChange.send()
-        }
-        
-        let recipeManager = OutputRecipeManager.shared
-        if recipeManager.recipes.isEmpty {
-            recipeManager.addRecipe(OutputRecipe(name: "JPEG 80%", recipe: MCRecipe(dictionary: [:]), context: ctx))
-        }
-        
-        configure(session: session, recipeManager: recipeManager, batchQueue: BatchQueue())
-        selectSessionFolder(type: .capture) // Auto-load Capture folder
-
-        print("[CommandCenter] Session configured, opening window...")
-        COWindowManager.shared.openDocumentWindow(for: session, path: sessionPath)
-        presentedSheet = nil
+    func createSession(using builder: COSessionBuilderController) throws {
+        let url = try builder.createSession()
+        try activateDocument(at: url, creatingSession: true)
     }
 
     public func saveSessionAsTemplate(name: String, subfolders: [String: String]) {
@@ -1088,6 +1050,14 @@ public final class AppCommandCenter: ObservableObject {
     }
 
     private func loadDocument(at url: URL) {
+        do {
+            try activateDocument(at: url)
+        } catch {
+            notice = AppNotice(title: "Open Error", message: error.localizedDescription)
+        }
+    }
+
+    private func activateDocument(at url: URL, creatingSession: Bool = false) throws {
         // Architectural divergence, documented: the original gives every open document
         // its own DataCore stack (per-document connections and model graphs; the
         // lifetime is observable through CODocumentWillCloseNotification and
@@ -1102,23 +1072,16 @@ public final class AppCommandCenter: ObservableObject {
             ? url.appendingPathComponent("\(name).cocatalogdb")
             : url.deletingPathExtension().appendingPathExtension("cosessiondb")
 
-        // sqlite3_open creates absent files; never turn an invalid project into an empty database.
-        guard FileManager.default.fileExists(atPath: databaseURL.path) else {
-            notice = AppNotice(title: "Open Error", message: "Project database not found at \(databaseURL.path).")
-            return
-        }
-        do {
-            try DataCoreManager.shared.openDatabase(at: databaseURL)
-            let info = try DataCoreManager.shared.reader().fetchSessionInfo()
-            guard info["ZDOCUMENTUUID"] as? String != nil,
+        adjustmentController.flushPendingAdjustments()
+        let context = ObjectContext()
+        let (loadedSession, loadedImages) = try DataCoreManager.shared.openExistingDocument(at: databaseURL) { reader in
+            let info = try reader.fetchSessionInfo()
+            guard let uuid = info["ZDOCUMENTUUID"] as? String, !uuid.isEmpty,
                   (info["ZDOCUMENTTYPE"] as? NSNumber)?.intValue == (isCatalog ? 1 : 0) else {
-                DataCoreManager.shared.closeDatabase()
-                notice = AppNotice(title: "Open Error", message: "The project database has an invalid document identity.")
-                return
+                throw NSError(domain: "OpenC1.Document", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "The project database has an invalid document identity."
+                ])
             }
-
-            let context = ObjectContext()
-            documentContext = context
             let loadedSession = SessionBase(dictionary: info, context: context)
             loadedSession.name = name
             if !isCatalog {
@@ -1128,28 +1091,36 @@ public final class AppCommandCenter: ObservableObject {
             }
 
             let loadedImages = try DatabaseImageLoader.loadImages(
-                reader: DataCoreManager.shared.reader(), databaseURL: databaseURL, context: context
+                reader: reader, databaseURL: databaseURL, context: context
             )
-            try loadedSession.synchronizeCollections(images: loadedImages)
-            configure(session: loadedSession, recipeManager: OutputRecipeManager.shared, batchQueue: BatchQueue())
-            xmpSynchronization.track(loadedImages)
-            let collections = loadedSession.libraryUserCollections + loadedSession.arrangedUserFavouriteCollections
-                + [loadedSession.recentImportsCollection].compactMap { $0 }
-            CollectionGraphLoader.refreshCounts(in: collections, images: loadedImages)
-            documentImageCount = loadedImages.filter { !$0.isTrashed }.count
-            trashImageCount = loadedImages.filter(\.isTrashed).count
-            if isCatalog {
-                browser.dataSource = loadedImages.filter { !$0.isTrashed }
-                adjustmentController.currentVariant = browser.dataSource.first?.primaryVariant
-            } else {
-                selectSessionFolder(type: .capture, persistedImages: loadedImages)
-            }
-            CORecentDocumentManager.shared.recordOpenedDocument(name: name, path: url.path, isCatalog: isCatalog)
-            COWindowManager.shared.openDocumentWindow(for: loadedSession, path: url.path)
-        } catch {
-            DataCoreManager.shared.closeDatabase()
-            notice = AppNotice(title: "Open Error", message: error.localizedDescription)
+            try loadedSession.synchronizeCollections(images: loadedImages, reader: reader, databaseURL: databaseURL)
+            return (loadedSession, loadedImages)
         }
+
+        documentContext = context
+        if creatingSession {
+            if OutputRecipeManager.shared.recipes.isEmpty {
+                OutputRecipeManager.shared.addRecipe(
+                    OutputRecipe(name: "JPEG 80%", recipe: MCRecipe(dictionary: [:]), context: context)
+                )
+            }
+            presentedSheet = nil
+        }
+        configure(session: loadedSession, recipeManager: OutputRecipeManager.shared, batchQueue: BatchQueue())
+        xmpSynchronization.track(loadedImages)
+        let collections = loadedSession.libraryUserCollections + loadedSession.arrangedUserFavouriteCollections
+            + [loadedSession.recentImportsCollection].compactMap { $0 }
+        CollectionGraphLoader.refreshCounts(in: collections, images: loadedImages)
+        documentImageCount = loadedImages.filter { !$0.isTrashed }.count
+        trashImageCount = loadedImages.filter(\.isTrashed).count
+        if isCatalog {
+            browser.dataSource = loadedImages.filter { !$0.isTrashed }
+            adjustmentController.currentVariant = browser.dataSource.first?.primaryVariant
+        } else {
+            selectSessionFolder(type: .capture, persistedImages: loadedImages)
+        }
+        CORecentDocumentManager.shared.recordOpenedDocument(name: name, path: url.path, isCatalog: isCatalog)
+        COWindowManager.shared.openDocumentWindow(for: loadedSession, path: url.path)
     }
 
     public func openDocument() {

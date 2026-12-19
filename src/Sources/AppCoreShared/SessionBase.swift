@@ -1083,11 +1083,12 @@ public class SessionBase: BaseObject {
     
     public func synchronizeCollections(images: [ImageBase]) throws {
         guard let databaseURL = DataCoreManager.shared.documentURL else { return }
+        try synchronizeCollections(images: images, reader: DataCoreManager.shared.reader(), databaseURL: databaseURL)
+    }
+
+    package func synchronizeCollections(images: [ImageBase], reader: DatabaseReader, databaseURL: URL) throws {
         let graph = try CollectionGraphLoader.load(
-            reader: DataCoreManager.shared.reader(),
-            databaseURL: databaseURL,
-            context: managedObjectContext,
-            images: images
+            reader: reader, databaseURL: databaseURL, context: managedObjectContext, images: images
         )
         // The tree is the source of truth and the sync is the DB
         // reload: the fresh graph rows replace the root's children.

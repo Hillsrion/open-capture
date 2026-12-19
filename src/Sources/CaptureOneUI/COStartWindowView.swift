@@ -12,7 +12,11 @@ public struct COStartWindowView: View {
     @ObservedObject var recentManager = CORecentDocumentManager.shared
     @State private var selectedDocumentID: String? = nil
     
-    public init() {}
+    private let defaultSessionLocation: URL?
+
+    public init(defaultSessionLocation: URL? = nil) {
+        self.defaultSessionLocation = defaultSessionLocation
+    }
     
     private var recentDocuments: [RecentDocument] {
         recentManager.recentDocuments.map { record in
@@ -118,6 +122,9 @@ public struct COStartWindowView: View {
         .frame(width: 700, height: 450)
         .background(CaptureOneTheme.Colors.applicationBackground)
         .preferredColorScheme(.dark)
+        .alert(item: $commands.notice) { notice in
+            Alert(title: Text(notice.title), message: Text(notice.message))
+        }
         .sheet(item: $commands.presentedSheet) { route in
             sheetView(for: route)
         }
@@ -129,7 +136,7 @@ public struct COStartWindowView: View {
         case .newCatalog:
             CONewCatalogView()
         case .newSession:
-            NewSessionWindowView()
+            NewSessionWindowView(location: defaultSessionLocation)
         default:
             EmptyView()
         }

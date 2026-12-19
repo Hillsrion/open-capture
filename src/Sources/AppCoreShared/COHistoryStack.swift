@@ -318,6 +318,7 @@ public struct COHistoryItem: Identifiable {
     public let timestamp: Date
     public let name: String
     public let snapshot: COVariantHistorySnapshot
+    var metadataField: COUndoRedoManager.MetadataField?
     public var properties: [String: Any] { snapshot.properties }
 
     public init(name: String, variant: VariantBase) {

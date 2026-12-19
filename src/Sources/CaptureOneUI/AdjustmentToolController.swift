@@ -235,8 +235,16 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     @Published public var negativeFilmType: Int = 0 // 0: B&W, 1: Color
     
     // Ratings & Color Tag
-    @Published public var rating: Int = 0
-    @Published public var colorTag: VariantBase.ColorTag = .none
+    // Metadata belongs to the selected variant. Changing a browser filter
+    // must not queue a pixel edit or replay stale metadata on debounce.
+    public var rating: Int {
+        get { currentVariant?.rating ?? 0 }
+        set { currentVariant?.rating = newValue }
+    }
+    public var colorTag: VariantBase.ColorTag {
+        get { currentVariant?.colorTag ?? .none }
+        set { currentVariant?.colorTag = newValue }
+    }
     
     // Clarity & Structure
     @Published public var clarityAmount: Float = 0.0
@@ -657,9 +665,6 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             observe($curvesPointsGreen.map { _ in }.eraseToAnyPublisher()),
             observe($curvesPointsBlue.map { _ in }.eraseToAnyPublisher()),
             observe($curvesSelectedChannel.map { _ in }.eraseToAnyPublisher()),
-            observe($rating.map { _ in }.eraseToAnyPublisher()),
-            observe($colorTag.map { _ in }.eraseToAnyPublisher()),
-            observe($activePredicate.map { _ in }.eraseToAnyPublisher()),
             observe($clarityAmount.map { _ in }.eraseToAnyPublisher()),
             observe($structureAmount.map { _ in }.eraseToAnyPublisher()),
             observe($clarityMethod.map { _ in }.eraseToAnyPublisher()),
@@ -1483,8 +1488,6 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         updateIfChanged(&skinSatAmount, getFloat("ZSKIN_SAT_AMT", 0.0))
         updateIfChanged(&skinLumaAmount, getFloat("ZSKIN_LUMA_AMT", 0.0))
         
-        self.rating = (mc.objectForKey("ZRATING") as? Int) ?? 0
-        self.colorTag = VariantBase.ColorTag(rawValue: (mc.objectForKey("ZCOLOR_TAG") as? Int) ?? 0) ?? .none
         
         // Masking Preferences (GAP-404)
         self.showMaskOverlay = (mc.objectForKey("ZSHOW_MASK_OVERLAY") as? Bool) ?? false
@@ -1843,8 +1846,6 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         mc.setObject(skinSatAmount, forKey: "ZSKIN_SAT_AMT")
         mc.setObject(skinLumaAmount, forKey: "ZSKIN_LUMA_AMT")
         
-        mc.setObject(rating, forKey: "ZRATING")
-        mc.setObject(colorTag.rawValue, forKey: "ZCOLOR_TAG")
         
         let settings = toProcessSettings()
         if let image = variant.image {

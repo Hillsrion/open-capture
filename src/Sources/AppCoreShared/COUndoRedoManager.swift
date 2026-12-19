@@ -100,8 +100,16 @@ public final class COUndoRedoManager: ObservableObject {
         // An open group owns the current edits until its outermost endGrouping.
         guard groupingContexts[variant.variantUUID] == nil else { return }
         do {
-            let item = try stack(for: variant).step(direction) { item in
-                try applyState(item, to: variant)
+            let history = stack(for: variant)
+            let item = try history.step(direction) { item in
+                // The action belongs to the later of the two states.
+                let action = direction == .undo ? history.currentItem : item
+                if let field = action?.metadataField {
+                    let value = item.properties[field.rawValue] as? Int ?? 0
+                    try applyMetadata(field, value: value, to: variant)
+                } else {
+                    try applyState(item, to: variant)
+                }
             }
             updateState(for: variant)
             if item != nil {
@@ -142,6 +150,10 @@ public final class COUndoRedoManager: ObservableObject {
         let nativeScalarAdjustments = variant.nativeScalarAdjustments
         let annotations = variant.annotations
         item.snapshot.apply(to: variant)
+        // A pixel edit must not roll back later XMP or rating changes.
+        for key in ["ZRATING", "ZCOLOR_TAG"] {
+            variant.mcVariant?.properties[key] = properties?[key]
+        }
         do {
             _ = try LayerStackPersistence.synchronize(variant)
         } catch {
@@ -168,4 +180,75 @@ public final class COUndoRedoManager: ObservableObject {
 extension Notification.Name {
     public static let COUndoRedoDidUpdate = Notification.Name("COUndoRedoDidUpdate")
     public static let COLayerPersistenceDidFail = Notification.Name("COLayerPersistenceDidFail")
+}
+
+extension COUndoRedoManager {
+    enum MetadataField: String {
+        case rating = "ZRATING"
+        case colorTag = "ZCOLOR_TAG"
+    }
+
+    package enum MetadataEdit {
+        case rating(Int)
+        case colorTag(VariantBase.ColorTag)
+    }
+
+    /// The browser, keyboard and filter drop targets share one per-variant edit.
+    /// No layer or rendering state needs to be written for a metadata-only step.
+    package func editMetadata(_ edit: MetadataEdit, on variant: VariantBase) throws {
+        let field: MetadataField
+        let value: Int
+        let name: String
+        switch edit {
+        case .rating(let rating):
+            field = .rating
+            value = min(5, max(0, rating))
+            name = "Rating"
+            guard variant.rating != value else { return }
+        case .colorTag(let tag):
+            field = .colorTag
+            value = tag.rawValue
+            name = "Color Tag"
+            guard variant.colorTag != tag else { return }
+        }
+        let before = COHistoryItem(name: "Before " + name, variant: variant)
+        try applyMetadata(field, value: value, to: variant)
+        let history = stack(for: variant)
+        history.push(item: before)
+        var after = COHistoryItem(name: name, variant: variant)
+        after.metadataField = field
+        history.push(item: after)
+        updateState(for: variant)
+    }
+
+    private func applyMetadata(_ field: MetadataField, value: Int, to variant: VariantBase) throws {
+        guard variant.isAlive, !variant.isReadOnly, let model = variant.mcVariant else {
+            throw NSError(domain: "COUndoRedoManager", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "This variant cannot be edited."
+            ])
+        }
+        let db = DataCoreManager.shared
+        let rating = field == .rating ? value : variant.rating
+        let tag = field == .colorTag ? value : variant.colorTag.rawValue
+        let persisted = try db.db != nil && db.reader().containsVariant(uuid: variant.variantUUID)
+        if persisted {
+            try db.writer().requireIndependentTransaction()
+            try db.writer().updateVariantMetadata(uuid: variant.variantUUID, rating: rating, colorTag: tag)
+        } else if variant.hasLoadedPersistedLayers {
+            throw NSError(domain: "COUndoRedoManager", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "The variant no longer belongs to the open document."
+            ])
+        }
+        variant.objectWillChange.send()
+        model.setObject(value, forKey: field.rawValue)
+        variant.isModified = true
+        let info: [String: Any] = [
+            "uuid": variant.variantUUID, "rating": rating, "colorTag": tag, "persisted": persisted,
+            "changedColumns": field == .rating ? ["ZBASIC_RATING"] : ["ZBASIC_LABEL", "ZCOLOR_TAG_INDEX"]
+        ]
+        if persisted {
+            NotificationCenter.default.post(name: .DCVariantMetadataDidPersist, object: nil, userInfo: info)
+        }
+        NotificationCenter.default.post(name: .DCVariantMetadataDidChange, object: nil, userInfo: info)
+    }
 }

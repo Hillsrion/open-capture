@@ -95,7 +95,9 @@ public struct CullingView: View {
         .background(CaptureOneTheme.Colors.applicationBackground)
         .preferredColorScheme(.dark)
         .onAppear {
-            commands.configure(session: session, recipeManager: recipeManager, batchQueue: batchQueue)
+            if commands.session !== session {
+                commands.configure(session: session, recipeManager: recipeManager, batchQueue: batchQueue)
+            }
             if recipeManager.recipes.isEmpty, let ctx = session.managedObjectContext {
                 recipeManager.addRecipe(OutputRecipe(name: "JPEG 80%", recipe: MCRecipe(dictionary: [:]), context: ctx))
             }
@@ -123,23 +125,18 @@ public struct CullingView: View {
     }
     
     private func handleShortcut(_ event: NSEvent) -> Bool {
-        guard let variant = adjustmentController.currentVariant else { return false }
-        
+        guard adjustmentController.currentVariant != nil,
+              event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return false }
+
         switch event.charactersIgnoringModifiers {
-        // Rating (1-5, 0 to reset)
-        case "1": variant.rating = 1; return true
-        case "2": variant.rating = 2; return true
-        case "3": variant.rating = 3; return true
-        case "4": variant.rating = 4; return true
-        case "5": variant.rating = 5; return true
-        case "0": variant.rating = 0; return true
-            
-        // Color Tags (6-9)
-        case "6": variant.colorTag = VariantBase.ColorTag.red; return true
-        case "7": variant.colorTag = VariantBase.ColorTag.yellow; return true
-        case "8": variant.colorTag = VariantBase.ColorTag.green; return true
-        case "9": variant.colorTag = VariantBase.ColorTag.blue; return true
-            
+        case "0", "1", "2", "3", "4", "5":
+            guard let key = event.charactersIgnoringModifiers, let value = Int(key) else { return false }
+            commands.setRating(value)
+            return true
+        case "6": commands.setColorTag(.red); return true
+        case "7": commands.setColorTag(.yellow); return true
+        case "8": commands.setColorTag(.green); return true
+        case "9": commands.setColorTag(.blue); return true
         default:
             return false
         }

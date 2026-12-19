@@ -125,9 +125,9 @@ public struct COImageBrowserView: View {
         .onChange(of: sortOrder) { _ in refreshBrowserState() }
         .onChange(of: groupingMode) { _ in refreshBrowserState() }
         .onReceive(searchManager.$criteria) { _ in refreshBrowserState() }
-        .onChange(of: predicate) { _ in refreshBrowserState() }
+        .onChange(of: predicate) { _ in refreshAfterFiltering() }
         .onReceive(NotificationCenter.default.publisher(for: .DCVariantMetadataDidChange)) { _ in
-            refreshBrowserState()
+            refreshAfterFiltering()
         }
         .onReceive(NotificationCenter.default.publisher(for: .DCImageNameDidPersist)) { _ in
             refreshBrowserState()
@@ -291,6 +291,23 @@ public struct COImageBrowserView: View {
     private func setVisibleItems(_ items: [BrowserItem]) {
         browser.updatePresentationOrder(items)
         interactor.updateVariants(items.map(\.variant))
+    }
+
+    private func refreshAfterFiltering() {
+        refreshBrowserState()
+        // The Viewer and keyboard must no longer target a now-hidden item.
+        let visible = browser.navigationItems
+        if let current = selectedVariant {
+            // Other windows and non-displayed variants can share the adjustment
+            // controller. Only reselect when this browser actually hid the row.
+            guard browser.items.contains(where: { $0.variant === current }),
+                  !visible.contains(where: { $0.id == current.variantUUID }) else { return }
+        }
+        let replacement = visible.first { $0.id == interactor.primaryVariantUUID } ?? visible.first
+        if let replacement, !interactor.selectedVariants.contains(replacement.id) {
+            interactor.select(variant: replacement.variant, isMultiSelect: false, isRangeSelect: false)
+        }
+        if selectedVariant !== replacement?.variant { selectedVariant = replacement?.variant }
     }
 
     private func refreshBrowserState() {
@@ -727,7 +744,7 @@ struct COBrowserListColorCell: View {
                 get: { variant.colorTag },
                 set: { newValue in
                     withAnimation {
-                        variant.colorTag = newValue
+                        _ = AppCommandCenter.shared.editMetadata(.colorTag(newValue), on: variant)
                     }
                     onTogglePicking() 
                 }
@@ -757,7 +774,7 @@ struct COBrowserColorSquareButton: View {
                 get: { variant.colorTag },
                 set: { newValue in
                     withAnimation {
-                        variant.colorTag = newValue
+                        _ = AppCommandCenter.shared.editMetadata(.colorTag(newValue), on: variant)
                     }
                     pickingColorItemID = nil
                 }
@@ -1000,7 +1017,7 @@ struct COImageBrowserCellFooter: View {
                         get: { variant.colorTag },
                         set: { newValue in
                             withAnimation {
-                                variant.colorTag = newValue
+                                _ = AppCommandCenter.shared.editMetadata(.colorTag(newValue), on: variant)
                             }
                             showingColorPicker = false 
                         }

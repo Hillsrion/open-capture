@@ -2,103 +2,53 @@ import SwiftUI
 import AppCoreShared
 
 public struct NewSessionWindowView: View {
-    @StateObject private var controller = COSessionBuilderController()
-    @ObservedObject var commands = AppCommandCenter.shared
-    
-    public init() {}
-    
+    @StateObject private var controller: COSessionBuilderController
+    @ObservedObject private var commands = AppCommandCenter.shared
+    @State private var creationError: AppNotice?
+
+    public init(location: URL? = nil) {
+        _controller = StateObject(wrappedValue: COSessionBuilderController(location: location))
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
-            // Header
-            HStack {
-                Text("New Session")
-                    .font(.headline)
-                Spacer()
-                
-                Picker("Mode", selection: $controller.mode) {
-                    Text("Manual").tag(COSessionBuilderController.CreationMode.manual)
-                    Text("Automated").tag(COSessionBuilderController.CreationMode.automated)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 200)
-            }
-            .padding()
-            .background(Color(white: 0.15))
-            
+            Text("New Session")
+                .font(.headline)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 9)
+                .background(CaptureOneTheme.Colors.panelBackground)
             ScrollView {
-                Form {
-                    Section(header: Text("Session Name & Location")) {
-                        TextField("Name:", text: $controller.sessionName)
-                        
-                        HStack {
-                            Text("Location:")
-                            Text(controller.location.path)
-                                .foregroundColor(.gray)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer()
-                            Button("Choose...") {
-                                selectLocation()
+                VStack(alignment: .leading, spacing: 14) {
+                    Grid(alignment: .leading, verticalSpacing: 6) {
+                        row("Name") { TextField("", text: $controller.sessionName).accessibilityLabel("Name") }
+                        row("Location") {
+                            HStack {
+                                Text(controller.location.path).lineLimit(1).truncationMode(.middle)
+                                Spacer()
+                                Button("…", action: selectLocation).accessibilityLabel("Choose location")
                             }
                         }
                     }
-                    
-                    if controller.mode == .manual {
-                        Section(header: Text("Subfolders Matrix")) {
-                            VStack(spacing: 8) {
-                                TextField("Capture Folder:", text: $controller.captureFolder)
-                                TextField("Selects Folder:", text: $controller.selectsFolder)
-                                TextField("Output Folder:", text: $controller.outputFolder)
-                                TextField("Trash Folder:", text: $controller.trashFolder)
-                            }
+                    DisclosureGroup("Subfolders settings") {
+                        Grid(alignment: .leading, verticalSpacing: 6) {
+                            row("Capture Folder") { TextField("", text: $controller.captureFolder) }
+                            row("Selects Folder") { TextField("", text: $controller.selectsFolder) }
+                            row("Output Folder") { TextField("", text: $controller.outputFolder) }
+                            row("Trash Folder") { TextField("", text: $controller.trashFolder) }
                         }
-                    } else {
-                        Section(header: Text("Automated Configuration")) {
-                            VStack(alignment: .leading, spacing: 12) {
-                                Text("Folder Names (delimited by comma, semicolon, or newline):")
-                                    .font(.caption)
-                                    .foregroundColor(.gray)
-                                
-                                TextEditor(text: $controller.automatedList)
-                                    .frame(height: 100)
-                                    .font(.system(.body, design: .monospaced))
-                                    .cornerRadius(4)
-                                
-                                Text("Hierarchy Support: Use '/' (e.g., Trash/JPG, Trash/TIF)")
-                                    .font(.caption2)
-                                    .foregroundColor(.gray)
-                                
-                                Divider()
-                                
-                                Text("Preview Hierarchy:")
-                                    .font(.subheadline)
-                                
-                                List(controller.previewPaths, id: \.self) { path in
-                                    HStack {
-                                        Image(systemName: "folder")
-                                        Text(path)
-                                    }
-                                }
-                                .frame(height: 150)
-                            }
-                        }
+                        .padding(.top, 6)
                     }
+                    Toggle("Add capture folders", isOn: $controller.addCaptureFolders)
+                    if controller.addCaptureFolders { captureFolders }
                 }
-                .padding()
+                .padding(20)
             }
-            
-            Divider()
-            
-            HStack {
+            HStack(spacing: 14) {
                 Spacer()
-                
-                Button("Cancel") {
-                    commands.presentedSheet = nil
-                }
-                .keyboardShortcut(.cancelAction)
-                
+                Button("Cancel") { commands.presentedSheet = nil }
+                    .keyboardShortcut(.cancelAction)
                 Button("Done") {
-                    performCreation()
+                    perform { try commands.createSession(using: controller) }
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(CaptureOneTheme.Colors.activeHighlight)
@@ -106,33 +56,96 @@ public struct NewSessionWindowView: View {
             }
             .padding()
         }
-        .frame(width: 550, height: 600)
+        .frame(width: 550, height: controller.addCaptureFolders ? 486 : 328)
+        .controlSize(.small)
         .background(CaptureOneTheme.Colors.applicationBackground)
         .preferredColorScheme(.dark)
+        .alert(item: $creationError) { notice in
+            Alert(title: Text(notice.title), message: Text(notice.message))
+        }
     }
-    
+
+    private func row<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        GridRow(alignment: .firstTextBaseline) {
+            Text(label + ":").frame(width: 108, alignment: .trailing)
+            content()
+        }
+    }
+
+    private var captureFolders: some View {
+        Grid(alignment: .leading, verticalSpacing: 8) {
+            row("Method") {
+                Picker("Method", selection: Binding(get: { controller.mode }, set: { method in
+                    perform { try controller.selectMethod(method) }
+                })) {
+                    Text("Manual").tag(COSessionBuilderController.CreationMode.manual)
+                    Text("Automated").tag(COSessionBuilderController.CreationMode.automated)
+                }.labelsHidden().frame(width: 136)
+            }
+            if controller.mode == .manual {
+                row("Folder names") {
+                    TextEditor(text: $controller.folderList)
+                        .frame(height: 130)
+                        .accessibilityLabel("Folder names")
+                }
+                row("") { Text("Use “/” to create subfolders (e.g. Parent/Child)").foregroundColor(.secondary) }
+                row("Delimiter") {
+                    Picker("Delimiter", selection: $controller.delimiter) {
+                        ForEach(COFolderTemplateService.Delimiter.allCases, id: \.self) { item in
+                            Text(item.rawValue).tag(item)
+                        }
+                    }.labelsHidden().frame(width: 136)
+                }
+            } else {
+                series("Folder name", $controller.folders)
+                if controller.addSubfolders { series("Subfolders", $controller.subfolders) }
+                row("") {
+                    Button(controller.addSubfolders ? "Remove subfolders" : "Add subfolders") {
+                        controller.addSubfolders.toggle()
+                    }
+                }
+                row("Sample") {
+                    Text((try? controller.capturePaths().first) ?? "Check folder names and counts")
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func series(_ label: String, _ value: Binding<COFolderTemplateService.Series>) -> some View {
+        row(label) {
+            HStack {
+                TextField("", text: value.format).accessibilityLabel(label)
+                Menu("…") {
+                    Button("Session Name") { value.wrappedValue.format += "[Session Name]" }
+                    ForEach(1...6, id: \.self) { digits in
+                        Button("\(digits) Digit Counter") { value.wrappedValue.format += "[\(digits) Digit Counter]" }
+                    }
+                }.frame(width: 46).accessibilityLabel("Insert token")
+            }
+        }
+        row("Folder count") {
+            HStack {
+                TextField("", value: value.count, format: .number.grouping(.never))
+                    .accessibilityLabel(label + " count").frame(width: 56)
+                Text("Counter starts at:")
+                TextField("", value: value.start, format: .number.grouping(.never))
+                    .accessibilityLabel(label + " counter start").frame(width: 56)
+            }
+        }
+    }
+
     private func selectLocation() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        
-        if panel.runModal() == .OK {
-            if let url = panel.url {
-                controller.location = url
-            }
-        }
+        panel.directoryURL = controller.location
+        if panel.runModal() == .OK, let url = panel.url { controller.location = url }
     }
-    
-    private func performCreation() {
-        do {
-            let sessionFile = try controller.createSession()
-            // In a real app, we'd open this session.
-            // For this simulation, we'll notify the CommandCenter.
-            commands.openDocument(at: sessionFile)
-            commands.presentedSheet = nil
-        } catch {
-            print("[NewSession] Error: \(error.localizedDescription)")
-        }
+
+    private func perform(_ action: () throws -> Void) {
+        do { try action() }
+        catch { creationError = AppNotice(title: "Creation Error", message: error.localizedDescription) }
     }
 }

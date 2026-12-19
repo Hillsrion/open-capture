@@ -51,13 +51,13 @@ public final class COWindowManager {
             }
     }
     
-    public func showStartWindow() {
+    public func showStartWindow(defaultSessionLocation: URL? = nil) {
         if let window = startWindow {
             window.makeKeyAndOrderFront(nil)
             return
         }
         
-        let view = COStartWindowView()
+        let view = COStartWindowView(defaultSessionLocation: defaultSessionLocation)
         
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 700, height: 450),
@@ -154,6 +154,9 @@ public final class COWindowManager {
         }
         documentWindows.removeValue(forKey: id)
         windowDelegates.removeValue(forKey: id)
+        if documentWindows.isEmpty {
+            AppCommandCenter.shared.closeLastDocument()
+        }
         if documentWindows.isEmpty && !isQuitting {
             showStartWindow()
         }
