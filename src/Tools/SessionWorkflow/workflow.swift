@@ -1,4 +1,5 @@
 import AppKit
+import MetalKit
 import CoreImage
 import SwiftUI
 import DataCore
@@ -71,6 +72,49 @@ import DataCore
             if type == .leftMouseDown { view.mouseDown(with: event) } else { view.mouseUp(with: event) }
         }
         tick(0.5)
+    }
+
+    /// AppKit cacheDisplay omits CAMetalLayer contents. Acquire the actual
+    /// drawable, let the production delegate submit it and wait on its queue.
+    static func readViewerSurface(in window: NSWindow, name: String, renderer: CIContext) throws -> [UInt8] {
+        func surface(_ view: NSView) -> MTKView? {
+            if let metal = view as? MTKView, metal.delegate is COMTRView.Coordinator { return metal }
+            for child in view.subviews {
+                if let metal = surface(child) { return metal }
+            }
+            return nil
+        }
+
+        tick(0.7)
+        guard let content = window.contentView, let view = surface(content),
+              let coordinator = view.delegate as? COMTRView.Coordinator, coordinator.image != nil,
+              let queue = coordinator.commandQueue, let target = view.currentDrawable else {
+            throw Failure("Metal Viewer unavailable")
+        }
+        let texture = target.texture
+        coordinator.draw(in: view)
+        guard let fence = queue.makeCommandBuffer() else { throw Failure("Metal queue") }
+        fence.commit()
+        fence.waitUntilCompleted()
+        guard fence.status == .completed,
+              let probe = CIImage(mtlTexture: texture, options: [.colorSpace: CGColorSpaceCreateDeviceRGB()]) else {
+            throw Failure("Metal texture readback")
+        }
+
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        var rgba = [UInt8](repeating: 0, count: texture.width * texture.height * 4)
+        renderer.render(probe, toBitmap: &rgba, rowBytes: texture.width * 4,
+                        bounds: probe.extent, format: .RGBA8, colorSpace: space)
+        let levels = Set(stride(from: 0, to: rgba.count, by: 4).map { rgba[$0] }).count
+        print("CHECK Metal", name, texture.width, texture.height, "red levels", levels)
+        guard levels > 1 else { throw Failure("empty Metal surface") }
+        if let directory = ProcessInfo.processInfo.environment["SESSION_PROOFS"] {
+            let url = URL(fileURLWithPath: directory).appendingPathComponent(name + ".png")
+            guard !FileManager.default.fileExists(atPath: url.path) else { throw Failure("existing proof") }
+            try renderer.writePNGRepresentation(of: probe.oriented(.downMirrored), to: url,
+                                                format: .RGBA8, colorSpace: space)
+        }
+        return rgba
     }
 
     static func run() throws {
@@ -228,6 +272,7 @@ import DataCore
             return pixels
         }
         let beforeClose = try viewerSample()
+        let gpu = try readViewerSurface(in: document, name: "gpu-before", renderer: renderer)
         try capture(document, "filtered")
         controls.activePredicate = COFilterPredicate()
         document.close()
@@ -257,6 +302,9 @@ import DataCore
         try checkBrowser()
         guard try viewerSample() == beforeClose else { throw Failure("viewer changed after reopen") }
         print("CHECK viewer sample unchanged after reopen")
+        let reopenedGPU = try readViewerSurface(in: reopened, name: "gpu-after", renderer: renderer)
+        guard gpu == reopenedGPU else { throw Failure("Metal surface changed after reopen") }
+        print("CHECK Metal bytes unchanged", gpu.count)
         for i in 1...2 {
             let file = "Photo\(i).CR3"
             guard fm.contentsEqual(atPath: source.appendingPathComponent(file).path,
