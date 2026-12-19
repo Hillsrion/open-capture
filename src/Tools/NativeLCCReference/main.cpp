@@ -10,6 +10,10 @@
 #include <algorithm>
 #include <memory>
 #include <vector>
+#include <string>
+extern "C" {
+#include "RawSensorBridge.h"
+}
 
 #if !defined(__arm64__)
 #error Requires the measured arm64 ABI
@@ -33,7 +37,92 @@ static bool inspectedUUID(const mach_header_64 *header) {
 // to the same process that opened this generated profile. No changes to
 // application preferences, installed libraries or private cache structures.
 struct alignas(16) Buffer { uint8_t bytes[0xb8]; };
-static bool checkLight(void *lib, uint8_t *base, void *data, uint32_t size, const char *path) {
+// The measured CPU operation reads the geometry of a camera through
+// seven integer getters. This test double supplies the EOS R active
+// rectangle. The calibration data itself comes from IC_OpenLCCBuffer.
+struct Geometry {
+    using Getter = int (*)(const Geometry *);
+    const Getter *getters;
+    Getter slots[0x5b0 / sizeof(Getter)]{};
+    Geometry(): getters(slots) {
+        slots[0x3a8 / 8] = [](const Geometry *) { return 6720; };
+        slots[0x3b0 / 8] = [](const Geometry *) { return 4480; };
+        slots[0x3b8 / 8] = slots[0x3c0 / 8] = [](const Geometry *) { return 0; };
+        slots[0x3c8 / 8] = [](const Geometry *) { return 58; };
+        slots[0x3d0 / 8] = [](const Geometry *) { return 156; };
+        slots[0x5a8 / 8] = [](const Geometry *) { return 0; };
+    }
+};
+
+static bool checkMosaic(uint8_t *base, void *cache, uint32_t token, const std::string &path, const char *raw) {
+    using Lifecycle = void (*)(void *);
+    using Run = void (*)(const void *, Buffer *, Buffer *, void *);
+    using Reference = void (*)(Buffer *, int, int, int, int64_t, uint8_t *, bool);
+    Geometry camera;
+    Geometry *sensor = &camera;
+    alignas(16) uint8_t op[0x100]{}, settings[0x11000]{}, thread[0x200]{};
+    memcpy(settings, &sensor, sizeof(sensor));
+    memcpy(settings + 0x50, &cache, sizeof(cache));
+    memcpy(settings + 0x1688, &token, sizeof(token));
+    settings[0x168c] = 1;
+    settings[0xd0] = 1;
+    const int mode = 7; // retain the supplied black pedestal
+    memcpy(settings + 0x90, &mode, sizeof(mode));
+    reinterpret_cast<Lifecycle>(base + 0x132b480)(op);
+    Buffer input{};
+    reinterpret_cast<Lifecycle>(base + 0x11b230c)(&input);
+    constexpr int width = 128, height = 128;
+    std::vector<uint16_t> pixels(width * height);
+    reinterpret_cast<Reference>(base + 0x11b4c2c)(&input, width, height, 13, 2 * width,
+                                                  reinterpret_cast<uint8_t *>(pixels.data()), false);
+    FILE *out = fopen(path.c_str(), "wbx");
+    bool ok = out != nullptr;
+    for (int black : {0, 2048, 8192}) {
+        // 0x132b610 uses ADD #0x10, LSL #12 followed by #0x250 + #0x60.
+        memcpy(settings + 0x102b0, &black, sizeof(black));
+        reinterpret_cast<void (*)(void *,void *,void *)>(base + 0x132b5ec)(op, settings, thread);
+        if (memcmp(op + 0x78, &black, sizeof(black))) { ok = false; break; }
+        for (int y : {0, 2176, 4352}) for (int x : {0, 3296, 6592}) {
+            const int origin[2] = {x, y};
+            memcpy(thread + 0x1b0, origin, sizeof(origin));
+            for (int i = 0; i < width * height; ++i)
+                pixels[i] = uint16_t(i * 337 + x + y);
+            reinterpret_cast<Run>(base + 0x132b6e4)(op, &input, &input, thread);
+            if (ok) ok = fwrite(pixels.data(), sizeof(uint16_t), pixels.size(), out) == pixels.size();
+        }
+    }
+    if (out && fclose(out)) ok = false;
+    reinterpret_cast<Lifecycle>(base + 0x11b27a0)(&input);
+    // Both implementations receive exactly the same active plane and black.
+    // The test isolates the operation from upstream decoder differences.
+    constexpr int w = 6720, h = 4480;
+    std::vector<uint16_t> plane(w * h);
+    uint16_t pedestal = 0;
+    if (ok) ok = OpenC1ReadEOSRBayerMosaic(raw, nullptr, 0, plane.data(), plane.size(), &pedestal);
+    if (ok) {
+        const int black = pedestal;
+        memcpy(settings + 0x102b0, &black, sizeof(black));
+        reinterpret_cast<void (*)(void *,void *,void *)>(base + 0x132b5ec)(op, settings, thread);
+        ok = memcmp(op + 0x78, &black, sizeof(black)) == 0;
+        memset(thread + 0x1b0, 0, 8);
+        Buffer full{};
+        reinterpret_cast<Lifecycle>(base + 0x11b230c)(&full);
+        reinterpret_cast<Reference>(base + 0x11b4c2c)(&full, w, h, 13, w * 2, reinterpret_cast<uint8_t *>(plane.data()), false);
+        const auto start = std::chrono::steady_clock::now();
+        reinterpret_cast<Run>(base + 0x132b6e4)(op, &full, &full, thread);
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        printf("Native mosaic %zu black %d time %.3f ms\n", plane.size(), black,
+               std::chrono::duration<double, std::milli>(elapsed).count());
+        reinterpret_cast<Lifecycle>(base + 0x11b27a0)(&full);
+        auto file = fopen((path + ".full").c_str(), "wbx");
+        ok = ok && file && fwrite(plane.data(), sizeof(uint16_t), plane.size(), file) == plane.size();
+        if (file && fclose(file)) ok = false;
+    }
+    reinterpret_cast<Lifecycle>(base + 0x132b534)(op);
+    return ok;
+}
+
+static bool checkLight(void *lib, uint8_t *base, void *data, uint32_t size, const char *path, const char *raw) {
     using Lifecycle = void (*)(void *);
     using Run = void (*)(const void *, Buffer *, Buffer *, void *);
     using Reference = void (*)(Buffer *, int, int, int, int64_t, uint8_t *, bool);
@@ -45,7 +134,7 @@ static bool checkLight(void *lib, uint8_t *base, void *data, uint32_t size, cons
     if (open(data, size, 0, 0, &token) || !token) return false;
     auto core = *reinterpret_cast<uint8_t **>(global.get() + 0x10);
     auto cache = *reinterpret_cast<void **>(core + 0x508);
-    alignas(16) uint8_t op[0x100]{}, settings[0x2000]{}, thread[0x200]{};
+    alignas(16) uint8_t op[0x100]{}, settings[0x11000]{}, thread[0x200]{};
     const double scale = 1;
     memcpy(settings + 0x50, &cache, sizeof(cache));
     memcpy(settings + 0x110, &scale, sizeof(scale));
@@ -74,6 +163,7 @@ static bool checkLight(void *lib, uint8_t *base, void *data, uint32_t size, cons
     if (out && fclose(out)) ok = false;
     reinterpret_cast<Lifecycle>(base + 0x11b27a0)(&input);
     reinterpret_cast<Lifecycle>(base + 0x141c628)(op);
+    if (ok) ok = checkMosaic(base, cache, token, std::string(path) + ".u16", raw);
     return close(token) == 0 && ok;
 }
 
@@ -118,7 +208,7 @@ int main(int argc, char **argv) {
                 auto written = fwrite(data, 1, size, out);
                 ok = fclose(out) == 0 && written == size;
             } else perror("profile");
-            if (ok && argc == 6) ok = checkLight(lib, static_cast<uint8_t *>(info.dli_fbase), data, size, argv[5]);
+            if (ok && argc == 6) ok = checkLight(lib, static_cast<uint8_t *>(info.dli_fbase), data, size, argv[5], argv[2]);
         }
         if (data) dispose(data);
     }

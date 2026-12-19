@@ -1,6 +1,7 @@
 import DataCore
 import Foundation
 import ImageCore
+import ImageIO
 
 /// Immutable calibration plus per-variant switches. Preserve the actual XCon
 /// bytes in history, so a redo never depends on reopening the reference RAW.
@@ -79,15 +80,23 @@ package struct LCCAdjustment: Sendable, Equatable {
 
     package static func apply(_ profile: Self?, to variant: VariantBase) throws {
         guard !variant.isReadOnly, let model = variant.mcVariant, var state = variant.nativeScalarAdjustments,
-              variant.hasLoadedPersistedLayers, DataCoreManager.shared.db != nil else {
+              variant.hasLoadedPersistedLayers, DataCoreManager.shared.db != nil,
+              let document = variant.persistedDocumentURL, document == DataCoreManager.shared.documentURL?.standardizedFileURL else {
             throw failure("Open the image in a session or catalog to edit its LCC profile.")
         }
         try DataCoreManager.shared.writer().requireIndependentTransaction()
-        if profile != nil {
+        if let profile {
             guard let image = variant.image, let url = image.maskingImageURL,
                   ["cr3", "eip"].contains(url.pathExtension.lowercased()),
                   image.pixelWidth == 0 || image.pixelWidth == 6720,
                   image.pixelHeight == 0 || image.pixelHeight == 4480 else {
+                throw LCCColorCast.Failure.unsupported
+            }
+            if profile.id != model.properties["ZLCC_PROFILE_UUID"] as? String,
+               let source = OriginalImageInput.imageSource(at: url, options: [kCGImageSourceShouldCache: false] as CFDictionary),
+               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+               let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any],
+               let camera = tiff[kCGImagePropertyTIFFModel] as? String, camera != "Canon EOS R" {
                 throw LCCColorCast.Failure.unsupported
             }
         }

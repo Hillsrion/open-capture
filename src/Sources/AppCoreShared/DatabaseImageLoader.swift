@@ -103,6 +103,7 @@ public enum DatabaseImageLoader {
                 let defaultID = variantRow["ZDEFAULTLAYER"] as? Int ?? 0
                 let defaultProperties = layersByID[defaultID] ?? [:]
                 variant.hasLoadedPersistedLayers = defaultID > 0 && layersByID[defaultID] != nil
+                variant.persistedDocumentURL = databaseURL.standardizedFileURL
                 var properties = defaultProperties
                 let variantID = variantRow["Z_PK"] as? Int ?? -1
                 let relatedLayers = layersByVariant[variantID] ?? []

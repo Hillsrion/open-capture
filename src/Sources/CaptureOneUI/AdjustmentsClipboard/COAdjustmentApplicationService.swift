@@ -24,10 +24,19 @@ public final class COAdjustmentApplicationService {
         to targetVariants: [VariantBase],
         state: COToolCheckboxState
     ) {
-        let selectedGlobalKeys = selectedKeys(for: state)
+        let selectedGlobalKeys = selectedKeys(for: state).subtracting(LCCAdjustment.keys)
 
-        for target in targetVariants {
+        for target in targetVariants where !target.isReadOnly {
+            var failure: Error?
             COUndoRedoManager.shared.performGrouped(for: target, actionName: "Apply Adjustments") {
+                if state.details, snapshot.properties["ZLCC_PROFILE_UUID"] != nil ||
+                    target.mcVariant?.properties["ZLCC_PROFILE_UUID"] != nil {
+                    do { try LCCAdjustment.apply(LCCAdjustment.read(snapshot.properties), to: target) }
+                    catch {
+                        failure = error
+                        return
+                    }
+                }
                 if target.mcVariant == nil {
                     target.mcVariant = MCVariant(dictionary: [:])
                 }
@@ -77,6 +86,14 @@ public final class COAdjustmentApplicationService {
                 target.objectWillChange.send()
             }
 
+            if let failure {
+                NotificationCenter.default.post(name: .COLayerPersistenceDidFail, object: target,
+                                                userInfo: ["message": failure.localizedDescription])
+                continue
+            }
+            if state.details {
+                NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: target)
+            }
             if state.metadata {
                 NotificationCenter.default.post(
                     name: .DCVariantIPTCMetadataDidChange,

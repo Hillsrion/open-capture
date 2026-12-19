@@ -36,6 +36,7 @@ public struct COViewerView: View {
     @State private var displayedProxyURL: URL?
     @State private var focusSignal: (RawFocusRequest, FocusMaskSignal)?
     @State private var displayedGeometry: IC_ProcessSettings?
+    @State private var lccRenderFailure: String?
     private var hasSplitTone: Bool { displayedGeometry?.blackAndWhite.hasSplitTone == true }
 
     private var focusRequest: RawFocusRequest? {
@@ -261,7 +262,13 @@ public struct COViewerView: View {
         ZStack {
             CaptureOneTheme.Colors.applicationBackground.ignoresSafeArea()
             
-            if displayCI != nil || displayNS != nil || sourceImage != nil {
+            if let lccRenderFailure {
+                Text(lccRenderFailure)
+                    .font(.system(size: 12))
+                    .foregroundColor(CaptureOneTheme.Colors.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding()
+            } else if displayCI != nil || displayNS != nil || sourceImage != nil {
                 imageContent(renderedNS: displayNS, renderedCI: displayCI, size: size)
                 overlays(size: size)
             } else {
@@ -1515,6 +1522,7 @@ public struct COViewerView: View {
             publishedNativeFrame = nil
             displayedProxyURL = nil
             displayedGeometry = nil
+            lccRenderFailure = nil
             displayedSourceDetail = false
             renderedImage = nil; renderedCIImage = nil; sourceImage = nil; lastLoadedURL = nil
             beforeCIImage = nil; beforeImage = nil
@@ -1652,6 +1660,7 @@ public struct COViewerView: View {
         }
         func publish(using thumb: NSImage?) {
             guard isCurrent(), renderPublication.publish(generation, final: quality != .display) else { return }
+            lccRenderFailure = nil
             publishedNativeFrame = nil
             displayedProxyURL = nil
             displayedSourceDetail = detail != nil
@@ -1669,7 +1678,8 @@ public struct COViewerView: View {
             }
             let native = (quality == .render && variant?.image === image)
                 ? nativeSize.flatMap { engine.developNativeViewerFrame(at: url, expectedRawSize: $0, with: settings) } : nil
-            guard thumb != nil || native != nil else {
+            let needsLCC = settings.lensCorrection.lccProfileUUID != nil
+            guard thumb != nil || native != nil || needsLCC else {
                 renderedCIImage = nil; renderedImage = nil
                 publishInspection(nil, fullSize: false)
                 publishBefore(nil, softwareDetail: false)
@@ -1689,6 +1699,18 @@ public struct COViewerView: View {
                 renderedImage = nsImage ?? thumb
                 renderedCIImage = nil
                 published = nsImage != nil
+            }
+            if !published && needsLCC {
+                // A thumbnail has no sensor-space correction. Do not silently
+                // display it in place of a failed calibrated development.
+                lccRenderFailure = variant?.mcVariant?.objectForKey("ZLCC_ERROR") as? String
+                    ?? "Unable to apply LCC. Check the original RAW and the selected profile."
+                renderedImage = nil
+                sourceImage = nil
+                displayedGeometry = nil
+                publishInspection(nil, fullSize: false)
+                publishBefore(nil, softwareDetail: false)
+                return
             }
             if !published { displayedGeometry = IC_ProcessSettings() }
             publishBefore(beforeSettings.flatMap {
@@ -1720,6 +1742,7 @@ public struct COViewerView: View {
                         .flatMap { engine.makeCGImage(from: $0) }.map { NSImage(cgImage: $0, size: .zero) }
                 }
                 displayedProxyURL = proxyURL
+                lccRenderFailure = nil
                 displayedGeometry = settings
                 lastLoadedURL = url
                 publishInspection(frame, fullSize: false, offline: true)

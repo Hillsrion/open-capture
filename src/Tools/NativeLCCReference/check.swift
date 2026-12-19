@@ -1,6 +1,7 @@
 import Foundation
 import CoreImage
 import ImageCore
+import RawSensorBridge
 
 @main
 struct LCCCheck {
@@ -73,6 +74,78 @@ struct LCCCheck {
         guard index == channels, unequal == 0 else { throw Failure.mismatch }
     }
 
+    static func checkMosaic(_ color: LCCColorCast, file: URL) throws {
+        let w = 6720, h = 4480, size = 128
+        let reference = try Data(contentsOf: file)
+        guard color.width == w, color.height == h, reference.count == 2 * 27 * size * size else {
+            throw Failure.arguments
+        }
+        var plane = [UInt16](repeating: 0, count: w * h)
+        var offset = 0, unequal = 0, peak = 0, changes = 0
+        for black: UInt32 in [0, 2048, 8192] {
+            for y in [0, 2176, 4352] {
+                for x in [0, 3296, 6592] {
+                    for i in 0..<(size * size) {
+                        plane[(y + i / size) * w + x + i % size] = UInt16(truncatingIfNeeded: i * 337 + x + y)
+                    }
+                }
+            }
+            guard OpenC1ApplyLCC(&plane, w * h, w, Int32(w), Int32(h), black, 1, color.gains, color.gains.count)
+            else { throw Failure.render }
+            reference.withUnsafeBytes { bytes in
+                for y in [0, 2176, 4352] {
+                    for x in [0, 3296, 6592] {
+                        for i in 0..<(size * size) {
+                            let actual = plane[(y + i / size) * w + x + i % size]
+                            let expected = bytes.loadUnaligned(fromByteOffset: offset, as: UInt16.self)
+                            offset += 2
+                            if expected != UInt16(truncatingIfNeeded: i * 337 + x + y) { changes += 1 }
+                            if actual != expected {
+                                if unequal < 4 { print("mosaic mismatch", x, y, i, black, actual, expected) }
+                                unequal += 1
+                                peak = max(peak, abs(Int(actual) - Int(expected)))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        print("OpenC1 mosaic", offset / 2, "changed", changes, "unequal", unequal, "max error", peak)
+        guard changes > 0, unequal == 0 else { throw Failure.mismatch }
+    }
+
+    static func checkFull(_ color: LCCColorCast, raw: URL, file: URL) throws {
+        let w = 6720, h = 4480
+        let reference = try Data(contentsOf: file, options: .mappedIfSafe)
+        var plane = [UInt16](repeating: 0, count: w * h)
+        var black: UInt16 = 0
+        guard reference.count == 2 * w * h,
+              OpenC1ReadEOSRBayerMosaic(raw.path, nil, 0, &plane, w * h, &black) else { throw Failure.arguments }
+        var reduced = plane.map { $0 >> 2 }
+        let start = ProcessInfo.processInfo.systemUptime
+        guard OpenC1ApplyLCC(&plane, w * h, w, Int32(w), Int32(h), UInt32(black), 1, color.gains, color.gains.count)
+        else { throw Failure.render }
+        let ms = (ProcessInfo.processInfo.systemUptime - start) * 1000
+        guard OpenC1ApplyLCC(&reduced, w * h, w, Int32(w), Int32(h), UInt32(black), 4, color.gains, color.gains.count)
+        else { throw Failure.render }
+        var unequal = 0, peak = 0, reducedErrors = 0, discarded = 0, maxLoss = 0
+        reference.withUnsafeBytes { bytes in
+            for i in plane.indices {
+                let expected = Int(bytes.loadUnaligned(fromByteOffset: 2 * i, as: UInt16.self))
+                if Int(plane[i]) != expected {
+                    unequal += 1
+                    peak = max(peak, abs(Int(plane[i]) - expected))
+                }
+                if Int(reduced[i]) != min(16383, (expected + 2) / 4) { reducedErrors += 1 }
+                let loss = abs(4 * Int(reduced[i]) - expected)
+                if loss > 0 { discarded += 1; maxLoss = max(loss, maxLoss) }
+            }
+        }
+        print("OpenC1 full mosaic", plane.count, "unequal", unequal, "peak", peak, "14bit unequal", reducedErrors,
+              "rounding", discarded, "loss", maxLoss, "time", ms, "ms")
+        guard unequal == 0, reducedErrors == 0 else { throw Failure.mismatch }
+    }
+
     static func main() throws {
         let args = CommandLine.arguments
         guard args.count == 6, let expectedStatus = Int(args[4]), ["1","3"].contains(args[3]) else {
@@ -101,6 +174,10 @@ struct LCCCheck {
               "first positions", Array(offsets.prefix(8)))
         guard original == archive else { throw Failure.mismatch }
         try checkLight(profile.light, file: URL(fileURLWithPath: args[5]))
+        try checkMosaic(profile.color, file: URL(fileURLWithPath: args[5] + ".u16"))
+        if raw.pathExtension.lowercased() == "cr3" {
+            try checkFull(profile.color, raw: raw, file: URL(fileURLWithPath: args[5] + ".u16.full"))
+        }
         if !technical, ProcessInfo.processInfo.environment["CHECK_RENDER"] == "1" {
             try compareRenders(raw: raw, calibration: profile.color)
         }

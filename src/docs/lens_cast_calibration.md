@@ -87,3 +87,35 @@ For session originals the companion lives under CaptureOne/Settings1674 with the
 LayerStackPersistence registers the file in the scalar transaction and publishes new immutable companions before COS. Conflicts abort the transaction. A thrown SQL error after publication restores the previous files. This is exception rollback. Sudden process loss across the filesystem and SQLite commit boundary still needs recovery testing. Reset deliberately retains companion bytes for other variants and history. Job snapshots retain the profile selected at enqueue time, including when a catalog source has no adjacent profile.
 
 Run `swift test --package-path src --filter LCCPersistenceTests` to exercise this boundary. The fixtures construct a synthetic EOS R grid and short placeholder originals. They cover storage, manifest references, failed SQL writes, history, two variants, reset modes and EIP output independently of RAW decoding.
+
+## End-to-end checks
+
+The arm64 reference host requires a local 16.7.4.24 bundle with the UUID above and matching SwiftPM build products. Only pass private copies. The desktop host creates another copy inside its temporary document. A standalone process mounts the inspector in a disposable workspace. The first file is the reference and the second is the target. For a useful photographic correction, use a flat, evenly lit frame shot at the same lens settings. The files used for the numerical comparisons were ordinary photographs, so these checks measure agreement and repeatability.
+
+```sh
+swift test --package-path src -c release --filter 'LCC|ToolRegistryTests'
+CHECK_EIP=1 CHECK_RENDER=1 bash src/Tools/NativeLCCReference/run.sh "$COPIES"/{sample,portrait,check2364,check2805}.CR3
+bash src/Tools/NativeLCCReference/workflow.sh "$COPIES"/{sample,portrait}.CR3
+bash src/Tools/NativeLCCReference/workflow.sh "$COPIES"/{check2364,check2805}.CR3
+```
+
+### Measuring the color operation
+
+The test calls CImgOpApplyLCC::Run at 0x132b6e4 on a buffer of type 13. The camera test double supplies the active area 6720 × 4480 and offsets (156, 58). SetParameters at 0x132b5ec uses the supplied pedestal in mode 7. Check the parameter copied from offset 0x102b0 into the operation before each measurement. The first probe had a wrong offset and its results were discarded. The test uses an explicit input level to isolate the correction. Whether the application's upstream stage chooses that same level in every engine mode is open.
+
+For each measured grid the probe tests nine 128 × 128 tiles across the sensor at black levels 0, 2048 and 8192. It also checks the entire real active plane with the metadata-derived level. All eight real comparisons (four files and two grid spacings) matched at 16 bits, including the green sites, for 240,844,800 values. The native operation took 41.8–42.9 ms and the C bridge took 33.7–35.2 ms in the initial Release comparison. These times exclude decoding and model construction. The native and reconstructed operations receive identical inputs decoded by OpenC1.
+
+| Copy | Black | Values changed by conversion to 14 bits per run | Maximum loss in 16-bit units |
+| --- | ---: | ---: | ---: |
+| sample | 8192 | 11,292,473 | 2 |
+| portrait | 2040 | 11,301,677 | 3 |
+| check2364 | 8188 | 11,289,659 | 3 |
+| check2805 | 8192 | 11,346,967 | 3 |
+
+The 14-bit path agrees with rounding the 16-bit result and saturating it at 16383. ID-60 tracks keeping the additional precision through demosaicing, other cameras and direct comparison of final rendered pixels. The isolated operation comparisons cannot certify the complete color pipeline.
+
+### Using the tool
+
+The Browser command uses the clicked variant. The inspector follows its controller's current variant. The creation dialog follows LCCCreateWindowController.nib. Holding Option while clicking Create LCC reopens suppressed options. Wide Angle uses the finer grid. The Dust Removal controls are disabled pending ID-61. Cancelling discards the result. A background operation also discards its result after a change of source version, document, selection or calibration.
+
+The session test clicks Color Cast off and on, enables Uniform Light and moves the slider to 65 in a 264-point inspector. The catalog uses the finer grid. The EIP case modifies the embedded settings. Each document has two images with two variants apiece. The host checks five 1200 × 800 PNGs per document, reads three 128 × 128 RGBA16 Viewer regions, checks the sibling, resets, undoes, redoes and reopens. A missing catalog file must prevent both calibrated development and PNG creation. The Viewer reports a failure in place of its ordinary thumbnail fallback. ID-62 tracks cross-application interchange and recovery after interruption.

@@ -65,6 +65,8 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     @Published public var currentVariant: VariantBase? {
         willSet {
             if currentVariant !== newValue {
+                cancelLCCAnalysis()
+                lccMessage = nil
                 flushPendingAdjustments()
                 if let currentVariant {
                     if originalSettings != nil, let model = currentVariant.mcVariant {
@@ -370,11 +372,14 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     @Published public var chromaticAberration: Bool = false
     @Published public var diffraction: Bool = false
     @Published public var isLCCActive: Bool = false
+    @Published package var lccTaskID: UUID?
+    @Published var lccMessage: String?
+    @Published var lccName: String?
     @Published public var lccProfileUUID: String? = nil
-    @Published public var lccLightFalloffEnabled: Bool = true
+    @Published public var lccLightFalloffEnabled: Bool = false
     @Published public var lccLightFalloffAmount: Double = 100.0
-    @Published public var lccDustRemovalEnabled: Bool = true
-    @Published public var lccUniformityEnabled: Bool = true
+    @Published public var lccDustRemovalEnabled: Bool = false
+    @Published public var lccUniformityEnabled: Bool = false
 
     // Noise Reduction (ENG-007)
     @Published public var nrLuminance: Double = 50.0
@@ -676,12 +681,6 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             observe($clipDistortedEdges.map { _ in }.eraseToAnyPublisher()),
             observe($chromaticAberration.map { _ in }.eraseToAnyPublisher()),
             observe($diffraction.map { _ in }.eraseToAnyPublisher()),
-            observe($isLCCActive.map { _ in }.eraseToAnyPublisher()),
-            observe($lccProfileUUID.map { _ in }.eraseToAnyPublisher()),
-            observe($lccLightFalloffEnabled.map { _ in }.eraseToAnyPublisher()),
-            observe($lccLightFalloffAmount.map { _ in }.eraseToAnyPublisher()),
-            observe($lccDustRemovalEnabled.map { _ in }.eraseToAnyPublisher()),
-            observe($lccUniformityEnabled.map { _ in }.eraseToAnyPublisher()),
             observe($isSoftProofingEnabled.map { _ in }.eraseToAnyPublisher()),
             observe($proofingProfileID.map { _ in }.eraseToAnyPublisher()),
             observe($showGamutWarning.map { _ in }.eraseToAnyPublisher()),
@@ -808,6 +807,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
                 guard let self else { return }
                 if let variant = notification.object as? VariantBase, variant !== self.currentVariant { return }
                 self.restoreRetouchSelection(for: self.currentVariant)
+                self.lccMessage = nil
                 self.refreshToolValues()
             }
             .store(in: &cancellables)
@@ -1211,6 +1211,12 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     public func refreshToolValues() {
         guard let variant = currentVariant, let mc = variant.mcVariant else {
             nativeControlBaseline = [:]
+            lccName = nil
+            lccProfileUUID = nil
+            isLCCActive = false
+            lccLightFalloffEnabled = false
+            lccLightFalloffAmount = 100
+            lccUniformityEnabled = false
             whiteBalanceBaseline = nil
             return
         }
@@ -1350,10 +1356,11 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         updateIfChanged(&diffraction, (mc.objectForKey("ZDIFFRACTION") as? Bool) ?? false)
         updateIfChanged(&isLCCActive, (mc.objectForKey("ZLCC_ACTIVE") as? Bool) ?? false)
         updateIfChanged(&lccProfileUUID, mc.objectForKey("ZLCC_PROFILE_UUID") as? String)
-        updateIfChanged(&lccLightFalloffEnabled, (mc.objectForKey("ZLCC_LIGHTFALLOFF_ENABLED") as? Bool) ?? true)
+        updateIfChanged(&lccName, mc.objectForKey("ZLCC_PROFILE_NAME") as? String)
+        updateIfChanged(&lccLightFalloffEnabled, (mc.objectForKey("ZLCC_LIGHTFALLOFF_ENABLED") as? Bool) ?? false)
         updateIfChanged(&lccLightFalloffAmount, (mc.objectForKey("ZLCC_LIGHTFALLOFF_AMOUNT") as? Double) ?? 100.0)
-        updateIfChanged(&lccDustRemovalEnabled, (mc.objectForKey("ZLCC_DUSTREMOVAL_ENABLED") as? Bool) ?? true)
-        updateIfChanged(&lccUniformityEnabled, (mc.objectForKey("ZLCC_UNIFORMITY_ENABLED") as? Bool) ?? true)
+        updateIfChanged(&lccDustRemovalEnabled, (mc.objectForKey("ZLCC_DUSTREMOVAL_ENABLED") as? Bool) ?? false)
+        updateIfChanged(&lccUniformityEnabled, (mc.objectForKey("ZLCC_UNIFORMITY_ENABLED") as? Bool) ?? false)
         
         // Keystone
         updateIfChanged(&keystoneTiltX, getDouble("ZKEYSTONE_TILTX", 0.0))
@@ -1725,12 +1732,6 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         mc.setObject(clipDistortedEdges, forKey: "ZCLIP_DISTORTED_EDGES")
         mc.setObject(chromaticAberration, forKey: "ZCHROMATIC_ABERRATION")
         mc.setObject(diffraction, forKey: "ZDIFFRACTION")
-        mc.setObject(isLCCActive, forKey: "ZLCC_ACTIVE")
-        mc.setObject(lccProfileUUID, forKey: "ZLCC_PROFILE_UUID")
-        mc.setObject(lccLightFalloffEnabled, forKey: "ZLCC_LIGHTFALLOFF_ENABLED")
-        mc.setObject(lccLightFalloffAmount, forKey: "ZLCC_LIGHTFALLOFF_AMOUNT")
-        mc.setObject(lccDustRemovalEnabled, forKey: "ZLCC_DUSTREMOVAL_ENABLED")
-        mc.setObject(lccUniformityEnabled, forKey: "ZLCC_UNIFORMITY_ENABLED")
 
         let currentProfile = (mc.objectForKey("ZICC_PROFILE") as? String) ?? "Generic RGB"
         if iccProfile != currentProfile { mc.setObject(iccProfile, forKey: "ZICC_PROFILE") }
@@ -1955,19 +1956,6 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         print("[AdjustmentToolController] Applying manual keystone correction.")
         // Finalize warp based on current guidelines/points
         self.commitChanges(to: variant)
-    }
-
-    public func createLCCProfile() {
-        guard let variant = currentVariant else { return }
-        print("[AdjustmentToolController] Creating LCC Profile for \(variant.variantUUID)")
-        
-        // Simulate engine analysis
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            self.lccProfileUUID = UUID().uuidString
-            self.isLCCActive = true
-            self.commitChanges(to: variant)
-            print("[AdjustmentToolController] LCC Profile Created and Applied.")
-        }
     }
 
     // MARK: - Retouching (ENG-005)

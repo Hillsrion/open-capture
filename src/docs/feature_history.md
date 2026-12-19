@@ -136,3 +136,7 @@ The Retouch palette now presents All and one thumbnail per detected face. Each v
 ### 2026-12-18 · Per-face masks and visibility · ID-52
 
 The Retouch palette now routes the selected person's eyes, teeth and skin through separate region masks. A visibility control preserves the settings when hiding or showing corrections. The [portrait checks](portrait_selection.md) cover seven EOS R copies, individual eyes, a closed mouth, history, session and catalog reopen and PNG output. Full-resolution mask refinement, effect curves and document interchange remain under ID-58 and ID-59.
+
+### 2026-12-19 · Lens cast calibration · ID-51
+
+The Browser and the LCC tool in the Film Negative palette generate a profile from a Canon EOS R reference. Color Cast corrects the mosaic before demosaicing. Uniform Light has a separate switch and amount. [Calibration checks](lens_cast_calibration.md) cover XCon archives, the two image operations, history, profile transfer between variants, session and catalog reopen, EIP and PNG export. ID-60 tracks precision after the mosaic operation, ID-61 covers dust and ID-62 covers interchange and crash recovery.

@@ -77,8 +77,9 @@ public enum ToolRegistry {
             return .implemented { context in AnyView(NextCaptureMetadataToolView(config: context.config)) }
         case "NextCaptureKeywords":
             return .implemented { context in AnyView(NextCaptureKeywordsToolView(config: context.config)) }
-        case "LivePreviewComposition", "LivePreviewAdjustments", "LivePreviewInfoTool", "CameraFocus",
-             "LCC":
+        case "LCC":
+            return .implemented { context in AnyView(LCCToolView(controller: context.adjustmentController)) }
+        case "LivePreviewComposition", "LivePreviewAdjustments", "LivePreviewInfoTool", "CameraFocus":
             return .unavailable(toolID)
         case "AdjustmentsClipboard":
             return .implemented { context in AnyView(AdjustmentsClipboardToolView(config: context.config)) }

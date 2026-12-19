@@ -154,6 +154,24 @@ final class LCCPersistenceTests: XCTestCase {
         XCTAssertThrowsError(try LCCAdjustment(displayName: "Studio", data: Data()))
     }
 
+    func testOpeningACloneWithMatchingRowIDsDoesNotRedirectSidecars() throws {
+        try withDocument(1) { folder, _, image, _ in
+            let manager = DataCoreManager.shared
+            let profile = try LCCAdjustment(displayName: "Studio", data: archive())
+            let variant = try XCTUnwrap(image.variants.first)
+            let db = try XCTUnwrap(manager.documentURL)
+            manager.closeDatabase()
+            let clone = folder.appendingPathComponent("Clone/Test.cocatalogdb")
+            try FileManager.default.createDirectory(at: clone.deletingLastPathComponent(), withIntermediateDirectories: false)
+            try FileManager.default.copyItem(at: db, to: clone)
+            try manager.openDatabase(at: clone)
+            XCTAssertTrue(try manager.reader().containsVariant(uuid: variant.variantUUID))
+            XCTAssertThrowsError(try LCCAdjustment.apply(profile, to: variant))
+            XCTAssertNil(try manager.reader().lccRegistration(name: profile.id))
+            XCTAssertNil(try LCCAdjustment.current(on: variant))
+        }
+    }
+
     func testRollbackRestoresFilesAndRegistrationAfterSQLFailure() throws {
         try withDocument(0) { folder, original, image, reopen in
             let a = try XCTUnwrap(image.variants.first)

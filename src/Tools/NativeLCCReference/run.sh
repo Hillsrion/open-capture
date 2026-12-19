@@ -13,7 +13,8 @@ trap 'rm -rf "$work"' EXIT
 build=".build/arm64-apple-macosx/${CONFIGURATION:-release}"
 frameworks="$(cd .. && pwd -P)/Capture One.app/Contents/Frameworks"
 clang++ -O2 -Wall -std=c++17 -framework Foundation -Wl,-rpath,"$frameworks" \
-    Tools/NativeLCCReference/main.cpp -o "$work/reference"
+    -I Sources/RawSensorBridge/include -L "$(pkg-config --variable=libdir libraw_r)" -lraw_r \
+    "$build/RawSensorBridge.build/"{RawSensorBridge,Focus}.c.o Tools/NativeLCCReference/main.cpp -o "$work/reference"
 grep -E '/(ImageCore|RawSensorBridge)\.build/' "$build/CaptureOneApp.product/Objects.LinkFileList" > "$work/objects"
 swiftc -O -parse-as-library -package-name src -swift-version 5 \
     -I "$build/Modules" -I Sources/CTurboJPEG -I Sources/CLibJXL \

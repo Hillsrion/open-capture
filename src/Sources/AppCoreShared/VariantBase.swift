@@ -82,6 +82,9 @@ public class VariantBase: BaseObject, ColorGradingTarget, Identifiable {
     public var activeLayerIndex: Int = 0
     /// Prevents a partially reconstructed runtime stack from deleting database layers.
     public var hasLoadedPersistedLayers = false
+    // Copies of a document retain identical variant and layer identifiers.
+    // A sidecar must never be published through a different document's writer.
+    var persistedDocumentURL: URL?
     var nativeScalarAdjustments: NativeScalarAdjustments?
     var savedNativeScalarAdjustments: NativeScalarAdjustments?
     var portraitPersistence: PortraitPersistence?

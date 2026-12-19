@@ -121,7 +121,8 @@ public enum LayerStackPersistence {
                 var profileFile: NativeMaskFileUpdate?
                 if let previousAdjustments, let current = variant.nativeScalarAdjustments,
                    LCCAdjustment.changed(current, from: previousAdjustments) {
-                    guard let database = DataCoreManager.shared.documentURL, let original = variant.image?.maskingImageURL,
+                    guard let database = DataCoreManager.shared.documentURL, variant.persistedDocumentURL == database.standardizedFileURL,
+                          let original = variant.image?.maskingImageURL,
                           documentType != 0 || LayerMaskPersistence.usesSessionSettings(variant, documentType: documentType) else {
                         throw NSError(domain: "LCCAdjustment", code: 2, userInfo: [
                             NSLocalizedDescriptionKey: "The LCC profile destination is offline."])

@@ -1321,6 +1321,7 @@ public final class AppCommandCenter: ObservableObject {
             return
         }
         
+        adjustmentController.flushPendingAdjustments()
         COAdjustmentsClipboardController.shared.copy(from: variant)
         copiedAdjustments = snapshotCurrentAdjustments(name: "Copied Adjustments")
     }
@@ -1348,6 +1349,7 @@ public final class AppCommandCenter: ObservableObject {
             return
         }
 
+        adjustmentController.flushPendingAdjustments()
         COAdjustmentApplicationService.shared.apply(snapshot: snapshot, to: targets, state: clipboard.state)
         
         // Update the UI for the currently selected variant
@@ -1393,18 +1395,32 @@ public final class AppCommandCenter: ObservableObject {
     public struct ToolAdjustmentClip {
         public let toolID: String
         public let style: COStyle
+        fileprivate var calibration: LCCAdjustment?
     }
     public private(set) var copiedToolAdjustments: ToolAdjustmentClip?
 
     public func copyAdjustmentsForTool(_ toolID: String) {
-        guard let style = snapshotCurrentAdjustments(name: "\(toolID) Copy") else {
+        adjustmentController.flushPendingAdjustments()
+        let style = toolID == "LCC" && adjustmentController.currentVariant != nil
+            ? COStyle(name: "LCC", adjustments: [:]) : snapshotCurrentAdjustments(name: "\(toolID) Copy")
+        guard let style else {
             notice = AppNotice(
                 title: "Nothing to Copy",
                 message: "Select an image before copying \(toolID) adjustments."
             )
             return
         }
-        copiedToolAdjustments = ToolAdjustmentClip(toolID: toolID, style: style)
+        if toolID == "LCC", let variant = adjustmentController.currentVariant {
+            do {
+                let calibration = try LCCAdjustment.current(on: variant)
+                copiedToolAdjustments = ToolAdjustmentClip(toolID: toolID, style: style, calibration: calibration)
+            } catch {
+                copiedToolAdjustments = nil
+                notice = AppNotice(title: "LCC", message: error.localizedDescription)
+            }
+        } else {
+            copiedToolAdjustments = ToolAdjustmentClip(toolID: toolID, style: style)
+        }
     }
 
     public func pasteAdjustmentsForTool(_ toolID: String) {
@@ -1420,6 +1436,15 @@ public final class AppCommandCenter: ObservableObject {
                 title: "No Selection",
                 message: "Select an image before applying copied adjustments."
             )
+            return
+        }
+        if toolID == "LCC" || copied.toolID == "LCC" {
+            guard toolID == copied.toolID, let variant = adjustmentController.currentVariant else {
+                notice = AppNotice(title: "LCC", message: "Copy the LCC tool to apply an LCC profile.")
+                return
+            }
+            do { try adjustmentController.commitLCC(copied.calibration, to: variant) }
+            catch { notice = AppNotice(title: "LCC", message: error.localizedDescription) }
             return
         }
         adjustmentController.applyCOStyle(copied.style)
@@ -1441,6 +1466,7 @@ public final class AppCommandCenter: ObservableObject {
         // General paste: Apply from global clipboard
         // For now, reuse the most recently copied tool adjustments as a fallback
         if let clip = copiedToolAdjustments {
+            if clip.toolID == "LCC" { pasteAdjustmentsForTool("LCC"); return }
             adjustmentController.applyCOStyle(clip.style)
             print("[AppCommandCenter] Applied adjustments from \(clip.toolID)")
         } else {
@@ -1466,7 +1492,12 @@ public final class AppCommandCenter: ObservableObject {
         case "RetouchSelector":
             adjustmentController.resetIndividualRetouch()
             return
-        case "LCC", "Process", "ProcessSummary", "ImageServer", "LivePreviewFocusMeterTool", "CaptureOneLive":
+        case "LCC":
+            if let variant = adjustmentController.currentVariant {
+                COAdjustmentResetService.shared.reset(variant, mode: .tool("LCC"))
+            }
+            return
+        case "Process", "ProcessSummary", "ImageServer", "LivePreviewFocusMeterTool", "CaptureOneLive":
             // These panels have no adjustable controls yet.
             return
         case "RetouchTeethWhitening", "RetouchTeeth":

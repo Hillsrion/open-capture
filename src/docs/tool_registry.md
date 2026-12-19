@@ -56,7 +56,7 @@ The four windows have 62 distinct tool identifiers in their visible palettes and
 
 The fixed selector is separate from the skin tool. The scrolled panels use RetouchFaceSkin, RetouchTeethWhitening and RetouchEyeBrightening. The two latter panels also accept RetouchTeeth and RetouchEyes for saved configurations. Each header retains its actual configuration ID for pinning and collapse. A tool reset previously left teeth brightness at 35, changed exposure from 0.75 to zero and cleared the crop. ToolRegistryTests now exercises the three resets, undo and redo with unrelated adjustments. ID-52 covers per-face rendering and native persistence.
 
-Five tool identifiers are unavailable. CameraFocus and the three live preview tools are tracked by ID-26 and ID-27. RetouchSelector provides [per-face targeting](portrait_selection.md) (ID-50). LCC appears in the hidden NegativeScanToolTab. Its earlier standalone view only changed a temporary menu selection and logged a creation request (ID-51). Unavailable panels have no adjustment actions.
+Four tool identifiers are unavailable. CameraFocus and the three live preview tools are tracked by ID-26 and ID-27. RetouchSelector provides [per-face targeting](portrait_selection.md) (ID-50). The hidden NegativeScanToolTab contains [LCC](lens_cast_calibration.md) (ID-51). It measures an EOS R reference, provides independent color and uniform-light controls, and exposes the profile to the clipboard. Dust removal is disabled pending ID-61. Unavailable panels have no adjustment actions.
 
 ### Independent layout check
 
@@ -143,7 +143,7 @@ for file in base.glob("*.plist"):
 print(len(rows), sha256("\n".join(sorted(rows)).encode()).hexdigest())
 ```
 
-Expected 213 rows and `9fcc42492eb3d5cb69f3571ba60a6dc624124336b5bb78f7701b6bfea1b24d27`. There are 79 unique identifiers. ToolRegistryTests mounts the four additional panels. CaptureOneLive uses the existing sharing panel. Process adapts the summary table from ProcessInspectorTool.nib and has the estimate limitations tracked by ID-47. ImageServer (Capture Pilot, ID-56) and LivePreviewFocusMeterTool (ID-57) remain unavailable along with the five listed for Default.
+Expected 213 rows and `9fcc42492eb3d5cb69f3571ba60a6dc624124336b5bb78f7701b6bfea1b24d27`. There are 79 unique identifiers. ToolRegistryTests mounts the four additional panels. CaptureOneLive uses the existing sharing panel. Process adapts the summary table from ProcessInspectorTool.nib and has the estimate limitations tracked by ID-47. ImageServer (Capture Pilot, ID-56) and LivePreviewFocusMeterTool (ID-57) remain unavailable along with the four listed for Default.
 
 ### Document and persistence checks
 

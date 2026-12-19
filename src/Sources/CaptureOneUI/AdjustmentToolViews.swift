@@ -78,7 +78,7 @@ public struct LensCorrectionInspectorTool: View {
             
             KeystoneToolView()
             
-            LCCToolView(isLCCActive: $controller.isLCCActive)
+            LCCToolView(controller: controller)
         }
     }
 }

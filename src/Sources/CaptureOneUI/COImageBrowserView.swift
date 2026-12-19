@@ -896,8 +896,9 @@ public struct COImageBrowserCell: View {
             }
             Divider()
             Button("Create LCC Profile") {
-                AdjustmentToolController.shared.createLCCProfile()
+                AdjustmentToolController.shared.createLCCProfile(for: variant)
             }
+            .disabled(variant.isReadOnly)
         }
         .confirmationDialog("Delete from Disk?", isPresented: $showingDeleteConfirmation,
                             titleVisibility: .visible) {
