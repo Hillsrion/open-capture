@@ -1,5 +1,6 @@
 import DataCore
 import Foundation
+import ImageCore
 
 /// Session and EIP settings written by MCImagePersistency. Each VAR carries
 /// technical layers plus a separate ordered stack of masked adjustments.
@@ -100,8 +101,17 @@ struct NativeImageSettings {
         guard let variants = settings?.variants, !variants.isEmpty else {
             let uuid = UUID().uuidString
             if let original, let metadata, let lens = LensAdjustment.automatic(original: original, metadata: metadata) {
+                // Store the native pose with the calibration. Otherwise the
+                // decoder rotates pixels before the mask graph while the
+                // viewer's tools still address the unrotated sensor grid.
+                var defaults = lens.columns
+                if let exif = metadata.exifOrientation, (1...8).contains(exif) {
+                    let pose = NativeRawCanvasGeometry.Orientation(exif: exif)
+                    defaults["ZROTATION"] = (360 - Int(pose.rotation)) % 360
+                    defaults["ZFLIP"] = pose.flip.rawValue
+                }
                 try writer.createRestoredVariant(uuid: uuid, imagePK: imagePK, index: 0, engine: nil,
-                                                 defaults: lens.columns, adjustments: [:], styles: [], locals: [])
+                                                 defaults: defaults, adjustments: [:], styles: [], locals: [])
             } else {
                 try writer.createVariant(uuid: uuid, imagePK: imagePK)
             }

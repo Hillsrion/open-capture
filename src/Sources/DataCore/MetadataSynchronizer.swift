@@ -27,9 +27,11 @@ public final class MetadataSynchronizer {
         // the descriptive metadata that a sidecar can override.
         package let cameraModel: String?
         package let lensModel: String?
+        package let exifOrientation: Int32?
 
         public init(imageProperties: [String: Any], fields: [String: Any],
-                    cameraModel: String? = nil, lensModel: String? = nil) {
+                    cameraModel: String? = nil, lensModel: String? = nil, exifOrientation: Int32? = nil) {
+            self.exifOrientation = exifOrientation
             self.cameraModel = cameraModel
             self.lensModel = lensModel
             self.imageProperties = imageProperties

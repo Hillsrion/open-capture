@@ -16,7 +16,7 @@ public struct NativeRawCanvasGeometry: Equatable {
             self.flip = flip
         }
 
-        init(exif: Int32) {
+        package init(exif: Int32) {
             switch exif {
             case 2: self.init(rotation: 0, flip: .horizontal)
             case 3: self.init(rotation: 180, flip: .none)

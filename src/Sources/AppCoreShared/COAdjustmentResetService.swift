@@ -44,6 +44,11 @@ public class COAdjustmentResetService {
                         if resetLens {
                             state.reset(LensAdjustment.nativeKeys)
                             LensAdjustment.install(state, on: mc)
+                            for key in ["Rotation", "Flip"] {
+                                if let value = state.defaults.fields[key], let column = NativeScalarAdjustments.columns[key] {
+                                    mc.properties[column] = NativeScalarAdjustments.databaseValue(value, for: key)
+                                }
+                            }
                         }
                         try LayerStackPersistence.saveScalarState(state, on: variant)
                     } else {

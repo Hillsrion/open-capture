@@ -144,7 +144,8 @@ struct EIPVariantExport {
         Self.update(variant, with: ["UUID": uuid])
         if variant.elements(forName: "DL").isEmpty { variant.addChild(XMLElement(name: "DL")) }
         if original == nil, let defaults = scalarAdjustments?.defaults.fields {
-            let keys = LensAdjustment.nativeKeys.union(["WhiteBalance"])
+            var keys = LensAdjustment.nativeKeys.union(["WhiteBalance"])
+            if defaults["LensGeoAbr"] != nil { keys.formUnion(["Rotation", "Flip"]) }
             Self.update(variant.elements(forName: "DL")[0], with: defaults.filter { keys.contains($0.key) })
         }
         let adjustment = variant.elements(forName: "AL").first ?? XMLElement(name: "AL")

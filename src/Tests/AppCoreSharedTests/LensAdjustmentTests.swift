@@ -148,6 +148,11 @@ final class LensAdjustmentTests: XCTestCase {
         }
         try check(a, expected)
         try check(b, expected)
+        // The native VAR uses the sensor grid with a 270° pose. Fresh
+        // imports must keep the same mask coordinates as the stored VAR.
+        let restoredPose = VariantProcessSettingsBuilder.makeSettings(for: b).geometry.nativeCanvasOrientation
+        XCTAssertEqual(restoredPose, .init(rotation: -270, flip: .none))
+        XCTAssertEqual(VariantProcessSettingsBuilder.makeSettings(for: a).geometry.nativeCanvasOrientation, restoredPose)
         try LensAdjustment.apply(edited, to: a)
         try check(a, edited)
         try check(b, expected)
@@ -165,6 +170,7 @@ final class LensAdjustmentTests: XCTestCase {
         let export = try XCTUnwrap(NativeImageSettings.read(for: output)?.variants.first)
         XCTAssertEqual(LensAdjustment.read(export.defaults.merging(export.adjustments) { _, v in v }), edited)
         XCTAssertEqual(LensAdjustment.read(export.defaults), expected)
+        XCTAssertEqual((export.defaults["ZROTATION"] as? NSNumber)?.intValue, 270)
         if type == 0 {
             let settings = try XCTUnwrap(NativeImageSettings.read(for: original))
             let variant = try XCTUnwrap(settings.variants.first { $0.uuid == autoID })
@@ -176,6 +182,7 @@ final class LensAdjustmentTests: XCTestCase {
         let reopened = try load()
         let reopenedA = try XCTUnwrap(reopened.variants.first { $0.variantUUID == autoID })
         try check(reopenedA, expected)
+        XCTAssertEqual(VariantProcessSettingsBuilder.makeSettings(for: reopenedA).geometry.nativeCanvasOrientation, restoredPose)
         try check(try XCTUnwrap(reopened.variants.first { $0.variantUUID == restoredID }), second)
         XCTAssertEqual(sqlite3_exec(manager.db, """
             CREATE TRIGGER reject_lens BEFORE UPDATE OF ZLENSDISTORTION ON ZVARIANTLAYER

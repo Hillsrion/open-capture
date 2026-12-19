@@ -142,7 +142,8 @@ public class XMPManager {
         let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any]
         return MetadataSynchronizer.OriginalMetadata(imageProperties: image, fields: fields,
             cameraModel: tiff?[kCGImagePropertyTIFFModel as String] as? String,
-            lensModel: exif?[kCGImagePropertyExifLensModel as String] as? String)
+            lensModel: exif?[kCGImagePropertyExifLensModel as String] as? String,
+            exifOrientation: (properties[kCGImagePropertyOrientation as String] as? NSNumber)?.int32Value)
     }
     
     /// Reads IPTC metadata from an XMP file.
