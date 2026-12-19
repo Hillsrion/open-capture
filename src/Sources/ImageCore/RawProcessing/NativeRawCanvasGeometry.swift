@@ -1,8 +1,8 @@
 import CoreGraphics
 import Foundation
 
-/// Original Raw2Canvas/Canvas2Raw for unit raw pixel aspect, default lens
-/// geometry and no keystone. Raw and engine canvas points are unflipped pixels
+/// Original Raw2Canvas/Canvas2Raw for square sensor pixels, a centered lens
+/// and no keystone. Raw and engine canvas points are unflipped pixels
 /// over full extents, NOT normalized fractions or pixel indices.
 public struct NativeRawCanvasGeometry: Equatable {
     public enum Flip: Int, Equatable { case none = 0, horizontal = 1, vertical = 2 }
@@ -41,27 +41,48 @@ public struct NativeRawCanvasGeometry: Equatable {
     private let width: Double
     private let height: Double
 
-    public init?(rawWidth: Int, rawHeight: Int, rotation: Float = 0, flip: Flip = .none) {
+    let lens: LensDistortionGeometry?
+
+    public init?(rawWidth: Int, rawHeight: Int, rotation: Float = 0, flip: Flip = .none,
+                 profile: LensDistortionProfile? = nil, distortion: Float = 0) {
         guard rawWidth > 0, rawHeight > 0, rawWidth <= Int(Int32.max), rawHeight <= Int(Int32.max),
               rotation.isFinite else { return nil }
         // ImageCore 0x159be6c..0x159be88 widens the POD Float, then multiplies
         // by this exact Double. pi/180 incorrectly snaps native near-zero corners.
         let angle = Double(rotation) * Double(bitPattern: 0x3f91df46a1fae711)
         let c = cos(angle), s = sin(angle)
-        let w = Double(rawWidth), h = Double(rawHeight)
+        let source = CGSize(width: rawWidth, height: rawHeight)
+        let lens = LensDistortionGeometry(profile: profile, amount: distortion, sourceSize: source)
+        guard distortion == 0 || lens != nil else { return nil }
+        self.lens = lens
+        let w = Double(lens?.canvasSize.width ?? source.width)
+        let h = Double(lens?.canvasSize.height ?? source.height)
         let xs = [0, c * w, -s * h, c * w - s * h]
         let ys = [0, s * w, c * h, s * w + c * h]
-        let x0 = xs.min()!, y0 = ys.min()!
-        let canvasWidth = xs.max()! - x0, canvasHeight = ys.max()! - y0
-        rawSize = CGSize(width: rawWidth, height: rawHeight)
+        let x0, y0, canvasWidth, canvasHeight: Double
+        if let lens {
+            // The rotated bounds surround the curved sensor edges, not
+            // the four corners of an already expanded bounding rectangle.
+            let bounds = lens.rotatedBounds(cosine: c, sine: s)
+            canvasWidth = bounds.width
+            canvasHeight = bounds.height
+            x0 = (c * w - s * h - canvasWidth) / 2
+            y0 = (s * w + c * h - canvasHeight) / 2
+        } else {
+            x0 = xs.min()!
+            y0 = ys.min()!
+            canvasWidth = xs.max()! - x0
+            canvasHeight = ys.max()! - y0
+        }
+        rawSize = source
         canvasSize = CGSize(width: CGFloat(Float(canvasWidth)), height: CGFloat(Float(canvasHeight)))
         self.rotation = rotation; self.flip = flip
         cosine = c; sine = s; minX = x0; minY = y0
         width = canvasWidth; height = canvasHeight
     }
 
-    /// Same geometry as the point bridge, without its exported Float32 I/O
-    /// quantization. Renderers apply this to a bottom-left, zero-origin image.
+    /// Affine stage only, after any radial correction. Renderers apply
+    /// this to a bottom-left, zero-origin image without Float32 rounding.
     public var rawToCanvasTransform: CGAffineTransform {
         let sx = flip == .horizontal ? -1.0 : 1.0
         let sy = flip == .vertical ? -1.0 : 1.0
@@ -72,7 +93,9 @@ public struct NativeRawCanvasGeometry: Equatable {
 
     public func canvasPoint(fromRawPoint point: CGPoint) -> CGPoint? {
         guard let (x, y) = Self.nativePair(point) else { return nil }
-        let u = cosine * x - sine * y - minX, v = sine * x + cosine * y - minY
+        let point = lens?.correctedPoint(CGPoint(x: x, y: y)) ?? CGPoint(x: x, y: y)
+        let u = cosine * point.x - sine * point.y - minX
+        let v = sine * point.x + cosine * point.y - minY
         return Self.output(flip == .horizontal ? width - u : u, flip == .vertical ? height - v : v)
     }
 
@@ -84,8 +107,11 @@ public struct NativeRawCanvasGeometry: Equatable {
         let u = x - width / 2, v = y - height / 2
         let centeredX = flip == .horizontal ? -u : u
         let centeredY = flip == .vertical ? -v : v
-        return Self.output(cosine * centeredX + sine * centeredY + Double(rawSize.width) / 2,
-                           cosine * centeredY - sine * centeredX + Double(rawSize.height) / 2)
+        let size = lens?.canvasSize ?? rawSize
+        let corrected = CGPoint(x: cosine * centeredX + sine * centeredY + Double(size.width) / 2,
+                                y: cosine * centeredY - sine * centeredX + Double(size.height) / 2)
+        let raw = lens?.sourcePoint(corrected) ?? corrected
+        return Self.output(raw.x, raw.y)
     }
 
     /// VariantGeometryTransformer uses canvasHeight - y, with no raw Y flip.

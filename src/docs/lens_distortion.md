@@ -1,0 +1,34 @@
+# Lens distortion on Canon EOS R
+
+## Calibration and coordinate conventions
+
+The measurements use the arm64 build of Capture One 16.7.4.24. The 711 detached settings files had two stable sets of LensIdGuid, LensRevisionIdGuid and LensGeoAbr. The 656 RF 35 mm F1.8 files used four nodes and 0 percent. The 55 RF 85 mm F2 files used five nodes and 100 percent. This is evidence for the two recorded profiles. It does not establish a default for other cameras, lenses or revisions.
+
+ImageCore IC_GetDefaultCameraProcessSettings reported 6720 × 4480 and 5.36 µm on both axes for four CR3 copies. Its geometry fields were disabled before applying a profile. The profile nodes measure radius and offset in micrometers. SetGeometricAberration at 0x159c3ec multiplies the offset by the dose divided by 100, adds the radius and scales both coordinates by the reciprocal root mean square pixel pitch. The single precision operations precede the conversion to double.
+
+CSpline::SetXY receives mode 0x151. For these curves a cubic with unit slope at the origin and a shared third derivative across the final interior knot agrees with the measured mapping. The end tangent governs extrapolation. This matters at full correction on the 35 mm because the corner radius lies about 0.064 raw pixels beyond the last mapped knot. Canvas to RAW uses the spline directly and RAW to canvas solves its inverse. Neither maps the radius within one pixel of the optical center.
+
+The canvas surrounds the curved perimeter. At full strength the 35 mm yields 6879.12061 × 4586.08057 and the 85 mm yields 6609.06885 × 4442.37061 before rotation. IC_ResetCrop returns a centered 6720 × 4480 and 6581.18555 × 4387.45703 respectively. The reset crop is distinct from the full canvas. The 85 mm corners are inside its bounding rectangle.
+
+## Reproducing the coordinate comparison
+
+From the repository root on Apple silicon, run the following in a shell with access to the local reference bundle. The small test executable uses synthetic settings, checks the ImageCore Mach-O UUID, and runs in a newly created directory. The application does not load the reference to compute the spline.
+
+```sh
+set -eu
+work=$(mktemp -d)
+frameworks="$PWD/Capture One.app/Contents/Frameworks"
+clang -std=c17 -Wall -Werror -O2 -Wl,-rpath,"$frameworks" \
+    src/Tools/NativeLensReference/coordinates.c -o "$work/coordinates"
+(
+    cd "$work"
+    HOME="$work" CFFIXED_USER_HOME="$work" TMPDIR="$work" \
+        ./coordinates "$frameworks/ImageCore.framework/Versions/A/ImageCore" > points.txt
+)
+CAPTURE_LENS_COORDINATES="$work/points.txt" \
+    swift test --package-path src -c release --filter LensDistortionGeometryTests
+```
+
+Each of the two lenses has five doses and four rotations. For every case the reference samples a 37 × 25 grid independently in RAW and canvas coordinates, yielding 37,000 points in each direction. The test compares each Float32 canvas extent and the maximum absolute component errors. The initial Debug run measured 1.82 × 10⁻¹² pixels forward, 1.49 × 10⁻⁸ pixels inverse and 0.00635 pixels on reset crop dimensions. The last figure includes the small inset of the zero-dose reference.
+
+The grid covers centered optics and orthogonal rotations. It does not establish parity for arbitrary rotations, shifted centers, keystone, resampling filters, other sensors or alternative calibration revisions.
