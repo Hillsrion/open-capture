@@ -318,8 +318,8 @@ bool OpenC1ApplyLCC(uint16_t *pixels, size_t count, size_t stride, int width, in
             const int a = interpolate_lcc(p[0], p[2], fx);
             const int b = interpolate_lcc(p[columns * 2], p[columns * 2 + 2], fx);
             const int gain = interpolate_lcc(a, b, fy);
-            // The input to the original operation is 16-bit. LibRaw
-            // demosaics in the sensor's 14-bit domain on EOS R.
+            // Production uses 16-bit samples. Scale 4 reproduces the
+            // historical 14-bit color-only conversion for comparison.
             int sample = (int)row[x] * (int)scale;
             if (sample > 65535) sample = 65535;
             const int64_t value = black + (((int64_t)gain * sample + 16384) >> 15)
@@ -332,36 +332,40 @@ bool OpenC1ApplyLCC(uint16_t *pixels, size_t count, size_t stride, int width, in
     return true;
 }
 
-bool OpenC1CalibrateEOSR14(uint16_t *plane, size_t count, size_t stride, uint16_t black,
+bool OpenC1CalibrateEOSR16(uint16_t *plane, size_t count, size_t stride, uint16_t black,
                            const uint16_t *gains, size_t gain_count,
                            const uint16_t *records, size_t word_count,
                            const uint8_t *codes, size_t code_count) {
-    if (!word_count) {
-        return !code_count && OpenC1ApplyLCC(plane, count, stride, eos_r_width, eos_r_height,
-                                            black, 4, gains, gain_count);
-    }
-    if (!plane || !codes || stride < eos_r_width || count < eos_r_width ||
+    if (!plane || stride < eos_r_width || count < eos_r_width ||
         stride > (count - eos_r_width) / (eos_r_height - 1) ||
+        (!gain_count && !word_count) ||
         (gain_count && (!gains || gain_count != 2 * (eos_r_width / 128 + 1) * (eos_r_height / 128 + 1))) ||
-        !OpenC1ValidateLCCDust(records, word_count, code_count, eos_r_width, eos_r_height)) return false;
+        (!word_count && code_count) ||
+        (word_count && (!codes || !OpenC1ValidateLCCDust(records, word_count, code_count,
+                                                        eos_r_width, eos_r_height)))) return false;
 
-    // Both passes operate at 16 bits. Quantize once, immediately before
-    // LibRaw demosaics the private 14-bit unpack buffer.
     for (int y = 0; y < eos_r_height; ++y) {
         uint16_t *row = plane + (size_t)y * stride;
         for (int x = 0; x < eos_r_width; ++x) row[x] = scale_eos_r_sample(row[x]);
     }
     if (gain_count && !OpenC1ApplyLCC(plane, count, stride, eos_r_width, eos_r_height,
                                       black, 1, gains, gain_count)) return false;
-    if (!OpenC1ApplyLCCDust(plane, count, stride, eos_r_width, eos_r_height, black,
-                            156, 58, records, word_count, codes, code_count)) return false;
-    for (int y = 0; y < eos_r_height; ++y) {
-        uint16_t *row = plane + (size_t)y * stride;
-        for (int x = 0; x < eos_r_width; ++x) {
-            unsigned code = (row[x] + 2U) >> 2;
-            row[x] = code > 16383 ? 16383 : (uint16_t)code;
-        }
+    return !word_count || OpenC1ApplyLCCDust(plane, count, stride, eos_r_width, eos_r_height, black,
+                                             156, 58, records, word_count, codes, code_count);
+}
+
+// dcraw_process restores its working color data from rawdata just before
+// cropping. Scale that snapshot only. The output conversion in develop_eos_r
+// still uses the original sensor range and Canon's average black level.
+static bool scale_eos_r_levels(libraw_colordata_t *levels) {
+    if (levels->maximum != 16383 || levels->black >= levels->maximum ||
+        levels->cblack[4] || levels->cblack[5]) return false;
+    for (int i = 0; i < 4; ++i) {
+        if (levels->cblack[i] >= levels->maximum - levels->black) return false;
     }
+    levels->maximum *= 4;
+    levels->black *= 4;
+    for (int i = 0; i < 4; ++i) levels->cblack[i] *= 4;
     return true;
 }
 
@@ -379,9 +383,10 @@ bool OpenC1DevelopEOSRWithLCC(const char *path, const void *bytes, size_t byte_c
         if (describe_eos_r_mosaic(raw, &mosaic, &black)) {
             const libraw_raw_inset_crop_t crop = raw->sizes.raw_inset_crops[0];
             const size_t start = (size_t)crop.ctop * mosaic.stride + crop.cleft;
-            calibrated = OpenC1CalibrateEOSR14(raw->rawdata.raw_image + start,
-                raw->sizes.raw_height * mosaic.stride - start, mosaic.stride, black,
-                gains, gain_count, records, word_count, codes, code_count);
+            calibrated = scale_eos_r_levels(&raw->rawdata.color) &&
+                OpenC1CalibrateEOSR16(raw->rawdata.raw_image + start,
+                                      raw->sizes.raw_height * mosaic.stride - start, mosaic.stride, black,
+                                      gains, gain_count, records, word_count, codes, code_count);
         }
     }
     const bool success = calibrated && develop_eos_r(raw, pixels);

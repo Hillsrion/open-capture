@@ -37,8 +37,9 @@ bool OpenC1LCCLightTile(float *pixels, size_t stride, int x, int y, int width, i
 bool OpenC1DevelopEOSRCameraRGB(const char *path, const void *bytes, size_t byte_count,
                               uint16_t *pixels, size_t pixel_values);
 
-/* Production conversion from LibRaw camera codes to 16-bit LCC and back. */
-bool OpenC1CalibrateEOSR14(uint16_t *plane, size_t count, size_t stride, uint16_t black,
+/* Expand the active 14-bit crop in place. Black and corrected output
+ * are in 16-bit units. Row padding is untouched. */
+bool OpenC1CalibrateEOSR16(uint16_t *plane, size_t count, size_t stride, uint16_t black,
                            const uint16_t *gains, size_t gain_count,
                            const uint16_t *records, size_t word_count,
                            const uint8_t *codes, size_t code_count);

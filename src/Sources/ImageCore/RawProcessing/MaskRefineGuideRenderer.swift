@@ -154,8 +154,10 @@ public enum MaskRefineGuideRenderer {
               let repaired = RawImageEngine.repairCameraRGB(source, settings: settings) else { return nil }
         switch destination {
         case .automask20:
-            guard let gains = camera.sensorGains(for: settings) else { return nil }
-            return try renderSensorGuide(source: repaired, gains: gains, bounds: bounds)
+            guard let gains = camera.sensorGains(for: settings),
+                  let lit = RawImageEngine.applyUniformLight(to: repaired, lens: settings.lensCorrection)
+            else { return nil }
+            return try renderSensorGuide(source: lit, gains: gains, bounds: bounds)
         case .computedLuma23:
             guard let (developed, remaining) = RawImageEngine.prepareCameraRGB(repaired, camera: camera,
                                                                                settings: guideSettings(from: settings))

@@ -136,17 +136,17 @@ public class RawImageEngine {
         return pipeline.process(settings: processing, quality: quality, isLiveDrag: quality == .display, viewport: viewport)
     }
 
+    // LensLight is upstream of the RAW output-20 cut (0x1529794, 0x15298f8).
+    // Both mask guides and ordinary renders use the unrotated sensor grid.
+    static func applyUniformLight(to original: CIImage, lens: IC_LensCorrectionSettings) -> CIImage? {
+        guard let model = lens.activeLCCLight else { return original }
+        return model.apply(to: original, amount: lens.lccLightFalloffAmount)
+    }
+
     static func prepareCameraRGB(_ original: CIImage, camera: OriginalWhiteBalance,
                                  settings: IC_ProcessSettings) -> (CIImage, IC_ProcessSettings)? {
-        guard let gains = camera.sensorGains(for: settings) else { return nil }
-        let source: CIImage
-        if let model = settings.lensCorrection.activeLCCLight {
-            guard let corrected = model.apply(to: original, amount: settings.lensCorrection.lccLightFalloffAmount)
-            else { return nil }
-            source = corrected
-        } else {
-            source = original
-        }
+        guard let gains = camera.sensorGains(for: settings),
+              let source = applyUniformLight(to: original, lens: settings.lensCorrection) else { return nil }
         var processing = settings
         processing.rawWhiteBalance = RAWWhiteBalance(target: RAWWhiteBalance.target(from: settings), asShot: nil)
         processing.inputProfileID = nil

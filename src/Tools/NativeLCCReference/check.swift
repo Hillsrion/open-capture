@@ -131,7 +131,7 @@ struct LCCCheck {
         guard reference.count == 2 * w * h,
               OpenC1ReadEOSRBayerMosaic(raw.path, nil, 0, &plane, w * h, &black) else { throw Failure.arguments }
         let uncorrected = (dust != nil && color == nil) ? plane : []
-        var reduced = plane.map { $0 >> 2 }
+        var production = plane.map { $0 >> 2 }
         // Keep the storage private before timing the C operation.
         plane.withUnsafeMutableBufferPointer { _ in }
         let start = ProcessInfo.processInfo.systemUptime
@@ -160,10 +160,10 @@ struct LCCCheck {
         }
         let gains = color?.gains ?? [], records = dust?.records ?? [], codes = dust?.codes ?? []
         if color != nil || dust != nil {
-            guard OpenC1CalibrateEOSR14(&reduced, w * h, w, black, gains, gains.count, records, records.count,
-                                        codes, codes.count) else { throw Failure.render }
-        }
-        var unequal = 0, peak = 0, reducedErrors = 0, discarded = 0, maxLoss = 0
+            guard OpenC1CalibrateEOSR16(&production, w * h, w, black, gains, gains.count, records, records.count,
+                                         codes, codes.count) else { throw Failure.render }
+        } else { production = plane }
+        var unequal = 0, peak = 0, productionErrors = 0, discarded = 0, maxLoss = 0
         reference.withUnsafeBytes { bytes in
             for i in plane.indices {
                 let expected = Int(bytes.loadUnaligned(fromByteOffset: 2 * i, as: UInt16.self))
@@ -171,14 +171,15 @@ struct LCCCheck {
                     unequal += 1
                     peak = max(peak, abs(Int(plane[i]) - expected))
                 }
-                if Int(reduced[i]) != min(16383, (expected + 2) / 4) { reducedErrors += 1 }
-                let loss = abs(4 * Int(reduced[i]) - expected)
+                if Int(production[i]) != expected { productionErrors += 1 }
+                let legacy = min(16383, (expected + 2) / 4)
+                let loss = abs(4 * legacy - expected)
                 if loss > 0 { discarded += 1; maxLoss = max(loss, maxLoss) }
             }
         }
-        print("OpenC1 full mosaic", plane.count, "unequal", unequal, "peak", peak, "14bit unequal", reducedErrors,
+        print("OpenC1 full mosaic", plane.count, "unequal", unequal, "peak", peak, "production unequal", productionErrors,
               "rounding", discarded, "loss", maxLoss, "time", ms, "ms")
-        guard unequal == 0, reducedErrors == 0 else { throw Failure.mismatch }
+        guard unequal == 0, productionErrors == 0 else { throw Failure.mismatch }
     }
 
     static func checkFixture(_ path: String, reference: NativeLCCProfile, flags: Int, status: Int) throws {
