@@ -41,7 +41,7 @@ All 15,264 Q15 entries and twelve RGBMean words matched on the four EOS R copies
 
 The scalar path of CImgOpApplyLCC::Run at 0x132bf98 through 0x132c07c interpolates red and blue gains with signed Q13 fractions. Compute the horizontal increments before the vertical one. Extend the first and last segments to cover the sensor edges. Round the Q15 products of the sample and the black pedestal independently before subtracting and restoring that pedestal. Green sites stay untouched.
 
-OpenC1 updates only the unpacked active plane before LibRaw demosaics it. The EOS R path expands codes by four and rounds the result back to 14 bits. The two least significant bits of an intermediate 16-bit value may be lost. The full source cache includes the immutable grid. Offline previews lack this sensor plane and cannot supply a calibrated export.
+OpenC1 updates only the unpacked active plane before LibRaw demosaics it. OpenC1CalibrateEOSR16 expands each code by four, then applies the chroma and dust passes in place. The active crop stays in that domain through LibRaw black subtraction and interpolation. The original sensor file and row padding remain untouched. The full source cache includes the immutable grid. Offline previews lack this sensor plane and cannot supply a calibrated export.
 
 Run the command above with `CHECK_RENDER=1` to alternate two developments without correction and two with it, using each frame as its own test reference. Read three 128 × 128 regions per frame in Device RGB RGBA16 at 15%, 50% and 85% of each dimension. In Debug and Release respectively, the four pairs changed 141190, 147406, 145579 and 147033 components. All 786432 components returned to the neutral values and all 786432 repeated the corrected values in each configuration. Release first corrected reads took 1607–1656 ms and subsequent reads 10–11 ms. This checks cache isolation and reproducibility. It does not establish pixel parity after demosaicing and color conversion.
 
@@ -159,7 +159,17 @@ For each measured grid the probe tests nine 128 × 128 tiles across the sensor a
 | check2364 | 8188 | 11,289,659 | 3 |
 | check2805 | 8192 | 11,346,967 | 3 |
 
-The 14-bit path agrees with rounding the 16-bit result and saturating it at 16383. ID-60 tracks keeping the additional precision through demosaicing, other cameras and direct comparison of final rendered pixels. The isolated operation comparisons cannot certify the complete color pipeline.
+The table quantifies the former conversion to 14 bits. The reference host now compares the packed 16-bit plane and the production conversion independently with the original operation. It computes the old rounding error separately as the distance to four times min(16383, (code + 2) >> 2).
+
+### Black levels and interpolation
+
+LibRaw 0.21.4 restores its working color metadata from rawdata.color at the start of dcraw_process. OpenC1 scales only that snapshot, only for a chroma grid or dust map. The white level becomes 65532. The base black and four channel offsets also increase fourfold. On the ISO 100 copy 2310 the base is 509 and the additions are [1, 0, 0, 1]. On the ISO 1000 copy 2420 the base is 2048 and all four additions are zero. Substituting Canon's average pedestal for each channel would change even a neutral correction.
+
+The camera RGB conversion after AHD still uses the original range 16383 minus the Canon average black. A controlled red gain of 5/4 on 2420 produces five expanded steps per code above black. At 86,890 sampled red photosites with a fractional result, the previous 14-bit round trip changed 79,215 values by up to three levels. The new path matches the expected scaled red samples at every measured site. On 2310 a unity grid supplied with an in-memory original produces the same 120,422,400 RGBA16 values as an uncorrected file. These controls check precision through LibRaw. ID-77 tracks the difference between this interpolator and the reference development.
+
+The RAW operation list contains LensLight at 0x1529794 before the output-20 conversion at 0x15298f8. On 2310 the native guide changed at 90,315,955 RGB16 components with Uniform Light at 100 on a profile generated from that image. A repeat without correction was bit-exact. OpenC1 now applies the illumination map in source coordinates to the automatic mask guide as well as to the ordinary development and Luma Range guide. LCCPrecisionTests samples the green channel against a separate evaluation of the gain map. The tolerance accounts for one fractional level lost before applying the gain to the neutral guide and one output truncation.
+
+The [development measurements](lcc_development_measurements.md) cover 24 configurations on two reference and target pairs, from the automatic mask guide to the public sRGB bitmap. They include a control linked to the old decoder, identical upstream settings, absolute errors and timing. A neutral source already differs from the native guides. The correction of the intermediate loss does not guarantee a closer final color match.
 
 ### Dust detection and packing
 
@@ -175,7 +185,7 @@ SpotRemoval/Hdr contains three little-endian 32-bit integers for version 1, entr
 
 ### Dust application and controls
 
-[The gain operation](../Sources/RawSensorBridge/LCCDust.c) decodes a byte above the positive limit by subtracting 256. Multiply the result by the step. Convert the logarithmic value to a Q12 gain with the two Float32 constants at CLCCData::LoadLCC 0x1219120. At CImgOpApplyLCC::Run 0x132baa4 the test sensor supplies origin (156,58). Subtract this and any tile offset, clip each rectangle, then apply records in order. With pixel p, black b and gain g, compute b − floor(b × g / 4096) + floor(p × g / 4096) and saturate to UInt16 after each record. Color Cast precedes Dust Removal. The decoder rounds to 14 bits only after both passes.
+[The gain operation](../Sources/RawSensorBridge/LCCDust.c) decodes a byte above the positive limit by subtracting 256. Multiply the result by the step. Convert the logarithmic value to a Q12 gain with the two Float32 constants at CLCCData::LoadLCC 0x1219120. At CImgOpApplyLCC::Run 0x132baa4 the test sensor supplies origin (156,58). Subtract this and any tile offset, clip each rectangle, then apply records in order. With pixel p, black b and gain g, compute b − floor(b × g / 4096) + floor(p × g / 4096) and saturate to UInt16 after each record. Color Cast precedes Dust Removal. The decoder retains the full 16-bit result of both passes.
 
 The following paths require the same Release products as the color probe. The fixture option needs NumPy and tifffile. All source images must be copies. The workflow pairs require maps with measurable regions on the first frame.
 
