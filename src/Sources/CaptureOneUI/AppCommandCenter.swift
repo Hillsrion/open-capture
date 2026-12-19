@@ -1367,11 +1367,21 @@ public final class AppCommandCenter: ObservableObject {
         public let toolID: String
         public let style: COStyle
         fileprivate var calibration: LCCAdjustment?
+        fileprivate var lens: LensAdjustment?
     }
     public private(set) var copiedToolAdjustments: ToolAdjustmentClip?
 
     public func copyAdjustmentsForTool(_ toolID: String) {
         adjustmentController.flushPendingAdjustments()
+        if toolID == "LensCorrection" {
+            guard let variant = adjustmentController.currentVariant, let lens = LensAdjustment.current(on: variant) else {
+                copiedToolAdjustments = nil
+                notice = AppNotice(title: "Lens Correction", message: "Select an image with a supported lens profile.")
+                return
+            }
+            copiedToolAdjustments = ToolAdjustmentClip(toolID: toolID, style: COStyle(name: toolID, adjustments: [:]), lens: lens)
+            return
+        }
         let style = toolID == "LCC" && adjustmentController.currentVariant != nil
             ? COStyle(name: "LCC", adjustments: [:]) : snapshotCurrentAdjustments(name: "\(toolID) Copy")
         guard let style else {
@@ -1407,6 +1417,14 @@ public final class AppCommandCenter: ObservableObject {
                 title: "No Selection",
                 message: "Select an image before applying copied adjustments."
             )
+            return
+        }
+        if toolID == "LensCorrection" || copied.toolID == "LensCorrection" {
+            guard toolID == copied.toolID, let lens = copied.lens else {
+                notice = AppNotice(title: "Lens Correction", message: "Copy the Lens Correction tool to apply a lens profile.")
+                return
+            }
+            adjustmentController.changeLens(profile: lens.profile, amount: lens.amount, hide: lens.hideDistortedAreas)
             return
         }
         if toolID == "LCC" || copied.toolID == "LCC" {

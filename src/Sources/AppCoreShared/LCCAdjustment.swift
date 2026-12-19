@@ -85,7 +85,7 @@ package struct LCCAdjustment: Sendable, Equatable {
         ]) { _, new in new }
     }
 
-    package static func apply(_ profile: Self?, to variant: VariantBase) throws {
+    package static func apply(_ profile: Self?, to variant: VariantBase, lens: LensAdjustment? = nil) throws {
         guard !variant.isReadOnly, let model = variant.mcVariant, var state = variant.nativeScalarAdjustments,
               variant.hasLoadedPersistedLayers, DataCoreManager.shared.db != nil,
               let document = variant.persistedDocumentURL, document == DataCoreManager.shared.documentURL?.standardizedFileURL else {
@@ -107,22 +107,16 @@ package struct LCCAdjustment: Sendable, Equatable {
                 throw LCCColorCast.Failure.unsupported
             }
         }
+        if let lens {
+            try LensAdjustment.validateCamera(on: variant)
+            state.setLens(lens)
+        }
         state.setLCC(profile)
         guard state != variant.nativeScalarAdjustments else { return }
-        let previous = model.properties
-        let modified = variant.isModified
-        var failure: Error?
-        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "LCC") {
+        try LensAdjustment.commit(state, on: variant, model: model, name: "LCC") {
             install(profile, on: model)
-            variant.isModified = true
-            do { try LayerStackPersistence.saveScalarState(state, on: variant) }
-            catch {
-                model.properties = previous
-                variant.isModified = modified
-                failure = error
-            }
+            if lens != nil { LensAdjustment.install(state, on: model) }
         }
-        if let failure { throw failure }
     }
 
     private static func location(id: String, original: URL, database: URL, type: Int?, reading: Bool) throws

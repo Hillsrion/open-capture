@@ -68,14 +68,7 @@ public struct LensCorrectionInspectorTool: View {
     
     public var body: some View {
         VStack(spacing: 0) {
-            LensCorrectionToolView(
-                distortion: $controller.lensDistortion,
-                sharpnessFalloff: $controller.lensSharpnessFalloff,
-                lightFalloff: $controller.lensLightFalloff,
-                shiftX: $controller.lensShiftX,
-                shiftY: $controller.lensShiftY
-            )
-            
+            LensCorrectionToolView(controller: controller)
             KeystoneToolView()
             
             LCCToolView(controller: controller)

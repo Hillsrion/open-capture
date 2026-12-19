@@ -55,3 +55,25 @@ A recognized calibration requires all the nodes to match at Float32 precision. T
 Edits change the last style supplying each key or the adjustment layer when no style supplies it. Reset removes the overrides and exposes DL again. Both Before and Adjusted preserve lens geometry. The projected crop maps only its stored RAW center and keeps the width and height in canvas pixels.
 
 To run LensAdjustmentTests with the real document cases, set CAPTURE_LENS_FIXTURES to a detached directory containing 2310.CR3 and 2420.CR3 plus settings/0D2A2310.CR3.cos and settings/0D2A2420.CR3.cos. The tests copy the originals again into disposable session, catalog and EIP directories. They exercise two variants per file, undo and redo, tool reset, immutable queued EIP export, reopening and a rejected SQLite transaction.
+
+## Mask coordinates, history and the panel
+
+A fresh import of either calibration keeps the EXIF pose in the default layer. For EXIF orientation 8 the settings use Rotation 270 and Flip 0, as in the paired COS files. VariantCanvasGeometry converts that pose to −270° on the top-down sensor raster. Keeping the sensor axes until the geometry operation lets local masks and repair arrows use the same coordinates on fresh and restored imports. Applying EXIF in the decoder would turn 6720 × 4480 into 4480 × 6720 before the mask graph. A portrait export alone cannot detect that difference.
+
+LensCorrectionToolView shows the calibrated profile, Hide Distorted Areas and Distortion. The numeric field and the slider publish a single edit on commit. The slider displays the drag value locally while the pointer is down. The preview and overlay refresh on commit. Applying the Lens Correction tool transfers the selected curve, dose and canvas choice. The general clipboard includes an explicit override in Details and leaves an automatic calibration on its original image. If the selection includes LCC, the two groups share the scalar and companion file transaction. Undo restores both.
+
+The other corrections remain unavailable on the production RAW path. ID-69 covers chromatic aberration, ID-70 diffraction and peripheral sharpness, ID-71 lens falloff, ID-72 movement and ID-73 fresh-import defaults and the disable preference.
+
+## Production workflow check
+
+Run the following on macOS with a graphical login, after building the test bundle in the same configuration. The harness registers a disposable workspace before creating SwiftUI views. It stages private copies, uses POImporter, clicks the hidden panel, switches variants, exercises the clipboard, injects a failed session write, reopens the documents and compares the produced PNG rasters. Each input pair must contain the RF 35 mm image followed by the RF 85 mm image, both portrait EOS R files with EXIF orientation 8. The restored run expects the corresponding COS files in the settings folder described above.
+
+```sh
+export CONFIGURATION=release
+bash src/Tools/NativeLCCReference/workflow.sh --lens \
+    "$CAPTURE_LENS_FIXTURES/2310.CR3" "$CAPTURE_LENS_FIXTURES/2420.CR3"
+LENS_RESTORE=1 bash src/Tools/NativeLCCReference/workflow.sh --lens \
+    "$CAPTURE_LENS_FIXTURES/3087.CR3" "$CAPTURE_LENS_FIXTURES/2714.CR3"
+```
+
+Per document the harness compares ten development states across the two images. Five 128 × 128 windows at projected mask coordinates are compared in RGBA16 between the normal Viewer, its native repair frame and the full export graph. The three graphs share OpenC1 processing. Agreement establishes internal consistency. Native 16.7 geometry is assessed separately by the coordinate oracle above. Establishing agreement on final developed RGB against Capture One still requires the upstream color and demosaic measurements.

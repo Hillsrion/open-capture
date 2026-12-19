@@ -194,30 +194,7 @@ public enum ToolRegistry {
         case "Perspective":
             return .implemented { _ in AnyView(KeystoneToolView()) }
         case "LensCorrection":
-            return .implemented { context in
-                AnyView(LensCorrectionToolView(
-                    distortion: Binding(
-                        get: { context.adjustmentController.lensDistortion },
-                        set: { context.adjustmentController.lensDistortion = $0 }
-                    ),
-                    sharpnessFalloff: Binding(
-                        get: { context.adjustmentController.lensSharpnessFalloff },
-                        set: { context.adjustmentController.lensSharpnessFalloff = $0 }
-                    ),
-                    lightFalloff: Binding(
-                        get: { context.adjustmentController.lensLightFalloff },
-                        set: { context.adjustmentController.lensLightFalloff = $0 }
-                    ),
-                    shiftX: Binding(
-                        get: { context.adjustmentController.lensShiftX },
-                        set: { context.adjustmentController.lensShiftX = $0 }
-                    ),
-                    shiftY: Binding(
-                        get: { context.adjustmentController.lensShiftY },
-                        set: { context.adjustmentController.lensShiftY = $0 }
-                    )
-                ))
-            }
+            return .implemented { context in AnyView(LensCorrectionToolView(controller: context.adjustmentController)) }
         case "Grid":
             return .implemented { context in AnyView(GridToolView(controller: context.adjustmentController)) }
         case "Guides":

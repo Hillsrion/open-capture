@@ -1,62 +1,128 @@
 import SwiftUI
 import AppCoreShared
+import ImageCore
 
-/// Reconstructed high-fidelity Lens Correction tool.
-/// Based on disassembly of LensCorrectionView (ENG-006).
+/// The profile, correction strength and canvas choice belong to the
+/// variant, even while the viewer is editing a local mask.
 public struct LensCorrectionToolView: View {
-    @Binding var distortion: Double
-    @Binding var sharpnessFalloff: Double
-    @Binding var lightFalloff: Double
-    @Binding var shiftX: Float
-    @Binding var shiftY: Float
-    @State private var profile: String = "Generic"
-    
-    public init(distortion: Binding<Double>, sharpnessFalloff: Binding<Double>, lightFalloff: Binding<Double>, shiftX: Binding<Float>, shiftY: Binding<Float>) {
-        self._distortion = distortion
-        self._sharpnessFalloff = sharpnessFalloff
-        self._lightFalloff = lightFalloff
-        self._shiftX = shiftX
-        self._shiftY = shiftY
+    @ObservedObject var controller: AdjustmentToolController
+    @State private var movement = false
+
+    public init(controller: AdjustmentToolController) {
+        self.controller = controller
     }
-    
+
     public var body: some View {
+        let variant = controller.currentVariant
+        let editable = variant?.isReadOnly == false && variant?.image != nil && controller.lccTaskID == nil
+        let ready = editable && controller.lensProfile != nil
         COToolSection("Lens Correction", toolID: "LensCorrection") {
-            VStack(spacing: 8) {
-                // Profile Selector
-                HStack {
-                    Text("Profile").font(.system(size: 11))
-                    Spacer()
-                    
-                    Menu {
-                        Button("Generic") { profile = "Generic" }
-                        Button("Manufacturer") { profile = "Manufacturer" }
-                        Button("Phase One IQ4") { profile = "Phase One IQ4" }
-                    } label: {
-                        HStack {
-                            Text(profile).font(.system(size: 11)).foregroundColor(.white)
-                            Image(systemName: "chevron.up.chevron.down").font(.system(size: 8))
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 0) {
+                    tab("Lens", selected: !movement) { movement = false }
+                    tab("Movement", selected: movement) { movement = true }
+                }
+                if movement {
+                    Text("Movement corrections are not available yet.").foregroundColor(CaptureOneTheme.Colors.textSecondary)
+                    COUISlider(label: "Movement X", value: $controller.lensShiftX, range: -100...100).disabled(true)
+                    COUISlider(label: "Movement Y", value: $controller.lensShiftY, range: -100...100).disabled(true)
+                } else {
+                    HStack(spacing: 7) {
+                        Text("Profile").foregroundColor(CaptureOneTheme.Colors.textSecondary)
+                        Menu {
+                            Button("Reset to Image Defaults") { controller.resetLens() }
+                            Divider()
+                            ForEach(LensDistortionProfile.allCases, id: \.rawValue) { profile in
+                                Button { controller.changeLens(profile: profile) } label: {
+                                    if profile == controller.lensProfile { Label(profile.name, systemImage: "checkmark") }
+                                    else { Text(profile.name) }
+                                }
+                            }
+                        } label: {
+                            Text(controller.lensProfile?.name ?? (controller.lensUnavailable ? "Unavailable" : "None"))
+                                .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .menuStyle(.borderlessButton)
+                        .disabled(!editable)
+                        .help(controller.lensProfile?.name ?? "Choose a calibrated profile for a Canon EOS R original.")
                     }
-                    .frame(width: 120)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Group {
+                            Label("Chromatic Aberration", systemImage: "minus.square")
+                            Label("Diffraction Correction", systemImage: "minus.square")
+                        }
+                        .foregroundColor(CaptureOneTheme.Colors.textSecondary)
+                        .help("This correction is not available yet.")
+                        Button { controller.changeLens(hide: !controller.clipDistortedEdges) } label: {
+                            Label("Hide Distorted Areas", systemImage: controller.clipDistortedEdges ? "checkmark.square.fill" : "square")
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityValue(controller.clipDistortedEdges ? "On" : "Off")
+                        .disabled(!ready).opacity(ready ? 1 : 0.45)
+                    }
+                    .padding(.leading, 50)
+                    LensPercentageControl(label: "Distortion", value: controller.lensDistortion, labelWidth: 88) {
+                        controller.changeLens(amount: $0)
+                    }
+                    .id(variant?.variantUUID)
+                    .disabled(!ready).opacity(ready ? 1 : 0.45)
+                    LensPercentageControl(label: "Sharpness Falloff", value: controller.lensSharpnessFalloff, labelWidth: 88) {
+                        controller.lensSharpnessFalloff = $0
+                    }
+                    .disabled(true).opacity(0.45).help("Profile sharpening is not available yet.")
+                    LensPercentageControl(label: "Light Falloff", value: controller.lensLightFalloff, labelWidth: 88) {
+                        controller.lensLightFalloff = $0
+                    }
+                    .disabled(true).opacity(0.45).help("Profile light falloff is not available yet.")
                 }
-                
-                COUISlider(label: "Distortion", value: Binding(get: { Float(distortion) }, set: { distortion = Double($0) }), range: 0...100)
-                COUISlider(label: "Sharpness Falloff", value: Binding(get: { Float(sharpnessFalloff) }, set: { sharpnessFalloff = Double($0) }), range: 0...100)
-                COUISlider(label: "Light Falloff", value: Binding(get: { Float(lightFalloff) }, set: { lightFalloff = Double($0) }), range: 0...100)
-                
-                COUISlider(label: "Movement X", value: $shiftX, range: -100...100)
-                COUISlider(label: "Movement Y", value: $shiftY, range: -100...100)
-                
-                HStack {
-                    Toggle("Chromatic Aberration", isOn: .constant(true))
-                        .font(.system(size: 11))
-                    Spacer()
-                    Toggle("Diffraction", isOn: .constant(false))
-                        .font(.system(size: 11))
+                if let message = controller.lensMessage {
+                    Text(message).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
+                } else if controller.lensUnavailable {
+                    Text("Unsupported camera or calibration. Stored settings preserved. Distortion is off.")
+                        .foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
                 }
-                .toggleStyle(POCheckboxStyle())
             }
+            .font(.system(size: 11))
+            .controlSize(.small)
+            .foregroundColor(CaptureOneTheme.Colors.textPrimary)
         }
+    }
+
+    private func tab(_ name: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(name).frame(maxWidth: .infinity).padding(.bottom, 4)
+                .foregroundColor(selected ? CaptureOneTheme.Colors.textPrimary : CaptureOneTheme.Colors.textSecondary)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(selected ? CaptureOneTheme.Colors.activeHighlight : Color.white.opacity(0.1)).frame(height: 1)
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+extension AdjustmentToolController {
+    package func changeLens(profile: LensDistortionProfile? = nil, amount: Double? = nil, hide: Bool? = nil) {
+        guard let variant = currentVariant, !variant.isReadOnly, lccTaskID == nil else { return }
+        flushPendingAdjustments()
+        let current = LensAdjustment.current(on: variant)
+        guard let chosen = profile ?? current?.profile,
+              let value = LensAdjustment(profile: chosen, amount: amount ?? current?.amount ?? 100,
+                                         hideDistortedAreas: hide ?? current?.hideDistortedAreas ?? true) else { return }
+        do {
+            try LensAdjustment.apply(value, to: variant)
+            lensMessage = nil
+            refreshToolValues()
+            variant.objectWillChange.send()
+            NotificationCenter.default.post(name: .COVariantProcessSettingsDidChange, object: variant)
+        } catch { lensMessage = error.localizedDescription }
+    }
+
+    package func resetLens() {
+        guard let variant = currentVariant, !variant.isReadOnly else { return }
+        flushPendingAdjustments()
+        COAdjustmentResetService.shared.reset(variant, mode: .tool("LensCorrection"))
     }
 }
 
@@ -64,7 +130,6 @@ public struct LensCorrectionToolView: View {
 /// variant. Release a drag before rewriting an embedded EIP.
 public struct LCCToolView: View {
     @ObservedObject var controller: AdjustmentToolController
-    @GestureState private var drag: Double?
 
     public init(controller: AdjustmentToolController) {
         self.controller = controller
@@ -116,9 +181,26 @@ public struct LCCToolView: View {
     }
 
     private var uniformLight: some View {
-        let amount = drag ?? controller.lccLightFalloffAmount
+        LensPercentageControl(label: "Uniform Light", value: controller.lccLightFalloffAmount) {
+            controller.changeLCC(amount: $0)
+        }
+        .id(controller.currentVariant?.variantUUID)
+    }
+}
+
+/// Show the drag continuously, but publish only once per gesture. An EIP
+/// transaction rewrites the archive and must not run on every pointer event.
+private struct LensPercentageControl: View {
+    let label: String
+    let value: Double
+    var labelWidth: CGFloat? = nil
+    let commit: (Double) -> Void
+    @GestureState private var drag: Double?
+
+    var body: some View {
+        let amount = drag ?? (value.isFinite ? min(max(value, 0), 100) : 0)
         return HStack(spacing: 7) {
-            Text("Uniform Light")
+            Text(label).lineLimit(1).minimumScaleFactor(0.9).frame(width: labelWidth, alignment: .trailing)
             GeometryReader { geo in
                 let width = max(1, geo.size.width - 10)
                 let offset = CGFloat(amount / 100) * width
@@ -134,15 +216,20 @@ public struct LCCToolView: View {
                         state = min(100, max(0, Double((value.location.x - 5) / width * 100).rounded()))
                     }
                     .onEnded { value in
-                        controller.changeLCC(amount: min(100, max(0, Double((value.location.x - 5) / width * 100).rounded())))
+                        commit(min(100, max(0, Double((value.location.x - 5) / width * 100).rounded())))
                     })
             }
             .frame(height: 16)
-            InspectorTextField(label: "Uniform Light", value: Binding(get: { Float(amount) }, set: {
-                controller.changeLCC(amount: Double(min(100, max(0, $0))))
+            InspectorTextField(label: label, value: Binding(get: { Float(amount) }, set: {
+                commit(Double(min(100, max(0, $0))))
             }))
         }
-        .id(controller.currentVariant?.variantUUID)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
+        .accessibilityValue(String(Int(amount.rounded())))
+        .accessibilityAdjustableAction { direction in
+            commit(min(100, max(0, value + (direction == .increment ? 1 : -1))))
+        }
     }
 }
 

@@ -66,6 +66,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         willSet {
             if currentVariant !== newValue {
                 cancelLCCAnalysis()
+                lensMessage = nil
                 lccMessage = nil
                 flushPendingAdjustments()
                 if let currentVariant {
@@ -268,6 +269,10 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     @Published public var skinLumaAmount: Float = 0.0
     
     // Lens Correction (ENG-006)
+    @Published private(set) var lensAdjustment: LensAdjustment?
+    var lensProfile: LensDistortionProfile? { lensAdjustment?.profile }
+    @Published var lensMessage: String?
+    @Published var lensUnavailable = false
     @Published public var lensDistortion: Double = 0.0
     @Published public var lensSharpnessFalloff: Double = 0.0
     @Published public var lensLightFalloff: Double = 0.0
@@ -814,6 +819,7 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
                 if let variant = notification.object as? VariantBase, variant !== self.currentVariant { return }
                 self.restoreRetouchSelection(for: self.currentVariant)
                 self.lccMessage = nil
+                self.lensMessage = nil
                 self.refreshToolValues()
             }
             .store(in: &cancellables)
@@ -1217,6 +1223,10 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
     public func refreshToolValues() {
         guard let variant = currentVariant, let mc = variant.mcVariant else {
             nativeControlBaseline = [:]
+            lensAdjustment = nil
+            lensUnavailable = false
+            lensDistortion = 0
+            clipDistortedEdges = false
             lccHasDust = false
             lccDustRemovalEnabled = false
             lccName = nil
@@ -1354,12 +1364,15 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         updateIfChanged(&rotationAngle, canvas.rotationAngle)
         
         // Lens Correction
-        updateIfChanged(&lensDistortion, getDouble("ZLENS_DISTORTION", 0.0))
+        let lens = LensAdjustment.current(on: variant)
+        updateIfChanged(&lensAdjustment, lens)
+        updateIfChanged(&lensUnavailable, lens == nil && LensAdjustment.hasProfile(mc.properties))
+        updateIfChanged(&lensDistortion, lens?.amount ?? getVariantDouble(["ZLENS_DISTORTION"], 0))
         updateIfChanged(&lensSharpnessFalloff, getDouble("ZLENS_SHARPNESS_FALLOFF", 0.0))
         updateIfChanged(&lensLightFalloff, getDouble("ZLENS_LIGHT_FALLOFF", 0.0))
         updateIfChanged(&lensShiftX, getFloat("ZLENS_SHIFT_X", 0.0))
         updateIfChanged(&lensShiftY, getFloat("ZLENS_SHIFT_Y", 0.0))
-        updateIfChanged(&clipDistortedEdges, (mc.objectForKey("ZCLIP_DISTORTED_EDGES") as? Bool) ?? false)
+        updateIfChanged(&clipDistortedEdges, lens?.hideDistortedAreas ?? getVariantBool(["ZCLIP_DISTORTED_EDGES"], false))
         updateIfChanged(&chromaticAberration, (mc.objectForKey("ZCHROMATIC_ABERRATION") as? Bool) ?? false)
         updateIfChanged(&diffraction, (mc.objectForKey("ZDIFFRACTION") as? Bool) ?? false)
         updateIfChanged(&isLCCActive, (mc.objectForKey("ZLCC_ACTIVE") as? Bool) ?? false)
@@ -1640,7 +1653,6 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             }
             
             // Per-layer Lens Correction (if supported by Engine)
-            activeLayer.mcLayer?.setObject(lensDistortion, forKey: "ZLENS_DISTORTION")
             activeLayer.mcLayer?.setObject(lensSharpnessFalloff, forKey: "ZLENS_SHARPNESS_FALLOFF")
             activeLayer.mcLayer?.setObject(lensLightFalloff, forKey: "ZLENS_LIGHT_FALLOFF")
             
@@ -1663,7 +1675,6 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
             mc.setObject(structureAmount, forKey: "ZSTRUCTURE_AMOUNT")
             mc.setObject(clarityMethod, forKey: "ZCLARITY_METHOD")
             
-            mc.setObject(lensDistortion, forKey: "ZLENS_DISTORTION")
             mc.setObject(lensSharpnessFalloff, forKey: "ZLENS_SHARPNESS_FALLOFF")
             mc.setObject(lensLightFalloff, forKey: "ZLENS_LIGHT_FALLOFF")
             
@@ -1736,7 +1747,10 @@ public class AdjustmentToolController: ObservableObject, HardwareActionDelegate 
         
         mc.setObject(lensShiftX, forKey: "ZLENS_SHIFT_X")
         mc.setObject(lensShiftY, forKey: "ZLENS_SHIFT_Y")
-        mc.setObject(clipDistortedEdges, forKey: "ZCLIP_DISTORTED_EDGES")
+        if !LensAdjustment.hasProfile(mc.properties) {
+            mc.setObject(lensDistortion, forKey: "ZLENS_DISTORTION")
+            mc.setObject(clipDistortedEdges, forKey: "ZCLIP_DISTORTED_EDGES")
+        }
         mc.setObject(chromaticAberration, forKey: "ZCHROMATIC_ABERRATION")
         mc.setObject(diffraction, forKey: "ZDIFFRACTION")
 

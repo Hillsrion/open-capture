@@ -103,19 +103,32 @@ package struct LensAdjustment: Equatable {
                 NSLocalizedDescriptionKey: "Open the image in a writable session or catalog to edit its lens profile."])
         }
         if read(model.properties) == value { return }
+        try validateCamera(on: variant)
+        try DataCoreManager.shared.writer().requireIndependentTransaction()
+        state.setLens(value)
+        try commit(state, on: variant, model: model, name: "Lens Correction") {
+            install(state, on: model)
+        }
+    }
+
+    static func validateCamera(on variant: VariantBase) throws {
         guard let image = variant.image, !image.isOffline, !image.isMissing,
               let camera = image.originalWhiteBalance, camera.cachedGeometry == nil,
               camera.profile.cameraModel == "Canon EOS R" else {
             throw NSError(domain: "LensAdjustment", code: 2, userInfo: [
                 NSLocalizedDescriptionKey: "These profiles require an available Canon EOS R original."])
         }
-        try DataCoreManager.shared.writer().requireIndependentTransaction()
-        state.setLens(value)
+    }
+
+    /// Clipboard application can replace both calibration groups. Publish
+    /// the companion file, scalar layers and history as one transaction.
+    static func commit(_ state: NativeScalarAdjustments, on variant: VariantBase, model: MCVariant,
+                       name: String, install: () -> Void) throws {
         let previous = model.properties
         let modified = variant.isModified
         var failure: Error?
-        COUndoRedoManager.shared.performGrouped(for: variant, actionName: "Lens Correction") {
-            install(state, on: model)
+        COUndoRedoManager.shared.performGrouped(for: variant, actionName: name) {
+            install()
             variant.isModified = true
             do { try LayerStackPersistence.saveScalarState(state, on: variant) }
             catch {

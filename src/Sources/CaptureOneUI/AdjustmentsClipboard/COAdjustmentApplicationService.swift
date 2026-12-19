@@ -29,10 +29,15 @@ public final class COAdjustmentApplicationService {
         for target in targetVariants where !target.isReadOnly {
             var failure: Error?
             COUndoRedoManager.shared.performGrouped(for: target, actionName: "Apply Adjustments") {
-                if state.details, snapshot.properties["ZLCC_PROFILE_UUID"] != nil ||
-                    target.mcVariant?.properties["ZLCC_PROFILE_UUID"] != nil {
-                    do { try LCCAdjustment.apply(LCCAdjustment.read(snapshot.properties), to: target) }
-                    catch {
+                if state.details {
+                    do {
+                        let lens = snapshot.lensOverride
+                        if snapshot.properties["ZLCC_PROFILE_UUID"] != nil || target.mcVariant?.properties["ZLCC_PROFILE_UUID"] != nil {
+                            try LCCAdjustment.apply(LCCAdjustment.read(snapshot.properties), to: target, lens: lens)
+                        } else if let lens {
+                            try LensAdjustment.apply(lens, to: target)
+                        }
+                    } catch {
                         failure = error
                         return
                     }

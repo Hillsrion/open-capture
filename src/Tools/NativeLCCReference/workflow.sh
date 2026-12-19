@@ -1,6 +1,8 @@
 #!/bin/bash
 # Run after swift test in the selected configuration.
 set -euo pipefail
+workflow=NativeLCCReference
+if [[ "${1:-}" == --lens ]]; then workflow=NativeLensReference; shift; fi
 test "$#" -ge 2 || { echo "Expected two EOS R CR3 copies" >&2; exit 2; }
 files=()
 for file in "$@"; do files+=("$(cd "$(dirname "$file")" && pwd -P)/$(basename "$file")"); done
@@ -18,5 +20,5 @@ swiftc -O -parse-as-library -package-name src -swift-version 5 \
     -L "$(pkg-config --variable=libdir libturbojpeg)" -lturbojpeg \
     -L "$(pkg-config --variable=libdir libjxl)" -ljxl \
     -L "$(pkg-config --variable=libdir libraw_r)" -lraw_r \
-    -Xlinker -filelist -Xlinker "$work/objects" Tools/NativeLCCReference/workflow.swift -o "$work/check"
+    -Xlinker -filelist -Xlinker "$work/objects" "Tools/$workflow/workflow.swift" -o "$work/check"
 "$work/check" "${files[@]}"

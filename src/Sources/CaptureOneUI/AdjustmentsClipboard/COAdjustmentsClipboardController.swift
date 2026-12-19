@@ -42,7 +42,7 @@ public class COAdjustmentsClipboardController: ObservableObject {
                 in: allGlobalProperties,
                 keys: COAdjustmentClipboardKeys.color
             )
-            state.details = COAdjustmentClipboardKeys.containsAdjustedValue(
+            state.details = copiedSnapshot?.lensOverride != nil || COAdjustmentClipboardKeys.containsAdjustedValue(
                 in: allGlobalProperties,
                 keys: COAdjustmentClipboardKeys.details
             )

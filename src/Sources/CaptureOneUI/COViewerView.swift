@@ -214,6 +214,7 @@ public struct COViewerView: View {
         }
         .onReceive(adjustmentController.$showMaskOverlay) { _ in updateMaskPreview() }
         .onReceive(adjustmentController.$currentVariant) { _ in updateMaskPreview() }
+        .onChange(of: adjustmentController.lensAdjustment) { _ in updateMaskPreview() }
         .onReceive(adjustmentController.$maskOverlayVersion) { _ in updateMaskPreview() }
         .onReceive(adjustmentController.$cropRect) { _ in updateMaskPreview() }
         .onReceive(adjustmentController.$rotationAngle) { _ in updateMaskPreview() }

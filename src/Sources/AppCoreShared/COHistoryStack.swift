@@ -9,6 +9,15 @@ public struct COVariantHistorySnapshot {
     fileprivate let activeLayerIndex: Int
     fileprivate let isModified: Bool
     private let nativeScalarAdjustments: NativeScalarAdjustments?
+
+    /// Never transfer an automatic camera default just because another
+    /// Details setting was copied. Only include an explicit calibration edit.
+    package var lensOverride: LensAdjustment? {
+        guard let state = nativeScalarAdjustments, LensAdjustment.nativeKeys.contains(where: {
+            !NativeScalarAdjustments.equal(state.effectiveValue(for: $0), state.defaults.fields[$0])
+        }) else { return nil }
+        return LensAdjustment.read(properties)
+    }
     fileprivate let annotations: Data?
     /// The variant-owned blemish protection mask (the measured variant-level
     /// datum the protection strokes and the reset must restore on undo).
