@@ -27,11 +27,16 @@ public enum CatalogExportAssets {
                 throw CatalogExportFileIO.failure("Auxiliary profiles must match their image's sealed native resolution exactly.")
             }
         }
-        return try planAssets(graph: graph, originals: originals, inventories: inventories,
+        let plan = try planAssets(graph: graph, originals: originals, inventories: inventories,
             profileDestinations: profileResolution.profileDestinations,
             profilesVerifiedForImages: profileResolution.profilesVerifiedForImages,
             bundledICCKeysByImage: profileResolution.bundledICCKeysByImage, requireExactICCFiles: true,
             maskPolicy: maskPolicy)
+        var copied = Set<String>()
+        let unique = plan.auxiliaries.filter {
+            !profileResolution.sharedCalibrations.contains($0.relativePath) || copied.insert($0.relativePath).inserted
+        }
+        return .init(originals: originals, auxiliaries: unique, maskPolicy: maskPolicy)
     }
 
     /// Legacy explicit boundary. It cannot certify a mixed custom/bundle ICC graph;
@@ -41,13 +46,8 @@ public enum CatalogExportAssets {
     /// `profilesVerifiedForImages` certifies that all layer profile references were resolved,
     /// including built-in ICC profiles that require no copy. Unresolved references fail closed.
     ///
-    /// PARKED on real fixtures, schema measured: ZICCPROFILE is a plain profile
-    /// file name (the real Sarah document's 184 populated rows are names like
-    /// "CanonEOSR-ProStandard.icm"), and SidecarManager's registration matches the
-    /// real ZSIDECAR table (ZNAME, ZDISPLAYNAME, ZTYPE, ZFILEHASH - matching
-    /// _insertSidecar:displayName:type:hash: at 0x2812d8), but that table is
-    /// EMPTY in the real document and ZLENSLCC has no populated rows, so the LCC
-    /// payload layout and the sidecar hash semantics stay unverified.
+    /// Use the structured overload for registered LCCs shared by multiple
+    /// originals. It verifies the files before choosing a single copy.
     public static func plan(
         graph: CatalogExportGraph,
         originals: [Int: CatalogExportDatabase.OriginalLocation],

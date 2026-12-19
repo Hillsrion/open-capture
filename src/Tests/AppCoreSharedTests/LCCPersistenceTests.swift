@@ -224,6 +224,119 @@ final class LCCPersistenceTests: XCTestCase {
         }
     }
 
+    func testExportCatalogPreservesRegisteredProfilesAndTheirDistinctHashes() throws {
+        let bytes = try fixture("target.CR3") ?? Data("private test original".utf8)
+        try withDocument(0, rawBytes: bytes) { folder, original, image, _ in
+            let db = DataCoreManager.shared
+            let first = try LCCAdjustment(id: "cal-1", displayName: "Studio", data: fixture("first.lcc") ?? archive(),
+                                          uniform: true, amount: 65)
+            let second = try LCCAdjustment(id: "cal-2", displayName: "Studio", data: fixture("second.lcc") ?? archive(),
+                                           color: false)
+            try LCCAdjustment.apply(first, to: XCTUnwrap(image.variants.first))
+            try LCCAdjustment.apply(second, to: XCTUnwrap(image.variants.last))
+            let output = folder.appendingPathComponent("Portable.cocatalog")
+            let result = try exportCatalog(folder, to: output)
+            XCTAssertEqual(result.copiedFileCount, 3)
+            XCTAssertEqual(try Data(contentsOf: original), bytes)
+            db.closeDatabase()
+            try db.openDatabase(at: result.databaseURL)
+            let loaded = try XCTUnwrap(DatabaseImageLoader.loadImages(reader: db.reader(), databaseURL: result.databaseURL,
+                                                                      context: nil).first)
+            XCTAssertEqual(loaded.variants.count, 2)
+            let variants = try loaded.variants.compactMap { try LCCAdjustment.current(on: $0) }
+            XCTAssertEqual(variants.count, 2)
+            for profile in [first, second] {
+                XCTAssertTrue(variants.contains(profile))
+                let archived = try Data(contentsOf: output.appendingPathComponent("Adjustments/LCC/\(profile.id).lcc"))
+                XCTAssertEqual(archived, profile.data)
+                let registered = try XCTUnwrap(db.reader().lccRegistration(name: profile.id))
+                XCTAssertEqual(registered.displayName, profile.displayName)
+                XCTAssertEqual(registered.hash, CatalogExportProfiles.lccRegistrationHash(profileData: archived))
+                XCTAssertNotEqual(registered.hash, profile.bitmapHash)
+            }
+        }
+    }
+
+    private func exportCatalog(_ folder: URL, to output: URL, progress: (Int, Int) -> Void = { _, _ in }) throws
+        -> CatalogExportPackage.Result {
+        let db = DataCoreManager.shared
+        return try CatalogExportPackage.export(from: XCTUnwrap(db.db), sourceDatabaseURL: XCTUnwrap(db.documentURL),
+                                                     scope: .folder(folder), to: output, progress: progress) { snapshot, graph, finalURL in
+            let locations = try CatalogExportPathPlanner.plan(originals: Dictionary(uniqueKeysWithValues:
+                graph.originals.map { ($0.imageRowID, .init(sourceURL: $0.sourceURL, shouldCopy: $0.shouldCopy)) }),
+                finalPackageURL: finalURL, date: Date(timeIntervalSince1970: 1_700_000_000))
+            let sources = Dictionary(uniqueKeysWithValues: graph.originals.map {
+                ($0.imageRowID, CatalogExportProfiles.Source.session(captureOneFolderURL: folder.appendingPathComponent("CaptureOne"),
+                    settingsFoldersByPriority: ["Settings1674"], assumesExistence: true))
+            })
+            let profiles = try CatalogExportProfiles.resolve(graph: graph, sources: sources, registrations: DatabaseReader(database: snapshot))
+            return try CatalogExportAssets.plan(graph: graph, originals: locations, inventories: profiles.inventories,
+                                                profileResolution: profiles)
+        }
+    }
+
+    func testExportCatalogDeduplicatesOneRegisteredCalibrationAcrossTwoOriginals() throws {
+        let bytes = try fixture("target.CR3") ?? Data("private test original".utf8)
+        try withDocument(0, rawBytes: bytes) { folder, _, image, reopen in
+            let db = DataCoreManager.shared
+            let profile = try LCCAdjustment(id: "shared", displayName: "Studio", data: fixture("first.lcc") ?? archive())
+            try LCCAdjustment.apply(profile, to: XCTUnwrap(image.variants.first))
+            let other = folder.appendingPathComponent("other.CR3")
+            try (fixture("other.CR3") ?? Data("another original".utf8)).write(to: other)
+            let pk = try db.writer().registerImportedImage(uuid: UUID().uuidString, path: other.path,
+                                                           fileName: other.lastPathComponent, copyIntoCatalog: false)
+            let uuid = UUID().uuidString
+            try db.writer().createVariant(uuid: uuid, imagePK: pk)
+            _ = try reopen()
+            let source = try DatabaseImageLoader.loadImages(reader: db.reader(), databaseURL: XCTUnwrap(db.documentURL),
+                                                            context: nil)
+            try LCCAdjustment.apply(profile, to: XCTUnwrap(source.flatMap(\.variants).first { $0.variantUUID == uuid }))
+            let output = folder.appendingPathComponent("Portable.cocatalog")
+            let result = try exportCatalog(folder, to: output)
+            XCTAssertEqual(result.copiedFileCount, 3)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.appendingPathComponent("Adjustments/LCC").path),
+                           ["shared.lcc"])
+            db.closeDatabase()
+            try db.openDatabase(at: result.databaseURL)
+            let loaded = try DatabaseImageLoader.loadImages(reader: db.reader(), databaseURL: result.databaseURL, context: nil)
+            XCTAssertEqual(loaded.count, 2)
+            for original in loaded {
+                XCTAssertEqual(try original.variants.compactMap { try LCCAdjustment.current(on: $0) }, [profile])
+            }
+        }
+    }
+
+    func testExportCatalogRejectsAProfileChangedBetweenResolutionAndCopy() throws {
+        try withDocument(0) { folder, _, image, _ in
+            let profile = try LCCAdjustment(id: "first", displayName: "Studio", data: fixture("first.lcc") ?? archive())
+            try LCCAdjustment.apply(profile, to: XCTUnwrap(image.variants.first))
+            let file = folder.appendingPathComponent("CaptureOne/Settings1674/two.CR3.first.lcc")
+            let output = folder.appendingPathComponent("Portable.cocatalog")
+            var changed = false
+            XCTAssertThrowsError(try exportCatalog(folder, to: output) { done, _ in
+                guard !changed, done == 0 else { return }
+                do {
+                    try Data([99]).write(to: file, options: .atomic)
+                    changed = true
+                } catch { XCTFail(error.localizedDescription) }
+            })
+            XCTAssertTrue(changed)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+            XCTAssertEqual(try Data(contentsOf: file), Data([99]))
+        }
+    }
+
+    func testExportCatalogRejectsCorrectFileWithWrongBitmapHash() throws {
+        try withDocument(0) { folder, _, image, _ in
+            let profile = try LCCAdjustment(id: "first", displayName: "Studio", data: fixture("first.lcc") ?? archive())
+            try LCCAdjustment.apply(profile, to: XCTUnwrap(image.variants.first))
+            try DataCoreManager.shared.execute(query: "UPDATE ZVARIANTLAYER SET ZLENSLCCBITMAPHASH='BAD' WHERE ZLENSLCC='first';")
+            let output = folder.appendingPathComponent("Portable.cocatalog")
+            XCTAssertThrowsError(try exportCatalog(folder, to: output))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+        }
+    }
+
     func testSession() throws { try checkDocument(0) }
     func testCatalog() throws { try checkDocument(1) }
     func testSessionEIP() throws { try checkDocument(0, packed: true) }

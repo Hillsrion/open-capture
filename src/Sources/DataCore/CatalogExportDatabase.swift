@@ -366,7 +366,10 @@ public enum CatalogExportDatabase {
         }
         if names.contains("ZSIDECAR") {
             var next = 1
-            let hashes = Set(layerRows.compactMap { $0["ZLENSLCCBITMAPHASH"]?.string })
+            // LccID binds the registration. The bitmap hash describes the
+            // reference image and cannot select a profile file by its SHA-1.
+            let keys = Set(layerRows.compactMap { $0["ZLENSLCC"]?.string }.filter { !$0.isEmpty })
+            var copied = Set<String>()
             for var row in try input.rows("SELECT * FROM ZSIDECAR ORDER BY Z_PK;") {
                 if let image = row["ZIMAGE"]?.integer {
                     guard imageIDs[Int(image)] != nil else { continue }
@@ -376,7 +379,11 @@ public enum CatalogExportDatabase {
                     // the asset copier; they fail closed rather than being transplanted.
                     throw failure("Legacy filesystem sidecar rows require asset-path remapping.")
                 }
-                guard let hash = row["ZFILEHASH"]?.string, hashes.contains(hash) else { continue }
+                guard row["ZTYPE"]?.integer == 1, let name = row["ZNAME"]?.string, keys.contains(name) else { continue }
+                guard copied.insert(name).inserted, row["ZFILEHASH"]?.string != nil,
+                      row["ZDISPLAYNAME"]?.string != nil else {
+                    throw failure("The selected LCC registration is incomplete or ambiguous.")
+                }
                 row["Z_PK"] = .integer(Int64(next))
                 try output.insert(row, into: "ZSIDECAR")
                 next += 1

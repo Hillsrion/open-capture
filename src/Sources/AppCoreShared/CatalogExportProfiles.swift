@@ -1,6 +1,7 @@
 import CryptoKit
 import DataCore
 import Foundation
+import ImageCore
 
 /// Read-only resolution of exact native profile keys. No prefix scan certifies identities.
 public enum CatalogExportProfiles {
@@ -17,12 +18,23 @@ public enum CatalogExportProfiles {
     /// Original ModelCore MCAdjLayerKeys +0x310 = lccName, +0x318 = lccProfile;
     /// MOImage 0x15225c unions all variants' lccName values, not profile display names.
     /// `displayName` is the resolved MCLCCProfile getter, not a filename-derived label.
-    public struct LCC: Equatable, Sendable {
+    public struct LCC: Hashable, Sendable {
         public let storedKey: String
         public let displayName: String
+        fileprivate let fileHash: String?
+        fileprivate let bitmapHash: String?
         public init(storedKey: String, displayName: String) {
             self.storedKey = storedKey
             self.displayName = displayName
+            fileHash = nil
+            bitmapHash = nil
+        }
+
+        fileprivate init(registeredKey: String, displayName: String, fileHash: String, bitmapHash: String?) {
+            storedKey = registeredKey
+            self.displayName = displayName
+            self.fileHash = fileHash
+            self.bitmapHash = bitmapHash
         }
     }
 
@@ -66,12 +78,14 @@ public enum CatalogExportProfiles {
     public struct LayerCertification: Equatable, Sendable {
         public let imageRowIDs: Set<Int>
         public let lccStoredKey: String?
+        fileprivate let bitmapHash: String?
         public let iccStoredKey: String?
         public let isAppBundleICC: Bool?
 
         fileprivate init(imageRowIDs: Set<Int>, keys: LayerKeys?) {
             self.imageRowIDs = imageRowIDs
             lccStoredKey = keys?.lcc?.storedKey
+            bitmapHash = keys?.lcc?.bitmapHash
             iccStoredKey = keys?.icc?.storedKey
             isAppBundleICC = keys?.icc?.isAppBundleProfile
         }
@@ -83,6 +97,7 @@ public enum CatalogExportProfiles {
         public let profileDestinations: [URL: String]
         public let certificationsByLayer: [Int: LayerCertification]
         fileprivate let revision: GraphRevision
+        let sharedCalibrations: Set<String>
 
         /// Legacy callers may inspect this set; new planning uses the sealed layer evidence.
         public var profilesVerifiedForImages: Set<Int> { Set(inventories.keys) }
@@ -102,7 +117,9 @@ public enum CatalogExportProfiles {
         }
 
         fileprivate init(inventories: [Int: CatalogExportAuxiliaries.Inventory], profileDestinations: [URL: String],
-                         certificationsByLayer: [Int: LayerCertification], revision: GraphRevision) {
+                         certificationsByLayer: [Int: LayerCertification], revision: GraphRevision,
+                         sharedCalibrations: Set<String>) {
+            self.sharedCalibrations = sharedCalibrations
             self.inventories = inventories
             self.profileDestinations = profileDestinations
             self.certificationsByLayer = certificationsByLayer
@@ -128,9 +145,8 @@ public enum CatalogExportProfiles {
                 if certification.iccStoredKey != nil, certification.isAppBundleICC == nil {
                     throw ResolutionError.unresolvedLayerKey(layer: id, key: "ZICCPROFILE")
                 }
-                if CatalogExportProfiles.nonempty(row["ZLENSLCCBITMAPHASH"]) {
-                    throw ResolutionError.unresolvedLayerKey(layer: id, key: "ZLENSLCCBITMAPHASH")
-                }
+                try CatalogExportProfiles.match(row["ZLENSLCCBITMAPHASH"], storedKey: certification.bitmapHash,
+                                                layer: id, key: "ZLENSLCCBITMAPHASH")
             }
         }
     }
@@ -215,10 +231,19 @@ public enum CatalogExportProfiles {
             let file = CatalogExportAuxiliaries.File(kind: kind, sourceURL: url, rootURL: root, relativePath: relative)
             if !files.contains(file) { files.append(file) }
         }
-        for lcc in lccs {
+        var checked = Set<LCC>()
+        for lcc in lccs where checked.insert(lcc).inserted {
             try component(lcc.storedKey)
-            try component(lcc.displayName)
-            try add(.lcc, name: "\(lcc.storedKey).lcc", destination: "Adjustments/LCC/\(lcc.displayName).lcc")
+            // Registrations preserve the SQL storage key and its display name
+            // separately. Two calibration IDs may share one user-facing label.
+            let key = lcc.fileHash == nil ? lcc.displayName : lcc.storedKey
+            try component(key)
+            let destination = "Adjustments/LCC/\(key).lcc"
+            try add(.lcc, name: "\(lcc.storedKey).lcc", destination: destination)
+            if let digest = lcc.fileHash {
+                guard let url = owners[destination] else { throw ResolutionError.conflictingDestination(destination) }
+                try verifyProfile(at: url, fileHash: digest, bitmapHash: lcc.bitmapHash)
+            }
             if catalog { lccNames.insert(lcc.storedKey) }
         }
         for icc in iccs {
@@ -248,11 +273,12 @@ public enum CatalogExportProfiles {
     }
 
     /// Resolves EVERY transferred layer, including default/adjustment/combined and local layers.
-    /// Nonempty SQL values need matching native getter keys; filesystem presence is no proof.
-    /// TODO: prove SQL -> ModelCore SideCarID conversion and inherited-layer selection before
-    /// interpreting raw ZLENSLCC/ZICCPROFILE automatically. No plist/UTF8/UUID fallback here.
+    /// For registered LCCs, pass the reader for the frozen export snapshot. The
+    /// profile must match both its registration and any supplied bitmap hash.
+    /// ICCs and legacy name-only references still require explicit getter keys.
     public static func resolve(graph: CatalogExportGraph, sources: [Int: Source],
                                nativeKeysByLayer: [Int: LayerKeys] = [:],
+                               registrations: DatabaseReader? = nil,
                                fileManager: FileManager = .default) throws -> Resolution {
         let scope = try scope(graph)
         let originals = scope.originals
@@ -265,19 +291,25 @@ public enum CatalogExportProfiles {
         for row in graph.layers {
             let id = row["Z_PK"] as! Int // scope validated identities and ownership.
             let images = scope.layerImages[id]!
-            // Bitmap hashes are a distinct getter at 0xeff90, NOT SidecarManager.data.sha1Digest.
-            // TODO: legacy bitmap-hash -> LCC identity reconstruction. Never equate the hashes.
-            if nonempty(row["ZLENSLCCBITMAPHASH"]) {
+            var keys = nativeKeysByLayer[id]
+            if let name = row["ZLENSLCC"] as? String, !name.isEmpty,
+               let registration = try registrations?.lccRegistration(name: name) {
+                if let provided = keys?.lcc,
+                   provided.storedKey != name || provided.displayName != registration.displayName {
+                    throw ResolutionError.mismatchedLayerKey(layer: id, key: "ZLENSLCC")
+                }
+                let bitmap = row["ZLENSLCCBITMAPHASH"] as? String
+                let lcc = LCC(registeredKey: name, displayName: registration.displayName, fileHash: registration.hash,
+                              bitmapHash: bitmap?.isEmpty == false ? bitmap : nil)
+                keys = .init(lcc: lcc, icc: keys?.icc)
+            }
+            if nonempty(row["ZLENSLCCBITMAPHASH"]), keys?.lcc?.bitmapHash == nil {
                 throw ResolutionError.unresolvedLayerKey(layer: id, key: "ZLENSLCCBITMAPHASH")
             }
-            let keys = nativeKeysByLayer[id]
             try match(row["ZLENSLCC"], storedKey: keys?.lcc?.storedKey, layer: id, key: "ZLENSLCC")
             try match(row["ZICCPROFILE"], storedKey: keys?.icc?.storedKey, layer: id, key: "ZICCPROFILE")
-            // The raw SQL writer preserves stored keys. Native import registers the
-            // destination profile after copying under its display/profile filename.
-            // TODO: reconstruct that SidecarManager/ModelCore rebinding. A proven source
-            // getter is NOT permission to publish SQL pointing at a differently named file.
-            if let lcc = keys?.lcc, !lcc.storedKey.utf8.elementsEqual(lcc.displayName.utf8) {
+            // Without a registration the destination must already have the SQL name.
+            if let lcc = keys?.lcc, lcc.fileHash == nil, !lcc.storedKey.utf8.elementsEqual(lcc.displayName.utf8) {
                 throw ResolutionError.requiresDestinationRebinding(layer: id, key: "ZLENSLCC")
             }
             if let icc = keys?.icc, icc.isAppBundleProfile == false,
@@ -298,16 +330,33 @@ public enum CatalogExportProfiles {
         var inventories: [Int: CatalogExportAuxiliaries.Inventory] = [:]
         var destinations: [URL: String] = [:]
         var owners: [String: URL] = [:]
+        var shared = Set<String>()
+        var verified = Set<String>()
         for id in originals.keys.sorted() {
             let named = try resolveNamed(originalURL: originals[id]!, source: sources[id]!,
                                          lccs: lccs[id] ?? [], iccs: iccs[id] ?? [], fileManager: fileManager)
             inventories[id] = named.inventory
+            let registered = Set((lccs[id] ?? []).compactMap {
+                $0.fileHash != nil ? "Adjustments/LCC/\($0.storedKey).lcc" : nil
+            })
             for (url, path) in named.profileDestinations {
-                try insert(url: url, destination: path, destinations: &destinations, owners: &owners)
+                if let prior = owners[path], prior != url, registered.contains(path), verified.contains(path) {
+                    // Session files have different original-specific prefixes.
+                    // Publish one copy only for byte-identical verified files.
+                    guard try readProfile(prior) == readProfile(url),
+                          destinations[url].map({ $0 == path }) ?? true else {
+                        throw ResolutionError.conflictingDestination(path)
+                    }
+                    destinations[url] = path
+                    shared.insert(path)
+                } else {
+                    try insert(url: url, destination: path, destinations: &destinations, owners: &owners)
+                }
             }
+            verified.formUnion(registered)
         }
         return Resolution(inventories: inventories, profileDestinations: destinations,
-                          certificationsByLayer: certifications, revision: revision)
+                          certificationsByLayer: certifications, revision: revision, sharedCalibrations: shared)
     }
 
     private struct Scope {
@@ -402,6 +451,21 @@ public enum CatalogExportProfiles {
     /// neither allocates UUIDs nor mutates SQL. It is NOT lensLccBitmapHash.
     public static func lccRegistrationHash(profileData: Data) -> String {
         Insecure.SHA1.hash(data: profileData).map { String(format: "%02X", $0) }.joined()
+    }
+
+    private static func readProfile(_ url: URL) throws -> Data {
+        try CatalogExportFileIO.readProfile(url, limit: LCCAdjustment.maximumSize)
+    }
+
+    static func verifyProfile(at url: URL, fileHash: String, bitmapHash: String?) throws {
+        let bytes = try readProfile(url)
+        guard lccRegistrationHash(profileData: bytes) == fileHash else {
+            throw CatalogExportFileIO.failure("The LCC file differs from its sidecar registration.")
+        }
+        let profile = try NativeLCCProfile(data: bytes)
+        guard bitmapHash == nil || bitmapHash?.uppercased() == profile.bitmapHash else {
+            throw CatalogExportFileIO.failure("The LCC profile refers to a different reference image.")
+        }
     }
 
     private static func match(_ value: Any?, storedKey: String?, layer: Int, key: String) throws {

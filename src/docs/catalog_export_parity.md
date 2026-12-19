@@ -266,23 +266,32 @@ be safely produced. A raw database backup is not a scoped catalog export.
   matching, explicit errors for missing required masks or unproven layouts.
   This identifies source files; `CatalogExportAssets` now maps resolved inventories
   to the final package and `CatalogExportPackage` performs physical copies.
-- `CatalogExportProfiles`: exact named session/catalog LCC and custom ICC lookup,
-  native settings-folder priority, bundle/heritage/EMBEDDED ICC classification,
-  distinct stored keys versus display filenames, and uppercase SHA-1 registration
-  hashing. Every nonempty graph reference requires matching, caller-resolved native
-  getter values at the frozen layer revision; adjacent-prefix files never certify
-  a profile identity. Raw SQL decoding and destination key rebinding remain unproved.
-  Graph resolution rejects renamed destination profiles until rebinding exists;
-  the asset planner also verifies copied filenames against persisted keys, including
-  explicit caller-certified plans. Mixed custom/bundle/embedded ICC graphs are now
-  supported through the structured profileResolution asset entrypoint: immutable
-  per-layer native getter classifications are bound to the complete frozen graph,
-  scoped image owners and original URLs. Bundle references need no physical copy;
-  all remaining custom keys require the exact resolved files. Changed rows/settings,
-  Unicode TEXT bytes, foreign owners or substituted/missing/duplicated profile
-  inventories reject stale certification. No filename infers bundledness. The
-  legacy image-level assertion cannot certify mixed ICC references. Automatic
-  native getter resolution remains required before wiring this boundary to the UI.
+- `CatalogExportProfiles` resolves named LCC and custom ICC files using the native
+  settings-folder priority. For a registered correction, pass the export
+  snapshot reader through `registrations`. The selection uses the layer's
+  ZLENSLCC key and the type 1 ZSIDECAR row with that ZNAME. The reader checks
+  ZFILEHASH against SHA-1 of the complete profile and ZLENSLCCBITMAPHASH
+  against RAW/hash in the decoded calibration. A missing ID cannot be inferred
+  from either digest. The destination keeps the registration key for its
+  filename and the display name for the UI. The SQL transfer includes only
+  referenced registrations. The staged package is reopened and checked again
+  before publication. This preserves two IDs with the same label. If multiple
+  session originals share a registration, the structured asset planner copies
+  a single profile after comparing the source bytes.
+- The scoped LCC tests in `LCCPersistenceTests` start from OpenC1 sessions.
+  They export a new managed catalog, reopen it through DatabaseImageLoader,
+  check active and disabled corrections and reject a replaced source or a
+  false bitmap hash. The current native 16.1 sample contains no ZSIDECAR rows.
+  A direct two-application comparison, historical hash-only keys, profiles
+  packed in an EIP during catalog export and native destination rebinding
+  remain unverified. These tests exercise the package backend. The two
+  Library commands remain tracked in ID-23.
+- Name-only references and ICC classification require explicit getter values.
+  Resolution binds layer classifications to one frozen graph including image
+  owners and original URLs. Built-in ICCs require no copy. Custom ICCs require
+  exact filenames. Changed rows, foreign owners and substituted inventories
+  fail validation. The legacy image-level assertion cannot certify a mixed
+  ICC graph.
 - `CatalogExportPathPlanner`: native UTC `YYYY/MM/dd/<counter>` paths (native
   locale/calendar week-year rules, not ISO-calendar assumptions); managed batch
   starts at counter 0, references independently increment the counter before

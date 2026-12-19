@@ -156,3 +156,7 @@ Refine and Luma Range now read the rendered guide into an RGBA16 buffer. On macO
 ### 2026-12-19 · Lens distortion · ID-63
 
 The Lens Correction panel resolves two calibrated Canon EOS R profiles and stores the profile, distortion amount and Hide Distorted Areas per variant. The Viewer, repair points, masks and exports use the same [lens geometry](lens_distortion.md). The correction can be copied with LCC, undone and restored after reopening a session, catalog or EIP. The proposed amounts on fresh imports come from 16.1 settings. The coordinate comparisons use the 16.7 engine.
+
+### 2026-12-19 · LCC persistence and catalog transfer · ID-62
+
+A save interrupted between a companion file rename and SQLite commit can now [recover on reopen](lens_cast_calibration.md#interrupted-adjustment-saves) at the same location. Migrating a session's COS keeps profiles for other variants, including disabled ones. The [catalog package writer](catalog_export_parity.md) preserves registered profile names, checks both hashes and shares one verified copy across originals. The Library commands and direct document exchange with Capture One still require separate validation.

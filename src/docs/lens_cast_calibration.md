@@ -84,6 +84,8 @@ LCCAdjustment keeps the immutable XCon bytes alongside the switches in each hist
 
 For session originals the companion lives under CaptureOne/Settings1674 with the suffix .<id>.lcc added to the complete filename. Catalogs store Adjustments/LCC/<id>.lcc under the database directory. In a session EIP, the versioned File/LCCs/LCCPath element binds LccID to the internal member. Reopening the staged archive verifies the RAW entry, settings, masks and requested calibration before publication. Legacy OpenC1 documents without registration columns retain their existing schema and display the storage key on reopen.
 
+When a session writes a new COS over an older settings generation, the next reader selects Settings1674. The save therefore stages the profiles named by the new COS alongside the masks before publishing the settings. This includes siblings and inactive corrections in default, adjustment, style and local layers. A different file at the chosen destination, an unexpected bitmap or a changed registration aborts the transaction. Existing older files stay in place. The tests move a two-variant fixture to Settings153, edit exposure or LCC, reject a collision and replay a failed SQL update.
+
 ## Interrupted adjustment saves
 
 LayerStackPersistence registers profiles and stages companions before publishing COS. Reset retains companion bytes for history and other variants. A queued job keeps its own selected profile even when no file sits beside the source RAW.

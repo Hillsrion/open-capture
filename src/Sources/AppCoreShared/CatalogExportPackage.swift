@@ -244,9 +244,26 @@ public enum CatalogExportPackage {
         let database = try openDatabase(url, readonly: true)
         defer { sqlite3_close(database) }
         let reader = DatabaseReader(database: database)
+        let layers = try reader.fetchVariantLayerRows()
+        var checked = Set<String>()
+        for layer in layers {
+            let hash = layer["ZLENSLCCBITMAPHASH"] as? String
+            let bitmap = hash?.isEmpty == false ? hash : nil
+            guard let id = layer["ZLENSLCC"] as? String, !id.isEmpty,
+                  let registration = try reader.lccRegistration(name: id) else {
+                if bitmap != nil { throw CatalogExportFileIO.failure("Missing registration for an LCC bitmap.") }
+                continue
+            }
+            guard !id.contains("/"), !id.utf8.contains(0) else { throw CatalogExportFileIO.failure("Invalid LCC key.") }
+            if checked.insert(id + "\0" + (bitmap ?? "")).inserted {
+                let profile = try CatalogExportProfiles.requiredFile(root: url.deletingLastPathComponent(),
+                    path: "Adjustments/LCC/\(id).lcc", fileManager: .default)
+                try CatalogExportProfiles.verifyProfile(at: profile, fileHash: registration.hash, bitmapHash: bitmap)
+            }
+        }
         guard try reader.fetchImageRows().count == graph.images.count,
               try reader.fetchVariantRows().count == graph.variants.count,
-              try reader.fetchVariantLayerRows().count == graph.layers.count,
+              layers.count == graph.layers.count,
               try reader.fetchVariantMetadataRows().count == graph.metadata.count,
               try reader.fetchSessionInfo()["ZDOCUMENTTYPE"] as? Int == 1 else {
             throw CatalogExportFileIO.failure("The prepared catalog did not reopen with its complete image graph.")

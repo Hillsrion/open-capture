@@ -153,9 +153,7 @@ package struct LCCAdjustment: Sendable, Equatable {
                 let source = try location(id: id, original: original, database: database, type: type, reading: true)
                 let file = try CatalogExportProfiles.requiredFile(root: source.rootURL, path: source.relativePath,
                                                                   fileManager: .default)
-                let handle = try FileHandle(forReadingFrom: file)
-                defer { try? handle.close() }
-                data = try PersistedMaskLoader.read(handle, limit: maximumSize)
+                data = try CatalogExportFileIO.readProfile(file, limit: maximumSize)
             }
             if let registration, registration.hash != CatalogExportProfiles.lccRegistrationHash(profileData: data) {
                 throw failure("The registered LCC file has changed.")
@@ -207,9 +205,7 @@ package struct LCCAdjustment: Sendable, Equatable {
                 }
                 do {
                     let source = try CatalogExportProfiles.requiredFile(root: root, path: previousPath, fileManager: .default)
-                    let handle = try FileHandle(forReadingFrom: source)
-                    defer { try? handle.close() }
-                    guard try PersistedMaskLoader.read(handle, limit: maximumSize) == replacing.data else {
+                    guard try CatalogExportFileIO.readProfile(source, limit: maximumSize) == replacing.data else {
                         throw failure("The old settings folder already has a different profile for this LCC name.")
                     }
                 } catch CatalogExportProfiles.ResolutionError.missingProfile {
@@ -225,9 +221,7 @@ package struct LCCAdjustment: Sendable, Equatable {
             let file = try NativeMaskFileUpdate(location: target, maximumSize: maximumSize)
             guard let bytes = file.originalBytes else { throw failure("Missing previous LCC profile.") }
             if !file.needsCopy {
-                let handle = try FileHandle(forReadingFrom: source)
-                defer { try? handle.close() }
-                guard try PersistedMaskLoader.read(handle, limit: maximumSize) == bytes else {
+                guard try CatalogExportFileIO.readProfile(source, limit: maximumSize) == bytes else {
                     throw failure("A different LCC profile already exists in the current settings folder.")
                 }
             }

@@ -113,6 +113,18 @@ enum CatalogExportFileIO {
         if cancelled() { throw CancellationError() }
     }
 
+    static func readProfile(_ url: URL, limit: Int) throws -> Data {
+        let descriptor = try openSource(url)
+        defer { close(descriptor) }
+        let before = try information(descriptor)
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
+        let bytes = try PersistedMaskLoader.read(handle, limit: limit)
+        guard bytes.count == before.st_size, matches(before, try information(descriptor)) else {
+            throw failure("A profile was modified during the read.")
+        }
+        return bytes
+    }
+
     private static func openSource(_ url: URL) throws -> Int32 {
         guard url.isFileURL, url.path.hasPrefix("/"), !url.path.contains("\0") else {
             throw failure("An export source must be an absolute local file.")
